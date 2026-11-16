@@ -9,8 +9,10 @@ from pathlib import Path
 from afsim_lg.afsim.runner import check_env, run_mission
 from afsim_lg.config import get_settings
 from afsim_lg.graph.build import build_graph, run as run_graph
+from afsim_lg.laydown.build import deploy
 from afsim_lg.rag.index import build_index, search
 from afsim_lg.regression import CASES, run_all
+from afsim_lg.router import detect_mode
 
 
 def _mission_dict(result) -> dict:
@@ -23,6 +25,23 @@ def _mission_dict(result) -> dict:
         "elapsed_sec": round(result.elapsed_sec, 3),
         "timed_out": result.timed_out,
         "errors": result.errors,
+    }
+
+
+def _laydown_summary(report: dict) -> dict:
+    """把部署态报告压成 CLI 输出摘要，去掉整份部署与契约明细。"""
+    return {
+        "run_id": report["run_id"],
+        "status": report["status"],
+        "run_dir": report["run_dir"],
+        "parse_error": report["parse_error"],
+        "platforms": len(report["laydown"]["platforms"]),
+        "behavior": report.get("behavior", {}),
+        "sides": sorted({p["side"] for p in report["laydown"]["platforms"]}),
+        "mission": report["mission"],
+        "checks": report["checks"],
+        "evidence": report["evidence"],
+        "manifest": str(Path(report["run_dir"]) / "manifest.json"),
     }
 
 
@@ -65,6 +84,19 @@ def main(argv: list[str] | None = None) -> int:
     regress.add_argument("--attempts", type=int, default=3, help="每个用例的最大生成轮数")
     regress.add_argument("--case", action="append", dest="case_names", help="只跑指定用例，可重复")
     regress.add_argument("--report-dir", help="报告目录，相对路径按项目根解析")
+
+    laydown_parser = sub.add_parser(
+        "laydown", help="自然语言需求 → 兵力部署态想定（模板渲染）"
+    )
+    laydown_parser.add_argument("requirement")
+    laydown_parser.add_argument("--run-id")
+
+    build_parser = sub.add_parser(
+        "build", help="统一入口：自动判定走部署态模板还是行为层生成"
+    )
+    build_parser.add_argument("requirement")
+    build_parser.add_argument("--run-id")
+    build_parser.add_argument("--max-attempts", type=int, default=3)
 
     args = parser.parse_args(argv)
     if args.command == "check-afsim":
@@ -146,6 +178,23 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0 if report["summary"]["failed"] == 0 else 1
+    if args.command == "laydown":
+        summary = _laydown_summary(deploy(args.requirement, args.run_id))
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0 if summary["status"] == "passed" else 1
+
+    if args.command == "build":
+        mode, reason = detect_mode(args.requirement)
+        if mode == "laydown":
+            summary = _laydown_summary(deploy(args.requirement, args.run_id))
+        else:
+            # 含行为的需求也走同一套态势渲染，只是多追加一层行为片段
+            summary = _laydown_summary(
+                deploy(args.requirement, args.run_id, with_behavior=True)
+            )
+        summary["route"] = {"mode": mode, "reason": reason}
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0 if summary["status"] == "passed" else 1
     return 2
 
 

@@ -1,0 +1,96 @@
+"""行为层片段的校验与合并测试。"""
+
+from afsim_lg.laydown.behavior import check_fragment, merge
+from afsim_lg.laydown.schema import Laydown
+from afsim_lg.laydown.schema import PlatformSpec as P
+from afsim_lg.laydown.schema import Waypoint as W
+
+
+def make_laydown() -> Laydown:
+    """构造两个平台的部署态，供片段校验使用。"""
+    return Laydown(
+        duration_sec=60,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                domain="air",
+                equipment=["radar", "aam"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                equipment=["radar"],
+                route=[W(lat=30.1, lon=120.1, alt_m=8000, speed_kts=400)],
+            ),
+        ],
+    )
+
+
+def test_fragment_must_edit_known_platform():
+    """编辑未声明的平台要被拦下，并给出可用名单。"""
+    fragment = "edit platform ghost\n   add processor p WSF_SCRIPT_PROCESSOR\n   end_processor\nend_platform"
+    problem = check_fragment(fragment, make_laydown())
+    assert "未声明的平台" in problem
+    assert "red_fighter" in problem
+
+
+def test_fragment_must_not_rewrite_project():
+    """片段里出现 platform_type / end_time 说明模型又在重写整个工程。"""
+    for forbidden in ("platform_type X WSF_PLATFORM", "end_time 60 sec", "event_output"):
+        fragment = (
+            "edit platform red_fighter\n   add processor p WSF_SCRIPT_PROCESSOR\n"
+            f"   end_processor\nend_platform\n{forbidden}"
+        )
+        assert "不允许重写工程" in check_fragment(fragment, make_laydown()), forbidden
+
+
+def test_fragment_rejects_nonexistent_api():
+    """不存在的平台方法要在落盘前拦掉。"""
+    fragment = (
+        "edit platform red_fighter\n   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      on_update\n         if (PLATFORM.Radar(\"radar\").IsTargetDetected())\n"
+        "         { }\n      end_on_update\n   end_processor\nend_platform"
+    )
+    assert "不存在的方法" in check_fragment(fragment, make_laydown())
+
+
+def test_merge_puts_fragment_before_event_output():
+    """行为片段要插在 event_output 之前，保持输出段在文件尾部。"""
+    main = "platform red_fighter T\n   side red\nend_platform\n\nevent_output\n   file x.evt\nend_event_output\nend_time 60 sec\n"
+    fragment = "edit platform red_fighter\n   add processor p WSF_SCRIPT_PROCESSOR\n   end_processor\nend_platform"
+    merged = merge(main, fragment)
+    assert merged.index("edit platform red_fighter") < merged.index("event_output")
+    # end_event_output 里也含 event_output 字样，这里只数真正的块起始
+    assert merged.count("\nevent_output") == 1
+
+
+def test_whitelist_accepts_documented_platform_methods():
+    """文档里存在的 PLATFORM 方法不能被误拦。"""
+    fragment = (
+        "edit platform red_fighter\n   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      on_update\n"
+        "         if (PLATFORM.MasterTrackList().TrackCount() > 0)\n"
+        "         {\n"
+        "            WsfTrack trk = PLATFORM.MasterTrackList().TrackEntry(0);\n"
+        "            WsfWeapon w = PLATFORM.Weapon(\"aam\");\n"
+        "            double r = PLATFORM.SlantRangeTo(PLATFORM);\n"
+        "            w.CueToTarget(trk);\n"
+        "            w.Fire(trk);\n"
+        "         }\n"
+        "      end_on_update\n   end_processor\nend_platform"
+    )
+    assert check_fragment(fragment, make_laydown()) == ""
+
+
+def test_whitelist_blocks_invented_platform_methods():
+    """模型编造的方法名要被白名单拦下。"""
+    for bad in ("Radar(\"radar\")", "DistanceTo(\"x\")", "SendData(\"a\", \"b\")"):
+        fragment = (
+            "edit platform red_fighter\n   add processor p WSF_SCRIPT_PROCESSOR\n"
+            f"      on_update\n         PLATFORM.{bad};\n      end_on_update\n"
+            "   end_processor\nend_platform"
+        )
+        assert "不存在的方法" in check_fragment(fragment, make_laydown()), bad
