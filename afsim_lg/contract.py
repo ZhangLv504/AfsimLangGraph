@@ -43,6 +43,16 @@ KIND_MAP = {
     "击毁": "kill",
     "kill": "kill",
     "destroy": "kill",
+    # 干扰与通信：军工想定里独立于“探测-发射-命中”的另一条主线
+    "干扰": "jam",
+    "压制": "jam",
+    "jam": "jam",
+    "jamming": "jam",
+    "通信": "comm",
+    "通联": "comm",
+    "消息": "comm",
+    "comm": "comm",
+    "message": "comm",
 }
 
 CONTRACT_SYSTEM = """你是 AFSIM 需求分析器。把用户想定拆成 JSON 契约，只输出 JSON，不要解释。
@@ -56,7 +66,7 @@ CONTRACT_SYSTEM = """你是 AFSIM 需求分析器。把用户想定拆成 JSON �
      "count": 1, "main_entity": "中文描述", "sensors": ["传感器描述"], "weapons": ["武器描述"]}
   ],
   "expectations": [
-    {"kind": "detect|fire|hit|kill", "actor_side": "red|blue|null",
+    {"kind": "detect|fire|hit|kill|jam|comm", "actor_side": "red|blue|null",
      "target_side": "red|blue|null", "min_count": 1}
   ],
   "notes": ""
@@ -64,7 +74,9 @@ CONTRACT_SYSTEM = """你是 AFSIM 需求分析器。把用户想定拆成 JSON �
 
 规则：
 - duration_sec 一律换算成秒；需求没写就填 null。
-- expectations 只描述需求里明确要求的可观测事件：探测到目标、发射武器、命中、摧毁。
+- expectations 只描述需求里明确要求的可观测事件：探测到目标、发射武器、命中、摧毁、实施干扰、通信通联。
+- jam 表示一方对另一方实施电子干扰，actor_side 是干扰方，target_side 是被干扰（雷达/通信）一方。
+- comm 表示平台间成功传递消息，actor_side 是发送方，target_side 留空表示不限接收方。
 - 不要虚构需求中没有的平台或事件。
 - platforms 的 sensors / weapons 只填需求中明确提到的装备；没提到就留空数组，不要按平台类型补默认装备。
 - 需求是“最小场景/只飞行”这类没有交战要求时，expectations 必须为空。"""
@@ -92,7 +104,7 @@ class PlatformSpec(BaseModel):
 class Expectation(BaseModel):
     """需求中明确要求的可观测事件。"""
 
-    kind: Literal["detect", "fire", "hit", "kill"]
+    kind: Literal["detect", "fire", "hit", "kill", "jam", "comm"]
     actor_side: str | None = None
     target_side: str | None = None
     min_count: int = Field(default=1, ge=1)

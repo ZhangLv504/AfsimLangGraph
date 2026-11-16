@@ -67,3 +67,15 @@ def test_run_case_records_exception(tmp_path, monkeypatch):
     assert result["passed"] is False
     assert result["status"] == "error"
     assert "RuntimeError: model down" in result["error"]
+
+def test_metric_failures_compare_against_thresholds():
+    """指标阈值按 _min/_max 方向判定，证据缺失单独报出。"""
+    assert regression._metric_failures({"jammings_min": 5}, {"jammings": 3}) == [
+        "jammings_min：实际 3 < 要求 5"
+    ]
+    assert regression._metric_failures(
+        {"comm_delivery_ratio_min": 0.5}, {"comm_delivery_ratio": 0.8}
+    ) == []
+    assert regression._metric_failures(
+        {"detect_attempt_rate_max": 0.2}, {"detect_attempt_rate": None}
+    ) == ["detect_attempt_rate_max：证据中缺少 detect_attempt_rate"]

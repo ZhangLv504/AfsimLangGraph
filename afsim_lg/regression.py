@@ -25,7 +25,48 @@ CASES = [
         "name": "engagement-fire",
         "requirement": "红方战斗机向蓝方飞机发射一枚导弹，仿真 120 秒",
     },
+    {
+        # 指标型用例：不只看“有没有干扰事件”，还要 J/S 达到压制量级
+        "name": "ew-jamming",
+        "requirement": "红方一部地面雷达探测蓝方一架飞机，蓝方另有一架干扰机对该雷达实施噪声干扰，仿真 60 秒",
+        "metrics": {"jammings_min": 5, "max_jammer_js_db_min": 10},
+    },
+    {
+        # 指标型用例：验收通信送达率，而不是“是否出现 MESSAGE 事件”
+        "name": "comm-share",
+        "requirement": "蓝方两架飞机组成数据链网络共享航迹，其中一架用机载雷达探测红方一架飞机，仿真 60 秒",
+        "metrics": {"comm_delivery_ratio_min": 0.5},
+    },
 ]
+
+# 指标键由“证据字段 + 方向后缀”组成，方向只能是 min/max
+METRIC_BOUNDS = {"min", "max"}
+
+
+def _metric_failures(metrics: dict, evidence: dict) -> list[str]:
+    """按声明的阈值检查运行证据，支撑指标型验收。
+
+    Args:
+        metrics: 形如 {"jammings_min": 5} 的阈值声明。
+        evidence: `checks.evaluate` 产出的证据字典。
+
+    Returns:
+        未达标的描述列表；全部达标时为空。
+    """
+    failures: list[str] = []
+    for key, want in metrics.items():
+        field, _, bound = key.rpartition("_")
+        if bound not in METRIC_BOUNDS or not field:
+            failures.append(f"{key}：阈值键需以 _min 或 _max 结尾")
+            continue
+        actual = evidence.get(field)
+        if actual is None:
+            failures.append(f"{key}：证据中缺少 {field}")
+        elif bound == "min" and actual < want:
+            failures.append(f"{key}：实际 {actual} < 要求 {want}")
+        elif bound == "max" and actual > want:
+            failures.append(f"{key}：实际 {actual} > 允许 {want}")
+    return failures
 
 
 def _manifest_attempts(run_dir: Path) -> list[dict]:
@@ -69,16 +110,27 @@ def run_case(case: dict, max_attempts: int = 3) -> dict:
     elapsed = time.monotonic() - started
     run_dir = settings.runs_dir / run_id
     assessment = state.get("assessment", {}) if state else {}
+    evidence = state.get("evidence", {}) if state else {}
+    # 没有 evt 说明工程根本没跑起来，此时报“指标缺失”只会掩盖真正的编译错误
+    metric_failures = (
+        _metric_failures(case.get("metrics", {}), evidence)
+        if evidence.get("evt_present")
+        else []
+    )
+    # 指标不达标也算失败：事件发生了不等于性能达标
+    passed = bool(state) and state.get("status") == "passed" and not metric_failures
     return {
         "name": case["name"],
         "requirement": case["requirement"],
         "run_id": run_id,
         "status": state.get("status", "error") if state else "error",
-        "passed": state.get("status") == "passed" if state else False,
+        "passed": passed,
         "generations": state.get("generation", 0) if state else 0,
         "elapsed_sec": round(elapsed, 1),
         "error": error,
         "missing": list(assessment.get("missing", [])),
+        "metric_failures": metric_failures,
+        "metrics": case.get("metrics", {}),
         "checks": [
             {"name": check["name"], "ok": check["ok"], "detail": check["detail"]}
             for check in (state.get("checks", []) if state else [])
@@ -121,6 +173,8 @@ def _markdown(report: dict) -> str:
             lines.append(f"- run_dir：`{result['run_dir']}`")
             if result["error"]:
                 lines.append(f"- 异常：{result['error']}")
+            for item in result.get("metric_failures", []):
+                lines.append(f"- 指标未达标：{item}")
             for item in result["missing"]:
                 lines.append(f"- {item}")
             lines.append("")

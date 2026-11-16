@@ -7,10 +7,19 @@ from pathlib import Path
 
 from afsim_lg.afsim.evt import find_evt, parse_evt
 from afsim_lg.afsim.runner import run_mission
-from afsim_lg.afsim.statics import check_platform_types
+from afsim_lg.afsim.statics import (
+    check_builtin_types,
+    check_component_types,
+    check_edit_blocks,
+    check_instance_components,
+    check_launched_types,
+    check_platform_types,
+    check_unattached_processors,
+)
 from afsim_lg.config import get_settings
 from afsim_lg.contract import ScenarioContract, parse_contract
 from afsim_lg.graph.checks import evaluate, filter_judge_missing
+from afsim_lg.graph.normalize import normalize_files
 from afsim_lg.graph.state import MainState
 from afsim_lg.llm import chat
 from afsim_lg.rag.errors import (
@@ -29,9 +38,57 @@ CORPUS_CHARS = 1400
 MAIN_CHARS = 4000
 # Undefined X 只报名字，不报位置；单独转成“补定义块”的指令，7B 才会照做
 UNDEFINED_ERROR_RE = re.compile(r"Undefined\s+([A-Za-z_][A-Za-z0-9_]*)", re.I)
+# 补块样例按命令族分开：给错族会让模型套错块名，制造新的 Undefined
+UNDEFINED_SAMPLES = {
+    "effect": (
+        "weapon_effects <名字> WSF_GRADUATED_LETHALITY\n"
+        "   radius_and_pk 50.0 m 1.0\n"
+        "end_weapon_effects"
+    ),
+    "antenna": "antenna_pattern <名字>\n   constant 0 db\nend_antenna_pattern",
+    "signature": (
+        "radar_signature <名字> WSF_RADAR_SIGNATURE\n"
+        "   constant 1 m^2\n"
+        "end_radar_signature"
+    ),
+}
 # antenna_pattern 等命令的 Bad value 通常是引用了不存在的定义
 BAD_VALUE_ERROR_RE = re.compile(r"Bad value for:\s*([A-Za-z_][A-Za-z0-9_]*)", re.I)
 UNKNOWN_COMMAND_RE = re.compile(r"Unknown command:\s*([A-Za-z_][A-Za-z0-9_]*)", re.I)
+# 这些名字本身是合法块命令；被报 Unknown command 时真正的问题是父块未闭合
+BLOCK_COMMANDS = {
+    "mover",
+    "sensor",
+    "weapon",
+    "processor",
+    "route",
+    "comm",
+    "transmitter",
+    "receiver",
+    "antenna_pattern",
+    "radar_signature",
+}
+# weapon/sensor 行只写实例名时报 "Could not find weapon quantity"，文案里没有类型名
+EQUIPMENT_ERROR_RE = re.compile(r"Could not find (weapon|sensor)", re.I)
+# 静态检查自产的未挂载错误，文案为中文，单独提取 processor 名
+UNATTACHED_RE = re.compile(r"processor\s+([A-Za-z_][A-Za-z0-9_]*)\s*已定义但未挂载")
+# 同名 platform 重复声明时，引擎自己提示改用 edit platform
+DUPLICATE_PLATFORM_RE = re.compile(r"Platform is already defined", re.I)
+# WSF_EXPLICIT_WEAPON 缺 launched_platform_type 或该类型没定义时报这个
+LAUNCHED_TYPE_RE = re.compile(r"Launched platform type[^'\n]*", re.I)
+# 静态检查自产：launched_platform_type 指回发射平台自身
+LAUNCHED_SELF_RE = re.compile(
+    r"launched_platform_type\s+([A-Za-z_][A-Za-z0-9_]*)\s*指回发射平台自身"
+)
+# 静态检查自产：platform 实例内定义组件
+INSTANCE_COMPONENT_RE = re.compile(
+    r"platform\s+([A-Za-z_][A-Za-z0-9_]*)\s*直接继承基类型", re.I
+)
+# 静态检查自产：内置类型名不存在（带拼写建议）或类别用错
+BUILTIN_TYPO_RE = re.compile(r"WSF 内置类型未知：(\S+) 用于 (\w+).*?是否应为 (\S+)")
+BUILTIN_MISUSE_RE = re.compile(
+    r"WSF 内置类型错用：(\S+) 是 (\w+)，不能用于 (\w+)"
+)
 # constant 在 antenna_pattern 里只接受 db/absolute，在签名里用 m^2
 CONSTANT_UNITS_ERROR_RE = re.compile(
     r"constant:.*units must be '?db'? or '?absolute'?", re.I
@@ -68,6 +125,12 @@ OUTPUT_SPECS = {
         [
             "PLATFORM_ADDED",
             "SENSOR_TRACK_INITIATED",
+            # 检测尝试与干扰、通信事件是 EW/CNI 领域唯一的验收依据，
+            # 不 enable 就永远只能验“打了没打中”
+            "SENSOR_DETECTION_ATTEMPT",
+            "JAMMING_ATTEMPT",
+            "MESSAGE_TRANSMITTED",
+            "MESSAGE_RECEIVED",
             "WEAPON_FIRED",
             "WEAPON_HIT",
             "PLATFORM_BROKEN",
@@ -86,9 +149,9 @@ GENERATOR_SYSTEM = """你是 AFSIM 2.9.0 场景生成器。根据用户需求、
 
 硬性规则：
 1. 必须包含 main.txt；路径只能是相对路径，扩展名 .txt。
-2. platform_type 必须带基类型 WSF_PLATFORM；每个块都要有对应的 end_ 闭合。
+2. platform_type 必须带基类型 WSF_PLATFORM；每个块都要有对应的 end_ 闭合，特别注意 `mover WSF_AIR_MOVER` 后面必须有 `end_mover`，漏写会让下一个块被当成 mover 的子命令。
 2a. 先定义 platform_type，再写 platform 实例；`platform <实例名> <类型名>` 的类型名必须与已定义的 platform_type 名称逐字符一致。
-3. 坐标写成 30:00:00n 120:00:00e；速度带单位 kts；时间带单位 sec；高度带 ft msl。
+3. 坐标写成 30:00:00n 120:00:00e；速度带单位 kts；时间带单位 sec；高度带 ft msl。speed / altitude / position 是 route 或 platform 的命令，绝不能写进 mover 块；mover 只写类型加 end_mover，块内可以留空。
 4. 注释必须独立成行，不要行尾注释。
 5. 不要使用 thread_count（本机 2.9.0 构建不支持该命令）。
 6. output/ 目录由系统预建，event_output 可写 output/xxx.evt。
@@ -113,9 +176,19 @@ event_output
 end_event_output
 
 11. 引用 antenna_pattern 时必须有同名的 `antenna_pattern <名字> ... end_antenna_pattern` 定义块，名字逐字一致。
-12. antenna_pattern 定义写成 `antenna_pattern <名字>`，不要带基类型；方向图用 `constant` 或 `circular_pattern/rectangular_pattern` 子块，不要用 pattern_type/radius。
+12. antenna_pattern 必须写成顶层定义块：`antenna_pattern <名字>` + constant 或 circular_pattern/rectangular_pattern 子块 + `end_antenna_pattern`，不要带基类型，也不要把单位写成 `antenna_pattern constant 0 db`。sensor 的 transmitter 里只能写 `antenna_pattern <名字>` 引用已定义的名字。
 13. radar_signature 的 constant 用面积单位（如 `constant 10 m^2`）；antenna_pattern 的 constant 用 db 或 absolute（如 `constant 0 db`）。
 14. sensor 必须定义在对应平台的 platform_type 内，不要写成顶层全局 sensor；确保 platform 实例能继承到它。
+15. weapon 必须带类型：`weapon <实例名> <武器类型>`，且该类型要有 `weapon <类型名> ... end_weapon` 定义。只写 `weapon <实例名>` 会被当成引用，报 Could not find weapon quantity。sensor 同理，写成 `sensor <实例名> <传感器类型>`。
+16. processor 只有写进 platform_type 或 platform 实例内才会执行；优先把 processor 块整段写在发射平台的 platform_type 里，不要顶层定义再挂载。顶层 processor 不会被挂载，Fire() 永远不会运行。
+17. weapon_effects 必须写成 `weapon_effects <名字> WSF_GRADUATED_LETHALITY` + `radius_and_pk 50.0 m 1.0` + `end_weapon_effects`；不要用 radar_signature 块顶替，否则报 Undefined weapon_effects。
+18. 同一个 platform 名字只能声明一次；给已有实例补组件时写 `edit platform <名字> ... end_platform`，重复声明会报 Platform is already defined。
+19. WSF_EXPLICIT_WEAPON 必须写全 `launched_platform_type <导弹类型>` 与 `weapon_effects <效果名>`，该导弹 platform_type（含 mover）和 weapon_effects 块都要在同一份输出里定义；launched_platform_type 必须指向这个独立的导弹类型，绝不能写发射平台自己的类型名，否则导弹会递归发射、仿真挂起。
+20. `platform <实例名> WSF_PLATFORM` 是实例声明，实例内只能写 side / position / route；mover、sensor、weapon、processor 一律写进 platform_type，再 `platform <实例名> <类型名>` 实例化。
+21. 内置类型名必须逐字符正确：平台基类型用 WSF_PLATFORM，mover 用 WSF_*_MOVER（如 WSF_AIR_MOVER、WSF_GUIDED_MOVER），sensor 用 WSF_*_SENSOR（如 WSF_RADAR_SENSOR），weapon 用 WSF_*_WEAPON（如 WSF_EXPLICIT_WEAPON）。拼错一个字母或把 mover 写到 sensor 行会直接被静态检查拦下。
+22. 绝对不要写 `event` / `expectation` / `jamming_attempt` / `end_event` 这类块——AFSIM 没有这种语法，需求里要求的事件不是靠声明得到的。要求“干扰”就写 WSF_RF_JAMMER 武器并在 processor 里调 StartJamming()；要求“通信”就写 WSF_COMM_TRANSCEIVER + group + report_to_group。事件名只能出现在 event_output 的 enable 行里。
+23. sensor / weapon / processor / comm 行的第三个参数是类型名，该类型必须在同一份输出的某个顶层定义块里出现过，且名字逐字符一致。例如要写 `weapon jammer JAMMER`，文件里必须先有 `weapon JAMMER WSF_RF_JAMMER ... end_weapon`；要写 `comm datalink BASIC_COMM`，必须先有 `comm BASIC_COMM WSF_COMM_TRANSCEIVER ... end_comm`。只写引用不写定义会报 Could not find。
+24. 【技能检索片段】里的文件名（如 weapon_aam_ir.txt、comm_network_track.txt、ew_rf_jammer.txt）是语料参考，不是要你输出的文件。输出文件通常只有 main.txt 一个（必要时可加 setup.txt 等辅助文件，但必须在 main.txt 里 include）。把这些片段整份复制成同名输出文件是错的，而且只抄一半会漏掉定义。
 
 已验证的最小雷达骨架（结构可复用，名字按需求替换）：
 antenna_pattern SEARCH_ANTENNA
@@ -167,7 +240,54 @@ platform blue_plane BLUE_PLANE
       position 30:10:00n 120:00:00e altitude 10000 ft msl
       speed 300 kts
    end_route
-end_platform"""
+end_platform
+
+需求要求“发射/开火”时，按下面的完整链路写（名字按需求替换，六项缺一不可）：
+weapon_effects MSL_EFFECT WSF_GRADUATED_LETHALITY
+   radius_and_pk 50.0 m 1.0
+end_weapon_effects
+
+platform_type MSL WSF_PLATFORM
+   side red
+   mover WSF_STRAIGHT_LINE_MOVER
+      average_speed 1000 kts
+   end_mover
+end_platform_type
+
+platform_type RED_FIGHTER WSF_PLATFORM
+   side red
+   spatial_domain air
+   mover WSF_AIR_MOVER
+   end_mover
+   weapon aam WSF_EXPLICIT_WEAPON
+      launched_platform_type MSL
+      weapon_effects MSL_EFFECT
+      quantity 1
+   end_weapon
+   processor launcher WSF_SCRIPT_PROCESSOR
+      script_variables
+         double TIME_TO_LAUNCH = 5;
+         string TARGET_NAME = "blue_plane";
+         bool fired = false;
+      end_script_variables
+      update_interval 1 sec
+      on_update
+         if (fired == false && TIME_NOW >= TIME_TO_LAUNCH)
+         {
+            WsfPlatform target = WsfSimulation.FindPlatform(TARGET_NAME);
+            if (!target.IsValid()) { return; }
+            WsfTrack trk = target.MakeTrack();
+            WsfWeapon wpn = PLATFORM.Weapon("aam");
+            if (wpn.IsValid())
+            {
+               wpn.CueToTarget(trk);
+               wpn.Fire(trk);
+               fired = true;
+            }
+         }
+      end_on_update
+   end_processor
+end_platform_type"""
 
 JUDGE_SYSTEM = """你是 AFSIM 场景验收员。对照用户需求与需求契约检查生成的工程，只输出 JSON：
 {"passed": true 或 false, "missing": ["缺失或错误的点"], "fix_hint": "下一轮如何修改"}
@@ -200,7 +320,20 @@ REPAIR_SYSTEM = """你是 AFSIM 2.9.0 场景修复器。根据错误反馈与当
 9. 报 Unknown command: X 时，X 不是 end_ 就检查以它开头的整块（拼写错误改正，否则整块删除）；X 是 end_ 说明前面有块未闭合，补缺失的 end_。
 10. 报 Unknown command: WSF_ANTENNA_PATTERN 时，删除该基类型，按 `antenna_pattern <名字>` + constant/circular_pattern/rectangular_pattern 子块重写。
 11. sensor 要放进探测平台的 platform_type 内；不要删除已有平台，也不要只保留顶层 sensor。
-12. antenna_pattern 的 constant 用 db 或 absolute（如 constant 0 db）；radar_signature 的 constant 用 m^2（如 constant 10 m^2）。"""
+12. antenna_pattern 的 constant 用 db 或 absolute（如 constant 0 db）；radar_signature 的 constant 用 m^2（如 constant 10 m^2）。
+13. 报 Could not find weapon quantity 时，`weapon` 行补齐类型名（`weapon <实例名> <类型>`），并确认文件里有该类型的 `weapon <类型名> ... end_weapon` 定义；sensor 同样要带类型。
+14. 报 Unknown command: speed/altitude 时，从 mover 块内删除这两行（mover 只留类型与 end_mover），把 speed/altitude 放进 route 内与 position 同级。
+15. processor 必须写在 platform_type 或 platform 内；顶层 processor 不会被挂载，脚本的 Fire() 不会执行，需求要求发射时要把它移进发射平台。
+16. 报 Undefined weapon_effects 时，补 `weapon_effects <名字> WSF_GRADUATED_LETHALITY` + `radius_and_pk 50.0 m 1.0` + `end_weapon_effects` 块，不要拿 radar_signature 顶替。
+17. 报 Platform is already defined 时，把重复的 `platform <名字>` 改成 `edit platform <名字>`，块内内容保留。
+18. 报 Launched platform type is not defined 时，补一个导弹 platform_type（`WSF_PLATFORM` + `WSF_STRAIGHT_LINE_MOVER` + `average_speed`），并在 weapon 块里写 `launched_platform_type <该类型>` 与 `weapon_effects <效果名>`。
+19. 报 Unknown command: weapon/sensor/mover/processor 时不要删块：这些是合法块命令，问题是它上面的块没闭合，补上对应的 end_（最常见是 mover 后漏 end_mover）。
+20. launched_platform_type 指回发射平台自身会导致递归发射、仿真挂起；改为指向独立的导弹 platform_type（WSF_PLATFORM + WSF_STRAIGHT_LINE_MOVER），该类型不挂 weapon、不带发射脚本。
+21. 报 Unknown mover/sensor 时，说明组件写在了 platform 实例里：把它们移进 platform_type，再 `platform <实例名> <类型名>` 实例化。
+22. 报 WSF 内置类型未知时，按提示里的"应为 XXX"改正类型名，只改名字不改结构；报内置类型错用时，把该行换成对应族的类型（mover→WSF_*_MOVER，sensor→WSF_*_SENSOR，weapon→WSF_*_WEAPON）。
+23. 报 Unknown command: event / jamming_attempt / end_event 时，把整个 event 块删掉——AFSIM 没有事件声明语法。要产生干扰事件，必须写 WSF_RF_JAMMER 武器加 StartJamming() 调用。
+24. 报 Unknown command: antenna_pattern 时，把该行拆成顶层定义块（antenna_pattern <名字> + constant/pattern 子块 + end_antenna_pattern），引用处只保留名字。
+25. 报 Could not find weapon/sensor/processor/comm type X 时，说明只写了引用没写定义：在文件里补顶层定义块（如 `weapon X WSF_EXPLICIT_WEAPON ... end_weapon`、`comm X WSF_COMM_TRANSCEIVER ... end_comm`），或者把引用改成已定义的名字。"""
 
 
 def _run_dir(state: MainState) -> Path:
@@ -548,6 +681,8 @@ def write_files(state: MainState) -> dict:
     # output/ 目录不存在时，AFSIM 写 evt/aer 会直接报错
     (run_dir / "output").mkdir(exist_ok=True)
     files, _ = _ensure_outputs(state.get("files", {}))
+    # 落盘前先做确定性修补：只改引擎已给出唯一修法的机械错误
+    files, normalize_notes = normalize_files(files)
 
     written = 0
     # 超出上限的文件静默跳过，避免模型吐出大量杂项文件占满工作区
@@ -564,6 +699,9 @@ def write_files(state: MainState) -> dict:
     # 先留证据再进入校验：下一轮会覆盖运行目录里的同名文件
     attempt_dir = _attempt_dir(state)
     attempt_dir.mkdir(parents=True, exist_ok=True)
+    if normalize_notes:
+        # 修补会改变送进引擎的文本，必须留痕，否则问题无法回溯到模型输出
+        _write_json(attempt_dir / "normalize.json", normalize_notes)
     for name, content in list(files.items())[:MAX_FILES]:
         target = _safe_path(attempt_dir, name)
         if target is not None:
@@ -596,7 +734,15 @@ def validate(state: MainState) -> dict:
     attempt_dir = Path(state["attempt_dir"]) if state.get("attempt_dir") else _attempt_dir(state)
     attempt_dir.mkdir(parents=True, exist_ok=True)
 
-    static_errors = check_platform_types(state.get("files", {}))
+    files = state.get("files", {})
+    static_errors = (
+        check_platform_types(files)
+        + check_component_types(files)
+        + check_builtin_types(files)
+        + check_unattached_processors(files)
+        + check_launched_types(files)
+        + check_instance_components(files)
+    )
     _write_json(attempt_dir / "static.json", {"ok": not static_errors, "errors": static_errors})
     if static_errors:
         output = "静态检查失败，未运行 mission.exe：\n" + "\n".join(static_errors)
@@ -736,7 +882,11 @@ def assess(state: MainState) -> dict:
 
 
 def _undefined_hint(errors: list[str]) -> str:
-    """把 Undefined 报错转成“补定义块”的明确指令。"""
+    """把 Undefined 报错转成“补定义块”的明确指令。
+
+    必须按名字分族给样例：统一给签名示例会让模型把 weapon_effects 也写成
+    radar_signature 块，反而制造新的 Undefined。
+    """
     names = sorted(
         {
             match.group(1)
@@ -746,11 +896,24 @@ def _undefined_hint(errors: list[str]) -> str:
     )
     if not names:
         return ""
+
+    def sample_for(name: str) -> str:
+        """按未定义名字推断该补哪种定义块。"""
+        lowered = name.lower()
+        if "effect" in lowered:
+            return UNDEFINED_SAMPLES["effect"]
+        if "antenna" in lowered:
+            return UNDEFINED_SAMPLES["antenna"]
+        return UNDEFINED_SAMPLES["signature"]
+
+    blocks: list[str] = []
+    for name in names:
+        block = sample_for(name)
+        if block not in blocks:
+            blocks.append(block)
     return (
-        "缺少定义：" + "、".join(names) + "。引用处保留，补上对应定义块；例如签名：\n"
-        "radar_signature <名字> WSF_RADAR_SIGNATURE\n"
-        "   constant 10 m^2\n"
-        "end_radar_signature"
+        "缺少定义：" + "、".join(names) + "。引用处保留，按下列写法补对应的定义块：\n"
+        + "\n\n".join(blocks)
     )
 
 
@@ -802,8 +965,17 @@ def _unknown_command_hint(errors: list[str]) -> str:
             )
         elif name.lower() in {"speed", "altitude"}:
             lines.append(
-                f"{name} 是 route 内命令，不能写在 mover 里；"
-                f"把它放到 route ... end_route 中。"
+                f"{name} 不是 mover 命令：从 mover 块内删除它，mover 只保留 "
+                f"`mover WSF_AIR_MOVER` 与 `end_mover`（块内可留空）；"
+                f"{name} 写在 route 内，与 position 同级。"
+            )
+        elif name.lower() in BLOCK_COMMANDS:
+            # 这些本身是合法块命令；被报未知说明它所在的父块没有闭合，
+            # 引擎把它当成了父块的子命令
+            lines.append(
+                f"{name} 是合法块命令，被当成未知命令说明它前面有块没闭合："
+                f"检查 `{name}` 上方最近的一个未闭合块，补上对应的 end_"
+                f"（例如 mover 后补 end_mover），再保留 `{name}` 本身。"
             )
         elif name.lower().startswith("end_"):
             lines.append(
@@ -816,6 +988,158 @@ def _unknown_command_hint(errors: list[str]) -> str:
                 "拼写错误就改成正确命令，否则整块删除。"
             )
     return "未知命令处理：\n" + "\n".join(lines)
+
+
+def _equipment_hint(errors: list[str]) -> str:
+    """weapon/sensor 定义行缺类型 token 时给出正确写法。
+
+    AFSIM 把 `weapon <名字>` 当成对已定义武器的引用，随后去要 quantity
+    参数，所以报错文案里拿不到类型名，只能按命令族给通用指令。
+    """
+    kinds = sorted(
+        {
+            match.group(1).lower()
+            for error in errors
+            if (match := EQUIPMENT_ERROR_RE.search(error))
+        }
+    )
+    if not kinds:
+        return ""
+    samples = {
+        "weapon": "weapon aam AAM_MISSILE\n   quantity 1\nend_weapon",
+        "sensor": "sensor radar WSF_RADAR_SENSOR\n   frame_time 1 sec\nend_sensor",
+    }
+    lines = [
+        f"{kind} 定义缺少类型 token：必须写成 `{kind} <实例名> <类型名>`，例如：\n"
+        f"{samples[kind]}"
+        for kind in kinds
+    ]
+    return "装备定义不完整：\n" + "\n".join(lines)
+
+
+def _builtin_type_hint(errors: list[str]) -> str:
+    """内置类型名拼错或类别用错时，直接给出正确写法。
+
+    引擎对这两类错误只说 Unknown，7B 会换个名字继续猜，一轮轮烧掉生成
+    轮次；这里把候选拼写和类别约束写进反馈，让修复一次到位。
+    """
+    typos: list[str] = []
+    misused: list[str] = []
+    for error in errors:
+        if (match := BUILTIN_TYPO_RE.search(error)):
+            wrong, _, right = match.groups()
+            typos.append(f"{wrong} 应为 {right}")
+        elif (match := BUILTIN_MISUSE_RE.search(error)):
+            name, actual, used_as = match.groups()
+            misused.append(f"{name} 属于 {actual}，不能写在 {used_as} 行")
+    parts: list[str] = []
+    if typos:
+        parts.append(
+            "内置类型名拼错：" + "；".join(typos) + "。只改类型名，不要改平台结构。"
+        )
+    if misused:
+        parts.append(
+            "内置类型类别用错："
+            + "；".join(misused)
+            + "。mover 行只能写 WSF_*_MOVER，sensor 行只能写 WSF_*_SENSOR，"
+            "weapon 行只能写 WSF_*_WEAPON。"
+        )
+    return "\n".join(parts)
+
+
+def _unattached_hint(errors: list[str]) -> str:
+    """顶层 processor 未挂载时给出挂载写法。
+
+    这类错误由静态检查生成，引擎不会报，模型也不知道组件需要实例化。
+    """
+    names = sorted(
+        {
+            match.group(1)
+            for error in errors
+            if (match := UNATTACHED_RE.search(error))
+        }
+    )
+    if not names:
+        return ""
+    return (
+        "processor 未挂载：" + "、".join(names) + "。不要删除 processor 块"
+        "（删掉就永远不会发射），把它整段移进发射平台的 platform_type 里面，"
+        "与 weapon 块同级。"
+    )
+
+
+def _duplicate_platform_hint(errors: list[str]) -> str:
+    """同名 platform 重复声明时改成 edit platform。
+
+    模型给已有实例补组件时习惯再写一个 platform 块，AFSIM 只允许声明一次。
+    """
+    if not any(DUPLICATE_PLATFORM_RE.search(error) for error in errors):
+        return ""
+    return (
+        "平台重复声明：同一个 platform 名字只能声明一次。"
+        "给已存在的实例补组件时写 `edit platform <名字> ... end_platform`，"
+        "不要再用 `platform <名字>`；更推荐直接把组件写进 platform_type。"
+    )
+
+
+def _launched_type_hint(errors: list[str]) -> str:
+    """WSF_EXPLICIT_WEAPON 缺可发射平台类型时给出最小导弹骨架。
+
+    显式武器发射的是另一个 platform_type 实例，缺它是初始化期错误，
+    而脚本里的 Fire() 本身不会提示这一层。
+    """
+    if not any(LAUNCHED_TYPE_RE.search(error) for error in errors):
+        return ""
+    return (
+        "WSF_EXPLICIT_WEAPON 缺少可发射的平台类型：补一个导弹 platform_type，例如\n"
+        "platform_type MISSILE WSF_PLATFORM\n"
+        "   icon missile\n"
+        "   mover WSF_STRAIGHT_LINE_MOVER\n"
+        "      average_speed 1000 kts\n"
+        "   end_mover\n"
+        "end_platform_type\n"
+        "并在 weapon 块里写 `launched_platform_type MISSILE` 与 `weapon_effects <效果名>`。"
+    )
+
+
+def _launched_self_hint(errors: list[str]) -> str:
+    """launched_platform_type 自指时说明递归发射的后果与改法。"""
+    names = sorted(
+        {
+            match.group(1)
+            for error in errors
+            if (match := LAUNCHED_SELF_RE.search(error))
+        }
+    )
+    if not names:
+        return ""
+    return (
+        "launched_platform_type 指回了发射平台 "
+        + "、".join(names)
+        + " 自身：导弹会继承同样的武器与发射脚本，每次发射都再造一个同样的平台，"
+        "仿真会无限递归、时间停在 0 点直到超时。改为指向独立的导弹 platform_type"
+        "（如 MISSILE，用 WSF_STRAIGHT_LINE_MOVER），该类型自身不要带 weapon 与发射脚本。"
+    )
+
+
+def _instance_component_hint(errors: list[str]) -> str:
+    """platform 实例内定义组件时，说明要改成 platform_type + 实例。"""
+    names = sorted(
+        {
+            match.group(1)
+            for error in errors
+            if (match := INSTANCE_COMPONENT_RE.search(error))
+        }
+    )
+    if not names:
+        return ""
+    return (
+        "platform "
+        + "、".join(names)
+        + " 是实例声明，实例里只能写 side / position / route。把 mover、sensor、"
+        "weapon、processor 放进 `platform_type <类型名> WSF_PLATFORM ... "
+        "end_platform_type`，再写 `platform <实例名> <类型名>` 实例化。"
+    )
 
 
 def _signature_hint(files: dict[str, str]) -> str:
@@ -897,6 +1221,25 @@ def _detect_hint(missing: list[str]) -> str:
     )
 
 
+def _fire_hint(missing: list[str]) -> str:
+    """fire 事件未发生时给出完整发射链路的排查点。
+
+    weapon、effects、导弹类型、脚本、挂载、武器名一致性任一缺失都表现为
+    “编译通过、fire 为 0”，所以必须按整条链路逐项核对。
+    """
+    if not any("fire" in item.lower() or "发射" in item for item in missing):
+        return ""
+    return (
+        "fire 事件为 0 时逐项检查（缺一项都不会发射）：\n"
+        "1) platform_type 内有 `weapon <实例名> WSF_EXPLICIT_WEAPON`，并写了 "
+        "`launched_platform_type <导弹类型>` 与 `weapon_effects <效果名>`；\n"
+        "2) 该导弹类型是独立的 platform_type，自身不带 weapon 与发射脚本；\n"
+        "3) 发射平台的 platform_type 内有 processor，脚本用 "
+        'PLATFORM.Weapon("<实例名>").Fire()，且武器名与 weapon 实例名逐字一致；\n'
+        "4) 不要靠删除 processor 或 weapon 来消除报错，删了就永远不会发射。"
+    )
+
+
 def _merge_retrieved(
     error_hits: list[dict], old_hits: list[dict], limit: int = 8
 ) -> list[dict]:
@@ -943,6 +1286,27 @@ def fix(state: MainState) -> dict:
     bad_value_hint = _bad_value_hint(mission.get("errors", []))
     if bad_value_hint:
         parts.append(bad_value_hint)
+    equipment_hint = _equipment_hint(mission.get("errors", []))
+    if equipment_hint:
+        parts.append(equipment_hint)
+    unattached_hint = _unattached_hint(mission.get("errors", []))
+    if unattached_hint:
+        parts.append(unattached_hint)
+    builtin_hint = _builtin_type_hint(mission.get("errors", []))
+    if builtin_hint:
+        parts.append(builtin_hint)
+    duplicate_hint = _duplicate_platform_hint(mission.get("errors", []))
+    if duplicate_hint:
+        parts.append(duplicate_hint)
+    launched_hint = _launched_type_hint(mission.get("errors", []))
+    if launched_hint:
+        parts.append(launched_hint)
+    launched_self_hint = _launched_self_hint(mission.get("errors", []))
+    if launched_self_hint:
+        parts.append(launched_self_hint)
+    instance_hint = _instance_component_hint(mission.get("errors", []))
+    if instance_hint:
+        parts.append(instance_hint)
     unknown_hint = _unknown_command_hint(mission.get("errors", []))
     if unknown_hint:
         parts.append(unknown_hint)
@@ -952,6 +1316,9 @@ def fix(state: MainState) -> dict:
     detect_hint = _detect_hint(assessment.get("missing", []))
     if detect_hint:
         parts.append(detect_hint)
+    fire_hint = _fire_hint(assessment.get("missing", []))
+    if fire_hint:
+        parts.append(fire_hint)
     constant_hint = _constant_hint(mission.get("errors", []))
     if constant_hint:
         parts.append(constant_hint)

@@ -20,9 +20,17 @@ TIME_FACTORS = {
 EVENT_KEYS = [
     "PLATFORM_ADDED",
     "SENSOR_TRACK_INITIATED",
+    "SENSOR_TRACK_DROPPED",
+    # 检测尝试带距离/信噪比/检测概率，是雷达性能的唯一来源
+    "SENSOR_DETECTION_ATTEMPT",
     "WEAPON_FIRED",
     "WEAPON_HIT",
+    "WEAPON_MISSED",
     "PLATFORM_BROKEN",
+    # 干扰与通信事件：覆盖 EW 与 CNI 两个领域
+    "JAMMING_ATTEMPT",
+    "MESSAGE_TRANSMITTED",
+    "MESSAGE_RECEIVED",
 ]
 
 # 只有非 land 域需要显式标记；land 是 AFSIM 默认值（文档：spatial_domain 缺省 land）
@@ -131,7 +139,43 @@ def _expectation_count(expectation: Expectation, evt: EvtSummary) -> int:
             if _match_side(evt, r["victim"], expectation.target_side)
             and (not r["killer"] or _match_side(evt, r["killer"], expectation.actor_side))
         )
+    if kind == "jam":
+        # 一次干扰尝试按“干扰机→被干扰平台”计；不区分是否压制成功
+        return sum(
+            1
+            for r in evt.jammings
+            if _match_side(evt, r["jammer"], expectation.actor_side)
+            and _match_side(evt, r["victim"], expectation.target_side)
+        )
+    if kind == "comm":
+        # 只算被收到的消息：发出去没人收不算通联成功
+        receivers: dict[int, list[str]] = {}
+        for r in evt.messages:
+            if r["direction"] == "rx":
+                receivers.setdefault(r["number"], []).append(r["actor"])
+        count = 0
+        for r in evt.messages:
+            if r["direction"] != "tx" or r["number"] not in receivers:
+                continue
+            if not _match_side(evt, r["actor"], expectation.actor_side):
+                continue
+            if expectation.target_side and not any(
+                _match_side(evt, name, expectation.target_side)
+                for name in receivers[r["number"]]
+            ):
+                continue
+            count += 1
+        return count
     return 0
+
+
+def _delivery_ratio(messages: list[dict]) -> float:
+    """按消息编号算通信送达率：发出且被收到的比例。"""
+    sent = {r["number"] for r in messages if r["direction"] == "tx"}
+    if not sent:
+        return 0.0
+    received = {r["number"] for r in messages if r["direction"] == "rx"}
+    return round(len(sent & received) / len(sent), 3)
 
 
 def _contains_marker(text: str, marker: str) -> bool:
@@ -322,7 +366,7 @@ def evaluate(
                 )
             )
 
-    # 只保留验收需要的字段与五类关键事件计数，避免把整份 evt 明细写进留痕
+    # 只保留验收需要的字段与关键事件计数，避免把整份 evt 明细写进留痕
     evidence = {
         "evt_present": evt is not None,
         "evt_path": evt.path if evt else "",
@@ -332,5 +376,30 @@ def evaluate(
         "fires": len(evt.fires) if evt else 0,
         "hits": len(evt.hits) if evt else 0,
         "kills": len(evt.kills) if evt else 0,
+        "jammings": len(evt.jammings) if evt else 0,
+        "messages": len(evt.messages) if evt else 0,
+        "detect_attempts": len(evt.detect_attempts) if evt else 0,
+        # 三个标量指标：进 checkpoint 也不占体积，但能支撑指标型验收
+        "max_detect_range_km": (
+            round(max((r["range_km"] or 0.0 for r in evt.detect_attempts), default=0.0), 3)
+            if evt
+            else 0.0
+        ),
+        "max_jammer_js_db": (
+            round(max((r["js_db"] or 0.0 for r in evt.jammings), default=0.0), 2)
+            if evt
+            else 0.0
+        ),
+        "comm_delivery_ratio": _delivery_ratio(evt.messages) if evt else 0.0,
+        # 探测成功率：干扰是否真正压制住雷达，只能看这个比值的变化
+        "detect_attempt_rate": (
+            round(
+                sum(1 for a in evt.detect_attempts if a["detected"])
+                / len(evt.detect_attempts),
+                3,
+            )
+            if evt and evt.detect_attempts
+            else None
+        ),
     }
     return checks, evidence

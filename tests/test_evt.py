@@ -42,3 +42,43 @@ def test_parse_evt(tmp_path: Path):
     assert summary.kills == [{"time": 381.7, "victim": "BlueJet", "killer": "RedRadar"}]
     assert summary.last_time_sec == 381.7
     assert summary.counts["WEAPON_FIRED"] == 1
+
+
+def test_parses_jamming_message_and_detection_metrics():
+    """干扰、通信、检测尝试三类事件要能取出可验收的指标。"""
+    text = "\n".join(
+        [
+            f"1.5 JAMMING_ATTEMPT jammer radar-1 Xmtr: jammer BeamNumber: 1 {BS}",
+            " Xmtr->Rcvr: Range: 133.665 km (72.1736 nm) Brg: 270.45 deg {BS}",
+            " Noise_J/N: 19.7709 dB",
+            f"2.0 MESSAGE_TRANSMITTED p1 System: datalink Number: 35 {BS}",
+            " Type: WSF_TRACK_MESSAGE",
+            f"2.1 MESSAGE_RECEIVED p2 System: datalink Number: 35 {BS}",
+            " Type: WSF_TRACK_MESSAGE",
+            f"3.0 SENSOR_DETECTION_ATTEMPT radar-1 target-1 Sensor: search {BS}",
+            " Xmtr/Rcvr->Tgt: Range: 18.7297 km (10.1133 nm) Brg: 360 deg {BS}",
+            " S/N: 40.7632 dB S/(N+C+J): -27.11 dB {BS}",
+            " Pd: 1 RequiredPd: 0.117702 Detected: 1",
+        ]
+    ).replace("{BS}", BS)
+    path = Path(__file__).parent / "_tmp_metric.evt"
+    path.write_text(text, encoding="utf-8")
+    try:
+        summary = parse_evt(path)
+    finally:
+        path.unlink()
+
+    assert summary.jammings[0]["jammer"] == "jammer"
+    assert summary.jammings[0]["js_db"] == 19.7709
+    assert summary.jammings[0]["range_km"] == 133.665
+
+    assert [m["direction"] for m in summary.messages] == ["tx", "rx"]
+    assert summary.messages[0]["number"] == 35
+    assert summary.messages[0]["system"] == "datalink"
+
+    attempt = summary.detect_attempts[0]
+    assert attempt["range_km"] == 18.7297
+    assert attempt["snr_db"] == 40.7632
+    # S/(N+C+J) 是干扰是否生效的唯一依据，必须单独取出
+    assert attempt["snr_j_db"] == -27.11
+    assert attempt["detected"] is True

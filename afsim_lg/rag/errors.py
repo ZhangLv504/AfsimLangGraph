@@ -30,6 +30,22 @@ _RULES: list[tuple[re.Pattern, Callable[[re.Match], list[str]]]] = [
         lambda m: ["Could not find platform_type", "platform_type"],
     ),
     (
+        # weapon/sensor 行只写了实例名、缺类型 token 时报这个。语料里没有
+        # 对应条目，取核心词 "weapon" 让字面检索命中 errors-ref 的正误对比段
+        re.compile(r"Could not find (?:weapon|sensor)[^'\n]*", re.I),
+        lambda m: [m.group(0).strip(), "weapon"],
+    ),
+    (
+        # 同名 platform 重复声明；引擎自己提示改用 edit platform，取作检索词
+        re.compile(r"Platform is already defined", re.I),
+        lambda m: ["Platform is already defined", "edit platform"],
+    ),
+    (
+        # WSF_EXPLICIT_WEAPON 缺 launched_platform_type 或其类型未定义
+        re.compile(r"Launched platform type[^'\n]*", re.I),
+        lambda m: [m.group(0).strip(), "launched_platform_type"],
+    ),
+    (
         re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s+not closed", re.I),
         lambda m: [f"{m.group(1)} not closed", "not closed"],
     ),
@@ -46,7 +62,7 @@ _RULES: list[tuple[re.Pattern, Callable[[re.Match], list[str]]]] = [
         lambda m: ["Unable to open"],
     ),
     (
-        re.compile(r"Unknown (?:weapon|sensor|platform|type)[^'\n]*", re.I),
+        re.compile(r"Unknown (?:weapon|sensor|platform|type|mover)[^'\n]*", re.I),
         lambda m: [m.group(0).strip()],
     ),
     (

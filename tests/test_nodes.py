@@ -61,6 +61,8 @@ def test_keeps_complete_blocks_untouched():
         "end_event_pipe\n\n"
         "event_output\n   file output/events.evt\n"
         "   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n"
+        "   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n"
+        "   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n"
         "   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable PLATFORM_BROKEN\n"
         "end_event_output\n"
     )

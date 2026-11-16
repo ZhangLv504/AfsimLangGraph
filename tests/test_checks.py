@@ -128,3 +128,36 @@ def test_filter_judge_missing_keeps_declared_equipment():
     kept, dropped = filter_judge_missing(["缺少雷达"], "红方雷达探测蓝方飞机", contract)
     assert kept == ["缺少雷达"]
     assert dropped == []
+
+
+def test_jam_and_comm_expectations_are_counted():
+    """干扰按尝试次数计，通信只算被对方真正收到的消息。"""
+    contract = ScenarioContract.model_validate(
+        {
+            "summary": "蓝方干扰红方雷达并共享航迹",
+            "expectations": [
+                {"kind": "jam", "actor_side": "blue", "target_side": "red", "min_count": 2},
+                {"kind": "comm", "actor_side": "blue", "min_count": 1},
+            ],
+        }
+    )
+    evt = EvtSummary()
+    evt.platform_sides = {"jammer": "blue", "radar": "red", "p1": "blue", "p2": "blue"}
+    evt.jammings = [
+        {"time": 1.0, "jammer": "jammer", "victim": "radar", "js_db": 20.0, "range_km": 100.0},
+        {"time": 2.0, "jammer": "jammer", "victim": "radar", "js_db": 21.0, "range_km": 99.0},
+    ]
+    evt.messages = [
+        {"time": 1.0, "actor": "p1", "system": "datalink", "number": 1, "direction": "tx"},
+        {"time": 1.1, "actor": "p2", "system": "datalink", "number": 1, "direction": "rx"},
+        # 发出去没人收到的消息不算通联成功
+        {"time": 2.0, "actor": "p1", "system": "datalink", "number": 2, "direction": "tx"},
+    ]
+
+    checks, evidence = evaluate(contract, "", evt)
+    by_name = {check["name"]: check for check in checks}
+
+    assert by_name["事件:jam"]["ok"] is True
+    assert by_name["事件:comm"]["ok"] is True
+    assert evidence["jammings"] == 2
+    assert evidence["comm_delivery_ratio"] == 0.5

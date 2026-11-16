@@ -15,6 +15,28 @@ from pathlib import Path
 RECORD_RE = re.compile(r"^(\d+(?::\d+){0,2}(?:\.\d+)?)\s+([A-Z][A-Z0-9_]*)\b\s*(.*)$")
 SIDE_RE = re.compile(r"Side:\s*([A-Za-z_]+)")
 RESULT_RE = re.compile(r"Result:\s*([A-Za-z_]+)")
+# 干扰效果：J/S 比和干扰距离，验收关心的是压制强度而不是次数
+JAMMING_JS_RE = re.compile(r"Noise_J/N:\s*(-?[\d.]+)")
+JAMMING_RANGE_RE = re.compile(r"Xmtr->Rcvr:\s*Range:\s*([\d.]+)\s*km")
+# 通信：System 是通信系统名，Number 是同一条消息收发配对的唯一编号
+MESSAGE_SYSTEM_RE = re.compile(r"System:\s*([A-Za-z_][A-Za-z0-9_]*)")
+MESSAGE_NUMBER_RE = re.compile(r"Number:\s*(\d+)")
+# 检测尝试：距离、信噪比、检测概率三项合起来才能判断雷达性能
+ATTEMPT_RANGE_RE = re.compile(r"Xmtr/Rcvr->Tgt:\s*Range:\s*([\d.]+)\s*km")
+# 排除 S/(N+C+J) 这种带括号的同类字段，只取真正的 S/N
+ATTEMPT_SNR_RE = re.compile(r"(?<![\w/])S/N:\s*(-?[\d.]+)")
+# 含干扰的信噪比：干扰是否生效只能看这个字段，S/N 里不含 J
+ATTEMPT_SNR_J_RE = re.compile(r"S/\(N\+C\+J\):\s*(-?[\d.]+)")
+ATTEMPT_PD_RE = re.compile(r"\bPd:\s*([\d.]+)")
+ATTEMPT_DETECTED_RE = re.compile(r"\bDetected:\s*(\d)")
+# 明细上限：长时长多目标场景的 evt 可能有几十万条，留太多会撑爆 checkpoint
+MAX_DETAILS = 2000
+
+
+def _metric(pattern: re.Pattern, text: str) -> float | None:
+    """取一个数值指标，缺失时返回 None 而不是 0，避免把“没有”当成“零”。"""
+    match = pattern.search(text)
+    return float(match.group(1)) if match else None
 
 
 @dataclass
@@ -29,6 +51,11 @@ class EvtSummary:
     fires: list[dict] = field(default_factory=list)
     hits: list[dict] = field(default_factory=list)
     kills: list[dict] = field(default_factory=list)
+    # 干扰、通信、检测尝试三类明细：军工场景的成败靠这些指标判断，
+    # 只看 fire/hit 覆盖不到 CNI 与 EW 领域
+    jammings: list[dict] = field(default_factory=list)
+    messages: list[dict] = field(default_factory=list)
+    detect_attempts: list[dict] = field(default_factory=list)
     parse_errors: int = 0
 
     def to_dict(self) -> dict:
@@ -42,6 +69,9 @@ class EvtSummary:
             "fires": self.fires,
             "hits": self.hits,
             "kills": self.kills,
+            "jammings": self.jammings,
+            "messages": self.messages,
+            "detect_attempts": self.detect_attempts,
             "parse_errors": self.parse_errors,
         }
 
@@ -172,6 +202,50 @@ def parse_evt(path: Path) -> EvtSummary:
             killed.add(tokens[0])
             # 平台损坏事件不带攻击者，killer 留空，检查时只按受害者阵营匹配
             summary.kills.append({"time": timestamp, "victim": tokens[0], "killer": ""})
+        elif event == "JAMMING_ATTEMPT" and len(tokens) >= 2:
+            # 前两个 token 是干扰机与被干扰平台；J/S 比才是压制效果的度量
+            if len(summary.jammings) < MAX_DETAILS:
+                summary.jammings.append(
+                    {
+                        "time": timestamp,
+                        "jammer": tokens[0],
+                        "victim": tokens[1],
+                        "js_db": _metric(JAMMING_JS_RE, rest),
+                        "range_km": _metric(JAMMING_RANGE_RE, rest),
+                    }
+                )
+        elif event in {"MESSAGE_TRANSMITTED", "MESSAGE_RECEIVED"}:
+            # Number 对同一条消息的收发两端一致，可用它算送达率
+            if len(summary.messages) < MAX_DETAILS:
+                system_match = MESSAGE_SYSTEM_RE.search(rest)
+                number = _metric(MESSAGE_NUMBER_RE, rest)
+                summary.messages.append(
+                    {
+                        "time": timestamp,
+                        "actor": tokens[0],
+                        "system": system_match.group(1) if system_match else "",
+                        "number": int(number) if number is not None else 0,
+                        "direction": (
+                            "tx" if event == "MESSAGE_TRANSMITTED" else "rx"
+                        ),
+                    }
+                )
+        elif event == "SENSOR_DETECTION_ATTEMPT" and len(tokens) >= 2:
+            # 每次尝试都带距离/信噪比/检测概率，是雷达性能验收的唯一来源
+            if len(summary.detect_attempts) < MAX_DETAILS:
+                detected = _metric(ATTEMPT_DETECTED_RE, rest)
+                summary.detect_attempts.append(
+                    {
+                        "time": timestamp,
+                        "actor": tokens[0],
+                        "target": tokens[1],
+                        "range_km": _metric(ATTEMPT_RANGE_RE, rest),
+                        "snr_db": _metric(ATTEMPT_SNR_RE, rest),
+                        "snr_j_db": _metric(ATTEMPT_SNR_J_RE, rest),
+                        "pd": _metric(ATTEMPT_PD_RE, rest),
+                        "detected": bool(detected),
+                    }
+                )
     return summary
 
 
