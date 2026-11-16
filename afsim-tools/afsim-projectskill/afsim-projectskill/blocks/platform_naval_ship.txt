@@ -1,0 +1,337 @@
+# REQUIRES: blocks/tactics_naval_sam.txt blocks/tactics_naval_asm.txt blocks/tactics_naval_ssm.txt blocks/signatures_shared.txt
+# REQUIRES_HOST: ship_ad/sensors/radar/rice_screen.txt ship_ad/sensors/radar/sr_sam_fcr_1.txt ship_ad/sensors/radar/top_plate.txt ship_ad/sensors/radar/front_dome.txt ship_ad/sensors/radar/helicopter_surface_search_radar_1.txt ship_ad/sensors/radar/red_missile_seeker_1.txt
+#
+# =============================================================================
+# NAVAL SHIP platform_type definitions
+# Extracted from demos/ship_ad/ and demos/new_guidance/
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# MISSILE_SHIP — generic naval launch platform with SAM/ASM/SSM
+# Sources: demos/ship_ad/platforms/missile_ship.txt
+#          demos/new_guidance/platforms/missile_ship.txt
+# ---------------------------------------------------------------------------
+processor MISSILE_SHIP_DATA_MGR WSF_TRACK_PROCESSOR
+   purge_interval            60 sec
+end_processor
+
+processor MISSILE_SHIP_TASK_MGR NAVAL_SAM_TACTICS
+   on_initialize
+      SENSOR_NAME       = "sr_sam_fcr_1";
+      SENSOR_TRACK_MODE = "default";
+      WEAPON_NAME       = "ssm";
+   end_on_initialize
+end_processor
+
+platform_type MISSILE_SHIP WSF_PLATFORM
+  icon jiangKai
+
+  radar_signature SHIP_RADAR_SIGNATURE
+
+  comm datalink RED_DATALINK
+     network_name <local:master>
+     internal_link data_mgr
+     internal_link 3rd_party_mgr
+  end_comm
+
+  comm ssm_missile_uplink WSF_COMM_TRANSCEIVER
+  end_comm
+
+  processor data_mgr MISSILE_SHIP_DATA_MGR
+  end_processor
+
+  processor task_mgr MISSILE_SHIP_TASK_MGR
+     operating_level ENGAGE 1
+     weapon_uplink_path sr_sam_fcr_1 ssm_missile_uplink
+  end_processor
+
+  processor 3rd_party_mgr ANNOUNCE_LAUNCH_TACTICS
+     on_initialize
+        REMOTE_UPDATE_PLATFORM_TYPE = "RED_NAVAL_HELICOPTER";
+     end_on_initialize
+  end_processor
+
+  processor ssm_task_mgr NAVAL_SSM_TACTICS
+     operating_level ENGAGE 1
+     on_initialize
+        WEAPON_NAME          = "ssm";
+     end_on_initialize
+  end_processor
+
+  track_manager
+     filter FILTER_TACTICS end_filter
+  end_track_manager
+
+  mover WSF_SURFACE_MOVER
+    maximum_speed  31 kts
+  end_mover
+
+  sensor rice_screen RICE_SCREEN
+    on
+    ignore_same_side
+    internal_link data_mgr
+  end_sensor
+
+  sensor sr_sam_fcr_1 SR_SAM_FCR_1
+    off
+    ignore_same_side
+    internal_link data_mgr
+  end_sensor
+
+  weapon ssm SSM_MISSILE
+    location 0 0 -5 m
+    quantity      16
+    internal_link 3rd_party_mgr
+    ignore_launch_platform_velocity true # ignore the movement of the ship
+  end_weapon
+
+  zone full_kinematic
+     circular
+        maximum_altitude 5 km
+        maximum_radius   350 km
+  end_zone
+
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# RED_MISSILE_DESTROYER — destroyer with SAM + ASM
+# Source: demos/ship_ad/platforms/red_missile_destroyer.txt
+# ---------------------------------------------------------------------------
+processor RED_MISSILE_DESTROYER_DATA_MGR WSF_TRACK_PROCESSOR
+   purge_interval            60 sec
+end_processor
+
+processor RED_MISSILE_DESTROYER_TASK_MGR NAVAL_SAM_TACTICS
+   on_initialize
+      SENSOR_NAME       = "sr_sam_fcr_1";
+      SENSOR_TRACK_MODE = "default";
+      WEAPON_NAME       = "sam";
+   end_on_initialize
+end_processor
+
+platform_type RED_MISSILE_DESTROYER WSF_PLATFORM
+  icon jiangKai
+
+  radar_signature SHIP_RADAR_SIGNATURE
+
+  comm datalink RED_DATALINK
+     network_name <local:master>
+     internal_link data_mgr
+     internal_link 3rd_party_mgr
+  end_comm
+
+  comm RED_SR_SAM_1_uplink WSF_COMM_TRANSCEIVER
+  end_comm
+
+  processor data_mgr RED_MISSILE_DESTROYER_DATA_MGR
+  end_processor
+
+  processor task_mgr RED_MISSILE_DESTROYER_TASK_MGR
+     operating_level ENGAGE 1
+     weapon_uplink_path sr_sam_fcr_1 RED_SR_SAM_1_uplink
+  end_processor
+
+  processor 3rd_party_mgr ANNOUNCE_LAUNCH_TACTICS
+     on_initialize
+        REMOTE_UPDATE_PLATFORM_TYPE = "RED_NAVAL_HELICOPTER";
+     end_on_initialize
+  end_processor
+
+  processor asm_task_mgr NAVAL_ASM_TACTICS
+     operating_level ENGAGE 1
+     on_initialize
+        WEAPON_NAME          = "asm";
+     end_on_initialize
+  end_processor
+
+  track_manager
+     filter FILTER_TACTICS end_filter
+  end_track_manager
+
+  mover WSF_SURFACE_MOVER
+    maximum_speed  31 kts
+  end_mover
+
+  sensor rice_screen RICE_SCREEN # air search
+    on
+    ignore_same_side
+    internal_link data_mgr
+  end_sensor
+
+  sensor sr_sam_fcr_1 SR_SAM_FCR_1 # TTR
+    off
+    ignore_same_side
+    internal_link data_mgr
+  end_sensor
+
+  weapon sam RED_SR_SAM_1
+    location 0 0 -5 m  # estimate
+    quantity      8
+  end_weapon
+
+  weapon asm RED_ASM_MSL   
+    location 0 0 -5 m  # estimate
+    quantity      16
+    internal_link 3rd_party_mgr
+  end_weapon
+
+  zone full_kinematic
+     circular
+        maximum_altitude 5 km
+        maximum_radius   12 km
+  end_zone
+
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# RED_MISSILE_FRIGATE — frigate with illuminator-based SAM
+# Source: demos/ship_ad/platforms/red_missile_frigate.txt
+# ---------------------------------------------------------------------------
+processor RED_MISSILE_FRIGATE_DATA_MGR WSF_TRACK_PROCESSOR
+   purge_interval            60 sec
+end_processor
+
+processor RED_MISSILE_FRIGATE_TASK_MGR NAVAL_SAM_TACTICS
+   on_initialize
+      USE_ILLUMINATOR   = true;
+      ILLUMINATOR_TYPE  = "FRONT_DOME";
+      ILLUMINATOR_MODE  = "default";
+      WEAPON_NAME       = "sam";
+      ENVELOPE          = "half_kinematic";
+   end_on_initialize
+end_processor
+
+platform_type RED_MISSILE_FRIGATE WSF_PLATFORM
+  icon JiangKai
+
+  radar_signature SHIP_RADAR_SIGNATURE
+
+  comm datalink RED_DATALINK
+     network_name <local:master>
+     internal_link task_mgr
+  end_comm
+
+  comm RED_SR_SAM_2_uplink WSF_COMM_TRANSCEIVER
+  end_comm
+
+  processor data_mgr RED_MISSILE_FRIGATE_DATA_MGR
+    report_to commander via datalink
+  end_processor
+
+  processor task_mgr RED_MISSILE_FRIGATE_TASK_MGR
+     operating_level ENGAGE 1
+  end_processor
+
+  track_manager
+     filter FILTER_TACTICS end_filter
+  end_track_manager
+
+  mover WSF_SURFACE_MOVER
+    maximum_speed  27 kts
+  end_mover
+
+  sensor top_plate TOP_PLATE # air search
+    on
+    ignore_same_side
+    internal_link data_mgr
+  end_sensor
+
+  sensor ill-1 FRONT_DOME # illuminator
+    category ILLUMINATOR
+    off
+    ignore_same_side
+  end_sensor
+
+  sensor ill-2 FRONT_DOME
+    category ILLUMINATOR
+    off
+    ignore_same_side
+  end_sensor
+
+  sensor ill-3 FRONT_DOME
+    category ILLUMINATOR
+    off
+    ignore_same_side
+  end_sensor
+
+  sensor ill-4 FRONT_DOME
+    category ILLUMINATOR
+    off
+    ignore_same_side
+  end_sensor
+
+  weapon sam RED_SR_SAM_2
+    location 0 0 -5 m  # estimate
+    quantity      32
+  end_weapon
+
+  zone full_kinematic
+     circular
+        maximum_altitude 22 km
+        maximum_radius   40 km
+  end_zone
+
+  zone half_kinematic
+     circular
+        maximum_altitude 22 km
+        maximum_radius   20 km
+  end_zone
+
+end_platform_type
+
+# ---------------------------------------------------------------------------
+# RED_NAVAL_HELICOPTER — helicopter with surface search radar + inflight updates
+# Source: demos/ship_ad/platforms/red_naval_helicopter.txt
+# ---------------------------------------------------------------------------
+processor RED_NAVAL_HELICOPTER_DATA_MGR WSF_TRACK_PROCESSOR
+   purge_interval            60 sec
+   report_fused_tracks
+   raw_track_reporting   false
+end_processor
+
+platform_type RED_NAVAL_HELICOPTER WSF_PLATFORM
+  icon A-160
+  radar_signature VEHICLE_RADAR_SIGNATURE
+  comm datalink RED_DATALINK
+     network_name <local:slave>
+     internal_link data_mgr
+     internal_link inflight_update_mgr
+  end_comm
+
+  comm uplink_radio RED_DATALINK
+  end_comm
+
+  track_manager
+     filter FILTER_TACTICS end_filter
+
+     # required for inflight updates to work (as currently employed)
+     aux_data
+        string weapon_platform = ""
+     end_aux_data
+  end_track_manager
+
+  processor data_mgr RED_NAVAL_HELICOPTER_DATA_MGR
+    purge_interval      60 sec
+    report_to commander via datalink
+  end_processor
+
+  processor inflight_update_mgr INFLIGHT_UPDATE_TACTICS
+     on_initialize
+        UPLINK_COMM_NAME = "uplink_radio";
+        WEAPON_COMM_NAME = "uplink";
+     end_on_initialize
+  end_processor
+
+  mover WSF_AIR_MOVER
+    maximum_speed         159 kts
+    maximum_altitude      14100 ft
+    maximum_climb_rate    1614 ft/m
+  end_mover
+
+  sensor helicopter_surface_search_radar_1 HELICOPTER_SURFACE_SEARCH_RADAR_1
+    on
+    ignore_same_side
+    processor data_mgr
+  end_sensor
+
+end_platform_type

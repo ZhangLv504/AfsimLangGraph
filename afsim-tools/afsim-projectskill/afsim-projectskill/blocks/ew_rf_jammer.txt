@@ -1,0 +1,75 @@
+# =============================================================================
+# AFSIM Block: RF 噪声干扰机（WSF_RF_JAMMER）
+# Extracted from demos/electronic_warfare/simple_auto_jamming.txt
+# =============================================================================
+# 用途：对指定频段的雷达实施噪声压制，产生 JAMMING_ATTEMPT 事件。
+#
+# 已验证：对准 9000 MHz 雷达，60 秒产生 120 次干扰尝试、J/S 65 dB，
+# 同一场景下雷达对目标飞机的探测成功率从 60/60 降到 0/60（mission.exe 2.9.0）。
+#
+# 四个实测坑：
+# 1. 干扰频率必须落在目标雷达的接收带宽内。雷达 9000 MHz、带宽 1 MHz 时，
+#    写到 9400 MHz 一次 JAMMING_ATTEMPT 都不会产生，且引擎不报错。
+# 2. WSF_RF_JAMMER 不会自动工作，必须在 processor 里调 StartJamming()；
+#    只写 electronic_attack 配置等于挂了个不发射的武器。
+# 3. effect 子块必须写 end_effect，漏了会报 Unknown command: end_technique。
+# 4. transmitter 里用 frequency_band（两个频率），不是 frequency。
+#
+# 依赖：无。JAMMER_ANTENNA 也定义在本块内。
+
+antenna_pattern JAMMER_ANTENNA
+   circular_pattern
+      peak_gain  10 dB
+      beamwidth  10 deg
+   end_circular_pattern
+end_antenna_pattern
+
+radar_signature JAMMER_RADAR_SIG
+   constant 5 m^2
+end_radar_signature
+
+weapon JAMMER WSF_RF_JAMMER
+   transmitter
+      power           2000 w
+      frequency_band  8000 mhz 10000 mhz
+      antenna_pattern JAMMER_ANTENNA
+      electronic_attack
+         technique noise_jamming
+            effect power_effect WSF_JAMMER_POWER_EFFECT
+            end_effect
+         end_technique
+      end_electronic_attack
+   end_transmitter
+end_weapon
+
+platform_type JAMMER_PLATFORM WSF_PLATFORM
+   icon EA-6B
+   spatial_domain air
+   radar_signature JAMMER_RADAR_SIG
+
+   mover WSF_AIR_MOVER
+   end_mover
+
+   weapon jammer JAMMER
+   end_weapon
+
+   # 到点后对准被干扰雷达的中心频率开机。频率与带宽按实际雷达改，
+   # 这里取 9000 MHz ± 10 MHz 对应常见 X 波段搜索雷达。
+   processor ecm WSF_SCRIPT_PROCESSOR
+      script_variables
+         bool started = false;
+      end_script_variables
+      update_interval 2 sec
+      on_update
+         if (started == false)
+         {
+            WsfWeapon jam = PLATFORM.Weapon("jammer");
+            if (jam.IsValid())
+            {
+               jam.StartJamming(9000000000.0, 10000000.0, "noise_jamming");
+               started = true;
+            }
+         }
+      end_on_update
+   end_processor
+end_platform_type

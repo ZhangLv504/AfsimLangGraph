@@ -1,0 +1,77 @@
+# =============================================================================
+# AFSIM Block: 组网通信与航迹共享（CNI / datalink）
+# Extracted from demos/comm/group_comm_example.txt
+# =============================================================================
+# 用途：平台之间共享航迹，产生 MESSAGE_TRANSMITTED / MESSAGE_RECEIVED 事件，
+# 是 CNI 领域唯一可验收的观测面。
+#
+# 已验证：两架各带 100 nm 几何传感器的飞机组成一个网，30 秒产生
+# 30 条发送 / 30 条接收，按消息号配对送达率 1.0（mission.exe 2.9.0）。
+#
+# 三个必须同时具备的条件，缺任何一个都是 0 条消息且引擎不报错：
+# 1. 用脚本在 SIMULATION_INITIALIZING 时机把组建出来（CreateGroup）。
+# 2. 平台的 comm 里写 group_join 加入该组。
+# 3. track 处理器写 report_to_group，而不是 external_link 或 report_to。
+#
+# 判读方式：MESSAGE_TRANSMITTED 的 Number 与 MESSAGE_RECEIVED 的 Number
+# 相同即同一条消息，收/发比值就是送达率。
+#
+# 依赖：无。
+
+comm BASIC_COMM WSF_COMM_TRANSCEIVER
+end_comm
+
+processor BASIC_TRACK_PROC WSF_TRACK_PROCESSOR
+   report_interval 2 sec
+   circular_report_rejection on
+   update_interval 10 sec
+
+   # 不返回 true 的话 track 一条都不会上报，comm 链路再对也没用
+   script bool is_track_reportable(WsfTrack aTrack)
+      return true;
+   end_script
+end_processor
+
+group NET WSF_GROUP end_group
+
+script void CreateGroups()
+   WsfSimulation.CreateGroup("NET1", "NET");
+end_script
+
+observer
+   enable SIMULATION_INITIALIZING CreateGroups
+end_observer
+
+platform_type NET_NODE WSF_PLATFORM
+   side blue
+   spatial_domain air
+   mover WSF_AIR_MOVER
+   end_mover
+
+   comm datalink BASIC_COMM
+      group_join NET1
+      internal_link track_proc
+   end_comm
+
+   processor track_proc BASIC_TRACK_PROC
+      report_to_group NET1 via datalink
+   end_processor
+
+   sensor geo WSF_GEOMETRIC_SENSOR
+      on
+      ignore_same_side
+      reports_location
+      reports_velocity
+      maximum_range 100 nm
+      frame_time 1 sec
+      internal_link track_proc
+   end_sensor
+end_platform_type
+
+# 实例写法：至少两个平台落在同一组里才会互通。
+# platform node1 NET_NODE
+#    route
+#       position 30:00:00n 120:00:00e altitude 20000 ft msl speed 300 kts
+#       position 30:40:00n 120:00:00e altitude 20000 ft msl
+#    end_route
+# end_platform

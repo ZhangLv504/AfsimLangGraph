@@ -1,0 +1,6 @@
+# PROBE_ENTRY: ../main.txt
+platform Red_Tank TANK
+   side red
+   position 34.0n 118.0w altitude 10 m
+   heading 0 deg
+end_platform

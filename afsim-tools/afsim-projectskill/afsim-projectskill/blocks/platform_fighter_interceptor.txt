@@ -1,0 +1,91 @@
+# =============================================================================
+# AFSIM Block: 制空战斗机（挂载空空导弹 + 定时发射脚本）
+# Extracted from demos/air_to_air/ + 已验证的发射脚本骨架
+# =============================================================================
+# 用途：红蓝对抗里"战斗机发射导弹"的完整一环。
+# 依赖：blocks/weapon_aam_ir.txt（AAM_IR 武器与 AAM_IR_MISSILE 平台类型）。
+#
+# 发射方式：processor 内的 on_update 到点后调用 Fire()。不要用 WSF_TASK_PROCESSOR
+# 或 brawler 系列，那些需要预置航线库和任务表，7B 抄了会缺依赖。
+
+radar_signature FIGHTER_RADAR_SIG
+   constant 5 m^2
+end_radar_signature
+
+antenna_pattern FIGHTER_RADAR_ANTENNA
+   circular_pattern
+      beamwidth    3.0 deg
+      peak_gain     35 db
+      minimum_gain -10 db
+   end_circular_pattern
+end_antenna_pattern
+
+platform_type FIGHTER WSF_PLATFORM
+   icon F-18E
+   spatial_domain air
+   radar_signature FIGHTER_RADAR_SIG
+
+   mover WSF_AIR_MOVER
+   end_mover
+
+   sensor radar WSF_RADAR_SENSOR
+      frame_time 2 sec
+      one_m2_detect_range 40 nm
+      maximum_range 80 nm
+      ignore_same_side
+      on
+      transmitter
+         antenna_pattern FIGHTER_RADAR_ANTENNA
+         power 10 kw
+         frequency 9500 mhz
+         pulse_width 1.0 usec
+         pulse_repetition_interval 350 usec
+      end_transmitter
+      receiver
+         antenna_pattern FIGHTER_RADAR_ANTENNA
+         bandwidth 1.0 mhz
+      end_receiver
+   end_sensor
+
+   weapon aam AAM_IR
+      quantity 2
+   end_weapon
+
+   processor launcher WSF_SCRIPT_PROCESSOR
+      script_variables
+         double TIME_TO_LAUNCH = 5;
+         string TARGET_NAME = "blue_plane";
+         bool fired = false;
+      end_script_variables
+      update_interval 1 sec
+      on_update
+         if (fired == false && TIME_NOW >= TIME_TO_LAUNCH)
+         {
+            WsfPlatform target = WsfSimulation.FindPlatform(TARGET_NAME);
+            if (!target.IsValid()) { return; }
+            WsfTrack trk = target.MakeTrack();
+            WsfWeapon wpn = PLATFORM.Weapon("aam");
+            if (wpn.IsValid())
+            {
+               wpn.CueToTarget(trk);
+               wpn.Fire(trk);
+               fired = true;
+            }
+         }
+      end_on_update
+   end_processor
+end_platform_type
+
+# 实例写法：把 TARGET_NAME 换成实际目标名。
+# 首点必须带 speed —— 只写 altitude 的 position 会让飞机从静止起步，
+# 5 秒后发射导弹时自身只有 2.8 m/s（实测），导弹也跟着是零初速。
+# platform red_fighter FIGHTER
+#    side red
+#    route
+#       position 30:00:00n 120:00:00e altitude 25000 ft msl speed 400 kts
+#       position 30:20:00n 120:00:00e altitude 25000 ft msl
+#    end_route
+# end_platform
+#
+# 交战几何：短程红外弹射程约 9 km，目标和本机同向远离时追不上，
+# 让目标迎头或侧向接近，或在 6 分纬度（约 11 km）内发射。

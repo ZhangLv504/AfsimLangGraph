@@ -1,0 +1,80 @@
+# =============================================================================
+# AFSIM Block: 短程红外空空导弹（air-to-air IR missile）
+# Extracted from demos/air_to_air/weapons/aam/short_range_ir_missile.txt
+# =============================================================================
+# 用途：战斗机挂载、空中发射的空空导弹，命中判定走 WSF_EXPLICIT_WEAPON。
+# 与 blocks/weapon_aam.txt 的区别：后者是地面/舰载垂直发射的地空导弹
+# （tilt 89.999、推力量级 10^5 N），抄到空中发射场景会写歪。
+#
+# 已验证：迎头 11 km 交战，15.3 秒命中并 KILLED（mission.exe 2.9.0 实跑）。
+#
+# 三条实测约束：
+# 1. 射程约 9 km 量级。发动机只工作 5.1 秒，之后无动力滑行会掉到 110 m/s，
+#    比 400 kts（205 m/s）的目标还慢。尾追 18 km 必脱靶，只能近距迎头/侧向打。
+# 2. 不需要 launch computer 和武器数据链，扁平参数即可命中。
+# 3. 发射平台的 route 首点必须写 speed，否则飞机从静止起步，边爬速边打。
+#
+# 依赖：无。本块自包含，粘贴后可直接被 weapon 行引用。
+
+radar_signature AAM_IR_RADAR_SIG
+   constant 1 m^2
+end_radar_signature
+
+aero AAM_IR_AERO WSF_AERO
+   mach_and_cd    0.0 1.35
+   mach_and_cd    0.8 1.35
+   mach_and_cd    1.0 1.85
+   mach_and_cd    1.2 2.0
+   mach_and_cd    1.5 1.8
+   mach_and_cd    2.0 1.65
+   mach_and_cd    3.0 1.2
+   mach_and_cd    4.0 1.0
+   reference_area 0.13635 ft2
+   cl_max 10.0
+   aspect_ratio 17.7
+   oswalds_factor 0.9
+end_aero
+
+platform_type AAM_IR_MISSILE WSF_PLATFORM
+   category missile
+   icon aim9x
+   radar_signature AAM_IR_RADAR_SIG
+
+   mover WSF_GUIDED_MOVER
+      total_mass       188.0 lbm
+      fuel_mass         61.0 lbm
+      specific_impulse 222.0 sec
+      thrust          2700.0 lbf
+      thrust_duration    5.1 sec
+      update_interval    0.10 s
+      aero AAM_IR_AERO
+   end_mover
+
+   processor autopilot WSF_GUIDANCE_COMPUTER
+      proportional_navigation_gain 30.0
+      velocity_pursuit_gain        30.0
+      g_bias                        1.0
+      maximum_commanded_g          40.0 g
+      update_interval               0.1 s
+   end_processor
+
+   # 没有数据链时，这个追踪器用目标真值刷新导弹的当前目标航迹，
+   # 比例导引才能算出拦截点；删掉它导弹会直线飞出去
+   processor tracker WSF_PERFECT_TRACKER
+      update_interval 0.10 s
+   end_processor
+
+   processor fuse WSF_AIR_TARGET_FUSE
+      max_time_of_flight_to_detonate 120.0 sec
+   end_processor
+end_platform_type
+
+weapon_effects AAM_IR_EFFECT WSF_GRADUATED_LETHALITY
+   radius_and_pk 10.0 m 0.5
+end_weapon_effects
+
+weapon AAM_IR WSF_EXPLICIT_WEAPON
+   launched_platform_type AAM_IR_MISSILE
+   launch_delta_v 10.0 0.0 0.0 m/s
+   weapon_effects AAM_IR_EFFECT
+end_weapon

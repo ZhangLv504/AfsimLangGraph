@@ -1,0 +1,10 @@
+# Unarmed ground target. Add a demo-defined weapon and processor if the
+# scenario needs the tank to engage.
+platform_type TANK WSF_PLATFORM
+   icon tank
+   side red
+   height 3.0 m
+   length 8.0 m
+   width 4.0 m
+   mover WSF_GROUND_MOVER end_mover
+end_platform_type
