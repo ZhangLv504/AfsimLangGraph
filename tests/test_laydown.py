@@ -14,6 +14,8 @@ from afsim_lg.laydown.build import (
     _function_checks,
     _geometry_checks,
     _instance_points,
+    _apply_roles,
+    _normalize_headings,
     _point_bearing,
     _point_distance,
     _requirement_checks,
@@ -115,6 +117,7 @@ def test_function_checks_report_equipment_activity():
         laydown,
         {
             "detect_attempts": 12,
+            "detections": 3,
             "max_detect_range_km": 120.0,
             "jammings": 0,
             "messages": 8,
@@ -144,7 +147,9 @@ def test_function_checks_count_comm_instances():
     )
     by_name = {
         check["name"]: check
-        for check in _function_checks(laydown, {"messages": 0, "comm_delivery_ratio": 0.0})
+        for check in _function_checks(
+            laydown, {"messages": 0, "comm_delivery_ratio": 0.0, "detections": 2}
+        )
     }
     assert by_name["通信链路"]["ok"] is False
 
@@ -635,3 +640,95 @@ def test_coincident_opposing_platforms_are_separated():
     )
     _separate_coincident(explicit, "蓝方战斗机从 100 公里外接近红方")
     assert explicit.auto_notes == []
+
+
+def test_role_catalog_fixes_domain_and_equipment():
+    """角色决定域与必备装备：反潜机被写成潜艇、缺雷达时按目录纠正。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_scout",
+                side="red",
+                role="asw_aircraft",
+                domain="subsurface",
+                equipment=[],
+                route=[W(lat=30.0, lon=120.0, alt_m=-100, speed_kts=300)],
+            )
+        ]
+    )
+    _apply_roles(laydown)
+    platform = laydown.platforms[0]
+    assert platform.domain == "air"
+    assert {"radar", "comm"} <= set(platform.equipment)
+    # 高度被夹进反潜机包线，并留痕
+    assert 300 <= platform.route[0].alt_m <= 5000
+    assert laydown.auto_notes
+
+
+def test_role_inferred_from_name():
+    """模型没填 role 时，按平台名里的英文片段推断。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="blue_awacs",
+                side="blue",
+                equipment=[],
+                route=[W(lat=30.5, lon=120.5, alt_m=10000, speed_kts=350)],
+            )
+        ]
+    )
+    _apply_roles(laydown)
+    assert laydown.platforms[0].role == "awacs"
+    assert "radar" in laydown.platforms[0].equipment
+
+
+def test_semantic_check_requires_mentioned_role():
+    """需求点名反潜机，却没有平台声明该角色时要报出来。"""
+    from afsim_lg.laydown.build import _semantic_problem
+
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000)],
+            )
+        ]
+    )
+    problem = _semantic_problem(laydown, "红方 1 架反潜机巡逻")
+    assert "asw_aircraft" in problem
+
+
+def test_heading_relation_builds_opposing_routes():
+    """“迎面接近”要变成相向航向，而不是两边同向飞。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                role="fighter",
+                route=[W(lat=30.0, lon=120.6, alt_m=8000, speed_kts=420)],
+            ),
+        ]
+    )
+    _normalize_headings(laydown, "红蓝战斗机迎面接近")
+    red, blue = laydown.platforms
+    assert len(red.route) == 2 and len(blue.route) == 2
+    red_heading = _point_bearing(
+        red.route[0].lat, red.route[0].lon, red.route[1].lat, red.route[1].lon
+    )
+    blue_heading = _point_bearing(
+        blue.route[0].lat, blue.route[0].lon, blue.route[1].lat, blue.route[1].lon
+    )
+    assert abs(red_heading - 90.0) < 2.0
+    assert abs(blue_heading - 270.0) < 2.0
+    # 航向差接近 180°，即对飞
+    assert abs(abs(red_heading - blue_heading) - 180.0) < 4.0

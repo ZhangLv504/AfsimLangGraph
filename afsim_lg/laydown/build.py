@@ -33,7 +33,14 @@ from afsim_lg.laydown.render import (
     render,
     resolve_routes,
 )
-from afsim_lg.laydown.schema import Laydown
+from afsim_lg.laydown.roles import (
+    REQUIRED_ROLE_WORDS,
+    catalog_text,
+    role_by_key,
+    role_by_name,
+    role_mentioned,
+)
+from afsim_lg.laydown.schema import Laydown, Waypoint
 from afsim_lg.llm import chat
 
 LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解析成"初始部署态" JSON，只输出 JSON，不要解释。
@@ -72,6 +79,12 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 火力与电子战装备（aam / sam / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。
 - 不要虚构需求里没有的平台；潜艇不挂 radar 与 aam，地面/水面平台不挂 aam，空中平台不挂 sam。
 """
+
+# 角色目录直接拼进 prompt：7B 对结构化参数的检索并不可靠，写死在提示里更稳
+LAYDOWN_SYSTEM += (
+    "\n每个平台必须填 role，取自下面的机型清单；role 决定 domain 与必备装备，"
+    "写错会被系统纠正并记入报告。\n" + catalog_text() + "\n"
+)
 
 
 def new_run_id() -> str:
@@ -619,6 +632,21 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
     if any(word in requirement for word in ("导弹", "火力", "打击", "交战")):
         if not any({"aam", "sam"} & set(p.equipment) for p in laydown.platforms):
             return "需求要求火力，但没有任何平台的 equipment 含 aam 或 sam"
+    # 需求点名的机型至少要有一个平台认领，否则“反潜机”会被静默丢掉
+    effective = {
+        role.key
+        for platform in laydown.platforms
+        if (role := role_by_key(platform.role) or role_by_name(platform.name))
+    }
+    missing_roles = [
+        role
+        for role in REQUIRED_ROLE_WORDS
+        if role_mentioned(requirement, role) and role.key not in effective
+    ]
+    if missing_roles:
+        keys = "、".join(role.key for role in missing_roles)
+        labels = "、".join(role.label for role in missing_roles)
+        return f"需求提到{labels}，但没有平台声明对应 role（应写 {keys}）"
     return ""
 
 
@@ -670,6 +698,146 @@ def _separate_coincident(laydown: Laydown, requirement: str) -> None:
             )
 
 
+DEFAULT_SEPARATION_KM = 40.0
+# 重建航路时的航段长度：只要方向对，长度够 AFSIM 算出速度矢量即可
+HEADING_RUN_KM = 50.0
+# 需求里的相对运动描述 → 双方航向关系（迎面=对飞、追击=同向、撤离=背离）
+HEADING_RELATIONS = (
+    ("迎面", "opposite"),
+    ("对飞", "opposite"),
+    ("相向", "opposite"),
+    ("追击", "same"),
+    ("尾追", "same"),
+    ("同向", "same"),
+    ("背向", "diverge"),
+    ("撤离", "diverge"),
+)
+
+
+def _apply_roles(laydown: Laydown) -> None:
+    """按角色补齐域、必备装备与高度速度，并把纠偏写进 `auto_notes`。
+
+    模型经常把反潜机写成潜艇、给预警机不挂雷达。角色是需求侧已知的事实，
+    这里按 roles.py 的目录确定性纠正，比要求 7B 每次自己判断可靠。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    for platform in laydown.platforms:
+        role = role_by_key(platform.role) or role_by_name(platform.name)
+        if not role:
+            continue
+        platform.role = role.key
+        if platform.domain != role.domain:
+            laydown.auto_notes.append(
+                f"{platform.name} 角色为{role.label}，域由 {platform.domain} 纠正为 {role.domain}"
+            )
+            platform.domain = role.domain
+        for item in role.equipment:
+            if item not in platform.equipment:
+                platform.equipment.append(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 角色为{role.label}，补齐 {item}"
+                )
+        if not platform.route:
+            continue
+        point = platform.route[0]
+        low_alt, high_alt = role.alt_m
+        clamped_alt = min(max(point.alt_m, low_alt), high_alt)
+        if clamped_alt != point.alt_m:
+            laydown.auto_notes.append(
+                f"{platform.name} 高度 {point.alt_m:g} m 超出{role.label}包线，"
+                f"夹到 {clamped_alt:g} m"
+            )
+            point.alt_m = clamped_alt
+        if point.speed_kts is not None:
+            low_speed, high_speed = role.speed_kts
+            clamped_speed = min(max(point.speed_kts, low_speed), high_speed)
+            if clamped_speed != point.speed_kts:
+                laydown.auto_notes.append(
+                    f"{platform.name} 速度 {point.speed_kts:g} kt 超出{role.label}包线，"
+                    f"夹到 {clamped_speed:g} kt"
+                )
+                point.speed_kts = clamped_speed
+
+
+def _prune_equipment(laydown: Laydown, requirement: str) -> None:
+    """去掉与平台域矛盾、或需求没要求的武器/电子战装备。
+
+    这类装备一旦留下就会改变场景性质（潜艇挂雷达、巡逻舰挂干扰机），
+    与其让验收判失败，不如在解析层按事实纠正并留痕。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    for platform in laydown.platforms:
+        for item, reason in DOMAIN_FORBIDDEN.get(platform.domain, {}).items():
+            if item in platform.equipment:
+                platform.equipment.remove(item)
+                laydown.auto_notes.append(
+                    f"{platform.name}（{platform.domain}）{reason}，已移除 {item}"
+                )
+        for item, terms in EQUIPMENT_TERMS.items():
+            if item in platform.equipment and not any(
+                word in requirement for word in terms
+            ):
+                platform.equipment.remove(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 挂了需求未提及的 {item}，已移除"
+                )
+
+
+def _normalize_headings(laydown: Laydown, requirement: str) -> None:
+    """把“迎面/追击/撤离”落成航向：按双方相对位置重建航路方向。
+
+    模型给的坐标只决定“在哪”，航向取决于航路点顺序，常常两边同向飞行。
+    需求既然写明了相对运动，就按几何关系重建两点的航路，保证矢量朝对。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    relation = next(
+        ((word, kind) for word, kind in HEADING_RELATIONS if word in requirement),
+        None,
+    )
+    if not relation or len(laydown.sides) < 2:
+        return
+    word, kind = relation
+    routes = resolve_routes(laydown)
+    starts: dict[str, Waypoint] = {}
+    for platform in laydown.platforms:
+        route = routes.get(platform.name) or []
+        if route:
+            starts.setdefault(platform.side, route[0])
+    sides = [side for side in laydown.sides if side in starts]
+    if len(sides) < 2:
+        return
+    first, second = starts[sides[0]], starts[sides[1]]
+    toward = _point_bearing(first.lat, first.lon, second.lat, second.lon)
+    away = (toward + 180) % 360
+    if kind == "opposite":
+        headings = {sides[0]: toward, sides[1]: away}
+    elif kind == "diverge":
+        headings = {sides[0]: away, sides[1]: toward}
+    else:
+        headings = {sides[0]: toward, sides[1]: toward}
+
+    for platform in laydown.platforms:
+        route = routes.get(platform.name) or []
+        heading = headings.get(platform.side)
+        if not route or heading is None:
+            continue
+        start = route[0]
+        lat, lon = destination(start.lat, start.lon, heading, HEADING_RUN_KM)
+        end = start.model_copy(update={"lat": lat, "lon": lon, "speed_kts": None})
+        platform.route = [start.model_copy(), end]
+        laydown.auto_notes.append(
+            f"{platform.name} 按“{word}”设定航向 {heading:.0f}°"
+        )
+
+
 def parse_laydown(requirement: str) -> tuple[Laydown, str]:
     """把自然语言解析成部署态，失败或兵力残缺时重试一次。
 
@@ -698,7 +866,10 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
             continue
         problem = _semantic_problem(laydown, requirement)
         if not problem:
+            _apply_roles(laydown)
+            _prune_equipment(laydown, requirement)
             _separate_coincident(laydown, requirement)
+            _normalize_headings(laydown, requirement)
             return laydown, ""
         error = problem
     return Laydown(scenario=requirement.strip()[:100]), error
@@ -974,7 +1145,10 @@ def _function_checks(
             if "comm" in item.equipment or item.commander
         ]
         comm_nodes = max(comm_nodes, sum(item.count for item in members))
-    if comm_nodes >= 2:
+    # 没有航迹就没有可共享的内容：只有探测尝试、没形成航迹时，
+    # “0 条消息”是合理的，拿它判失败只会误杀正常场景
+    has_tracks = (evidence.get("detections") or 0) > 0
+    if comm_nodes >= 2 and has_tracks:
         messages = evidence.get("messages") or 0
         checks.append(
             {

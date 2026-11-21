@@ -1,0 +1,127 @@
+"""平台角色目录：把“预警机 / 反潜机 / 驱逐舰”映射成域、装备与飞行包线。
+
+模型只负责把需求拆成平台，但“反潜机属于空中平台”“预警机必须有雷达”
+这类常识不该让它每次重新判断——7B 在这上面并不可靠（实测把反潜机写成
+潜艇、给潜艇挂雷达）。把常识做成表，解析后按角色确定性地补齐与纠偏，
+prompt、校验与渲染就共用同一份定义。
+
+未来要接可视化界面时，这张表也可以直接变成“可拖拽机型库”。
+"""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Role:
+    """一种平台角色的固定属性。"""
+
+    key: str
+    label: str
+    # 需求或平台名里可能出现的写法，用于识别；英文写法按整词匹配
+    aliases: tuple[str, ...]
+    domain: str
+    # 该角色的必备装备，缺失时由解析层补齐
+    equipment: tuple[str, ...]
+    # 典型飞行包线，超出时按边界夹取
+    alt_m: tuple[float, float]
+    speed_kts: tuple[float, float]
+
+
+ROLES: tuple[Role, ...] = (
+    Role(
+        "fighter", "战斗机",
+        ("战斗机", "歼击机", "fighter"),
+        "air", ("radar",), (5000.0, 13000.0), (300.0, 800.0),
+    ),
+    Role(
+        "awacs", "预警机",
+        ("预警机", "awacs"),
+        "air", ("radar", "comm"), (7000.0, 12000.0), (250.0, 500.0),
+    ),
+    Role(
+        "asw_aircraft", "反潜机",
+        ("反潜机", "巡逻机", "asw"),
+        "air", ("radar", "comm"), (300.0, 5000.0), (180.0, 400.0),
+    ),
+    Role(
+        "ew_aircraft", "电子战飞机",
+        ("电子战飞机", "电子战机", "电子对抗飞机", "ew aircraft"),
+        "air", ("radar", "jammer", "comm"), (6000.0, 12000.0), (350.0, 650.0),
+    ),
+    Role(
+        "tanker", "加油机",
+        ("加油机", "tanker"),
+        "air", ("comm",), (6000.0, 11000.0), (280.0, 450.0),
+    ),
+    Role(
+        "destroyer", "驱逐舰",
+        ("驱逐舰", "destroyer"),
+        "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 32.0),
+    ),
+    Role(
+        "frigate", "护卫舰",
+        ("护卫舰", "frigate"),
+        "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 30.0),
+    ),
+    Role(
+        "submarine", "潜艇",
+        ("潜艇", "submarine"),
+        "subsurface", ("comm",), (-400.0, -20.0), (3.0, 25.0),
+    ),
+    Role(
+        "radar_site", "雷达站",
+        ("雷达站", "地面雷达", "radar station", "radar site"),
+        "surface", ("radar",), (0.0, 0.0), (0.0, 0.0),
+    ),
+)
+
+ROLE_BY_KEY = {role.key: role for role in ROLES}
+
+# 需求里出现这些角色词时，至少要有一个平台声明该角色（“干扰机”不算，
+# 它既可能是空中平台也可能是地面站，由装备检查负责）
+REQUIRED_ROLE_WORDS = tuple(
+    role for role in ROLES if role.key not in {"ew_aircraft"}
+)
+
+
+def role_by_key(key: str | None) -> Role | None:
+    """按 key 取角色；未知 key 返回 None。"""
+    return ROLE_BY_KEY.get((key or "").strip().lower())
+
+
+def role_by_name(name: str) -> Role | None:
+    """按平台名里的英文片段猜角色，例如 `blue_awacs` → 预警机。
+
+    下划线先换成空格，`red_radar_station` 才能命中 "radar station"。
+    """
+    lowered = name.lower().replace("_", " ").replace("-", " ")
+    for role in ROLES:
+        for alias in role.aliases:
+            if alias.isascii() and alias in lowered:
+                return role
+    return None
+
+
+def role_mentioned(requirement: str, role: Role) -> bool:
+    """需求是否点名了这个角色（中英文写法都算）。"""
+    return any(alias in requirement for alias in role.aliases)
+
+
+def catalog_text() -> str:
+    """给 prompt 用的角色清单，一行一个角色。"""
+    lines = []
+    for role in ROLES:
+        equipment = "/".join(role.equipment) or "无"
+        altitude = (
+            f"{role.alt_m[0]:g}m" if role.alt_m[0] == role.alt_m[1]
+            else f"{role.alt_m[0]:g}-{role.alt_m[1]:g}m"
+        )
+        speed = (
+            f"{role.speed_kts[0]:g}kt" if role.speed_kts[0] == role.speed_kts[1]
+            else f"{role.speed_kts[0]:g}-{role.speed_kts[1]:g}kt"
+        )
+        lines.append(
+            f"- {role.key}（{role.label}）：{role.domain}，必备 {equipment}，"
+            f"高度 {altitude}，速度 {speed}"
+        )
+    return "\n".join(lines)

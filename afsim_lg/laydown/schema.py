@@ -49,6 +49,8 @@ class PlatformSpec(BaseModel):
 
     name: str
     side: Side
+    # 角色决定域、必备装备与飞行包线；解析后按 roles.py 补齐与纠偏
+    role: str | None = None
     domain: Domain = "air"
     count: int = Field(default=1, ge=1, le=24)
     # 航路为空时按单点部署，渲染成 position + heading
