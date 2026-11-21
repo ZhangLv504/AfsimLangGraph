@@ -16,6 +16,8 @@ from afsim_lg.laydown.build import (
     _instance_points,
     _apply_roles,
     _apply_weapon_params,
+    _failure_brief,
+    _repair_worthy,
     _normalize_headings,
     _point_bearing,
     _point_distance,
@@ -805,3 +807,126 @@ def test_type_name_separates_weapon_params():
     low = P(name="a", side="red", equipment=["aam"], weapon_quantity=2)
     high = P(name="b", side="red", equipment=["aam"], weapon_quantity=6)
     assert type_name(low) != type_name(high)
+
+
+def test_repair_worthy_skips_behavior_only_failure():
+    """行为片段失败重写部署没用，不该触发修复轮。"""
+    assert _repair_worthy(
+        {
+            "mission": {"ok": True},
+            "checks": [{"name": "行为片段", "ok": False, "detail": "未生成"}],
+        }
+    ) is False
+    assert _repair_worthy(
+        {"mission": {"ok": False, "errors": ["ERROR: boom"]}, "checks": []}
+    ) is True
+    assert _repair_worthy(
+        {
+            "mission": {"ok": True},
+            "checks": [{"name": "雷达探测", "ok": False, "detail": "0 次"}],
+        }
+    ) is True
+
+
+def test_failure_brief_mentions_mission_and_checks():
+    """回灌说明要同时带上编译错误与失败检查项。"""
+    brief = _failure_brief(
+        {
+            "mission": {"ok": False, "errors": ["ERROR: Unknown command: speed"]},
+            "checks": [{"name": "雷达探测", "ok": False, "detail": "探测 0 次"}],
+        }
+    )
+    assert "Unknown command: speed" in brief
+    assert "雷达探测" in brief
+
+
+def test_deploy_retries_once_after_failure(tmp_path, monkeypatch):
+    """第一次失败后回灌一次，成功则记 retried 与两轮尝试。"""
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    base = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    calls = {"count": 0}
+
+    def fake_attempt(laydown, requirement, run_dir, with_behavior):
+        calls["count"] += 1
+        ok = calls["count"] > 1
+        return {
+            "files": {"main.txt": "platform red_fighter RED_AIR_R\n"},
+            "behavior": {},
+            "mission": {"ok": ok, "errors": [] if ok else ["ERROR: boom"]},
+            "checks": []
+            if ok
+            else [{"name": "雷达探测", "ok": False, "detail": "0 次"}],
+            "evidence": {},
+            "contract": build._contract_of(laydown),
+            "passed": ok,
+        }
+
+    monkeypatch.setattr(build, "_attempt", fake_attempt)
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (base, ""))
+    monkeypatch.setattr(
+        build, "_repair_laydown", lambda requirement, laydown, brief: (laydown, "")
+    )
+
+    report = build.deploy("红方战斗机巡逻", run_id="repair-ok")
+
+    assert report["status"] == "passed"
+    assert report["attempts"] == 2
+    assert report["repairs"][0]["status"] == "retried"
+    assert report["repairs"][0]["passed"] is True
+    run_dir = settings.runs_dir / "repair-ok"
+    assert (run_dir / "laydown.attempt1.json").exists()
+    assert (run_dir / "main.attempt1.txt").exists()
+
+
+def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
+    """回灌结果不合法时保持原判，并记录跳过原因。"""
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    base = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (base, ""))
+    monkeypatch.setattr(
+        build,
+        "_attempt",
+        lambda laydown, requirement, run_dir, with_behavior: {
+            "files": {"main.txt": "platform red_fighter RED_AIR_R\n"},
+            "behavior": {},
+            "mission": {"ok": False, "errors": ["ERROR: boom"]},
+            "checks": [],
+            "evidence": {},
+            "contract": build._contract_of(laydown),
+            "passed": False,
+        },
+    )
+    monkeypatch.setattr(
+        build,
+        "_repair_laydown",
+        lambda requirement, laydown, brief: (None, "修正结果不是合法部署结构"),
+    )
+
+    report = build.deploy("红方战斗机巡逻", run_id="repair-skip")
+
+    assert report["status"] == "failed"
+    assert report["attempts"] == 1
+    assert report["repairs"][0]["status"] == "skipped"
+    assert "合法部署结构" in report["repairs"][0]["error"]

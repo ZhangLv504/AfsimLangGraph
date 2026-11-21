@@ -815,7 +815,6 @@ def _separate_coincident(laydown: Laydown, requirement: str) -> None:
             )
 
 
-DEFAULT_SEPARATION_KM = 40.0
 # 重建航路时的航段长度：只要方向对，长度够 AFSIM 算出速度矢量即可
 HEADING_RUN_KM = 50.0
 # 需求里的相对运动描述 → 双方航向关系（迎面=对飞、追击=同向、撤离=背离）
@@ -1014,6 +1013,24 @@ def _normalize_headings(laydown: Laydown, requirement: str) -> None:
         )
 
 
+def _normalize(laydown: Laydown, requirement: str) -> None:
+    """把模型给的结构按事实纠正一遍，顺序不能随意调换。
+
+    先按角色定域与装备（后续判断都依赖域），再裁掉越界装备、落火力参数、
+    清航路，最后才处理相对位置与航向——几何修正必须基于最终的位置。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    _apply_roles(laydown)
+    _prune_equipment(laydown, requirement)
+    _apply_weapon_params(laydown, requirement)
+    _clean_routes(laydown)
+    _separate_coincident(laydown, requirement)
+    _normalize_headings(laydown, requirement)
+
+
 def parse_laydown(requirement: str) -> tuple[Laydown, str]:
     """把自然语言解析成部署态，失败或兵力残缺时重试一次。
 
@@ -1042,12 +1059,7 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
             continue
         problem = _semantic_problem(laydown, requirement)
         if not problem:
-            _apply_roles(laydown)
-            _prune_equipment(laydown, requirement)
-            _apply_weapon_params(laydown, requirement)
-            _clean_routes(laydown)
-            _separate_coincident(laydown, requirement)
-            _normalize_headings(laydown, requirement)
+            _normalize(laydown, requirement)
             return laydown, ""
         error = problem
     return Laydown(scenario=requirement.strip()[:100]), error
@@ -1096,57 +1108,97 @@ def _contract_of(laydown: Laydown) -> ScenarioContract:
     )
 
 
-def deploy(
-    requirement: str, run_id: str | None = None, with_behavior: bool = False
-) -> dict:
-    """执行一次部署态生成与验收。
+REPAIR_LAYDOWN_SYSTEM = LAYDOWN_SYSTEM + """
+这次是修正任务：上一次生成的部署结构没有通过验收，失败原因随消息给出。
+请只输出修正后的完整 JSON，保持结构不变，只改导致失败的部分，不要解释。
+"""
+
+
+def _failure_brief(attempt: dict) -> str:
+    """把一次失败的证据压成一段可回灌给模型的说明。"""
+    lines: list[str] = []
+    if not attempt["mission"]["ok"]:
+        errors = attempt["mission"].get("errors") or ["mission.exe 执行失败"]
+        lines.append(
+            "mission.exe 报错：" + "；".join(str(item)[:120] for item in errors[:4])
+        )
+    failed = [check for check in attempt["checks"] if not check["ok"]]
+    if failed:
+        lines.append(
+            "未通过的检查："
+            + "；".join(
+                f"{check['name']}（{check['detail'][:60]}）" for check in failed[:6]
+            )
+        )
+    return "\n".join(lines)[:1200]
+
+
+def _repair_worthy(attempt: dict) -> bool:
+    """判断这次失败值不值得回灌模型修结构。
+
+    行为片段失败重写部署没用（片段有自己的重试）；mission 成功且只有行为项
+    失败时直接跳过，省一次生成。
+    """
+    failed = [check for check in attempt["checks"] if not check["ok"]]
+    if not failed:
+        return not attempt["mission"]["ok"]
+    if attempt["mission"]["ok"] and all(
+        check["name"].startswith("行为") for check in failed
+    ):
+        return False
+    return True
+
+
+def _repair_laydown(
+    requirement: str, laydown: Laydown, brief: str
+) -> tuple[Laydown | None, str]:
+    """按失败原因重写一次部署结构。
 
     Args:
-        requirement: 用户自然语言需求。
-        run_id: 指定运行标识；不传时按时间生成。
-        with_behavior: 是否在态势之上追加行为层片段。
+        requirement: 用户原始需求。
+        laydown: 上一次的结构。
+        brief: `_failure_brief` 生成的失败说明。
 
     Returns:
-        含状态、部署结构、检查项与证据的摘要字典。
+        (修正后的结构或 None, 跳过原因)。
     """
-    settings = get_settings()
-    run_id = run_id or new_run_id()
-    run_dir = settings.runs_dir / run_id
-    (run_dir / "output").mkdir(parents=True, exist_ok=True)
-    # 早退分支也要带上行为层占位，先初始化避免未赋值就引用
-    behavior: dict = {}
-
-    laydown, parse_error = parse_laydown(requirement)
-    (run_dir / "laydown.json").write_text(
-        laydown.model_dump_json(indent=1), encoding="utf-8"
+    prompt = (
+        f"【用户想定】\n{requirement}\n\n"
+        f"【上一次的部署结构】\n{laydown.model_dump_json(indent=1)}\n\n"
+        f"【失败原因】\n{brief}"
     )
-    if parse_error:
-        (run_dir / "laydown_error.txt").write_text(parse_error, encoding="utf-8")
+    try:
+        raw = chat(REPAIR_LAYDOWN_SYSTEM, prompt, json_mode=True)
+        fixed = Laydown.model_validate(json.loads(raw))
+    except (json.JSONDecodeError, ValueError) as exc:
+        return None, f"修正结果不是合法部署结构：{str(exc)[:200]}"
+    problem = _semantic_problem(fixed, requirement)
+    if problem:
+        return None, f"修正结果仍有语义问题：{problem}"
+    _normalize(fixed, requirement)
+    return fixed, ""
 
-    if parse_error and not laydown.platforms:
-        # 解析彻底失败时不要拿空工程去跑，直接如实报错
-        report = {
-            "run_id": run_id,
-            "requirement": requirement,
-            "status": "failed",
-            "parse_error": parse_error,
-            "laydown": laydown.model_dump(),
-            "behavior": behavior,
-            "contract": {},
-            "mission": {"ok": False, "errors": [parse_error]},
-            "checks": [],
-            "evidence": {},
-            "run_dir": str(run_dir),
-        }
-        (run_dir / "manifest.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        return report
 
+def _attempt(
+    laydown: Laydown, requirement: str, run_dir, with_behavior: bool
+) -> dict:
+    """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。
+
+    Args:
+        laydown: 本次尝试的部署结构。
+        requirement: 用户原始需求。
+        run_dir: 运行目录。
+        with_behavior: 是否追加行为片段。
+
+    Returns:
+        含 `files` / `behavior` / `mission` / `checks` / `evidence` /
+        `contract` / `passed` 的结果字典。
+    """
     files = render(laydown)
     # 验收与火力判定都要用换算后的绝对坐标，算一次复用
     routes = resolve_routes(laydown)
     fragment = ""
+    behavior: dict = {}
     if with_behavior:
         fragment, behavior_error = generate_behavior(requirement, laydown)
         if fragment:
@@ -1207,22 +1259,117 @@ def deploy(
                 fragment, files["main.txt"], evidence, requirement
             )
 
-    # 语义残缺（漏掉需求点名的阵营/火力）时 parse_error 非空：即便渲染能跑通，
-    # 兵力也不完整，不能判通过
-    passed = not parse_error and mission["ok"] and all(
-        check["ok"] for check in checks
+    return {
+        "files": files,
+        "behavior": behavior,
+        "mission": mission,
+        "checks": checks,
+        "evidence": evidence,
+        "contract": contract,
+        "passed": mission["ok"] and all(check["ok"] for check in checks),
+    }
+
+
+def deploy(
+    requirement: str, run_id: str | None = None, with_behavior: bool = False
+) -> dict:
+    """执行一次部署态生成与验收。
+
+    Args:
+        requirement: 用户自然语言需求。
+        run_id: 指定运行标识；不传时按时间生成。
+        with_behavior: 是否在态势之上追加行为层片段。
+
+    Returns:
+        含状态、部署结构、检查项与证据的摘要字典。
+    """
+    settings = get_settings()
+    run_id = run_id or new_run_id()
+    run_dir = settings.runs_dir / run_id
+    (run_dir / "output").mkdir(parents=True, exist_ok=True)
+    # 早退分支也要带上行为层占位，先初始化避免未赋值就引用
+    behavior: dict = {}
+
+    laydown, parse_error = parse_laydown(requirement)
+    (run_dir / "laydown.json").write_text(
+        laydown.model_dump_json(indent=1), encoding="utf-8"
     )
+    if parse_error:
+        (run_dir / "laydown_error.txt").write_text(parse_error, encoding="utf-8")
+
+    if parse_error and not laydown.platforms:
+        # 解析彻底失败时不要拿空工程去跑，直接如实报错
+        report = {
+            "run_id": run_id,
+            "requirement": requirement,
+            "status": "failed",
+            "parse_error": parse_error,
+            "laydown": laydown.model_dump(),
+            "behavior": behavior,
+            "contract": {},
+            "mission": {"ok": False, "errors": [parse_error]},
+            "checks": [],
+            "evidence": {},
+            "repairs": [],
+            "attempts": 0,
+            "run_dir": str(run_dir),
+        }
+        (run_dir / "manifest.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return report
+
+    attempt = _attempt(laydown, requirement, run_dir, with_behavior)
+    repairs: list[dict] = []
+    if not attempt["passed"] and not parse_error and _repair_worthy(attempt):
+        brief = _failure_brief(attempt)
+        fixed, repair_error = _repair_laydown(requirement, laydown, brief)
+        if fixed is None:
+            repairs.append(
+                {
+                    "attempt": 1,
+                    "reason": brief,
+                    "status": "skipped",
+                    "error": repair_error,
+                }
+            )
+        else:
+            # 第一轮留痕：修正前的结构与工程，便于对比“模型改了什么”
+            (run_dir / "laydown.attempt1.json").write_text(
+                laydown.model_dump_json(indent=1), encoding="utf-8"
+            )
+            (run_dir / "main.attempt1.txt").write_text(
+                attempt["files"]["main.txt"], encoding="utf-8"
+            )
+            laydown = fixed
+            (run_dir / "laydown.json").write_text(
+                laydown.model_dump_json(indent=1), encoding="utf-8"
+            )
+            attempt = _attempt(laydown, requirement, run_dir, with_behavior)
+            repairs.append(
+                {
+                    "attempt": 1,
+                    "reason": brief,
+                    "status": "retried",
+                    "passed": attempt["passed"],
+                    "mission_errors": attempt["mission"]["errors"][:5],
+                }
+            )
+
+    passed = not parse_error and attempt["passed"]
     report = {
         "run_id": run_id,
         "requirement": requirement,
         "status": "passed" if passed else "failed",
         "parse_error": parse_error,
         "laydown": laydown.model_dump(),
-        "behavior": behavior,
-        "contract": contract.model_dump(),
-        "mission": mission,
-        "checks": checks,
-        "evidence": evidence,
+        "behavior": attempt["behavior"],
+        "contract": attempt["contract"].model_dump(),
+        "mission": attempt["mission"],
+        "checks": attempt["checks"],
+        "evidence": attempt["evidence"],
+        "repairs": repairs,
+        "attempts": 1 + sum(1 for item in repairs if item["status"] == "retried"),
         "run_dir": str(run_dir),
     }
     (run_dir / "manifest.json").write_text(
