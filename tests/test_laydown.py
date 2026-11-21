@@ -14,8 +14,11 @@ from afsim_lg.laydown.build import (
     _function_checks,
     _geometry_checks,
     _instance_points,
+    _apply_detour,
+    _apply_patrol,
     _apply_requirement_geometry,
     _apply_roles,
+    _apply_turns,
     _apply_weapon_params,
     _failure_brief,
     _repair_worthy,
@@ -986,3 +989,89 @@ def test_requirement_geometry_places_opposing_side_at_distance():
     bearing = _point_bearing(points[0][2], points[0][3], points[1][2], points[1][3])
     assert abs(bearing - 90.0) < 2.0
     assert laydown.auto_notes
+
+
+def test_patrol_builds_closed_route():
+    """“巡逻”要生成闭环航路，而不是一条会飞出任务区的直线。"""
+    laydown = Laydown(
+        duration_sec=300.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                    W(lat=30.0, lon=120.5, alt_m=8000),
+                ],
+            )
+        ],
+    )
+    _apply_patrol(laydown, "红方 2 架战斗机在 30 度北 120 度东空域巡逻")
+    route = laydown.platforms[0].route
+    assert len(route) == 5
+    # 闭环：最后一点回到起点
+    assert abs(route[-1].lat - route[0].lat) < 1e-9
+    assert abs(route[-1].lon - route[0].lon) < 1e-9
+    assert route[0].speed_kts == 420
+    assert laydown.auto_notes
+
+
+def test_turn_rotates_last_leg():
+    """“右转 30 度”把最后一段航向从正东转到 120 度。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                    W(lat=30.0, lon=120.5, alt_m=8000),
+                ],
+            )
+        ],
+    )
+    _apply_turns(laydown, "红方战斗机飞向目标后右转 30 度")
+    route = laydown.platforms[0].route
+    heading = _point_bearing(
+        route[0].lat, route[0].lon, route[1].lat, route[1].lon
+    )
+    assert abs(heading - 120.0) < 2.0
+    # 绝对转向：转向正北
+    _apply_turns(laydown, "红方战斗机转向正北")
+    route = laydown.platforms[0].route
+    heading = _point_bearing(
+        route[0].lat, route[0].lon, route[1].lat, route[1].lon
+    )
+    assert abs(heading - 0.0) < 2.0 or abs(heading - 360.0) < 2.0
+
+
+def test_detour_offsets_route_laterally():
+    """“绕过 50 公里”要在航段中段横向让开。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                    W(lat=30.0, lon=121.0, alt_m=8000),
+                ],
+            ),
+            P(
+                name="blue_radar",
+                side="blue",
+                role="radar_site",
+                route=[W(lat=30.2, lon=120.5)],
+            ),
+        ]
+    )
+    _apply_detour(laydown, "红方战斗机绕过蓝方雷达站 50 公里接近")
+    route = laydown.platforms[0].route
+    assert len(route) == 4
+    # 中段航路点离线段的横向距离应接近 50 km
+    mid = route[1]
+    lateral = abs(mid.lat - 30.0) * 111.0
+    assert 40.0 <= lateral <= 60.0

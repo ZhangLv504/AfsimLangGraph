@@ -253,10 +253,11 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
     hint = _platform_count_hint(requirement)
     if hint:
         actual = sum(platform.count for platform in laydown.platforms)
+        # 只查“少给”：需求没逐个点名敌方平台时，多出来的通常是隐含部署
         checks.append(
             _check(
                 "需求数量",
-                hint == actual,
+                actual >= hint,
                 f"需求数到 {hint} 个平台，部署 {actual} 个",
             )
         )
@@ -1055,6 +1056,221 @@ def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
         )
 
 
+# 巡逻/盘旋：按速度与时长生成闭环跑道航路，避免飞出任务区
+PATROL_WORDS = ("巡逻", "盘旋", "警戒", "巡航", "待机")
+PATROL_LEG_MIN_KM = 8.0
+PATROL_LEG_MAX_KM = 60.0
+# 转向：绝对（转向正东）与相对（右转 30 度、掉头）
+TURN_ABS_RE = re.compile(
+    r"转向\s*(东北|东南|西北|西南|正东|正西|正南|正北|东|南|西|北)方?"
+)
+TURN_REL_RE = re.compile(r"(左转|右转|向左|向右)\s*(\d+(?:\.\d+)?)\s*度")
+UTURN_WORDS = ("掉头",)
+# 绕飞：绕过某点，横向让开一段距离
+DETOUR_WORDS = ("绕过", "绕开", "绕飞", "避开")
+DEFAULT_DETOUR_KM = 30.0
+
+COMPASS = {
+    "东北": 45.0, "东南": 135.0, "西南": 225.0, "西北": 315.0,
+    "正东": 90.0, "正西": 270.0, "正南": 180.0, "正北": 0.0,
+    "东": 90.0, "南": 180.0, "西": 270.0, "北": 0.0,
+}
+
+
+def _current_heading(route: list[Waypoint]) -> float | None:
+    """航路首段的方位角；不足两点时为 None。"""
+    if len(route) < 2:
+        return None
+    return _point_bearing(route[0].lat, route[0].lon, route[1].lat, route[1].lon)
+
+
+def _side_before(requirement: str, pos: int) -> str | None:
+    """同一句里、关键词之前最近提到的阵营。
+
+    按句号/分号切句而不是按逗号：像“红方战斗机巡逻，120 秒后掉头”这种
+    逗号分句里没有阵营，但整句的主语仍是红方；靠逗号切会把动作套给双方。
+    """
+    sentence = re.split(r"[；;。]", requirement[:pos])[-1]
+    hits = [
+        (sentence.rfind(word), side)
+        for side, word in SIDE_WORDS.items()
+        if word in sentence
+    ]
+    return max(hits)[1] if hits else None
+
+
+def _apply_turns(laydown: Laydown, requirement: str) -> None:
+    """把“转向正东 / 右转 30 度 / 掉头”落到航路末段。
+
+    需求里的转向是相对态势的动作，模型给不出正确航向，这里按当前航向
+    旋转或直接改成绝对方位；只改最后一段，前面已经飞过的形状保留。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    abs_match = TURN_ABS_RE.search(requirement)
+    rel_match = TURN_REL_RE.search(requirement)
+    uturn = next((word for word in UTURN_WORDS if word in requirement), None)
+    if not (abs_match or rel_match or uturn):
+        return
+    if abs_match:
+        anchor = abs_match.start()
+    elif rel_match:
+        anchor = rel_match.start()
+    else:
+        anchor = requirement.find(uturn)
+    side = _side_before(requirement, anchor)
+    for platform in laydown.platforms:
+        if side and platform.side != side:
+            continue
+        route = platform.route
+        heading = _current_heading(route)
+        # 多于三点说明已经是闭环巡逻航路，改末段会把闭环掰歪
+        if heading is None or len(route) > 3:
+            continue
+        if abs_match:
+            new_heading = COMPASS[abs_match.group(1)]
+            action = f"转向{abs_match.group(1)}"
+        elif rel_match:
+            delta = float(rel_match.group(2))
+            new_heading = (heading + (-delta if rel_match.group(1) in ("左转", "向左") else delta)) % 360
+            action = f"{rel_match.group(1)} {delta:g} 度"
+        else:
+            new_heading = (heading + 180) % 360
+            action = "掉头"
+        previous = route[-2]
+        last = route[-1]
+        length = max(
+            _point_distance(previous.lat, previous.lon, last.lat, last.lon), 10.0
+        )
+        lat, lon = destination(previous.lat, previous.lon, new_heading, length)
+        route[-1] = last.model_copy(update={"lat": lat, "lon": lon})
+        laydown.auto_notes.append(
+            f"{platform.name} 按“{action}”把航向改为 {new_heading:.0f}°"
+        )
+
+
+def _apply_patrol(laydown: Laydown, requirement: str) -> None:
+    """需求写“巡逻/盘旋/警戒”时，生成闭环跑道航路。
+
+    两点直线航路在几百秒的仿真里会飞出任务区；闭环航路能让平台始终
+    留在需求描述的空域内，也符合“巡逻”的战术含义。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    hit = next(
+        ((word, requirement.find(word)) for word in PATROL_WORDS if word in requirement),
+        None,
+    )
+    if not hit:
+        return
+    side = _side_before(requirement, hit[1])
+    duration = laydown.duration_sec
+    for platform in laydown.platforms:
+        if side and platform.side != side:
+            continue
+        if platform.domain not in ("air", "surface"):
+            continue
+        route = platform.route
+        speed = route[0].speed_kts if route else None
+        if not route or not speed:
+            continue
+        # 已经是闭环航路就不再重生成（修复轮会把归一化后的结构再送进来）
+        if len(route) >= 3 and (
+            _point_distance(
+                route[0].lat, route[0].lon, route[-1].lat, route[-1].lon
+            )
+            < 0.1
+        ):
+            continue
+        heading = _current_heading(route) or 90.0
+        # 一圈大致等于仿真时长：两条长边 + 两条短边
+        distance_km = speed * 0.514444 * duration / 1000.0
+        leg = min(max(distance_km / 3.0, PATROL_LEG_MIN_KM), PATROL_LEG_MAX_KM)
+        width = min(max(leg * 0.3, 3.0), 20.0)
+        start = route[0]
+        far = destination(start.lat, start.lon, heading, leg)
+        side_point = destination(far[0], far[1], (heading + 90) % 360, width)
+        back = destination(side_point[0], side_point[1], (heading + 180) % 360, leg)
+
+        def point(lat: float, lon: float) -> Waypoint:
+            return start.model_copy(
+                update={"lat": lat, "lon": lon, "speed_kts": None}
+            )
+
+        platform.route = [
+            start,
+            point(*far),
+            point(*side_point),
+            point(*back),
+            point(start.lat, start.lon),
+        ]
+        laydown.auto_notes.append(
+            f"{platform.name} 按巡逻生成 {leg:g}×{width:g} km 闭环航路"
+        )
+
+
+def _apply_detour(laydown: Laydown, requirement: str) -> None:
+    """需求写“绕过/绕开”时，给航路加一个横向让开的折线。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    hit = next(((word, requirement.find(word)) for word in DETOUR_WORDS if word in requirement), None)
+    if not hit or any(word in requirement for word in PATROL_WORDS):
+        return
+    word, pos = hit
+    clearance_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)", requirement[pos:pos + 24])
+    clearance = float(clearance_match.group(1)) if clearance_match else DEFAULT_DETOUR_KM
+    side = _side_before(requirement, pos)
+    obstacle = next(
+        (
+            platform
+            for platform in laydown.platforms
+            if platform.side != side and platform.route
+        ),
+        None,
+    )
+    for platform in laydown.platforms:
+        if side and platform.side != side:
+            continue
+        route = platform.route
+        # 只处理原始的直线航段；已是绕飞或闭环的形状不重复插点
+        if len(route) != 2:
+            continue
+        start, end = route[0], route[1]
+        bearing = _point_bearing(start.lat, start.lon, end.lat, end.lon)
+        legs = []
+        for ratio in (1.0 / 3.0, 2.0 / 3.0):
+            seg_lat = start.lat + (end.lat - start.lat) * ratio
+            seg_lon = start.lon + (end.lon - start.lon) * ratio
+            best = None
+            for sign in (1.0, -1.0):
+                lat, lon = destination(
+                    seg_lat, seg_lon, (bearing + 90.0 * sign) % 360, clearance
+                )
+                gap = (
+                    _point_distance(lat, lon, obstacle.route[0].lat, obstacle.route[0].lon)
+                    if obstacle
+                    else 0.0
+                )
+                if best is None or gap > best[0]:
+                    best = (gap, lat, lon)
+            legs.append(
+                start.model_copy(
+                    update={"lat": best[1], "lon": best[2], "speed_kts": None}
+                )
+            )
+        platform.route = [start, legs[0], legs[1], *route[1:]]
+        laydown.auto_notes.append(
+            f"{platform.name} 按“{word}”横向让开 {clearance:g} km"
+        )
+
+
 def _normalize(laydown: Laydown, requirement: str) -> None:
     """把模型给的结构按事实纠正一遍，顺序不能随意调换。
 
@@ -1072,6 +1288,9 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _separate_coincident(laydown, requirement)
     _apply_requirement_geometry(laydown, requirement)
     _normalize_headings(laydown, requirement)
+    _apply_turns(laydown, requirement)
+    _apply_patrol(laydown, requirement)
+    _apply_detour(laydown, requirement)
 
 
 def parse_laydown(requirement: str) -> tuple[Laydown, str]:
