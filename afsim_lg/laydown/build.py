@@ -1100,10 +1100,11 @@ def _side_before(requirement: str, pos: int) -> str | None:
 
 
 def _apply_turns(laydown: Laydown, requirement: str) -> None:
-    """把“转向正东 / 右转 30 度 / 掉头”落到航路末段。
+    """把“转向正东 / 右转 30 度 / 掉头”落到航路。
 
     需求里的转向是相对态势的动作，模型给不出正确航向，这里按当前航向
-    旋转或直接改成绝对方位；只改最后一段，前面已经飞过的形状保留。
+    旋转或直接改成绝对方位。带“N 秒后”的写法会先生成一段保持航向的
+    航路，再拐弯——用几何距离表达时间，比写 AFSIM 定时命令更直接。
 
     Args:
         laydown: 部署结构，就地修改。
@@ -1121,6 +1122,8 @@ def _apply_turns(laydown: Laydown, requirement: str) -> None:
     else:
         anchor = requirement.find(uturn)
     side = _side_before(requirement, anchor)
+    # “120 秒后转向” → 先沿当前航向飞 120 秒对应的距离
+    hold = re.search(r"(\d+(?:\.\d+)?)\s*秒", requirement[max(0, anchor - 14) : anchor])
     for platform in laydown.platforms:
         if side and platform.side != side:
             continue
@@ -1139,6 +1142,26 @@ def _apply_turns(laydown: Laydown, requirement: str) -> None:
         else:
             new_heading = (heading + 180) % 360
             action = "掉头"
+        speed = route[0].speed_kts or 0.0
+        if hold and speed > 0 and len(route) == 2:
+            seconds = float(hold.group(1))
+            hold_km = speed * 0.514444 * seconds / 1000.0
+            if hold_km >= 1.0:
+                start = route[0]
+                lat, lon = destination(start.lat, start.lon, heading, hold_km)
+                corner = start.model_copy(
+                    update={"lat": lat, "lon": lon, "speed_kts": None}
+                )
+                lat2, lon2 = destination(lat, lon, new_heading, HEADING_RUN_KM)
+                end = start.model_copy(
+                    update={"lat": lat2, "lon": lon2, "speed_kts": None}
+                )
+                platform.route = [start, corner, end]
+                laydown.auto_notes.append(
+                    f"{platform.name} 先沿 {heading:.0f}° 飞 {seconds:g} 秒"
+                    f"（{hold_km:.0f} km），再{action}"
+                )
+                continue
         previous = route[-2]
         last = route[-1]
         length = max(
@@ -1166,6 +1189,13 @@ def _apply_patrol(laydown: Laydown, requirement: str) -> None:
         None,
     )
     if not hit:
+        return
+    # “巡逻，120 秒后转向”已经由分段航路表达时序，再套闭环会把转向抹掉
+    if re.search(r"\d+(?:\.\d+)?\s*秒", requirement) and (
+        TURN_ABS_RE.search(requirement)
+        or TURN_REL_RE.search(requirement)
+        or any(word in requirement for word in UTURN_WORDS)
+    ):
         return
     side = _side_before(requirement, hit[1])
     duration = laydown.duration_sec

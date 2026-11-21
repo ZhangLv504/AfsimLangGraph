@@ -1075,3 +1075,53 @@ def test_detour_offsets_route_laterally():
     mid = route[1]
     lateral = abs(mid.lat - 30.0) * 111.0
     assert 40.0 <= lateral <= 60.0
+
+
+def test_timed_turn_builds_hold_then_turn_route():
+    """“120 秒后转向”要先生成保持航向的航段，再拐弯。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                    W(lat=30.0, lon=120.5, alt_m=8000),
+                ],
+            )
+        ],
+    )
+    _apply_turns(laydown, "红方战斗机向东飞行，120 秒后转向正北撤离")
+    route = laydown.platforms[0].route
+    assert len(route) == 3
+    # 第一段长度 ≈ 420 kt × 120 s ≈ 25.9 km
+    first_leg = _point_distance(
+        route[0].lat, route[0].lon, route[1].lat, route[1].lon
+    )
+    assert 24.0 <= first_leg <= 28.0
+    # 第二段朝向正北
+    second = _point_bearing(route[1].lat, route[1].lon, route[2].lat, route[2].lon)
+    assert second < 2.0 or second > 358.0
+
+
+def test_patrol_skips_when_timed_turn_present():
+    """带时序的转向优先，不再套闭环航路。"""
+    laydown = Laydown(
+        duration_sec=300.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                    W(lat=30.0, lon=120.5, alt_m=8000),
+                ],
+            )
+        ],
+    )
+    requirement = "红方战斗机巡逻，120 秒后转向正北撤离"
+    _apply_turns(laydown, requirement)
+    _apply_patrol(laydown, requirement)
+    assert len(laydown.platforms[0].route) == 3
