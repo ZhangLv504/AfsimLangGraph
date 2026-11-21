@@ -7,11 +7,11 @@
 | 层 | 代码 |
 | --- | --- |
 | 部署结构定义 | `afsim_lg/laydown/schema.py` |
-| 解析与流程编排 | `afsim_lg/laydown/build.py`（`parse_laydown` / `_contract_of` / `deploy` / `_function_checks`） |
+| 解析与流程编排 | `afsim_lg/laydown/build.py`（`parse_laydown` / `_contract_of` / `deploy` / `_function_checks` / `_requirement_checks` / `_effect_checks` / `_behavior_checks`） |
 | 模板渲染 | `afsim_lg/laydown/render.py`（`render` / `type_name` / `to_dms`） |
 | 契约定义 | `afsim_lg/contract.py`（`ScenarioContract` / `PlatformSpec` / `Expectation`） |
-| 检查与证据 | `afsim_lg/graph/checks.py`（`evaluate`） |
-| 命令行 | `afsim_lg/cli.py`（`laydown` 子命令） |
+| 检查与证据 | `afsim_lg/graph/checks.py`（`evaluate`）、`afsim_lg/laydown/build.py`（需求与行为检查） |
+| 命令行 | `afsim_lg/cli.py`（`laydown` / `build` 子命令） |
 
 ---
 
@@ -19,7 +19,7 @@
 
 ```
 自然语言需求
-   │  LAYDOWN_SYSTEM + json_mode，失败重试一次
+   │  LAYDOWN_SYSTEM + json_mode，失败最多重试 3 次
    ▼
 ① laydown.json      —— Laydown 结构（本文第 1 节）
    │  _contract_of() 确定性推导，不调用模型
@@ -30,12 +30,12 @@
 ③ main.txt          —— AFSIM 工程（第 3 节的字段→构件映射）
    │  mission.exe → output/events.evt → parse_evt()
    ▼
-④ checks / evidence —— 检查项与证据（第 4.3、4.4 节）
+④ checks / evidence —— 检查项与证据（第 4.3、4.4、4.5 节）
    ▼
 ⑤ manifest.json     —— 完整运行报告（第 4 节）；CLI 另打印摘要（第 5 节）
 ```
 
-与 `graph` 链路的区别：`graph` 让模型直接写 AFSIM 代码（适合交战小场景）；`laydown` 让模型只填槽位，代码由模板拼出来（适合多平台多装备的初始态势），出错面更小。
+与 `graph` 链路的区别：`graph` 让模型直接写 AFSIM 代码；`laydown` 让模型只填槽位，代码由模板拼出来，出错面更小。`cli build` 已全部走 `laydown`（纯态势或态势 + 行为片段），`graph` 只保留为 `cli run` 与回归集里的对照基线。
 
 ---
 
@@ -48,7 +48,9 @@
 | `scenario` | `str` | 无校验 | `""` | 一句话概括。写进 `main.txt` 文件头注释、契约 `summary`、报告 |
 | `duration_sec` | `float` | `> 0` | `300.0` | 仿真时长（秒）。渲染成 `end_time <值> sec`，同时作为契约时长检查项 |
 | `radar_frequency_mhz` | `float` | `> 0` | `9000.0` | 全场景雷达工作频率。雷达 transmitter 用它，ESM 收 `f±1000 MHz`，干扰机发 `f±500 MHz` 且 `StartJamming` 对准 `f`，保证干扰真能落在雷达带宽内 |
+| `radar_range_km` | `float \| None` | `0 < 值 ≤ 1000` | `None` | 需求写明的雷达探测距离（公里）。渲染成 `one_m2_detect_range`（km→nm）与 `maximum_range`（1.3 倍余量）；`None` 时用模板默认 80 nm。需求没写时 `parse_laydown` 会把模型自填的值清掉 |
 | `platforms` | `list[PlatformSpec]` | 无条数限制 | `[]` | 平台声明列表（见 1.2） |
+| `auto_notes` | `list[str]` | — | `[]` | 结构归一化的留痕（例如"双方初始重合，已按 40 km 默认间隔分开"），报告里有同名检查项 |
 
 ### 1.2 `PlatformSpec`（`platforms[]` 元素）
 
@@ -61,6 +63,19 @@
 | `route` | `list[Waypoint]` | 可为空 | `[]` | 航路点序列（见 1.3）。长度 ≥2 走 `route` 块，长度 1 走单点 `position` |
 | `equipment` | `list[枚举]` | 自动去重、保持声明顺序 | `[]` | 装备清单（见 1.4）。决定挂哪些组件块 |
 | `commander` | `bool` | — | `false` | 是否作指挥节点。为真时**等价于带 `comm`**：加数据链、加入本方网络、航迹对外上报 |
+| `relative` | `RelativePlacement \| None` | `anchor` 必须在它之前声明 | `None` | 相对参照平台部署（见下）。给了它就用算出的首点覆盖 `route[0]` 的位置，`route` 里的高度与速度仍然生效 |
+| `spacing_km` | `float` | `0 ≤ 值 ≤ 200` | `1.0` | 同型多平台的展开间隔。0 表示完全重合，会被「编队间距」判失败 |
+| `spacing_bearing_deg` | `float` | `0 ≤ 值 < 360` | `90.0` | 展开方向；0 为正北，90 为正东 |
+
+相对部署 `relative` 的字段：
+
+| 字段 | 类型 | 约束 | 含义 |
+| --- | --- | --- | --- |
+| `anchor` | `str` | 必须是已声明的平台名 | 参照平台。写成 `red_fighter_1` 这类带序号的名字会自动还原成声明名 |
+| `bearing_deg` | `float` | `0 ≤ 值 < 360` | 方位角，0 为正北、顺时针，90 为正东 |
+| `distance_km` | `float` | `0 < 值 ≤ 2000` | 与参照平台的距离（公里） |
+
+> 命名归一化：`count > 1` 时如果 `name` 以 `_数字` 结尾（模型常写 `red_fighter_1` 又给 `count=2`），会先剥成 `red_fighter`，实例名再由渲染层生成，避免出现 `red_fighter_1_1`。
 
 ### 1.3 `Waypoint`（`route[]` 元素）
 
@@ -69,9 +84,10 @@
 | `lat` | `float` | `-90 ≤ lat ≤ 90` | 必填 | 十进制度，南纬为负。渲染时转 DMS（`30:00:00.00n`） |
 | `lon` | `float` | `-180 ≤ lon ≤ 180` | 必填 | 十进制度，西经为负。渲染时转 DMS（`120:00:00.00e`） |
 | `alt_m` | `float` | `-100 ≤ alt_m ≤ 40000` | `0.0` | 高度（米），渲染成 `altitude <值> m msl` |
-| `speed_kts` | `float \| None` | `0 < speed_kts ≤ 3000` | `None` | 速度（节）。`None` 表示沿用上一段，渲染时整段省略 |
+| `speed_kts` | `float \| None` | `0 ≤ speed_kts ≤ 3000` | `None` | 速度（节）。`None` 表示沿用上一段，渲染时整段省略；地面/水面静止平台写 `0`，渲染时同样不写 `speed` |
 
 > 关于首点速度：schema **不做**必填校验，只在 `LAYDOWN_SYSTEM` prompt 里要求"首点必须带 `speed_kts`"。缺了会渲染出无速度的航路点，飞机从静止起步——属于模型侧约定，不是结构约束。
+> 下界是 `≥ 0` 而不是 `> 0`：地面雷达站的 `speed_kts` 天然为 0，早先的 `gt=0` 会让整轮解析失败。
 
 ### 1.4 枚举取值（当前全部可选项）
 
@@ -79,16 +95,18 @@
 | --- | --- | --- |
 | `side` | `red` `blue` `green` `white` | `side <值>`；中文名见 `SIDE_LABEL`（红/蓝/绿/白方），当前仅用于展示语境 |
 | `domain` | `air` `ground` `surface` `subsurface` | `WSF_AIR_MOVER` / `WSF_GROUND_MOVER` / `WSF_SURFACE_MOVER` / `WSF_SUBSURFACE_MOVER` |
-| `equipment` | `radar`（搜索雷达） `eoir`（光电红外） `esm`（电子侦察） `jammer`（噪声干扰） `comm`（数据链） | 见第 3 节 |
+| `equipment` | `radar`（搜索雷达） `eoir`（光电红外） `esm`（电子侦察） `jammer`（噪声干扰） `comm`（数据链） `aam`（空空导弹） `sam`（地空导弹） | 见第 3 节 |
 
-火力武器（导弹、火炮等）**尚未纳入**本层枚举，留到交战阶段。
+火力（`aam` / `sam`）已纳入枚举：挂上后渲染出完整的 `MISSILE` 平台类型、`weapon_effects` 与一个自动交战脚本（见 3.2）。但**弹药数量不建模**，模板恒写 `quantity 2`，需求里的"N 枚"目前不会生效。
 
 ### 1.5 校验与归一化规则
 
 - `equipment` 有 `field_validator`：`list(dict.fromkeys(...))` 去重并保持声明顺序，避免重复组件。
 - 数值越界（`lat`/`lon`/`alt_m`/`speed_kts`/`count`/`duration_sec`/`radar_frequency_mhz`）由 pydantic 拒绝，`ValidationError` 属于 `ValueError`。
-- 解析失败重试一次，第二次把上一次的错误文本回传给模型（`laydown.build.parse_laydown`）。
-- 两次都失败：降级为 `Laydown(scenario=需求前 100 字)`，此时 `platforms` 为空；错误写入 `laydown_error.txt`，并进报告的 `parse_error`。
+- 解析失败最多重试 **3 次**（`laydown.build.parse_laydown`），从第二次起把上一次的错误文本回传给模型。
+- 结构合法但兵力残缺（需求点名的阵营没有平台、要求火力却没挂弹）也算失败，同样重试 3 次。
+- 三次都失败：降级为 `Laydown(scenario=需求前 100 字)`。此时 `platforms` 为空，`deploy` 直接早退并判 `failed`；错误写入 `laydown_error.txt` 与报告的 `parse_error`。
+- `parse_error` 非空时**一律不判通过**，即便 `platforms` 非空、渲染与 `mission.exe` 都能跑通——兵力不完整不能算验收成功。
 
 ### 1.6 完整示例（结构上合法的最小与典型）
 
@@ -121,6 +139,26 @@
   ]
 }
 ```
+
+带相对关系与编队的写法（需求写"东北方向 100 公里""4 架、间距 5 公里"时）：
+
+```json
+{
+  "scenario": "红方编队巡逻，蓝方预警机在东北 100 公里警戒",
+  "duration_sec": 300,
+  "radar_range_km": 120,
+  "platforms": [
+    {"name": "red_fighter", "side": "red", "domain": "air", "count": 4,
+     "spacing_km": 5, "spacing_bearing_deg": 90, "equipment": ["radar", "comm"],
+     "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420}]},
+    {"name": "blue_awacs", "side": "blue", "domain": "air", "equipment": ["radar", "comm"],
+     "relative": {"anchor": "red_fighter", "bearing_deg": 45, "distance_km": 100},
+     "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 10000, "speed_kts": 350}]}
+  ]
+}
+```
+
+渲染结果：`red_fighter_1 … _4` 沿正东每 5 km 一架；`blue_awacs` 落在红方首架东北 100 km（约 `30:38n / 120:44e`）。
 
 ### 1.7 不落 JSON 的派生属性
 
@@ -155,9 +193,11 @@
 | `count` | `PlatformSpec.count` | `3` |
 | `main_entity` | `PlatformSpec.name` | `"red_fighter_1"` |
 | `sensors` | `radar`→`雷达`、`eoir`→`光电`、`esm`→`电子侦察` | `["雷达"]` |
-| `weapons` | 有 `jammer` → `["干扰机"]` | `["干扰机"]` |
+| `weapons` | `jammer`→`干扰机`、`aam`/`sam`→`武器` | `["干扰机"]` |
 
 **为什么 `expectations` 恒为空**：部署态里"蓝方雷达被红方干扰压制"是合理结果，按方断言 `jam` 会把自己的成功判成失败。因此功能是否工作改由第 4.3 节的整体检查（只看有没有事件、不分阵营）负责。
+
+**注意这层的局限**：契约由 `Laydown` 反推，`render` 又是确定性的，所以「阵营覆盖 / 平台数量 / 平台域 / 装备」这四项等价于"渲染器是否正常"，通过它们不代表需求被满足。需求层面的验证在 4.5 节，用需求原文当独立信源。
 
 契约派生属性（同样不落 JSON）：`expected_sides`（阵营集合）、`expected_platform_count`（`count` 之和，即"至少多少个 platform 实例"）、`needs_event_evidence`（是否有事件要求，部署态恒 `false`）。
 
@@ -172,10 +212,11 @@
 | 规则 | 结果 |
 | --- | --- |
 | `platform_type` 名 | `<SIDE大写>_<DOMAIN大写>_<装备码>` |
-| 装备码 | `radar`→`R`，`eoir`→`O`，`esm`→`E`，`jammer`→`J`，按字母排序后拼接 |
+| 装备码 | `radar`→`R`，`eoir`→`O`，`esm`→`E`，`jammer`→`J`，`aam`→`M`，`sam`→`S`，按字母排序后拼接 |
 | 通信标记 | 有 `comm` 或 `commander` 时末尾加 `C` |
 | 无任何装备 | 后缀为 `B`（base） |
-| 实例名 | `count == 1` → `name`；否则 `name_1 … name_N` |
+| 实例名 | `count == 1` → `name`；否则 `name_1 … name_N`（声明名尾部的 `_数字` 先被剥掉） |
+| 编队展开 | 第 i 个实例沿 `spacing_bearing_deg` 平移 `i × spacing_km`，整条航路一起平移 |
 | 复用 | 同 `side + domain + 装备组合` 共用一个 `platform_type`，只定义一次 |
 
 例：红方空中带雷达+通信 → `RED_AIR_RC`；红方空中只带干扰+通信 → `RED_AIR_JC`。
@@ -184,11 +225,12 @@
 
 | `equipment` | 生成的 AFSIM 构件 | 关键参数 |
 | --- | --- | --- |
-| `radar` | `sensor radar WSF_RADAR_SENSOR` | `frame_time 4 sec`、`one_m2_detect_range 80 nm`、`maximum_range 150 nm`、`reports_location/velocity/bearing`、`internal_link track_proc`、transmitter `power 200 kw` + `frequency <radar_frequency_mhz> mhz`、receiver `bandwidth 1.0 mhz` |
+| `radar` | `sensor radar WSF_RADAR_SENSOR` | `frame_time 4 sec`、`one_m2_detect_range 80 nm`（有 `radar_range_km` 时按 km→nm 换算）、`maximum_range 150 nm`（有值时取 1.3 倍）、`reports_location/velocity/bearing`、`internal_link track_proc`、transmitter `power 200 kw` + `frequency <radar_frequency_mhz> mhz`、receiver `bandwidth 1.0 mhz` |
 | `eoir` | `sensor eoir WSF_EOIR_SENSOR` | `frame_time 2 sec`、`maximum_range 40 nm`、**`angular_resolution 0.1 degrees`（必填，缺了引擎初始化即报错）** |
 | `esm` | `sensor esm WSF_ESM_SENSOR` | `frame_time 2 sec`、`maximum_range 200 nm`、`reports_bearing/frequency`、`frequency_band <f-1000> mhz <f+1000> mhz`（被动侦察必须声明频段） |
 | `jammer` | `weapon jammer WSF_RF_JAMMER` + `processor ecm WSF_SCRIPT_PROCESSOR` | 发射机 `power 2000 w`、`frequency_band <f-500> mhz <f+500> mhz`、`JAMMER_ANTENNA`、`electronic_attack → noise_jamming → power_effect WSF_JAMMER_POWER_EFFECT`；脚本处理器在首个 `on_update` 调 `jam.StartJamming(<f*1e6>, 10000000.0, "noise_jamming")` 后置 `started = true` |
 | `comm` | `comm datalink BASIC_COMM` | `group_join <SIDE>_NET`、`internal_link track_proc` |
+| `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 10 m 0.5`）；武器 `quantity 2`（**固定值**）；脚本在 5 s 后遍历平台，对 12 km 内最近敌方 `CueToTarget` + `Fire`，只打一次 |
 | （派生） | `processor track_proc WSF_TRACK_PROCESSOR` | 有 `radar` 或 `comm` 才挂；`report_interval/update_interval 4 sec`、`purge_interval 60 sec`；有 `comm` 或 `commander` 再写 `report_to_group <SIDE>_NET via datalink` |
 
 ### 3.3 空间域 → mover
@@ -273,13 +315,54 @@
 | `装备:武器` | 契约 `weapons` 命中词表 | 同上（部署态里 `干扰机` 不在词表内，通常不产生此项） |
 | `事件证据` + `事件:<kind>` | 契约 `expectations` 非空 | **部署态恒不出现**（`expectations` 恒空） |
 
-由 `_function_checks()` 追加，只看"有没有事件"、不分阵营、不看压制是否成功：
+由 `_function_checks()` 追加，只看"有没有事件"、不分阵营、不看压制是否成功。**单平台或单阵营时跳过**探测/干扰/火力检查——没有对端时事件本来就该是 0：
 
 | `name` | 触发条件 | 判定 | `detail` 示例 |
 | --- | --- | --- | --- |
-| `雷达探测` | 任一方有 `radar` | `evidence.detect_attempts > 0` | `探测尝试 2000 次，最远 74.138 km` |
-| `干扰发射` | 任一方有 `jammer` | `evidence.jammings > 0` | `干扰尝试 2000 次，最大 J/S 88.51 dB` |
-| `通信链路` | 任一平台有 `comm` 或 `commander` | `evidence.messages > 0` | `消息 2000 条，送达率 1` |
+| `雷达探测` | 任一方有 `radar`，且有敌对平台 | `evidence.detect_attempts > 0` | `探测尝试 2000 次，最远 74.138 km` |
+| `干扰发射` | 任一方有 `jammer`，且有敌对平台 | `evidence.jammings > 0` | `干扰尝试 2000 次，最大 J/S 88.51 dB` |
+| `通信链路` | 同方有 ≥2 个通信节点（按 `count` 折算实例数） | `evidence.messages > 0` | `消息 2000 条，送达率 1` |
+| `火力交战` | 有 `aam`/`sam` 且敌我最近 ≤12 km | `evidence.fires > 0` | `发射 1 次，命中 1 次，摧毁 0 个` |
+| `火力挂载` | 有 `aam`/`sam` 但最近敌方 >12 km | 恒 `true`（只验挂载） | `最近敌方 58 km，超出 12 km 交战距离，只验挂载` |
+| `事件顺序` | 需求含「发现后…发射」 | 首个发射时间 ≥ 首个探测时间 | `首次探测 12s，首次发射 13s` |
+
+由需求原文追加（4.5 节），把验收挂回需求而不是契约：
+
+| `name` | 触发条件 | 判定 | `detail` 示例 |
+| --- | --- | --- | --- |
+| `需求阵营` | 需求出现「红方/蓝方/绿方/白方」 | 每个被点名的阵营都至少一个平台 | `缺少 蓝方 平台` |
+| `需求装备` | 需求出现装备词 | 需求提到的装备都在部署里（见 4.5 词表） | `缺少 jammer/aam` |
+| `需求数量` | 需求写「N 架/个/部/艘/辆/台/门」 | 数字之和等于平台实例数；出现「各/分别」时跳过 | `需求数到 3 个平台，部署 3 个` |
+| `探测距离` | 需求写「探测 N 公里」 | `radar_range_km` 与需求相差 ≤20% | `需求 80 km，部署 80 km` |
+| `干扰压制` | 需求写「压制」且有 `jammer`、双方都有平台 | `max_jammer_js_db ≥ 10` | `最大 J/S 80.17 dB（阈值 10 dB）` |
+
+几何与编队（4.5 节的距离/方位抽取 + `resolve_routes` 的换算结果）：
+
+| `name` | 触发条件 | 判定 | `detail` 示例 |
+| --- | --- | --- | --- |
+| `需求间距` | 需求写「相距/距离/间隔 N 公里」「N 公里外/处」 | 存在跨阵营实例对，距离差 ≤25% | `需求 100 km，实际最近 100 km` |
+| `需求方位` | 需求同时给了方位词（东北/正东…） | 该实例对的方位与距离同时落在 ±30°/±30% 内 | `方位不符：45°/100 km` |
+| `编队间距` | 有 `count > 1` 的平台 | 间距 >0；需求写了「间距 N 公里」时（且同方）差 ≤40% | `red_fighter 间距 1 km ≠ 需求 5 km` |
+| `初始间距` | 存在跨阵营实例对 | 最近一对 ≥0.5 km（敌对平台重叠必判失败） | `跨阵营最近 0.4 km，已重叠` |
+| `结构归一化` | `laydown.auto_notes` 非空 | 恒 `true`，说明做过什么调整 | `blue_fighter 与 red_fighter 初始重合，已按 40 km 默认间隔分开` |
+
+装备约束：
+
+| `name` | 触发条件 | 判定 |
+| --- | --- | --- |
+| `装备适配` | 总会检查 | 域与装备相容：潜艇不挂 `radar`/`aam`，地面/水面不挂 `aam`，空中不挂 `sam` |
+| `装备超出需求` | 出现 `jammer`/`aam`/`sam` | 需求必须出现对应词（干扰压制 / 导弹火力…），否则判失败 |
+
+行为层（仅 `build` 判定需要片段时）：
+
+| `name` | 触发条件 | 判定 |
+| --- | --- | --- |
+| `行为片段` | 总会出现 | 片段非空（生成 3 次仍不合规时记失败原因） |
+| `行为目标` | 片段里有 `edit platform` | 被编辑的平台名必须真实存在于渲染出的 `main.txt` 实例行 |
+| `行为开火` | 片段里出现 `Fire(` | `evidence.fires > 0`，防止"写了脚本但条件永不满足" |
+| `行为干扰` | 片段里出现 `StartJamming(` | `evidence.jammings > 0` |
+
+判定：`status = passed` 当且仅当 `parse_error` 为空 **且** `mission.ok` **且** 所有检查项 `ok`。
 
 ### 4.4 `evidence`（evt 解析后的精简证据）
 
@@ -305,6 +388,27 @@
 `PLATFORM_ADDED`、`SENSOR_TRACK_INITIATED`、`SENSOR_TRACK_DROPPED`、`SENSOR_DETECTION_ATTEMPT`、`WEAPON_FIRED`、`WEAPON_HIT`、`WEAPON_MISSED`、`PLATFORM_BROKEN`、`JAMMING_ATTEMPT`、`MESSAGE_TRANSMITTED`、`MESSAGE_RECEIVED`
 
 > 明细列表（`detections`/`jammings`/`messages`/`detect_attempts` 的行级数据）只存在于内存与 `EvtSummary`，**不写进报告**，避免把整份 evt 灌进留痕。
+
+### 4.5 需求检查：验收的第二个信源
+
+契约由部署态反推，所以 `evaluate()` 那几项只能证明渲染器正常。`_requirement_checks()` 换一个方向：从需求原文抽事实，再和部署结果比对。
+
+阵营词直接映射 `side`（红方/蓝方/绿方/白方）。
+
+装备词表（`EQUIPMENT_WORDS`，同一行命中任一即可）：
+
+| 需求词 | 需要的装备 |
+| --- | --- |
+| 雷达 | `radar` |
+| 光电、红外 | `eoir` |
+| 侦察 | `esm` 或 `eoir` |
+| 干扰、压制 | `jammer` |
+| 数据链、通信、组网、共享 | `comm` |
+| 导弹、火力、打击、交战、发射 | `aam` 或 `sam` |
+
+数量只认「数字或中文数字 + 平台量词」（`架 / 个 / 部 / 艘 / 辆 / 台 / 门`），`枚` 故意排除——那是弹药数，混进来会把平台数算错。需求写「各两架」「分别部署」时无法确定总数，整项跳过：宁可少判一项，也不要制造误判。
+
+取舍点：词表是字面匹配，不理解否定语义（"不需要雷达"仍会要求 `radar`）；数量按总量核对，不按方核对。这两条都写在 7 节边界里。
 
 ---
 
@@ -338,6 +442,7 @@
 | `laydown.json` | 总是 | 第 1 节结构，`indent=1`，中文原样 |
 | `laydown_error.txt` | 仅解析失败 | 模型最后一次的校验错误 |
 | `main.txt` | 总是 | 第 3 节渲染出的 AFSIM 工程 |
+| `behavior.txt` | 仅行为层生成成功 | 模型给出的 `edit platform` 片段原始文本（已并入 `main.txt`） |
 | `mission_stdout.log` | 仅静态检查通过 | `mission.exe` 完整输出 |
 | `output/events.evt` | 引擎生成 | 事件流，验收的唯一事实来源 |
 | `manifest.json` | 总是 | 第 4 节完整报告 |
@@ -346,9 +451,16 @@
 
 ## 7. 已知边界
 
-1. **不含火力**：`Equipment` 只有 `radar/eoir/esm/jammer/comm`，导弹、火炮、命中判定都不在本层；`expectations` 因此恒空，部署态只保证"初始态势搭对、装备真的在跑"。
-2. **`route` 为空不写位置**：`_platform_instance` 在 `route` 为空时既没有 `route` 块也没有 `position` 行，平台会落在引擎默认位置。当前不作为错误拦截。
-3. **首点速度不校验**：`speed_kts` 只受 `> 0` 与 `≤ 3000` 约束，是否有速度靠 prompt 约束，schema 不强制。
-4. **同类型合并不看 `route`/`count`/`name`**：只要 `side + domain + 装备组合` 相同就共用一个 `platform_type`，因此同名不同类型不会冲突，但航路完全靠实例行区分。
-5. **功能检查不分阵营、不判压制效果**：`雷达探测`/`干扰发射`/`通信链路` 只验证"产生了事件"，压制是否成功要看 `evidence.detect_attempt_rate` 与 `max_jammer_js_db`，不作为通过条件。
-6. **报告不含行级事件明细**：明细限 2000 条且只在内存，报告里只有计数与三个标量指标。
+1. **弹药数量不建模**：`aam`/`sam` 只表示"挂了火力"，模板恒写 `quantity 2`；需求里的"N 枚"不生效，也不区分弹种射程。
+2. **没有修复轮**：`deploy()` 是单发流程，`mission.exe` 失败直接判 `failed`。模板部分出错说明渲染器有 bug，应改代码而不是回灌模型；只有行为片段值得按编译错误重试，目前尚未实现。
+3. **`route` 为空不写位置**：`_platform_instance` 在 `route` 为空时既没有 `route` 块也没有 `position` 行，平台会落在引擎默认位置。当前不作为错误拦截。
+4. **首点速度不校验**：`speed_kts` 只受 `≥ 0` 与 `≤ 3000` 约束，是否有速度靠 prompt 约束，schema 不强制。
+5. **同类型合并不看 `route`/`count`/`name`**：只要 `side + domain + 装备组合` 相同就共用一个 `platform_type`，因此同类不同航路不会冲突，但航路完全靠实例行区分。
+6. **需求几何抽取是字面匹配**：只认「相距/距离/间隔/方向/方位」+「N 公里」以及「N 公里外/处」，容差 ±25%（方位 ±30°）；「迎面/追击/转向」这类朝向语义没有建模——它不改变坐标，只影响模型怎么摆，验收也看不出来。
+7. **平台类型没有建模**：`反潜机`/`预警机`/`驱逐舰` 只能映射成 `domain + equipment` 的组合，模型自由选择，可能出现"反潜机变成空中侦察机"这类偏差；没有 `category`、平台特征与型号。
+8. **重叠自动归一化**：需求没给相对关系、敌对平台又落在同一点时，`parse_laydown` 会把后声明的一方沿正东平移 40 km，并写进 `auto_notes`。这是布局默认值，不是需求推导结果。
+9. **需求检查是字面匹配**：`EQUIPMENT_WORDS` 不处理否定句（"不需要雷达"仍会要求 `radar`）；数量按总量核对、不按方核对；「各 / 分别」等含糊写法整项跳过。词表外的新装备不会产生检查项。
+10. **功能检查不分阵营**：`雷达探测`/`干扰发射`/`通信链路` 只验证"产生了事件"，"红方压制蓝方"与"蓝方压制红方"都会通过。`干扰压制` 只卡 J/S 阈值，不看 `detect_attempt_rate` 是否下降。
+11. **行为层只能编辑已存在的实例**：`count > 1` 时工程里只有 `name_1 … name_N`，写 base name 会被静态检查拦下；片段一旦判定不合规，被拒的那几次不落盘，只保留最后一次错误。
+12. **片段白名单是宽松的**：`变量.方法()` 只拦"在所有脚本类里都找不到"的名字，`trk.Platform()` 这类"存在但不属于该类"的调用会漏放，要等 `mission.exe` 编译报错才暴露；而部署态没有修复轮，此时整轮判失败。
+13. **报告不含行级事件明细**：明细限 2000 条且只在内存，报告里只有计数与三个标量指标。

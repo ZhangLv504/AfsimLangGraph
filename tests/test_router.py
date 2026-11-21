@@ -10,15 +10,15 @@ def test_pure_laydown_goes_to_template():
     assert "没有时序" in reason
 
 
-def test_conditional_timing_goes_to_graph():
-    """含条件时序的需求必须走生成层。"""
+def test_conditional_timing_routes_to_behavior():
+    """含条件时序的需求走态势 + 行为片段，不再走自由生成。"""
     for text in (
         "红方雷达发现目标后，随后由战斗机发射导弹",
         "红方先侦察再转火，协同压制蓝方雷达",
         "每隔 30 秒轮换一次值班雷达",
     ):
         mode, _ = detect_mode(text)
-        assert mode == "graph", text
+        assert mode == "laydown+behavior", text
 
 
 def test_carrying_missiles_is_still_structure_only():

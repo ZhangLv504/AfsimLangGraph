@@ -1,14 +1,27 @@
 """部署态渲染与契约推导的单元测试。"""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 from afsim_lg.config import get_settings
 from afsim_lg.laydown import Laydown, render
 from afsim_lg.laydown import build
-from afsim_lg.laydown.build import _contract_of, _function_checks
-from afsim_lg.laydown.render import to_dms
+from afsim_lg.laydown.build import (
+    _behavior_checks,
+    _contract_of,
+    _effect_checks,
+    _equipment_checks,
+    _function_checks,
+    _geometry_checks,
+    _instance_points,
+    _point_bearing,
+    _point_distance,
+    _requirement_checks,
+    _separate_coincident,
+)
+from afsim_lg.laydown.render import destination, instance_names, resolve_routes, to_dms
 from afsim_lg.laydown.schema import PlatformSpec as P
-from afsim_lg.laydown.schema import Waypoint as W
+from afsim_lg.laydown.schema import RelativePlacement, Waypoint as W
 
 
 def make_laydown() -> Laydown:
@@ -115,6 +128,27 @@ def test_function_checks_report_equipment_activity():
     assert "干扰发射" not in by_name
 
 
+def test_function_checks_count_comm_instances():
+    """同方一条 count=2 的通信声明在工程里是两个节点，应当触发通信检查。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_pair",
+                side="red",
+                domain="air",
+                count=2,
+                equipment=["comm"],
+                route=[W(lat=30.0, lon=120.0)],
+            )
+        ]
+    )
+    by_name = {
+        check["name"]: check
+        for check in _function_checks(laydown, {"messages": 0, "comm_delivery_ratio": 0.0})
+    }
+    assert by_name["通信链路"]["ok"] is False
+
+
 def test_deploy_stops_early_when_parse_fails(tmp_path, monkeypatch):
     """解析彻底失败时早退：不渲染、不启动进程，报告里如实带失败原因。"""
     settings = replace(get_settings(), runs_dir=tmp_path / "runs")
@@ -187,3 +221,417 @@ def test_semantic_check_catches_missing_side():
     # 需求要求火力却没挂 aam/sam 也要报出来
     problem = _semantic_problem(laydown, "红方携带导弹巡逻")
     assert "aam" in problem
+
+
+def test_requirement_checks_use_requirement_text():
+    """验收要对着需求原文判，不能只看由部署态反推的契约。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_site",
+                side="red",
+                domain="surface",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0)],
+            )
+        ]
+    )
+    by_name = {
+        check["name"]: check
+        for check in _requirement_checks("红方雷达探测，蓝方干扰机实施压制", laydown)
+    }
+    assert by_name["需求阵营"]["ok"] is False
+    assert "蓝方" in by_name["需求阵营"]["detail"]
+    # 需求提到干扰，部署里只有雷达
+    assert by_name["需求装备"]["ok"] is False
+    assert "jammer" in by_name["需求装备"]["detail"]
+
+
+def test_requirement_count_matches_platform_instances():
+    """按“数字 + 平台量词”核对平台个数，含糊表述直接跳过。"""
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", domain="air", count=2, route=[W(lat=30, lon=120)]),
+            P(name="blue_fighter", side="blue", domain="air", route=[W(lat=30.4, lon=120.4)]),
+        ]
+    )
+    by_name = {
+        check["name"]: check for check in _requirement_checks("红方两架战斗机、蓝方一架战斗机", laydown)
+    }
+    assert by_name["需求数量"]["ok"] is True
+
+    # “各两架”无法确定总数，不该产生数量检查项
+    names = {check["name"] for check in _requirement_checks("红蓝各两架战斗机", laydown)}
+    assert "需求数量" not in names
+
+    # 数量对不上时要判失败
+    mismatch = {
+        check["name"]: check
+        for check in _requirement_checks("红方三架战斗机、蓝方一架战斗机", laydown)
+    }
+    assert mismatch["需求数量"]["ok"] is False
+
+
+def test_effect_check_requires_jammer_js_threshold():
+    """有干扰机且要求压制时，J/S 不足不能算通过。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_jammer",
+                side="red",
+                domain="air",
+                equipment=["jammer"],
+                route=[W(lat=30, lon=120)],
+            ),
+            P(name="blue_radar", side="blue", domain="surface", equipment=["radar"], route=[W(lat=30.5, lon=120.5)]),
+        ]
+    )
+    requirement = "红方干扰机对蓝方雷达实施压制"
+    assert _effect_checks(requirement, laydown, {"max_jammer_js_db": 3.0})[0]["ok"] is False
+    assert _effect_checks(requirement, laydown, {"max_jammer_js_db": 42.0})[0]["ok"] is True
+    # 需求没提压制就不产生这项检查
+    assert _effect_checks("红方干扰机巡逻", laydown, {"max_jammer_js_db": 0.0}) == []
+
+
+def test_behavior_checks_require_real_effect():
+    """片段语法合法不等于生效：目标平台与声明的事件都要验。"""
+    main = "platform red_fighter_1 RED_AIR_R\n   side red\nend_platform\n"
+    fragment = (
+        "edit platform red_fighter_1\n"
+        "   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      on_update\n"
+        "         WsfWeapon w = PLATFORM.Weapon(\"aam\");\n"
+        "         w.Fire(trk);\n"
+        "      end_on_update\n"
+        "   end_processor\nend_platform"
+    )
+    by_name = {
+        check["name"]: check
+        for check in _behavior_checks(
+            fragment, main, {"fires": 0}, "红方雷达发现后发射导弹"
+        )
+    }
+    assert by_name["行为目标"]["ok"] is True
+    assert by_name["行为开火"]["ok"] is False
+
+    ghost = fragment.replace("red_fighter_1", "ghost")
+    by_name = {
+        check["name"]: check
+        for check in _behavior_checks(ghost, main, {"fires": 3}, "红方雷达发现后发射导弹")
+    }
+    assert by_name["行为目标"]["ok"] is False
+    assert by_name["行为开火"]["ok"] is True
+
+    # 需求没要求开火时，片段里多写的 Fire 不参与判定
+    names = {
+        check["name"]
+        for check in _behavior_checks(fragment, main, {"fires": 0}, "红方雷达警戒巡逻")
+    }
+    assert "行为开火" not in names
+
+
+def test_deploy_rejects_partial_laydown(tmp_path, monkeypatch):
+    """语义残缺（漏掉需求点名的阵营）时不能判通过，即便渲染能跑通。"""
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    partial = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                domain="air",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        build, "parse_laydown", lambda requirement: (partial, "需求提到蓝方，但没有 blue 平台")
+    )
+    monkeypatch.setattr(
+        build,
+        "render",
+        lambda laydown: {"main.txt": "platform red_fighter RED_AIR_R\n   side red\nend_platform\n"},
+    )
+    monkeypatch.setattr(
+        build,
+        "run_mission",
+        lambda run_dir, timeout_sec=300: SimpleNamespace(
+            ok=True, exit_code=0, elapsed_sec=0.01, errors=[], timed_out=False, output=""
+        ),
+    )
+    monkeypatch.setattr(build, "find_evt", lambda run_dir: None)
+    monkeypatch.setattr(build, "evaluate", lambda *args: ([], {"evt_present": False}))
+
+    report = build.deploy("红方战斗机巡逻，蓝方战斗机接近", run_id="laydown-partial")
+
+    assert report["status"] == "failed"
+    assert report["parse_error"].startswith("需求提到蓝方")
+    # 失败原因要能从检查项里读出来，而不是只有一个笼统的 failed
+    assert any(check["name"] == "需求阵营" and not check["ok"] for check in report["checks"])
+
+
+def test_relative_placement_uses_bearing_and_distance():
+    """相对部署要按大圆公式换算，不能沿用模型随手写的占位坐标。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_site",
+                side="red",
+                domain="surface",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                route=[W(lat=0.0, lon=0.0, alt_m=8000, speed_kts=420)],
+                relative=RelativePlacement(
+                    anchor="red_site", bearing_deg=45.0, distance_km=100.0
+                ),
+            ),
+        ]
+    )
+    blue = resolve_routes(laydown)["blue_fighter"][0]
+    # 正算结果与 haversine 反算应当一致，误差在 1 km 内
+    assert abs(_point_distance(30.0, 120.0, blue.lat, blue.lon) - 100.0) < 1.0
+    assert abs(_point_bearing(30.0, 120.0, blue.lat, blue.lon) - 45.0) < 1.0
+    # 高度与速度来自 route，不能被相对部署丢掉
+    assert blue.alt_m == 8000
+    assert blue.speed_kts == 420
+
+
+def test_formation_expands_instances_without_overlap():
+    """count>1 要按间隔展开，并且剥掉模型给名字加的重复序号。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter_1",
+                side="red",
+                domain="air",
+                count=3,
+                spacing_km=5.0,
+                spacing_bearing_deg=90.0,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            )
+        ]
+    )
+    platform = laydown.platforms[0]
+    assert platform.name == "red_fighter"
+    assert instance_names(platform) == [
+        "red_fighter_1",
+        "red_fighter_2",
+        "red_fighter_3",
+    ]
+    points = _instance_points(laydown, resolve_routes(laydown))
+    # 首尾两架相距 2×5 km
+    first, last = points[0], points[-1]
+    assert abs(_point_distance(first[2], first[3], last[2], last[3]) - 10.0) < 0.5
+
+
+def test_geometry_checks_flag_coincident_and_pass_relative():
+    """需求写“100 公里外”时，两平台重合必须判失败；按相对部署摆放则通过。"""
+    coincident = Laydown(
+        platforms=[
+            P(
+                name="red_site",
+                side="red",
+                domain="surface",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                route=[W(lat=30.0, lon=120.0)],
+            ),
+        ]
+    )
+    requirement = "红方雷达站探测，蓝方战斗机从 100 公里外接近"
+    by_name = {
+        check["name"]: check
+        for check in _geometry_checks(requirement, coincident, resolve_routes(coincident))
+    }
+    assert by_name["需求间距"]["ok"] is False
+
+    placed = Laydown(
+        platforms=[
+            P(
+                name="red_site",
+                side="red",
+                domain="surface",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                route=[W(lat=0.0, lon=0.0)],
+                relative=RelativePlacement(
+                    anchor="red_site", bearing_deg=90.0, distance_km=100.0
+                ),
+            ),
+        ]
+    )
+    requirement = "红方雷达站，蓝方战斗机在正东方向 100 公里处"
+    by_name = {
+        check["name"]: check
+        for check in _geometry_checks(requirement, placed, resolve_routes(placed))
+    }
+    assert by_name["需求间距"]["ok"] is True
+    assert by_name["需求方位"]["ok"] is True
+
+
+def test_formation_check_uses_requirement_spacing():
+    """需求写了间距就按它校验，间距为 0 视为未展开。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                domain="air",
+                count=4,
+                spacing_km=1.0,
+                route=[W(lat=30.0, lon=120.0)],
+            )
+        ]
+    )
+    requirement = "红方 4 架战斗机编队飞行，间距 5 公里"
+    by_name = {
+        check["name"]: check
+        for check in _geometry_checks(requirement, laydown, resolve_routes(laydown))
+    }
+    assert by_name["编队间距"]["ok"] is False
+    assert "5 km" in by_name["编队间距"]["detail"]
+
+    laydown.platforms[0].spacing_km = 0.0
+    by_name = {
+        check["name"]: check
+        for check in _geometry_checks(requirement, laydown, resolve_routes(laydown))
+    }
+    assert by_name["编队间距"]["ok"] is False
+    assert "未展开" in by_name["编队间距"]["detail"]
+
+
+def test_equipment_checks_reject_domain_violation():
+    """潜艇挂雷达、空中平台挂地空导弹都要在静态检查阶段拦下。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_sub",
+                side="red",
+                domain="subsurface",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0, alt_m=-100)],
+            ),
+            P(
+                name="blue_jet",
+                side="blue",
+                domain="air",
+                equipment=["sam"],
+                route=[W(lat=30.5, lon=120.5, alt_m=8000)],
+            ),
+        ]
+    )
+    by_name = {check["name"]: check for check in _equipment_checks("红蓝对抗", laydown)}
+    assert by_name["装备适配"]["ok"] is False
+    assert "潜艇不挂雷达" in by_name["装备适配"]["detail"]
+    assert "空中平台不挂地空导弹" in by_name["装备适配"]["detail"]
+
+
+def test_equipment_checks_flag_unrequested_jammer():
+    """需求没提干扰却挂了干扰机，属于超出需求的装备。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                domain="air",
+                equipment=["radar", "jammer"],
+                route=[W(lat=30.0, lon=120.0)],
+            )
+        ]
+    )
+    by_name = {
+        check["name"]: check for check in _equipment_checks("红方战斗机巡逻", laydown)
+    }
+    assert by_name["装备超出需求"]["ok"] is False
+    assert "jammer" in by_name["装备超出需求"]["detail"]
+
+
+def test_function_checks_skip_without_opponent():
+    """单平台场景没有对端，不该要求探测或通信事件。"""
+    solo = Laydown(
+        platforms=[
+            P(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                equipment=["radar", "comm"],
+                route=[W(lat=30.0, lon=120.0, alt_m=12000, speed_kts=450)],
+            )
+        ]
+    )
+    names = {
+        check["name"] for check in _function_checks(solo, {"messages": 0})
+    }
+    assert "雷达探测" not in names
+    assert "通信链路" not in names
+
+
+def test_radar_range_from_requirement():
+    """需求给了探测距离就替换模板默认值，并参与验收。"""
+    laydown = Laydown(
+        radar_range_km=120.0,
+        platforms=[
+            P(
+                name="red_site",
+                side="red",
+                domain="surface",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                route=[W(lat=30.5, lon=120.5, alt_m=8000)],
+            ),
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    # 120 km ≈ 64.8 nm
+    assert "one_m2_detect_range 64.8 nm" in text
+    by_name = {
+        check["name"]: check
+        for check in _requirement_checks("红方雷达探测 120 公里内的蓝方飞机", laydown)
+    }
+    assert by_name["探测距离"]["ok"] is True
+
+
+def test_coincident_opposing_platforms_are_separated():
+    """需求没给几何关系时，重叠的敌对平台按默认间隔摆开并留痕。"""
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", domain="air", route=[W(lat=30.0, lon=120.0)]),
+            P(name="blue_fighter", side="blue", domain="air", route=[W(lat=30.0, lon=120.0)]),
+        ]
+    )
+    _separate_coincident(laydown, "红蓝战斗机在同一空域对抗")
+    points = _instance_points(laydown, resolve_routes(laydown))
+    distance = _point_distance(points[0][2], points[0][3], points[1][2], points[1][3])
+    assert abs(distance - 40.0) < 1.0
+    assert laydown.auto_notes
+
+    # 需求自己给了距离就不该再动，交给验收去判对错
+    explicit = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", domain="air", route=[W(lat=30.0, lon=120.0)]),
+            P(name="blue_fighter", side="blue", domain="air", route=[W(lat=30.0, lon=120.0)]),
+        ]
+    )
+    _separate_coincident(explicit, "蓝方战斗机从 100 公里外接近红方")
+    assert explicit.auto_notes == []

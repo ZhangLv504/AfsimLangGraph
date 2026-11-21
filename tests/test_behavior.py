@@ -67,6 +67,29 @@ def test_merge_puts_fragment_before_event_output():
     assert merged.count("\nevent_output") == 1
 
 
+def test_multi_platform_base_name_is_rejected():
+    """count>1 时工程里只有带序号的实例，base name 必须在落盘前拦下。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_pair",
+                side="red",
+                domain="air",
+                count=2,
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0)],
+            )
+        ]
+    )
+    fragment = (
+        "edit platform red_pair\n   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "   end_processor\nend_platform"
+    )
+    assert "未声明的平台" in check_fragment(fragment, laydown)
+    # 真实实例名要放行
+    assert check_fragment(fragment.replace("red_pair", "red_pair_2"), laydown) == ""
+
+
 def test_whitelist_accepts_documented_platform_methods():
     """文档里存在的 PLATFORM 方法不能被误拦。"""
     fragment = (

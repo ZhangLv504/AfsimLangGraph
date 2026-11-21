@@ -1,7 +1,8 @@
 """固定需求的端到端回归集。
 
-每个用例都走完整的 生成→校验→验收→修复 流程，结果写入
-`workspace/regressions/<时间>/report.json` 与 `report.md`。
+用例按生成路径分组：`graph` 是老的自由生成链路，`laydown` 与
+`laydown+behavior` 是模板渲染主线。两条路都要留基线，否则改渲染器时
+看不出退化发生在哪条路上。
 """
 
 import json
@@ -11,31 +12,72 @@ from pathlib import Path
 
 from afsim_lg.config import get_settings
 from afsim_lg.graph.build import run as run_graph
+from afsim_lg.laydown.build import deploy
 
 CASES = [
     {
         "name": "simple-flight",
+        "route": "graph",
         "requirement": "生成一个最简单的 AFSIM 场景：蓝方一架飞机在 12000 米高度平飞 90 秒，不需要探测或交战",
     },
     {
         "name": "radar-detect",
+        "route": "graph",
         "requirement": "红方一部地面雷达探测蓝方一架飞机，仿真 90 秒",
     },
     {
         "name": "engagement-fire",
+        "route": "graph",
         "requirement": "红方战斗机向蓝方飞机发射一枚导弹，仿真 120 秒",
     },
     {
         # 指标型用例：不只看“有没有干扰事件”，还要 J/S 达到压制量级
         "name": "ew-jamming",
+        "route": "graph",
         "requirement": "红方一部地面雷达探测蓝方一架飞机，蓝方另有一架干扰机对该雷达实施噪声干扰，仿真 60 秒",
         "metrics": {"jammings_min": 5, "max_jammer_js_db_min": 10},
     },
     {
         # 指标型用例：验收通信送达率，而不是“是否出现 MESSAGE 事件”
         "name": "comm-share",
+        "route": "graph",
         "requirement": "蓝方两架飞机组成数据链网络共享航迹，其中一架用机载雷达探测红方一架飞机，仿真 60 秒",
         "metrics": {"comm_delivery_ratio_min": 0.5},
+    },
+    {
+        # 主线结构用例：多平台、多阵营、带航路与数据链
+        "name": "laydown-patrol",
+        "route": "laydown",
+        "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近，双方配数据链，仿真 120 秒",
+        "metrics": {"detect_attempts_min": 1, "messages_min": 1},
+    },
+    {
+        # 主线指标用例：干扰必须达到压制量级，而不只是打出事件
+        "name": "laydown-radar-jam",
+        "route": "laydown",
+        "requirement": "红方部署 1 个地面雷达站和 1 架干扰机，蓝方 1 架飞机接近，仿真 120 秒",
+        "metrics": {"jammings_min": 5, "max_jammer_js_db_min": 10},
+    },
+    {
+        # 主线行为用例：态势模板 + edit platform 片段，要求真的发射
+        "name": "laydown-fire",
+        "route": "laydown+behavior",
+        "requirement": "红方 1 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近；红方雷达发现目标后随后发射导弹，仿真 120 秒",
+        "metrics": {"fires_min": 1},
+    },
+    {
+        # 几何用例：相对方位与距离必须落到坐标上
+        "name": "laydown-geometry",
+        "route": "laydown",
+        "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在东北方向 100 公里处警戒，仿真 300 秒",
+        "metrics": {"detect_attempts_min": 1},
+    },
+    {
+        # 编队用例：4 机按 5 公里展开，不能叠在一个点
+        "name": "laydown-formation",
+        "route": "laydown",
+        "requirement": "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机迎面接近，仿真 180 秒",
+        "metrics": {"detect_attempts_min": 1},
     },
 ]
 
@@ -93,24 +135,81 @@ def _manifest_attempts(run_dir: Path) -> list[dict]:
     return attempts
 
 
+def _run_graph_case(case: dict, max_attempts: int, run_dir: Path) -> dict:
+    """走老的自由生成链路，产出与部署态一致的结果字段。"""
+    state = run_graph(case["requirement"], max_attempts, run_dir.name)
+    return {
+        "status": state.get("status", "error"),
+        "generations": state.get("generation", 0),
+        "evidence": state.get("evidence", {}),
+        "checks": state.get("checks", []),
+        "missing": list(state.get("assessment", {}).get("missing", [])),
+        "attempts": _manifest_attempts(run_dir),
+    }
+
+
+def _run_laydown_case(case: dict, with_behavior: bool, run_dir: Path) -> dict:
+    """走部署态模板链路。
+
+    模板只渲染一次、没有修复轮，所以生成轮数固定记 1；失败项直接取
+    checks 里未通过的那几条，和 graph 链路的 `missing` 语义保持一致。
+    """
+    report = deploy(case["requirement"], run_dir.name, with_behavior=with_behavior)
+    checks = report.get("checks", [])
+    return {
+        "status": report.get("status", "error"),
+        "generations": 1,
+        "evidence": report.get("evidence") or {},
+        "checks": checks,
+        "missing": [
+            f"{check['name']}：{check['detail']}" for check in checks if not check["ok"]
+        ],
+        "attempts": [
+            {
+                "attempt": 1,
+                "generation_mode": "behavior" if with_behavior else "laydown",
+                "mission_ok": bool((report.get("mission") or {}).get("ok")),
+                "passed": report.get("status") == "passed",
+            }
+        ],
+    }
+
+
 def run_case(case: dict, max_attempts: int = 3) -> dict:
     """执行单个回归用例并汇总结果。
 
-    单个用例抛异常时记录错误，不中断整个回归集。
+    单例抛异常时记录错误，不中断整个回归集。
+
+    Args:
+        case: 用例字典，`route` 决定走哪条链路（默认 `graph`）。
+        max_attempts: 仅对 `graph` 链路生效的最大生成轮数。
+
+    Returns:
+        含状态、轮数、检查项与失败项的单例结果。
     """
     settings = get_settings()
+    route = case.get("route", "graph")
     run_id = f"regress-{datetime.now():%Y%m%d-%H%M%S}-{case['name']}"
+    run_dir = settings.runs_dir / run_id
     started = time.monotonic()
     try:
-        state = run_graph(case["requirement"], max_attempts, run_id)
+        if route == "graph":
+            outcome = _run_graph_case(case, max_attempts, run_dir)
+        else:
+            outcome = _run_laydown_case(case, route == "laydown+behavior", run_dir)
         error = ""
     except Exception as exc:  # noqa: BLE001 - 批量回归需要隔离单例崩溃
-        state = {}
+        outcome = {
+            "status": "error",
+            "generations": 0,
+            "evidence": {},
+            "checks": [],
+            "missing": [],
+            "attempts": [],
+        }
         error = f"{type(exc).__name__}: {exc}"
     elapsed = time.monotonic() - started
-    run_dir = settings.runs_dir / run_id
-    assessment = state.get("assessment", {}) if state else {}
-    evidence = state.get("evidence", {}) if state else {}
+    evidence = outcome["evidence"] or {}
     # 没有 evt 说明工程根本没跑起来，此时报“指标缺失”只会掩盖真正的编译错误
     metric_failures = (
         _metric_failures(case.get("metrics", {}), evidence)
@@ -118,24 +217,25 @@ def run_case(case: dict, max_attempts: int = 3) -> dict:
         else []
     )
     # 指标不达标也算失败：事件发生了不等于性能达标
-    passed = bool(state) and state.get("status") == "passed" and not metric_failures
+    passed = outcome["status"] == "passed" and not metric_failures
     return {
         "name": case["name"],
         "requirement": case["requirement"],
+        "route": route,
         "run_id": run_id,
-        "status": state.get("status", "error") if state else "error",
+        "status": outcome["status"],
         "passed": passed,
-        "generations": state.get("generation", 0) if state else 0,
+        "generations": outcome["generations"],
         "elapsed_sec": round(elapsed, 1),
         "error": error,
-        "missing": list(assessment.get("missing", [])),
+        "missing": outcome["missing"],
         "metric_failures": metric_failures,
         "metrics": case.get("metrics", {}),
         "checks": [
             {"name": check["name"], "ok": check["ok"], "detail": check["detail"]}
-            for check in (state.get("checks", []) if state else [])
+            for check in outcome["checks"]
         ],
-        "attempts": _manifest_attempts(run_dir),
+        "attempts": outcome["attempts"],
         "run_dir": str(run_dir),
     }
 
@@ -151,16 +251,22 @@ def _markdown(report: dict) -> str:
         f"- max_attempts：{report['max_attempts']}",
         f"- 通过：{summary['passed']}/{summary['total']}（{summary['pass_rate']:.0%}）",
         f"- 总生成轮数：{summary['generations']}，平均 {summary['avg_generations']}",
+        "- 分路径："
+        + "，".join(
+            f"{route} {bucket['passed']}/{bucket['total']}"
+            for route, bucket in summary["by_route"].items()
+        ),
         "",
-        "| 用例 | 结果 | 生成轮数 | mission | 确定性检查 | 耗时(s) |",
-        "|------|------|----------|---------|------------|---------|",
+        "| 用例 | 路径 | 结果 | 生成轮数 | mission | 确定性检查 | 耗时(s) |",
+        "|------|------|------|----------|---------|------------|---------|",
     ]
     for result in report["results"]:
         checks_ok = sum(1 for check in result["checks"] if check["ok"])
         last = result["attempts"][-1] if result["attempts"] else None
         mission = "-" if last is None else ("ok" if last["mission_ok"] else "fail")
         lines.append(
-            f"| {result['name']} | {'PASS' if result['passed'] else 'FAIL'} | "
+            f"| {result['name']} | {result['route']} | "
+            f"{'PASS' if result['passed'] else 'FAIL'} | "
             f"{result['generations']} | {mission} | "
             f"{checks_ok}/{len(result['checks'])} | {result['elapsed_sec']} |"
         )
@@ -202,6 +308,12 @@ def run_all(
     finished = datetime.now()
     passed = sum(1 for result in results if result["passed"])
     generations = sum(result["generations"] for result in results)
+    # 分路径留基线：改渲染器和改提示词影响的是不同的用例集合
+    by_route: dict[str, dict] = {}
+    for result in results:
+        bucket = by_route.setdefault(result["route"], {"total": 0, "passed": 0})
+        bucket["total"] += 1
+        bucket["passed"] += int(result["passed"])
     summary = {
         "total": len(results),
         "passed": passed,
@@ -210,6 +322,7 @@ def run_all(
         "generations": generations,
         "avg_generations": round(generations / len(results), 2) if results else 0.0,
         "elapsed_sec": round((finished - started).total_seconds(), 1),
+        "by_route": by_route,
     }
     report = {
         "started_at": started.isoformat(timespec="seconds"),

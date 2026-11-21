@@ -15,6 +15,7 @@ from afsim_lg.laydown.script_api import (
     CLASS_MEMBERS,
     PLATFORM_METHODS,
 )
+from afsim_lg.laydown.render import instance_names
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.llm import chat
 from afsim_lg.rag.index import search
@@ -46,6 +47,7 @@ edit platform red_fighter
 end_platform
 
 硬性约束：
+- 平台名必须与清单完全一致：清单里写 `red_fighter` 就只能写 `red_fighter`，不要自行加 `_1` 之类的序号；清单里带序号的（如 `red_fighter_1`）才是可编辑实例。
 - 平台名必须是下面清单里的名字，不能新增平台，也不能编辑未列出的平台。
 - edit 块内新增组件必须写 `add processor` / `add sensor` / `add weapon` / `add comm`；
   写 `processor xxx WSF_...` 会被引擎当成引用已存在组件而报 Unknown processor。
@@ -61,7 +63,8 @@ end_platform
 - 距离：PLATFORM.SlantRangeTo(p)（单位米）
 - 时间：TIME_NOW
 禁止使用 PLATFORM.Radar(...)、PLATFORM.Comm(...)、SendData(...)、DistanceTo(...)，
-这些方法在 AFSIM 2.9 里不存在。
+这些方法在 AFSIM 2.9 里不存在；也不要判断目标类型（IsAir / IsMissile 之类），
+需要区分敌我时直接比 PLATFORM.Side()。
 """
 
 # 片段里不允许出现的顶层命令：出现即说明模型又在重写整个工程
@@ -109,13 +112,19 @@ def _typed_call_problems(text: str) -> list[str]:
     return sorted(set(problems))
 
 
+def _platform_names(platform) -> list[str]:
+    """平台在工程里实际的实例名（多平台会展开成 `名称_1 … 名称_N`）。"""
+    return instance_names(platform)
+
+
 def _platform_catalog(laydown: Laydown) -> str:
     """把态势层的平台清单写成模型能直接引用的文本。"""
     lines = []
     for platform in laydown.platforms:
         equipment = "、".join(platform.equipment) or "无装备"
+        names = " / ".join(_platform_names(platform))
         lines.append(
-            f"- {platform.name}（{platform.side}，{platform.domain}，{equipment}）"
+            f"- {names}（{platform.side}，{platform.domain}，{equipment}）"
         )
     return "\n".join(lines)
 
@@ -140,11 +149,11 @@ def check_fragment(text: str, laydown: Laydown) -> str:
     Returns:
         问题描述；通过时为空字符串。
     """
-    known = {platform.name for platform in laydown.platforms}
-    # 多平台实例会带序号，片段里也可能引用
-    for platform in laydown.platforms:
-        if platform.count > 1:
-            known.update(f"{platform.name}_{i}" for i in range(1, platform.count + 1))
+    known = {
+        name
+        for platform in laydown.platforms
+        for name in _platform_names(platform)
+    }
     unknown = [
         match.group(1) for match in EDIT_PLATFORM_RE.finditer(text)
         if match.group(1) not in known

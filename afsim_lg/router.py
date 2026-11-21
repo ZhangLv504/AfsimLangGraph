@@ -1,8 +1,8 @@
 """需求路由：判断一次需求该走纯态势模板，还是要在态势之上追加行为层。
 
 两条路径解决的问题不同：部署态是有限组合，模板能确定性渲染；带条件时序
-的需求组合开放，只能交给生成式路径。判定用可解释的模式匹配，理由随结果
-一起输出，避免使用者不知道为什么走了某条路。
+的需求组合开放，只能在渲染好的工程上追加 `edit platform` 片段。判定用可解释
+的模式匹配，理由随结果一起输出，避免使用者不知道为什么走了某条路。
 """
 
 import re
@@ -27,7 +27,8 @@ def detect_mode(requirement: str) -> tuple[str, str]:
         requirement: 用户自然语言需求。
 
     Returns:
-        (模式, 理由)。模式为 `laydown`（纯态势）或 `graph`（态势 + 行为层）。
+        (模式, 理由)。模式为 `laydown`（纯态势）或 `laydown+behavior`
+        （态势模板之上追加行为片段）。
     """
     hits = [
         (name, match.group(0))
@@ -42,4 +43,4 @@ def detect_mode(requirement: str) -> tuple[str, str]:
     if len(hits) == 1 and structure:
         return "laydown", f"只有一处时序线索（{hits[0][1]}），以部署描述为主"
     detail = "、".join(f"{name}：{text}" for name, text in hits[:3])
-    return "graph", f"含行为语义（{detail}）"
+    return "laydown+behavior", f"含行为语义（{detail}）"

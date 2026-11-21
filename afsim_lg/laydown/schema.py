@@ -6,9 +6,10 @@
 已验证的构件拼出来，模型只负责给出平台、位置、装备这些语义信息。
 """
 
+import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 Side = Literal["red", "blue", "green", "white"]
 Domain = Literal["air", "ground", "surface", "subsurface"]
@@ -29,6 +30,20 @@ class Waypoint(BaseModel):
     speed_kts: float | None = Field(default=None, ge=0, le=3000)
 
 
+class RelativePlacement(BaseModel):
+    """相对参照平台的部署位置。
+
+    需求里的“东北方向 100 公里”“相距 50 公里”“从 100 公里外接近”都是
+    相对关系。模型自己编绝对坐标会把这类语义丢掉，所以这里只让它填
+    方位角与距离，坐标由渲染层按大圆公式算出来。
+    """
+
+    anchor: str
+    # 0 度为正北，顺时针；90 度为正东
+    bearing_deg: float = Field(ge=0, lt=360)
+    distance_km: float = Field(gt=0, le=2000)
+
+
 class PlatformSpec(BaseModel):
     """一个平台（或一组同型平台）的部署信息。"""
 
@@ -41,12 +56,30 @@ class PlatformSpec(BaseModel):
     equipment: list[Equipment] = Field(default_factory=list)
     # 是否作为指挥节点加入通信网络；有 comm 需求的阵营至少开一个
     commander: bool = False
+    # 相对参照平台部署；给了它就用算出来的首点覆盖 route[0] 的位置
+    relative: RelativePlacement | None = None
+    # 同型多平台的展开间隔，0 表示完全重合（会被验收判为编队缺失）
+    spacing_km: float = Field(default=1.0, ge=0, le=200)
+    spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
 
     @field_validator("equipment")
     @classmethod
     def dedupe_equipment(cls, value: list[str]) -> list[str]:
         """去掉重复装备，保持声明顺序，避免生成重复组件。"""
         return list(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def strip_duplicate_index(self) -> "PlatformSpec":
+        """把 `red_fighter_1` + count=2 这类写法还原成 `red_fighter`。
+
+        模型常把“第一架”的名字连同数量一起给，直接编号会得到
+        `red_fighter_1_1`。多平台时统一剥掉尾部序号，实例名由渲染层生成。
+        """
+        if self.count > 1:
+            match = re.fullmatch(r"(.+?)_\d+", self.name)
+            if match:
+                self.name = match.group(1)
+        return self
 
 
 class Laydown(BaseModel):
@@ -56,12 +89,32 @@ class Laydown(BaseModel):
     duration_sec: float = Field(default=300.0, gt=0)
     # 所有雷达的工作频率，干扰机按这个频率对准，保证干扰真能生效
     radar_frequency_mhz: float = Field(default=9000.0, gt=0)
+    # 需求写明探测距离时用它替换模板默认的 80 nm
+    radar_range_km: float | None = Field(default=None, gt=0, le=1000)
     platforms: list[PlatformSpec] = Field(default_factory=list)
+    # 结构归一化的痕迹（例如把重叠的敌对平台按默认间隔摆开），供报告追溯
+    auto_notes: list[str] = Field(default_factory=list)
 
     @property
     def sides(self) -> list[str]:
         """想定里出现的阵营，按首次声明顺序。"""
         return list(dict.fromkeys(p.side for p in self.platforms))
+
+    @model_validator(mode="after")
+    def normalize_anchors(self) -> "Laydown":
+        """把 `relative.anchor` 里带序号的名字还原成声明名。
+
+        模型常把参照写成 `red_fighter_1`（它以为那是第一架），而声明名在
+        多平台时会被剥成 `red_fighter`，不还原就会找不到锚点。
+        """
+        names = {platform.name for platform in self.platforms}
+        for platform in self.platforms:
+            relative = platform.relative
+            if relative and relative.anchor not in names:
+                base = re.sub(r"_\d+$", "", relative.anchor)
+                if base in names:
+                    relative.anchor = base
+        return self
 
     def of_side(self, side: str) -> list[PlatformSpec]:
         """取某一方的全部平台。"""

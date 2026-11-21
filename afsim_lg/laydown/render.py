@@ -3,9 +3,17 @@
 渲染是确定性的：同一份 Laydown 永远产出同一份文本。所有组件都取自
 已用 mission.exe 实测过的构件（雷达、EOIR、ESM、RF 干扰机、数据链、
 航迹处理器），组合关系固定，不再依赖模型逐行写对块闭合与挂载。
+
+坐标有两种来源：绝对经纬度，或“相对某个平台 + 方位 + 距离”。后者由
+这里按大圆公式换算——需求里的“东北 100 公里”必须落成真实几何，而不是
+让模型猜一个看着差不多的坐标。
 """
 
+import math
+
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+EARTH_RADIUS_KM = 6371.0
 
 # 与 nodes.OUTPUT_SPECS 的 event_output 项保持一致：验收读得到的事件
 EVENT_ENABLES = [
@@ -54,6 +62,100 @@ def to_dms(value: float, is_lat: bool) -> str:
     return f"{degree:02d}:{minute:02d}:{second:05.2f}{hemi}"
 
 
+def destination(
+    lat: float, lon: float, bearing_deg: float, distance_km: float
+) -> tuple[float, float]:
+    """由起点、方位角、距离算出终点（球面正算）。
+
+    Args:
+        lat: 起点纬度（十进制度）。
+        lon: 起点经度（十进制度）。
+        bearing_deg: 方位角，0 为正北，顺时针。
+        distance_km: 距离（公里）。
+
+    Returns:
+        (lat, lon) 十进制度；经度已回绕到 [-180, 180]。
+    """
+    phi1, lam1 = math.radians(lat), math.radians(lon)
+    theta = math.radians(bearing_deg)
+    delta = distance_km / EARTH_RADIUS_KM
+    phi2 = math.asin(
+        math.sin(phi1) * math.cos(delta)
+        + math.cos(phi1) * math.sin(delta) * math.cos(theta)
+    )
+    lam2 = lam1 + math.atan2(
+        math.sin(theta) * math.sin(delta) * math.cos(phi1),
+        math.cos(delta) - math.sin(phi1) * math.sin(phi2),
+    )
+    return math.degrees(phi2), (math.degrees(lam2) + 540) % 360 - 180
+
+
+def offset_route(
+    route: list[Waypoint], bearing_deg: float, distance_km: float
+) -> list[Waypoint]:
+    """把整条航路沿指定方位平移，用于编队展开。
+
+    Args:
+        route: 原始航路。
+        bearing_deg: 平移方位角。
+        distance_km: 平移距离；0 时原样返回。
+
+    Returns:
+        平移后的航路（逐点大圆正算，保持航路形状）。
+    """
+    if not route or not distance_km:
+        return list(route)
+    shifted = []
+    for point in route:
+        lat, lon = destination(point.lat, point.lon, bearing_deg, distance_km)
+        shifted.append(point.model_copy(update={"lat": lat, "lon": lon}))
+    return shifted
+
+
+def resolve_routes(laydown: Laydown) -> dict[str, list[Waypoint]]:
+    """把相对部署换算成绝对航路。
+
+    参照平台必须在本条之前声明，否则拿不到锚点，只能退回模型给的绝对
+    坐标——这种情况由 `build` 的语义校验负责报出来。
+
+    Args:
+        laydown: 部署态。
+
+    Returns:
+        平台声明名 → 绝对航路。
+    """
+    placed: dict[str, list[Waypoint]] = {}
+    for platform in laydown.platforms:
+        route = list(platform.route)
+        relative = platform.relative
+        anchor_route = placed.get(relative.anchor) if relative else None
+        if relative and anchor_route:
+            lat, lon = destination(
+                anchor_route[0].lat,
+                anchor_route[0].lon,
+                relative.bearing_deg,
+                relative.distance_km,
+            )
+            if route:
+                # 整条航路跟着平移，首点落在算出来的位置上
+                dlat, dlon = lat - route[0].lat, lon - route[0].lon
+                route = [
+                    point.model_copy(update={"lat": point.lat + dlat, "lon": point.lon + dlon})
+                    for point in route
+                ]
+            else:
+                route = [Waypoint(lat=lat, lon=lon)]
+        placed[platform.name] = route
+    return placed
+
+
+def instance_names(platform: PlatformSpec) -> list[str]:
+    """平台实例名：单平台用原名，多平台加序号。"""
+    if platform.count == 1:
+        return [platform.name]
+    return [f"{platform.name}_{i}" for i in range(1, platform.count + 1)]
+
+
 def _equipment_key(platform: PlatformSpec) -> str:
     """生成 platform_type 后缀：按装备排序拼缩写，带通信再加 C。"""
     # comm 单独折叠成 C，所以不参与 EQUIP_CODE 查表
@@ -69,13 +171,6 @@ def _equipment_key(platform: PlatformSpec) -> str:
 def type_name(platform: PlatformSpec) -> str:
     """platform_type 名：阵营 + 域 + 装备组合，同组合共用一个类型。"""
     return f"{platform.side.upper()}_{platform.domain.upper()}_{_equipment_key(platform)}"
-
-
-def _instance_names(platform: PlatformSpec) -> list[str]:
-    """实例名：单平台用原名，多平台加序号，避免重名。"""
-    if platform.count == 1:
-        return [platform.name]
-    return [f"{platform.name}_{i}" for i in range(1, platform.count + 1)]
 
 
 def _route_block(route: list[Waypoint], indent: str) -> list[str]:
@@ -217,13 +312,25 @@ def _shooter_block(item: str) -> list[str]:
         "   end_processor",
     ]
 
-def _radar_block(frequency_mhz: float) -> list[str]:
-    """搜索雷达：与 blocks 里验证过的参数一致，只是频率按想定替换。"""
+def _radar_block(frequency_mhz: float, range_km: float | None) -> list[str]:
+    """搜索雷达：与 blocks 里验证过的参数一致，频率与探测距离按想定替换。
+
+    Args:
+        frequency_mhz: 工作频率。
+        range_km: 需求给出的探测距离（公里）；None 时用模板默认 80 nm。
+
+    Returns:
+        渲染出的 sensor 块行。
+    """
+    # AFSIM 的距离单位习惯用 nm，需求侧统一按公里描述，这里换算一次。
+    # maximum_range 给 1.3 倍余量，否则目标正好在探测边缘时检测尝试会中断。
+    detect = f"{range_km / 1.852:.1f} nm" if range_km else "80 nm"
+    maximum = f"{range_km * 1.3 / 1.852:.1f} nm" if range_km else "150 nm"
     return [
         "   sensor radar WSF_RADAR_SENSOR",
         "      frame_time 4 sec",
-        "      one_m2_detect_range 80 nm",
-        "      maximum_range 150 nm",
+        f"      one_m2_detect_range {detect}",
+        f"      maximum_range {maximum}",
         "      ignore_same_side",
         "      reports_location",
         "      reports_velocity",
@@ -351,7 +458,7 @@ def _comm_block(platform: PlatformSpec) -> list[str]:
 
 
 def _platform_type_block(
-    platform: PlatformSpec, frequency_mhz: float
+    platform: PlatformSpec, frequency_mhz: float, range_km: float | None
 ) -> list[str]:
     """渲染一个 platform_type：mover + 装备组件。"""
     lines = [f"platform_type {type_name(platform)} WSF_PLATFORM"]
@@ -362,7 +469,7 @@ def _platform_type_block(
     lines.append("")
 
     if "radar" in platform.equipment:
-        lines += _radar_block(frequency_mhz)
+        lines += _radar_block(frequency_mhz, range_km)
     if "eoir" in platform.equipment:
         lines += _eoir_block()
     if "esm" in platform.equipment:
@@ -385,13 +492,18 @@ def _platform_type_block(
     return lines
 
 
-def _platform_instance(platform: PlatformSpec, name: str) -> list[str]:
-    """渲染一个平台实例：阵营 + 航路或定点。"""
+def _platform_instance(
+    platform: PlatformSpec, name: str, route: list[Waypoint]
+) -> list[str]:
+    """渲染一个平台实例：阵营 + 航路或定点。
+
+    航路由调用方先算好（相对部署换算、编队平移），这里只负责输出。
+    """
     lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
-    if len(platform.route) >= 2:
-        lines += _route_block(platform.route, "   ")
-    elif platform.route:
-        point = platform.route[0]
+    if len(route) >= 2:
+        lines += _route_block(route, "   ")
+    elif route:
+        point = route[0]
         lines.append(
             f"   position {to_dms(point.lat, True)} {to_dms(point.lon, False)} "
             f"altitude {point.alt_m:g} m msl"
@@ -469,17 +581,27 @@ def render(laydown: Laydown) -> dict[str, str]:
     """
     lines = _header(laydown) + _globals(laydown)
 
+    # 相对部署先换算成绝对航路，后面的类型与实例都基于它
+    routes = resolve_routes(laydown)
+
     # 同型平台共用一个 platform_type，避免重复定义撑大工程
     seen: dict[str, PlatformSpec] = {}
     for platform in laydown.platforms:
         seen.setdefault(type_name(platform), platform)
     for platform in seen.values():
-        lines += _platform_type_block(platform, laydown.radar_frequency_mhz)
+        lines += _platform_type_block(
+            platform, laydown.radar_frequency_mhz, laydown.radar_range_km
+        )
         lines.append("")
 
     for platform in laydown.platforms:
-        for name in _instance_names(platform):
-            lines += _platform_instance(platform, name)
+        route = routes[platform.name]
+        for index, name in enumerate(instance_names(platform)):
+            # 同型多平台按间隔展开，否则几架飞机会严格叠在一个点上
+            placed = offset_route(
+                route, platform.spacing_bearing_deg, index * platform.spacing_km
+            )
+            lines += _platform_instance(platform, name, placed)
             lines.append("")
 
     lines.append("event_output")

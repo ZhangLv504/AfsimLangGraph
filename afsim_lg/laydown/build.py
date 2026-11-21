@@ -7,6 +7,7 @@
 
 import json
 import math
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -21,10 +22,17 @@ from afsim_lg.afsim.statics import (
 from afsim_lg.config import get_settings
 from afsim_lg.contract import Expectation, PlatformSpec as ContractPlatform, ScenarioContract
 from afsim_lg.graph.checks import evaluate
+from afsim_lg.laydown.behavior import EDIT_PLATFORM_RE
 from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
 from afsim_lg.laydown.behavior import merge as merge_behavior
-from afsim_lg.laydown.render import render
+from afsim_lg.laydown.render import (
+    EARTH_RADIUS_KM,
+    destination,
+    instance_names,
+    render,
+    resolve_routes,
+)
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.llm import chat
 
@@ -35,11 +43,15 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
   "scenario": "一句话概括",
   "duration_sec": 300,
   "radar_frequency_mhz": 9000,
+  "radar_range_km": 120,
   "platforms": [
-    {"name": "red_fighter", "side": "red", "domain": "air", "count": 2,
+    {"name": "red_fighter", "side": "red", "domain": "air", "count": 2, "spacing_km": 5,
      "equipment": ["radar", "comm"], "commander": false,
      "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
-               {"lat": 30.3, "lon": 120.2, "alt_m": 8000}]}
+               {"lat": 30.3, "lon": 120.2, "alt_m": 8000}]},
+    {"name": "blue_awacs", "side": "blue", "domain": "air",
+     "relative": {"anchor": "red_fighter", "bearing_deg": 45, "distance_km": 100},
+     "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 10000, "speed_kts": 350}]}
   ]
 }
 
@@ -50,10 +62,15 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
-- 高度：飞机 6000-12000 米，地面与水面 0 米。
+- 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
 - 每一方至少有一个平台 commander 为 true，作为指挥节点。
-- 红蓝双方坐标要拉开到 30-80 公里，保证雷达能互相探测到。
-- 不要虚构需求里没有的平台或装备；没提到通信就不要加 comm。
+- 没有相对关系时，红蓝双方坐标拉开 30-80 公里，保证雷达能互相探测到；需求没给经纬度就用任务区附近的合理坐标（如 30N/120E），绝不能写 0,0。
+- 相对关系优先：需求出现“东北/东南/西北/西南/正东/正西/正南/正北 + N 公里”“相距 N 公里”“N 公里外/处”时，被描述的平台必须写 relative，anchor 指向作为参照的平台名（必须已在前文声明），bearing_deg 取 0/45/90/135/180/225/270/315，distance_km 写需求里的数字。此时 route 只保留一个点，经纬度由系统覆盖，写参照平台的坐标即可，同样不要写 0,0。
+- 同型多平台要写 spacing_km：需求给了“间距/间隔 N 公里”就写 N，否则写 1-3；spacing_bearing_deg 默认 90，不要留 0，否则几架飞机会叠在一个点上。
+- 需求写了“探测/发现/作用距离 N 公里”时填 radar_range_km；没写就不要填。
+- 预警机 / 侦察机 / 反潜机这类平台要带 radar（必要时加 esm 或 eoir）。
+- 火力与电子战装备（aam / sam / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。
+- 不要虚构需求里没有的平台；潜艇不挂 radar 与 aam，地面/水面平台不挂 aam，空中平台不挂 sam。
 """
 
 
@@ -63,6 +80,482 @@ def new_run_id() -> str:
 
 
 SIDE_WORDS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
+
+# 需求词 → 必须具备的装备组合（命中任一即可）。验收要对着需求原文判，
+# 不能只看由部署态反推的契约：那样渲染器写什么就验什么，恒真。
+EQUIPMENT_WORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("雷达",), ("radar",)),
+    (("光电", "红外"), ("eoir",)),
+    (("侦察",), ("esm", "eoir")),
+    (("干扰", "压制"), ("jammer",)),
+    (("数据链", "通信", "组网", "共享"), ("comm",)),
+    (("导弹", "火力", "打击", "交战", "发射"), ("aam", "sam")),
+)
+
+# 量词只收“平台个数”用的那几种；枚是弹药数，混进来会把平台数算错
+COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*(?:架|个|部|艘|辆|台|门)")
+CN_NUMBERS = {
+    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+}
+
+# 干扰是否真的形成压制：J/S 达到 10 dB 才算压制量级，与回归集阈值一致
+JAMMER_JS_THRESHOLD_DB = 10.0
+
+# 需求里“相隔多远”的写法。只看数字前面的短语判断是不是部署间距：
+# “探测 80 公里内”是传感器指标，“从 100 公里外接近”才是几何关系。
+DISTANCE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+SEPARATION_HINTS = (
+    "相距", "距离", "间隔", "方向", "方位",
+)
+# 紧贴数字的动词才算“传感器指标”；“探测，蓝方战斗机从 100 公里外”不算
+RANGE_VERBS = ("探测", "发现", "搜索", "作用")
+RANGE_PHRASES = ("射程", "半径", "范围", "作用距离", "探测距离", "最大距离")
+DIRECTIONS = {
+    "正北": 0.0, "北侧": 0.0, "以北": 0.0,
+    "东北": 45.0, "东南": 135.0, "西南": 225.0, "西北": 315.0,
+    "正东": 90.0, "东侧": 90.0, "以东": 90.0,
+    "正南": 180.0, "南侧": 180.0, "以南": 180.0,
+    "正西": 270.0, "西侧": 270.0, "以西": 270.0,
+}
+# 编队间隔的显式写法；“间距 5 公里”
+FORMATION_RE = re.compile(r"(?:间距|间隔)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+# 雷达作用距离：“探测 80 公里”“作用距离 120 公里”
+RADAR_RANGE_RE = re.compile(
+    r"(?:探测|发现|作用|搜索)[^，。；;]{0,8}?(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
+)
+
+# 域与装备的物理约束：违反即视为模型臆造，不靠引擎兜底
+DOMAIN_FORBIDDEN = {
+    "subsurface": {"radar": "潜艇不挂雷达", "aam": "潜艇不挂空空导弹"},
+    "ground": {"aam": "地面平台不挂空空导弹"},
+    "surface": {"aam": "水面平台不挂空空导弹"},
+    "air": {"sam": "空中平台不挂地空导弹"},
+}
+# 只对“会改变场景性质”的装备做“需求未提及”约束。传感器（radar/eoir/esm）
+# 属于机型常识，加严会误杀“战斗机默认带雷达”这类合理默认。
+EQUIPMENT_TERMS = {
+    "jammer": ("干扰", "压制", "电子战", "电子对抗"),
+    "aam": ("导弹", "空空", "火力", "打击", "交战", "发射", "击落"),
+    "sam": ("导弹", "地空", "防空", "火力", "打击", "交战", "发射"),
+}
+
+
+def _check(name: str, ok: bool, detail: str) -> dict:
+    """构造统一结构的检查项，与 `graph.checks` 保持同样的三键格式。"""
+    return {"name": name, "ok": ok, "detail": detail}
+
+
+def _platform_count_hint(requirement: str) -> int:
+    """从需求里数出平台个数。
+
+    只认“数字/中文数字 + 平台量词”这一种写法。需求本身含糊（“各两架”“分别部署”）
+    时返回 0，由调用方跳过这项检查，避免把含糊表述判成失败。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        平台个数；无法确定时为 0。
+    """
+    if "各" in requirement or "分别" in requirement:
+        return 0
+    total = 0
+    for raw in COUNT_RE.findall(requirement):
+        total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
+    return total
+
+
+def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
+    """按需求原文检查部署结果，作为契约自证之外的第二个信源。
+
+    部署态的契约是由 `Laydown` 反推出来的，渲染又是确定性的，所以
+    「阵营覆盖/平台数量/装备」这类检查等于在验渲染器。这里改从需求原文
+    抽阵营词、装备词与平台个数，直接和部署结果比对。
+
+    Args:
+        requirement: 用户原始需求。
+        laydown: 解析并校验后的部署态。
+
+    Returns:
+        检查项列表；需求没有提到的维度不产生检查项。
+    """
+    checks: list[dict] = []
+
+    named = [word for word in SIDE_WORDS.values() if word in requirement]
+    if named:
+        missing = [
+            word
+            for side, word in SIDE_WORDS.items()
+            if word in requirement and not laydown.of_side(side)
+        ]
+        detail = (
+            f"缺少 {'、'.join(missing)} 平台"
+            if missing
+            else f"需求点名的 {'、'.join(named)} 都有平台"
+        )
+        checks.append(_check("需求阵营", not missing, detail))
+
+    missing_equipment: list[str] = []
+    asked = False
+    for words, items in EQUIPMENT_WORDS:
+        if not any(word in requirement for word in words):
+            continue
+        asked = True
+        if not any(
+            laydown.has_equipment(side, item)
+            for side in laydown.sides
+            for item in items
+        ):
+            missing_equipment.append("/".join(items))
+    if asked:
+        checks.append(
+            _check(
+                "需求装备",
+                not missing_equipment,
+                f"缺少 {'、'.join(missing_equipment)}"
+                if missing_equipment
+                else "需求提到的装备都已挂载",
+            )
+        )
+
+    hint = _platform_count_hint(requirement)
+    if hint:
+        actual = sum(platform.count for platform in laydown.platforms)
+        checks.append(
+            _check(
+                "需求数量",
+                hint == actual,
+                f"需求数到 {hint} 个平台，部署 {actual} 个",
+            )
+        )
+
+    range_match = RADAR_RANGE_RE.search(requirement)
+    if range_match:
+        want = float(range_match.group(1))
+        actual_range = laydown.radar_range_km
+        checks.append(
+            _check(
+                "探测距离",
+                actual_range is not None and abs(actual_range - want) <= 0.2 * want,
+                f"需求 {want:g} km，部署 {actual_range:g} km"
+                if actual_range
+                else f"需求 {want:g} km，但没设置 radar_range_km",
+            )
+        )
+    return checks
+
+
+def _separation_targets(requirement: str) -> list[tuple[float, float | None]]:
+    """抽出需求里的部署间距与方位。
+
+    只认“相距/距离/间隔/**外**/**处**/方向”附近的数字；“探测 80 公里内”
+    这类传感器指标会被 RANGE_HINTS 排除，否则会把雷达作用距离当成平台间距。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        (距离公里, 方位角或 None) 列表，按出现顺序。
+    """
+    targets: list[tuple[float, float | None]] = []
+    for match in DISTANCE_RE.finditer(requirement):
+        # 紧贴数字的动词（“探测 80 公里”）看 4 个字，成对的说法
+        # （“作用距离 120 公里”）看 8 个字；再远就会把上一句算进来
+        near = requirement[max(0, match.start() - 4) : match.start()]
+        wide = requirement[max(0, match.start() - 8) : match.start()]
+        after = requirement[match.end() : match.end() + 4]
+        if (
+            "内" in after
+            or any(word in near for word in RANGE_VERBS)
+            or any(word in wide for word in RANGE_PHRASES)
+        ):
+            continue
+        if not (
+            any(word in wide for word in SEPARATION_HINTS)
+            or "外" in after
+            or "处" in after
+        ):
+            continue
+        bearing = next(
+            (deg for word, deg in DIRECTIONS.items() if word in wide), None
+        )
+        targets.append((float(match.group(1)), bearing))
+    return targets
+
+
+def _formation_target(requirement: str) -> tuple[float | None, str | None]:
+    """取出需求写明的编队间距，以及它属于哪一方。
+
+    “红方 4 架…间距 5 公里，蓝方 2 架…”里 5 公里只约束红方，直接套到
+    蓝方会误判，所以顺带把间距前面最近提到的阵营带出来。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        (间距公里或 None, 阵营或 None)。
+    """
+    match = FORMATION_RE.search(requirement)
+    if not match:
+        return None, None
+    prefix = requirement[max(0, match.start() - 20) : match.start()]
+    side = next(
+        (name for name, word in SIDE_WORDS.items() if word in prefix), None
+    )
+    return float(match.group(1)), side
+
+
+def _point_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """两点大圆距离（公里）。"""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dlat, dlon = p2 - p1, math.radians(lon2 - lon1)
+    h = math.sin(dlat / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlon / 2) ** 2
+    return EARTH_RADIUS_KM * 2 * math.asin(math.sqrt(h))
+
+
+def _point_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """起点到终点的初始方位角，0 为正北，顺时针。"""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dlon = math.radians(lon2 - lon1)
+    y = math.sin(dlon) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dlon)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+def _angle_diff(a: float, b: float) -> float:
+    """两个方位角的最小夹角（0-180）。"""
+    diff = abs(a - b) % 360
+    return min(diff, 360 - diff)
+
+
+def _instance_points(
+    laydown: Laydown, routes: dict[str, list]
+) -> list[tuple[str, str, float, float]]:
+    """列出每个平台实例的初始位置，编队偏移已计入。"""
+    points: list[tuple[str, str, float, float]] = []
+    for platform in laydown.platforms:
+        route = routes.get(platform.name) or platform.route
+        if not route:
+            continue
+        for index, name in enumerate(instance_names(platform)):
+            lat, lon = route[0].lat, route[0].lon
+            if index and platform.spacing_km:
+                lat, lon = destination(
+                    lat, lon, platform.spacing_bearing_deg, index * platform.spacing_km
+                )
+            points.append((platform.side, name, lat, lon))
+    return points
+
+
+def _cross_pairs(
+    points: list[tuple[str, str, float, float]]
+) -> list[tuple[float, float]]:
+    """跨阵营平台两两之间的 (距离, 方位)。"""
+    pairs: list[tuple[float, float]] = []
+    for index, first in enumerate(points):
+        for second in points[index + 1 :]:
+            if first[0] == second[0]:
+                continue
+            pairs.append(
+                (
+                    _point_distance(first[2], first[3], second[2], second[3]),
+                    _point_bearing(first[2], first[3], second[2], second[3]),
+                )
+            )
+    return pairs
+
+
+def _geometry_checks(requirement: str, laydown: Laydown, routes: dict) -> list[dict]:
+    """对照需求里的相对关系，检查部署出来的几何是否成立。
+
+    这段是“像不像”的分水岭：需求写“东北 100 公里”，部署却把两个平台放在
+    同一个点上，事件再多也不算符合要求。
+
+    Args:
+        requirement: 用户原始需求。
+        laydown: 部署结构。
+        routes: 已换算成绝对坐标的航路表。
+
+    Returns:
+        检查项列表；需求没写几何关系时不产生检查项。
+    """
+    checks: list[dict] = []
+    pairs = _cross_pairs(_instance_points(laydown, routes))
+    nearest_pair = min(pairs, key=lambda item: item[0]) if pairs else None
+    # 敌对平台重叠在一个点在任何想定里都不是本意，与需求怎么写无关
+    if nearest_pair:
+        checks.append(
+            _check(
+                "初始间距",
+                nearest_pair[0] >= 0.5,
+                f"跨阵营最近 {nearest_pair[0]:.1f} km"
+                + ("，已重叠" if nearest_pair[0] < 0.5 else ""),
+            )
+        )
+
+    targets = _separation_targets(requirement)
+    if targets:
+        if not pairs:
+            checks.append(_check("需求间距", False, "需求给了相对距离，但没有跨阵营平台对"))
+        else:
+            missing = [
+                f"{distance:g} km"
+                for distance, _ in targets
+                if not any(abs(actual - distance) <= 0.25 * distance for actual, _ in pairs)
+            ]
+            checks.append(
+                _check(
+                    "需求间距",
+                    not missing,
+                    f"需求 {'、'.join(missing)}，实际最近 {nearest_pair[0]:.0f} km"
+                    if missing
+                    else f"最近一对 {nearest_pair[0]:.0f} km，与需求一致",
+                )
+            )
+        directional = [item for item in targets if item[1] is not None]
+        if directional and pairs:
+            wrong = [
+                f"{int(bearing)}°/{distance:g} km"
+                for distance, bearing in directional
+                if not any(
+                    abs(actual - distance) <= 0.3 * distance
+                    and _angle_diff(actual_bearing, bearing) <= 30
+                    for actual, actual_bearing in pairs
+                )
+            ]
+            checks.append(
+                _check(
+                    "需求方位",
+                    not wrong,
+                    f"方位不符：{'、'.join(wrong)}"
+                    if wrong
+                    else "方位与距离都落在需求范围内",
+                )
+            )
+
+    grouped = [platform for platform in laydown.platforms if platform.count > 1]
+    if grouped:
+        want, want_side = _formation_target(requirement)
+        problems: list[str] = []
+        for platform in grouped:
+            if platform.spacing_km <= 0:
+                problems.append(f"{platform.name} 未展开（间距 0）")
+            elif (
+                want
+                and (want_side is None or platform.side == want_side)
+                and abs(platform.spacing_km - want) > 0.4 * want
+            ):
+                problems.append(
+                    f"{platform.name} 间距 {platform.spacing_km:g} km ≠ 需求 {want:g} km"
+                )
+        checks.append(
+            _check(
+                "编队间距",
+                not problems,
+                "；".join(problems)
+                if problems
+                else f"同型平台已按 {', '.join(f'{p.spacing_km:g} km' for p in grouped)} 展开",
+            )
+        )
+    return checks
+
+
+def _equipment_checks(requirement: str, laydown: Laydown) -> list[dict]:
+    """检查装备是否与平台域相容、是否超出需求。
+
+    域约束是物理常识（潜艇不挂雷达），伪造成本低但一眼假；"需求未提及"
+    只覆盖会改变场景性质的武器与电子战装备，radar/comm 按机型常识放行。
+    """
+    checks: list[dict] = []
+
+    violations = [
+        f"{platform.name}（{platform.domain}）{reason}"
+        for platform in laydown.platforms
+        for item, reason in DOMAIN_FORBIDDEN.get(platform.domain, {}).items()
+        if item in platform.equipment
+    ]
+    checks.append(
+        _check(
+            "装备适配",
+            not violations,
+            "；".join(violations) if violations else "装备与平台域相容",
+        )
+    )
+
+    invented = [
+        f"{platform.name} 挂了 {item}"
+        for platform in laydown.platforms
+        for item in platform.equipment
+        if item in EQUIPMENT_TERMS
+        and not any(word in requirement for word in EQUIPMENT_TERMS[item])
+    ]
+    if invented:
+        checks.append(_check("装备超出需求", False, "；".join(invented)))
+    return checks
+
+
+def _effect_checks(requirement: str, laydown: Laydown, evidence: dict) -> list[dict]:
+    """检查需求要求的“效果”而不只是“有没有事件”。
+
+    有干扰机、需求也要求压制时，只数 JAMMING_ATTEMPT 会放过功率不足的空转：
+    干扰事件刷满屏但 J/S 很低，雷达照样探测。这里用 J/S 阈值卡一道。
+    """
+    has_jammer = any(
+        laydown.has_equipment(side, "jammer") for side in laydown.sides
+    )
+    # 只对“压制”提阈值要求：需求只说“有干扰机”时，干扰是否奏效不是验收目标；
+    # 单阵营场景没有对端，更不该要求压出 J/S
+    if not has_jammer or "压制" not in requirement or len(laydown.sides) < 2:
+        return []
+    js = evidence.get("max_jammer_js_db") or 0.0
+    return [
+        _check(
+            "干扰压制",
+            js >= JAMMER_JS_THRESHOLD_DB,
+            f"最大 J/S {js:g} dB（阈值 {JAMMER_JS_THRESHOLD_DB:g} dB）",
+        )
+    ]
+
+
+def _behavior_checks(
+    fragment: str, main_text: str, evidence: dict, requirement: str
+) -> list[dict]:
+    """检查行为片段是否落到了真实平台、并且真的产生了需求要求的事件。
+
+    片段语法合法不等于生效：模型的 `edit platform` 可能指向不存在的实例，
+    也可能写了 `Fire` 但条件永远不满足。只有需求明确要求开火/干扰时才判
+    对应事件，否则模型多写一个不触发的 `Fire(` 不该让整轮失败。
+    """
+    checks: list[dict] = []
+    instances = set(
+        re.findall(r"(?mi)^\s*platform\s+([A-Za-z_][A-Za-z0-9_]*)\s", main_text)
+    )
+    edited = sorted({match.group(1) for match in EDIT_PLATFORM_RE.finditer(fragment)})
+    if edited:
+        missing = [name for name in edited if name not in instances]
+        checks.append(
+            _check(
+                "行为目标",
+                not missing,
+                f"工程里没有 {'、'.join(missing)}" if missing else f"编辑了 {'、'.join(edited)}",
+            )
+        )
+    if "Fire(" in fragment and any(
+        word in requirement for word in ("发射", "开火", "攻击", "打击", "交战")
+    ):
+        fires = evidence.get("fires") or 0
+        checks.append(
+            _check("行为开火", fires > 0, f"片段要求开火，实际发射 {fires} 次")
+        )
+    if "StartJamming(" in fragment and any(
+        word in requirement for word in ("干扰", "压制")
+    ):
+        jammings = evidence.get("jammings") or 0
+        checks.append(
+            _check("行为干扰", jammings > 0, f"片段要求干扰，实际 {jammings} 次")
+        )
+    return checks
 
 
 def _semantic_problem(laydown: Laydown, requirement: str) -> str:
@@ -83,10 +576,98 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
             return f"需求提到{word}，但 platforms 里没有任何 {side} 平台"
     if not laydown.platforms:
         return "platforms 为空，至少要为需求里提到的每一方输出一个平台"
+    names = [platform.name for platform in laydown.platforms]
+    duplicated = {name for name in names if names.count(name) > 1}
+    if duplicated:
+        return (
+            f"平台名重复：{'、'.join(sorted(duplicated))}；"
+            "同型多平台请用一个对象配 count，不要重复声明"
+        )
+    # 相对部署的锚点必须在前文声明过，否则渲染时拿不到坐标
+    declared: set[str] = set()
+    for platform in laydown.platforms:
+        relative = platform.relative
+        if relative and relative.anchor not in declared:
+            return (
+                f"{platform.name} 的 relative.anchor「{relative.anchor}」"
+                "不在它之前声明的平台里"
+            )
+        declared.add(platform.name)
+    # 0,0 是几内亚湾，不是任何需求会指定的位置，出现即是占位符没替换
+    for platform in laydown.platforms:
+        route = platform.route
+        if platform.relative or not route:
+            continue
+        if abs(route[0].lat) < 1e-9 and abs(route[0].lon) < 1e-9:
+            return (
+                f"{platform.name} 没有 relative 却把坐标写成 0,0；"
+                "请填需求给出的经纬度，或任务区附近的合理坐标"
+            )
+    if _separation_targets(requirement) and not any(
+        platform.relative for platform in laydown.platforms
+    ):
+        return (
+            "需求给出了相对距离或方位，但没有平台使用 relative；"
+            "请把被描述的平台写成 relative（anchor + bearing_deg + distance_km）"
+        )
+    # 需求自己给了几何关系却仍然重叠，说明 relative 没用对，重试一次
+    targets = _separation_targets(requirement)
+    if targets:
+        pairs = _cross_pairs(_instance_points(laydown, resolve_routes(laydown)))
+        if pairs and min(distance for distance, _ in pairs) < 0.5:
+            return "需求给了相对距离，但敌对平台仍部署在同一点；请用 relative 指定方位与距离"
     if any(word in requirement for word in ("导弹", "火力", "打击", "交战")):
         if not any({"aam", "sam"} & set(p.equipment) for p in laydown.platforms):
             return "需求要求火力，但没有任何平台的 equipment 含 aam 或 sam"
     return ""
+
+
+DEFAULT_SEPARATION_KM = 40.0
+
+
+def _separate_coincident(laydown: Laydown, requirement: str) -> None:
+    """需求没写几何关系时，把叠在一起的敌对平台按默认间隔摆开。
+
+    模型遇到“双方在同一空域”这类描述经常给两边同一个坐标，结果镜头里
+    只有一个点，探测与通信也全部失真。需求既然没规定距离，就按固定默认
+    值沿正东分开，并记进 `auto_notes`，报告里可以看到这次归一化。
+
+    Args:
+        laydown: 部署结构，就地修改航路。
+        requirement: 用户原始需求，给了几何关系时不做归一化。
+    """
+    if _separation_targets(requirement):
+        return
+    placed = resolve_routes(laydown)
+    for index, platform in enumerate(laydown.platforms):
+        if platform.relative:
+            continue
+        for other in laydown.platforms[:index]:
+            if platform.side == other.side:
+                continue
+            route = placed.get(platform.name) or []
+            anchor_route = placed.get(other.name) or []
+            if not route or not anchor_route:
+                continue
+            if (
+                _point_distance(
+                    route[0].lat,
+                    route[0].lon,
+                    anchor_route[0].lat,
+                    anchor_route[0].lon,
+                )
+                >= 0.5
+            ):
+                continue
+            for point in route:
+                point.lat, point.lon = destination(
+                    point.lat, point.lon, 90.0, DEFAULT_SEPARATION_KM
+                )
+            placed[platform.name] = route
+            laydown.auto_notes.append(
+                f"{platform.name} 与 {other.name} 初始重合，"
+                f"已按 {DEFAULT_SEPARATION_KM:g} km 默认间隔分开"
+            )
 
 
 def parse_laydown(requirement: str) -> tuple[Laydown, str]:
@@ -108,12 +689,16 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
                 json_mode=True,
             )
             laydown = Laydown.model_validate(json.loads(raw))
+            # 需求没写探测距离时清掉模型自填的值，避免把默认参数当成需求
+            if not RADAR_RANGE_RE.search(requirement):
+                laydown.radar_range_km = None
         except (json.JSONDecodeError, ValueError) as exc:
             # pydantic 的 ValidationError 属于 ValueError，一并按解析失败处理
             error = str(exc)[:500]
             continue
         problem = _semantic_problem(laydown, requirement)
         if not problem:
+            _separate_coincident(laydown, requirement)
             return laydown, ""
         error = problem
     return Laydown(scenario=requirement.strip()[:100]), error
@@ -210,6 +795,8 @@ def deploy(
         return report
 
     files = render(laydown)
+    # 验收与火力判定都要用换算后的绝对坐标，算一次复用
+    routes = resolve_routes(laydown)
     fragment = ""
     if with_behavior:
         fragment, behavior_error = generate_behavior(requirement, laydown)
@@ -245,22 +832,37 @@ def deploy(
     summary = parse_evt(evt_path) if evt_path else None
     contract = _contract_of(laydown)
     checks, evidence = evaluate(contract, files["main.txt"], summary)
-    checks += _function_checks(laydown, evidence)
+    checks += _function_checks(laydown, evidence, routes)
+    # 契约是部署态反推出来的，这里再用需求原文卡一遍，避免自证
+    checks += _requirement_checks(requirement, laydown)
+    checks += _equipment_checks(requirement, laydown)
+    checks += _geometry_checks(requirement, laydown, routes)
+    checks += _effect_checks(requirement, laydown, evidence)
     checks += _sequence_checks(requirement, summary)
+    if laydown.auto_notes:
+        checks.append(_check("结构归一化", True, "；".join(laydown.auto_notes)))
     if with_behavior:
         checks.append(
-            {
-                "name": "行为片段",
-                "ok": bool(fragment),
-                "detail": (
+            _check(
+                "行为片段",
+                bool(fragment),
+                (
                     "编辑平台：" + "、".join(behavior.get("edited_platforms", []))
                     if fragment
                     else behavior.get("error", "未生成")
                 ),
-            }
+            )
         )
+        if fragment:
+            checks += _behavior_checks(
+                fragment, files["main.txt"], evidence, requirement
+            )
 
-    passed = mission["ok"] and all(check["ok"] for check in checks)
+    # 语义残缺（漏掉需求点名的阵营/火力）时 parse_error 非空：即便渲染能跑通，
+    # 兵力也不完整，不能判通过
+    passed = not parse_error and mission["ok"] and all(
+        check["ok"] for check in checks
+    )
     report = {
         "run_id": run_id,
         "requirement": requirement,
@@ -280,35 +882,30 @@ def deploy(
     return report
 
 
-def _distance_km(a, b) -> float:
-    """按首航点算两个平台的大圆距离，用于判断物理上是否够得着。"""
-    lat1, lon1 = math.radians(a.route[0].lat), math.radians(a.route[0].lon)
-    lat2, lon2 = math.radians(b.route[0].lat), math.radians(b.route[0].lon)
-    dlat, dlon = lat2 - lat1, lon2 - lon1
-    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-    return 6371.0 * 2 * math.asin(math.sqrt(h))
-
-
-def _closest_km(laydown, side_a: str, side_b: str) -> float:
-    """两方平台之间的最近距离；任一方为空时返回无穷大。"""
-    pairs = [
-        _distance_km(a, b)
-        for a in laydown.of_side(side_a)
-        for b in laydown.of_side(side_b)
-        if a.route and b.route
-    ]
-    return min(pairs) if pairs else float("inf")
-
-
-def _function_checks(laydown: Laydown, evidence: dict) -> list[dict]:
+def _function_checks(
+    laydown: Laydown, evidence: dict, routes: dict | None = None
+) -> list[dict]:
     """检查各装备是否真的在运行。
 
     只问“有没有产生事件”，不问是哪一方、压没压制成功——部署态关心的是
     初始态势搭得对不对，战术胜负留给后续交战阶段。
+
+    Args:
+        laydown: 部署结构。
+        evidence: evt 解析出的证据。
+        routes: 绝对航路表；不传时退回声明里的原始航路。
+
+    Returns:
+        检查项列表。
     """
+    routes = routes or {p.name: p.route for p in laydown.platforms}
     checks: list[dict] = []
     sides = laydown.sides
-    if any(laydown.has_equipment(side, "radar") for side in sides):
+    # 单平台、单阵营时没有对端：探测与干扰本来就该是 0 次，
+    # 这种场景不能因为"没产生事件"判失败
+    instances = sum(platform.count for platform in laydown.platforms)
+    engaging = len(sides) >= 2 and instances >= 2
+    if engaging and any(laydown.has_equipment(side, "radar") for side in sides):
         attempts = evidence.get("detect_attempts") or 0
         checks.append(
             {
@@ -318,7 +915,7 @@ def _function_checks(laydown: Laydown, evidence: dict) -> list[dict]:
                 f"{evidence.get('max_detect_range_km', 0.0):g} km",
             }
         )
-    if any(laydown.has_equipment(side, "jammer") for side in sides):
+    if engaging and any(laydown.has_equipment(side, "jammer") for side in sides):
         jammings = evidence.get("jammings") or 0
         checks.append(
             {
@@ -333,14 +930,18 @@ def _function_checks(laydown: Laydown, evidence: dict) -> list[dict]:
         for platform in laydown.platforms
         if {"aam", "sam"} & set(platform.equipment)
     ]
-    if fire_platforms:
-        # 射程 12 km 内才要求真的开火；部署相距几十公里时只验挂载
+    if fire_platforms and engaging:
+        # 射程 12 km 内才要求真的开火；部署相距几十公里时只验挂载。
+        # 这里用换算后的实例位置，相对部署的平台不能拿 (0,0) 占位坐标去算
+        points = _instance_points(laydown, routes)
+        fire_sides = {platform.side for platform in fire_platforms}
         nearest = min(
             (
-                _closest_km(laydown, platform.side, other)
-                for platform in fire_platforms
-                for other in laydown.sides
-                if other != platform.side
+                _point_distance(first[2], first[3], second[2], second[3])
+                for index, first in enumerate(points)
+                for second in points[index + 1 :]
+                if first[0] != second[0]
+                and (first[0] in fire_sides or second[0] in fire_sides)
             ),
             default=float("inf"),
         )
@@ -363,7 +964,8 @@ def _function_checks(laydown: Laydown, evidence: dict) -> list[dict]:
                 }
             )
 
-    # 同方只有一个通信节点时没有对端，发不出消息是正常的
+    # 同方只有一个通信节点时没有对端，发不出消息是正常的。
+    # 按实例数统计：count>1 的一条声明在工程里是多个节点
     comm_nodes = 0
     for side in sides:
         members = [
@@ -371,7 +973,7 @@ def _function_checks(laydown: Laydown, evidence: dict) -> list[dict]:
             for item in laydown.of_side(side)
             if "comm" in item.equipment or item.commander
         ]
-        comm_nodes = max(comm_nodes, len(members))
+        comm_nodes = max(comm_nodes, sum(item.count for item in members))
     if comm_nodes >= 2:
         messages = evidence.get("messages") or 0
         checks.append(
