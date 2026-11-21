@@ -15,13 +15,20 @@ from afsim_lg.laydown.build import (
     _geometry_checks,
     _instance_points,
     _apply_roles,
+    _apply_weapon_params,
     _normalize_headings,
     _point_bearing,
     _point_distance,
     _requirement_checks,
     _separate_coincident,
 )
-from afsim_lg.laydown.render import destination, instance_names, resolve_routes, to_dms
+from afsim_lg.laydown.render import (
+    destination,
+    instance_names,
+    resolve_routes,
+    to_dms,
+    type_name,
+)
 from afsim_lg.laydown.schema import PlatformSpec as P
 from afsim_lg.laydown.schema import RelativePlacement, Waypoint as W
 
@@ -732,3 +739,69 @@ def test_heading_relation_builds_opposing_routes():
     assert abs(blue_heading - 270.0) < 2.0
     # 航向差接近 180°，即对飞
     assert abs(abs(red_heading - blue_heading) - 180.0) < 4.0
+
+
+def test_weapon_quantity_and_range_from_requirement():
+    """“携带 4 枚”“射程 80 公里”要落进结构并渲染成 AFSIM 参数。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                equipment=["radar", "aam"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                role="fighter",
+                equipment=["radar"],
+                route=[W(lat=30.5, lon=120.5, alt_m=8000, speed_kts=420)],
+            ),
+        ]
+    )
+    requirement = "红方 1 架战斗机携带 4 枚导弹，射程 80 公里，蓝方战斗机接近"
+    _apply_weapon_params(laydown, requirement)
+    red = laydown.platforms[0]
+    assert red.weapon_quantity == 4
+    assert red.weapon_range_km == 80.0
+    assert laydown.auto_notes
+
+    text = render(laydown)["main.txt"]
+    assert "quantity 4" in text
+    assert "MAX_RANGE = 80000" in text
+
+    by_name = {
+        check["name"]: check for check in _requirement_checks(requirement, laydown)
+    }
+    assert by_name["需求弹量"]["ok"] is True
+    assert by_name["需求射程"]["ok"] is True
+
+
+def test_weapon_param_checks_flag_defaults():
+    """需求给了弹量与射程、部署却是默认值时，两项检查都要判失败。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                equipment=["radar", "aam"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000)],
+            )
+        ]
+    )
+    by_name = {
+        check["name"]: check
+        for check in _requirement_checks("红方战斗机携带 4 枚导弹，射程 80 公里", laydown)
+    }
+    assert by_name["需求弹量"]["ok"] is False
+    assert by_name["需求射程"]["ok"] is False
+    assert "12" in by_name["需求射程"]["detail"]
+
+
+def test_type_name_separates_weapon_params():
+    """弹量不同的同型平台不能合并成一个 platform_type。"""
+    low = P(name="a", side="red", equipment=["aam"], weapon_quantity=2)
+    high = P(name="b", side="red", equipment=["aam"], weapon_quantity=6)
+    assert type_name(low) != type_name(high)

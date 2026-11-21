@@ -27,6 +27,7 @@ from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
 from afsim_lg.laydown.behavior import merge as merge_behavior
 from afsim_lg.laydown.render import (
+    DEFAULT_WEAPON_RANGE_KM,
     EARTH_RADIUS_KM,
     destination,
     instance_names,
@@ -54,6 +55,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
   "platforms": [
     {"name": "red_fighter", "side": "red", "domain": "air", "count": 2, "spacing_km": 5,
      "equipment": ["radar", "comm"], "commander": false,
+     "weapon_quantity": 4, "weapon_range_km": 80,
      "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
                {"lat": 30.3, "lon": 120.2, "alt_m": 8000}]},
     {"name": "blue_awacs", "side": "blue", "domain": "air",
@@ -68,6 +70,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - domain 只能是 air / ground / surface / subsurface。
 - equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
+- 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）。没写就不要填，默认 2 枚 / 12 km。
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
 - 每一方至少有一个平台 commander 为 true，作为指挥节点。
@@ -107,6 +110,8 @@ EQUIPMENT_WORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 
 # 量词只收“平台个数”用的那几种；枚是弹药数，混进来会把平台数算错
 COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*(?:架|个|部|艘|辆|台|门)")
+# 这些量词后面跟的是目标/批次/次数，不是平台，数进来会把数量判错
+COUNT_EXCLUDES = ("目标", "批", "波次", "枚", "次", "条", "发", "架次")
 CN_NUMBERS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
@@ -136,6 +141,14 @@ FORMATION_RE = re.compile(r"(?:间距|间隔)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)
 # 雷达作用距离：“探测 80 公里”“作用距离 120 公里”
 RADAR_RANGE_RE = re.compile(
     r"(?:探测|发现|作用|搜索)[^，。；;]{0,8}?(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
+)
+# 载弹量：“携带 4 枚”“挂载两枚”
+MISSILE_QTY_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*枚")
+# 武器射程：既认“射程 100 公里”，也认“100 公里内实施打击”
+WEAPON_RANGE_RE = re.compile(
+    r"(?:射程|打击距离|攻击距离|交战距离|拦截距离)\s*(?:约|为|是)?\s*"
+    r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
+    r"|(\d+(?:\.\d+)?)\s*(?:公里|千米|km)\s*内[^，。；;]{0,6}?(?:打击|攻击|拦截|发射)"
 )
 
 # 域与装备的物理约束：违反即视为模型臆造，不靠引擎兜底
@@ -174,7 +187,12 @@ def _platform_count_hint(requirement: str) -> int:
     if "各" in requirement or "分别" in requirement:
         return 0
     total = 0
-    for raw in COUNT_RE.findall(requirement):
+    for match in COUNT_RE.finditer(requirement):
+        # “3 个目标”“两批次”不是在数平台
+        tail = requirement[match.end() : match.end() + 2]
+        if any(word in tail for word in COUNT_EXCLUDES):
+            continue
+        raw = match.group(1)
         total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
     return total
 
@@ -256,6 +274,45 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
                 else f"需求 {want:g} km，但没设置 radar_range_km",
             )
         )
+
+    fire = [
+        platform
+        for platform in laydown.platforms
+        if {"aam", "sam"} & set(platform.equipment)
+    ]
+    quantity = _missile_quantity(requirement)
+    if quantity and fire:
+        actual_quantity = sorted({platform.weapon_quantity for platform in fire})
+        checks.append(
+            _check(
+                "需求弹量",
+                quantity in actual_quantity,
+                f"需求 {quantity} 枚，部署 {actual_quantity}",
+            )
+        )
+    weapon_range = _weapon_range(requirement)
+    if weapon_range and fire:
+        actual_ranges = [
+            platform.weapon_range_km
+            for platform in fire
+            if platform.weapon_range_km
+        ]
+        covers = bool(actual_ranges) and all(
+            abs(value - weapon_range) <= 0.2 * weapon_range for value in actual_ranges
+        )
+        checks.append(
+            _check(
+                "需求射程",
+                covers,
+                f"需求 {weapon_range:g} km，部署 "
+                + (
+                    "、".join(f"{value:g}" for value in actual_ranges)
+                    if actual_ranges
+                    else f"默认 {DEFAULT_WEAPON_RANGE_KM:g}"
+                )
+                + " km",
+            )
+        )
     return checks
 
 
@@ -295,6 +352,58 @@ def _separation_targets(requirement: str) -> list[tuple[float, float | None]]:
         )
         targets.append((float(match.group(1)), bearing))
     return targets
+
+
+def _missile_quantity(requirement: str) -> int | None:
+    """需求写明的单机载弹量（“携带 4 枚”），没写时为 None。"""
+    match = MISSILE_QTY_RE.search(requirement)
+    if not match:
+        return None
+    raw = match.group(1)
+    return int(raw) if raw.isdigit() else CN_NUMBERS.get(raw)
+
+
+def _weapon_range(requirement: str) -> float | None:
+    """需求写明的武器射程（“射程 100 公里”“100 公里内实施打击”）。"""
+    match = WEAPON_RANGE_RE.search(requirement)
+    if not match:
+        return None
+    return float(match.group(1) or match.group(2))
+
+
+def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
+    """把需求里的“N 枚”“射程 N 公里”落到火力平台上。
+
+    模型经常只挂火力、不管弹量与射程；这两项直接决定仿真行为，
+    所以按需求确定性赋值并留痕，而不是等验收判失败。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    fire = [
+        platform
+        for platform in laydown.platforms
+        if {"aam", "sam"} & set(platform.equipment)
+    ]
+    if not fire:
+        return
+    quantity = _missile_quantity(requirement)
+    if quantity:
+        for platform in fire:
+            if platform.weapon_quantity != quantity:
+                platform.weapon_quantity = quantity
+                laydown.auto_notes.append(
+                    f"{platform.name} 载弹量按需求设为 {quantity} 枚"
+                )
+    range_km = _weapon_range(requirement)
+    if range_km:
+        for platform in fire:
+            if platform.weapon_range_km != range_km:
+                platform.weapon_range_km = range_km
+                laydown.auto_notes.append(
+                    f"{platform.name} 交战射程按需求设为 {range_km:g} km"
+                )
 
 
 def _formation_target(requirement: str) -> tuple[float | None, str | None]:
@@ -623,6 +732,14 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
             "需求给出了相对距离或方位，但没有平台使用 relative；"
             "请把被描述的平台写成 relative（anchor + bearing_deg + distance_km）"
         )
+    # 需求并列列出的平台被合并时（雷达站 + 干扰机写成一台），重试要求拆开
+    hint = _platform_count_hint(requirement)
+    actual = sum(platform.count for platform in laydown.platforms)
+    if hint and actual < hint:
+        return (
+            f"需求列出 {hint} 个平台，只解析出 {actual} 个；"
+            "并列的平台（如雷达站与干扰机）要各自输出，不要合并"
+        )
     # 需求自己给了几何关系却仍然重叠，说明 relative 没用对，重试一次
     targets = _separation_targets(requirement)
     if targets:
@@ -788,6 +905,65 @@ def _prune_equipment(laydown: Laydown, requirement: str) -> None:
                 )
 
 
+def _enemy_bearing(
+    laydown: Laydown, platform, start: Waypoint, resolved: dict
+) -> float:
+    """平台到首个敌方平台初始位置的方位；没有敌方时按正东。"""
+    for other in laydown.platforms:
+        if other.side == platform.side:
+            continue
+        other_route = resolved.get(other.name) or []
+        if other_route:
+            return _point_bearing(
+                start.lat, start.lon, other_route[0].lat, other_route[0].lon
+            )
+    return 90.0
+
+
+def _clean_routes(laydown: Laydown) -> None:
+    """合并重合航路点，并给只有单点的空中平台补一段航路。
+
+    `mission.exe` 遇到连续重合的航路点会直接报
+    `Coincident waypoints!` 并拒绝装载；模型给 `route` 时经常第二点照抄第一点。
+    空中平台只有单点还会停在原地，这里按朝向敌方的方向补一段。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    resolved = resolve_routes(laydown)
+    for platform in laydown.platforms:
+        route = platform.route
+        if not route:
+            continue
+        start = (resolved.get(platform.name) or route)[0]
+        unique = [start.model_copy()]
+        removed = 0
+        for point in route[1:]:
+            if (
+                _point_distance(
+                    unique[-1].lat, unique[-1].lon, point.lat, point.lon
+                )
+                < 0.1
+            ):
+                removed += 1
+                continue
+            unique.append(point.model_copy())
+        platform.route = unique
+        if removed:
+            laydown.auto_notes.append(f"{platform.name} 合并 {removed} 个重合航路点")
+        if len(unique) == 1 and platform.domain == "air":
+            heading = _enemy_bearing(laydown, platform, unique[0], resolved)
+            lat, lon = destination(unique[0].lat, unique[0].lon, heading, HEADING_RUN_KM)
+            unique.append(
+                unique[0].model_copy(
+                    update={"lat": lat, "lon": lon, "speed_kts": None}
+                )
+            )
+            laydown.auto_notes.append(
+                f"{platform.name} 单点航路，沿 {heading:.0f}° 补 {HEADING_RUN_KM:g} km"
+            )
+
+
 def _normalize_headings(laydown: Laydown, requirement: str) -> None:
     """把“迎面/追击/撤离”落成航向：按双方相对位置重建航路方向。
 
@@ -868,6 +1044,8 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
         if not problem:
             _apply_roles(laydown)
             _prune_equipment(laydown, requirement)
+            _apply_weapon_params(laydown, requirement)
+            _clean_routes(laydown)
             _separate_coincident(laydown, requirement)
             _normalize_headings(laydown, requirement)
             return laydown, ""
@@ -1116,7 +1294,12 @@ def _function_checks(
             ),
             default=float("inf"),
         )
-        if nearest <= 12.0:
+        # 交战门限按平台声明（需求给射程就按需求）；部署相距更远时只验挂载
+        weapon_range = max(
+            platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
+            for platform in fire_platforms
+        )
+        if nearest <= weapon_range:
             fires = evidence.get("fires") or 0
             checks.append(
                 {
@@ -1131,7 +1314,8 @@ def _function_checks(
                 {
                     "name": "火力挂载",
                     "ok": True,
-                    "detail": f"最近敌方 {nearest:.0f} km，超出 12 km 交战距离，只验挂载",
+                    "detail": f"最近敌方 {nearest:.0f} km，超出 {weapon_range:g} km "
+                    "交战距离，只验挂载",
                 }
             )
 

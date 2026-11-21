@@ -58,6 +58,9 @@ class PlatformSpec(BaseModel):
     equipment: list[Equipment] = Field(default_factory=list)
     # 是否作为指挥节点加入通信网络；有 comm 需求的阵营至少开一个
     commander: bool = False
+    # 火力参数：需求写“N 枚”“射程 N 公里”时填；默认 2 枚、12 km 交战门限
+    weapon_quantity: int = Field(default=2, ge=1, le=48)
+    weapon_range_km: float | None = Field(default=None, gt=0, le=500)
     # 相对参照平台部署；给了它就用算出来的首点覆盖 route[0] 的位置
     relative: RelativePlacement | None = None
     # 同型多平台的展开间隔，0 表示完全重合（会被验收判为编队缺失）

@@ -14,6 +14,8 @@ import math
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 EARTH_RADIUS_KM = 6371.0
+# 需求没写射程时的交战门限；与 typescript 里的默认值保持一致
+DEFAULT_WEAPON_RANGE_KM = 12.0
 
 # 与 nodes.OUTPUT_SPECS 的 event_output 项保持一致：验收读得到的事件
 EVENT_ENABLES = [
@@ -169,8 +171,18 @@ def _equipment_key(platform: PlatformSpec) -> str:
 
 
 def type_name(platform: PlatformSpec) -> str:
-    """platform_type 名：阵营 + 域 + 装备组合，同组合共用一个类型。"""
-    return f"{platform.side.upper()}_{platform.domain.upper()}_{_equipment_key(platform)}"
+    """platform_type 名：阵营 + 域 + 装备组合，同组合共用一个类型。
+
+    火力参数（弹量/射程）参与命名：同名类型只能有一份武器块，
+    否则两架弹量不同的飞机会被合并成同一型号。
+    """
+    name = f"{platform.side.upper()}_{platform.domain.upper()}_{_equipment_key(platform)}"
+    if {"aam", "sam"} & set(platform.equipment):
+        if platform.weapon_quantity != 2:
+            name += f"_q{platform.weapon_quantity}"
+        if platform.weapon_range_km:
+            name += f"_r{platform.weapon_range_km:g}".replace(".", "p")
+    return name
 
 
 def _route_block(route: list[Waypoint], indent: str) -> list[str]:
@@ -262,26 +274,41 @@ def _missile_globals(equipment: set[str]) -> list[str]:
     return lines
 
 
-def _weapon_block(item: str) -> list[str]:
-    """挂载火力武器：实例名与装备名一致，便于脚本按名字取用。"""
+def _weapon_block(item: str, quantity: int) -> list[str]:
+    """挂载火力武器：实例名与装备名一致，便于脚本按名字取用。
+
+    Args:
+        item: `aam` 或 `sam`。
+        quantity: 载弹量，来自需求里的“N 枚”。
+
+    Returns:
+        渲染出的 weapon 块行。
+    """
     return [
         f"   weapon {item} {MISSILE_WEAPON[item]}",
-        "      quantity 2",
+        f"      quantity {quantity}",
         "   end_weapon",
     ]
 
 
-def _shooter_block(item: str) -> list[str]:
+def _shooter_block(item: str, range_m: float) -> list[str]:
     """自动交战脚本：到点后找射程内最近的敌方平台开火一次。
 
     遍历平台而不写死目标名，因为部署态里目标名由模型决定。射程外不发射，
     避免部署距离很远时打一堆注定脱靶的弹。
+
+    Args:
+        item: 武器实例名。
+        range_m: 交战门限（米），来自需求里的“射程 N 公里”。
+
+    Returns:
+        渲染出的 processor 块行。
     """
     return [
         "   processor shooter WSF_SCRIPT_PROCESSOR",
         "      script_variables",
         "         double LAUNCH_AT = 5;",
-        "         double MAX_RANGE = 12000;",
+        f"         double MAX_RANGE = {range_m:g};",
         "         bool fired = false;",
         "      end_script_variables",
         "      update_interval 1 sec",
@@ -477,11 +504,14 @@ def _platform_type_block(
     if "jammer" in platform.equipment:
         lines += _jammer_block(platform, frequency_mhz)
     fire_items = [item for item in ("aam", "sam") if item in platform.equipment]
+    weapon_range_m = (
+        platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
+    ) * 1000.0
     for item in fire_items:
-        lines += _weapon_block(item)
+        lines += _weapon_block(item, platform.weapon_quantity)
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
     if fire_items:
-        lines += _shooter_block(fire_items[0])
+        lines += _shooter_block(fire_items[0], weapon_range_m)
     # 有雷达或需要共享航迹时才挂处理器，避免空处理器被引擎忽略
     if "radar" in platform.equipment or "comm" in platform.equipment:
         lines += _track_processor(platform)

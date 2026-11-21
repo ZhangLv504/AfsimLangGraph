@@ -79,6 +79,13 @@ CASES = [
         "requirement": "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机迎面接近，仿真 180 秒",
         "metrics": {"detect_attempts_min": 1},
     },
+    {
+        # 火力参数用例：弹量与射程要进结构，且真的开火
+        "name": "laydown-weapon",
+        "route": "laydown",
+        "requirement": "红方 1 架战斗机携带 4 枚空空导弹，射程 80 公里，在 30 度北 120 度东空域巡逻；蓝方 1 架战斗机从 60 公里外接近，仿真 120 秒",
+        "metrics": {"fires_min": 1},
+    },
 ]
 
 # 指标键由“证据字段 + 方向后缀”组成，方向只能是 min/max

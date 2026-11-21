@@ -67,6 +67,8 @@
 | `relative` | `RelativePlacement \| None` | `anchor` 必须在它之前声明 | `None` | 相对参照平台部署（见下）。给了它就用算出的首点覆盖 `route[0]` 的位置，`route` 里的高度与速度仍然生效 |
 | `spacing_km` | `float` | `0 ≤ 值 ≤ 200` | `1.0` | 同型多平台的展开间隔。0 表示完全重合，会被「编队间距」判失败 |
 | `spacing_bearing_deg` | `float` | `0 ≤ 值 < 360` | `90.0` | 展开方向；0 为正北，90 为正东 |
+| `weapon_quantity` | `int` | `1 ≤ 值 ≤ 48` | `2` | 单机载弹量。渲染成 `quantity <值>`，并参与 `platform_type` 命名 |
+| `weapon_range_km` | `float \| None` | `0 < 值 ≤ 500` | `None` | 武器交战门限（公里）。渲染成交战脚本里的 `MAX_RANGE`；`None` 时用 `DEFAULT_WEAPON_RANGE_KM`（12 km） |
 
 相对部署 `relative` 的字段：
 
@@ -98,7 +100,7 @@
 | `domain` | `air` `ground` `surface` `subsurface` | `WSF_AIR_MOVER` / `WSF_GROUND_MOVER` / `WSF_SURFACE_MOVER` / `WSF_SUBSURFACE_MOVER` |
 | `equipment` | `radar`（搜索雷达） `eoir`（光电红外） `esm`（电子侦察） `jammer`（噪声干扰） `comm`（数据链） `aam`（空空导弹） `sam`（地空导弹） | 见第 3 节 |
 
-火力（`aam` / `sam`）已纳入枚举：挂上后渲染出完整的 `MISSILE` 平台类型、`weapon_effects` 与一个自动交战脚本（见 3.2）。但**弹药数量不建模**，模板恒写 `quantity 2`，需求里的"N 枚"目前不会生效。
+火力（`aam` / `sam`）已纳入枚举：挂上后渲染出完整的 `MISSILE` 平台类型、`weapon_effects` 与一个自动交战脚本（见 3.2）。载弹量取 `weapon_quantity`（默认 2 枚），交战门限取 `weapon_range_km`（默认 12 km）；需求里的"N 枚""射程 N 公里"会在解析阶段落到这两个字段上。
 
 ### 1.5 校验与归一化规则
 
@@ -193,6 +195,8 @@
 - 模型漏填 `role` 时按平台名里的英文别名推断（`blue_awacs` → `awacs`，`red_radar_station` → `radar_site`）。
 - 与域矛盾的装备（潜艇挂 `radar`）与需求未提及的 `jammer`/`aam`/`sam` 会被移除并留痕。
 - 需求写“迎面/对飞/相向”时按双方代表点重建两点航路，令双方相向；写“追击/尾追/同向”则同向；“背向/撤离”则各自背离。
+- 需求写“携带 N 枚”时把所有火力平台的 `weapon_quantity` 设为 N，写“射程 N 公里”时设 `weapon_range_km`；调整写进 `auto_notes`。
+- 连续重合的航路点会合并；只有单点的空中平台会沿朝向敌方的方向补 50 km 航段（`mission.exe` 遇到重合航路点会直接拒绝装载）。
 
 ---
 
@@ -254,7 +258,7 @@
 | `esm` | `sensor esm WSF_ESM_SENSOR` | `frame_time 2 sec`、`maximum_range 200 nm`、`reports_bearing/frequency`、`frequency_band <f-1000> mhz <f+1000> mhz`（被动侦察必须声明频段） |
 | `jammer` | `weapon jammer WSF_RF_JAMMER` + `processor ecm WSF_SCRIPT_PROCESSOR` | 发射机 `power 2000 w`、`frequency_band <f-500> mhz <f+500> mhz`、`JAMMER_ANTENNA`、`electronic_attack → noise_jamming → power_effect WSF_JAMMER_POWER_EFFECT`；脚本处理器在首个 `on_update` 调 `jam.StartJamming(<f*1e6>, 10000000.0, "noise_jamming")` 后置 `started = true` |
 | `comm` | `comm datalink BASIC_COMM` | `group_join <SIDE>_NET`、`internal_link track_proc` |
-| `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 10 m 0.5`）；武器 `quantity 2`（**固定值**）；脚本在 5 s 后遍历平台，对 12 km 内最近敌方 `CueToTarget` + `Fire`，只打一次 |
+| `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 10 m 0.5`）；武器 `quantity <weapon_quantity>`；脚本在 5 s 后遍历平台，对 `MAX_RANGE`（= `weapon_range_km`，默认 12 km）内最近敌方 `CueToTarget` + `Fire`，只打一次 |
 | （派生） | `processor track_proc WSF_TRACK_PROCESSOR` | 有 `radar` 或 `comm` 才挂；`report_interval/update_interval 4 sec`、`purge_interval 60 sec`；有 `comm` 或 `commander` 再写 `report_to_group <SIDE>_NET via datalink` |
 
 ### 3.3 空间域 → mover
@@ -358,6 +362,8 @@
 | `需求装备` | 需求出现装备词 | 需求提到的装备都在部署里（见 4.5 词表） | `缺少 jammer/aam` |
 | `需求数量` | 需求写「N 架/个/部/艘/辆/台/门」 | 数字之和等于平台实例数；出现「各/分别」时跳过 | `需求数到 3 个平台，部署 3 个` |
 | `探测距离` | 需求写「探测 N 公里」 | `radar_range_km` 与需求相差 ≤20% | `需求 80 km，部署 80 km` |
+| `需求弹量` | 需求写「N 枚」且有火力平台 | 存在火力平台 `weapon_quantity == N` | `需求 4 枚，部署 [4]` |
+| `需求射程` | 需求写「射程/打击距离 N 公里」 | 火力平台 `weapon_range_km` 与需求相差 ≤20% | `需求 80 km，部署 80 km` |
 | `干扰压制` | 需求写「压制」且有 `jammer`、双方都有平台 | `max_jammer_js_db ≥ 10` | `最大 J/S 80.17 dB（阈值 10 dB）` |
 
 几何与编队（4.5 节的距离/方位抽取 + `resolve_routes` 的换算结果）：
@@ -475,7 +481,7 @@
 
 ## 7. 已知边界
 
-1. **弹药数量不建模**：`aam`/`sam` 只表示"挂了火力"，模板恒写 `quantity 2`；需求里的"N 枚"不生效，也不区分弹种射程。
+1. **火力只做单波次**：`weapon_quantity` 会按需求渲染，但脚本只发射一次、不装填、不区分弹种；`weapon_range_km` 只改发射门限，超远距离发射不会命中（导弹运动学仍由模板的 `WSF_GUIDED_MOVER` 决定）。需求里"各 N 枚"这类按方分配写法不处理，统一按同一数值套用。
 2. **没有修复轮**：`deploy()` 是单发流程，`mission.exe` 失败直接判 `failed`。模板部分出错说明渲染器有 bug，应改代码而不是回灌模型；只有行为片段值得按编译错误重试，目前尚未实现。
 3. **`route` 为空不写位置**：`_platform_instance` 在 `route` 为空时既没有 `route` 块也没有 `position` 行，平台会落在引擎默认位置。当前不作为错误拦截。
 4. **首点速度不校验**：`speed_kts` 只受 `≥ 0` 与 `≤ 3000` 约束，是否有速度靠 prompt 约束，schema 不强制。
