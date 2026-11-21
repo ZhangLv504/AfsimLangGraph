@@ -725,13 +725,6 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
                 f"{platform.name} 没有 relative 却把坐标写成 0,0；"
                 "请填需求给出的经纬度，或任务区附近的合理坐标"
             )
-    if _separation_targets(requirement) and not any(
-        platform.relative for platform in laydown.platforms
-    ):
-        return (
-            "需求给出了相对距离或方位，但没有平台使用 relative；"
-            "请把被描述的平台写成 relative（anchor + bearing_deg + distance_km）"
-        )
     # 需求并列列出的平台被合并时（雷达站 + 干扰机写成一台），重试要求拆开
     hint = _platform_count_hint(requirement)
     actual = sum(platform.count for platform in laydown.platforms)
@@ -740,12 +733,7 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
             f"需求列出 {hint} 个平台，只解析出 {actual} 个；"
             "并列的平台（如雷达站与干扰机）要各自输出，不要合并"
         )
-    # 需求自己给了几何关系却仍然重叠，说明 relative 没用对，重试一次
-    targets = _separation_targets(requirement)
-    if targets:
-        pairs = _cross_pairs(_instance_points(laydown, resolve_routes(laydown)))
-        if pairs and min(distance for distance, _ in pairs) < 0.5:
-            return "需求给了相对距离，但敌对平台仍部署在同一点；请用 relative 指定方位与距离"
+    # 重叠与距离不在这里拦：归一化会按需求的距离把敌对平台摆到位
     if any(word in requirement for word in ("导弹", "火力", "打击", "交战")):
         if not any({"aam", "sam"} & set(p.equipment) for p in laydown.platforms):
             return "需求要求火力，但没有任何平台的 equipment 含 aam 或 sam"
@@ -1013,6 +1001,60 @@ def _normalize_headings(laydown: Laydown, requirement: str) -> None:
         )
 
 
+def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
+    """需求写明“相距/某方向 N 公里”时，把敌对平台按该距离摆到位。
+
+    模型经常忽略相对关系，或干脆不用 `relative` 直接给绝对坐标。既然需求
+    已经规定了距离（有时还有方位），就保留模型给的方位、用需求的距离重算
+    位置——比要求 7B 自己算大圆距离可靠。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    targets = _separation_targets(requirement)
+    if not targets:
+        return
+    distance_target, bearing_target = targets[0]
+    sides = laydown.sides
+    if len(sides) < 2:
+        return
+    moving = [platform for platform in laydown.platforms if platform.side == sides[1]]
+    anchors = [platform for platform in laydown.platforms if platform.side == sides[0]]
+    if not moving or not anchors:
+        return
+    placed = resolve_routes(laydown)
+    anchor_route = placed.get(anchors[0].name) or anchors[0].route
+    moving_route = placed.get(moving[0].name) or moving[0].route
+    if not anchor_route or not moving_route:
+        return
+    bearing = (
+        bearing_target
+        if bearing_target is not None
+        else _point_bearing(
+            anchor_route[0].lat,
+            anchor_route[0].lon,
+            moving_route[0].lat,
+            moving_route[0].lon,
+        )
+    )
+    lat, lon = destination(
+        anchor_route[0].lat, anchor_route[0].lon, bearing, distance_target
+    )
+    shift_lat = lat - moving_route[0].lat
+    shift_lon = lon - moving_route[0].lon
+    for platform in moving:
+        route = placed.get(platform.name) or platform.route
+        for point in route:
+            point.lat += shift_lat
+            point.lon += shift_lon
+        placed[platform.name] = route
+        laydown.auto_notes.append(
+            f"{platform.name} 按需求摆到 {anchors[0].name} 的 {bearing:.0f}° / "
+            f"{distance_target:g} km"
+        )
+
+
 def _normalize(laydown: Laydown, requirement: str) -> None:
     """把模型给的结构按事实纠正一遍，顺序不能随意调换。
 
@@ -1028,6 +1070,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _apply_weapon_params(laydown, requirement)
     _clean_routes(laydown)
     _separate_coincident(laydown, requirement)
+    _apply_requirement_geometry(laydown, requirement)
     _normalize_headings(laydown, requirement)
 
 

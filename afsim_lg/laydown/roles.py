@@ -54,6 +54,31 @@ ROLES: tuple[Role, ...] = (
         "air", ("comm",), (6000.0, 11000.0), (280.0, 450.0),
     ),
     Role(
+        "uav", "无人机",
+        ("无人机", "uav", "drone"),
+        "air", ("radar", "comm"), (200.0, 9000.0), (60.0, 260.0),
+    ),
+    Role(
+        "bomber", "轰炸机",
+        ("轰炸机", "bomber"),
+        "air", ("radar",), (3000.0, 13000.0), (300.0, 620.0),
+    ),
+    Role(
+        "recon_aircraft", "侦察机",
+        ("侦察机", "电子侦察机", "recon"),
+        "air", ("radar", "eoir"), (6000.0, 15000.0), (350.0, 700.0),
+    ),
+    Role(
+        "transport", "运输机",
+        ("运输机", "transport"),
+        "air", ("comm",), (3000.0, 10000.0), (250.0, 500.0),
+    ),
+    Role(
+        "helicopter", "直升机",
+        ("直升机", "helicopter"),
+        "air", ("radar",), (30.0, 3000.0), (0.0, 190.0),
+    ),
+    Role(
         "destroyer", "驱逐舰",
         ("驱逐舰", "destroyer"),
         "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 32.0),
@@ -64,6 +89,16 @@ ROLES: tuple[Role, ...] = (
         "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 30.0),
     ),
     Role(
+        "amphibious", "两栖舰",
+        ("两栖舰", "登陆舰", "amphibious"),
+        "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 22.0),
+    ),
+    Role(
+        "missile_boat", "导弹艇",
+        ("导弹艇", "missile boat"),
+        "surface", ("radar",), (0.0, 0.0), (0.0, 40.0),
+    ),
+    Role(
         "submarine", "潜艇",
         ("潜艇", "submarine"),
         "subsurface", ("comm",), (-400.0, -20.0), (3.0, 25.0),
@@ -72,6 +107,16 @@ ROLES: tuple[Role, ...] = (
         "radar_site", "雷达站",
         ("雷达站", "地面雷达", "radar station", "radar site"),
         "surface", ("radar",), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "sam_site", "地空导弹阵地",
+        ("地空导弹", "防空阵地", "sam site", "防空导弹阵地"),
+        "ground", ("radar", "sam"), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "command_post", "指挥所",
+        ("指挥所", "指挥中心", "command post"),
+        "ground", ("comm", "radar"), (0.0, 0.0), (0.0, 0.0),
     ),
 )
 
@@ -92,14 +137,17 @@ def role_by_key(key: str | None) -> Role | None:
 def role_by_name(name: str) -> Role | None:
     """按平台名里的英文片段猜角色，例如 `blue_awacs` → 预警机。
 
-    下划线先换成空格，`red_radar_station` 才能命中 "radar station"。
+    下划线先换成空格，`red_radar_station` 才能命中 "radar station"；
+    同一名字命中多个别名时取最长的一条，避免 `red_recon_uav` 被认成无人机。
     """
     lowered = name.lower().replace("_", " ").replace("-", " ")
+    best: tuple[int, Role] | None = None
     for role in ROLES:
         for alias in role.aliases:
             if alias.isascii() and alias in lowered:
-                return role
-    return None
+                if best is None or len(alias) > best[0]:
+                    best = (len(alias), role)
+    return best[1] if best else None
 
 
 def role_mentioned(requirement: str, role: Role) -> bool:

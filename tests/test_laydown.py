@@ -14,6 +14,7 @@ from afsim_lg.laydown.build import (
     _function_checks,
     _geometry_checks,
     _instance_points,
+    _apply_requirement_geometry,
     _apply_roles,
     _apply_weapon_params,
     _failure_brief,
@@ -930,3 +931,58 @@ def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
     assert report["attempts"] == 1
     assert report["repairs"][0]["status"] == "skipped"
     assert "合法部署结构" in report["repairs"][0]["error"]
+
+
+def test_role_catalog_covers_uav_and_ships():
+    """新增机型：无人机、轰炸机、侦察机、两栖舰要能按名字识别。"""
+    from afsim_lg.laydown.roles import role_by_name
+
+    assert role_by_name("red_uav_1").key == "uav"
+    assert role_by_name("blue_bomber").key == "bomber"
+    assert role_by_name("red_recon_aircraft").key == "recon_aircraft"
+    assert role_by_name("red_amphibious_ship").key == "amphibious"
+    # 同一名字命中多个别名时取最长的一条
+    assert role_by_name("blue_recon_uav").key == "recon_aircraft"
+
+
+def test_uav_role_fills_equipment_and_clamps_altitude():
+    """无人机缺装备、高度超包线时按角色补齐与夹取。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_uav",
+                side="red",
+                role="uav",
+                equipment=[],
+                route=[W(lat=30.0, lon=120.0, alt_m=12000.0, speed_kts=300.0)],
+            )
+        ]
+    )
+    _apply_roles(laydown)
+    platform = laydown.platforms[0]
+    assert {"radar", "comm"} <= set(platform.equipment)
+    assert platform.route[0].alt_m == 9000.0
+    assert platform.route[0].speed_kts == 260.0
+
+
+def test_requirement_geometry_places_opposing_side_at_distance():
+    """模型用绝对坐标、又不满足“100 公里外”时，按需求距离摆到位。"""
+    laydown = Laydown(
+        platforms=[
+            P(name="red_ship", side="red", domain="surface", route=[W(lat=30.0, lon=120.0)]),
+            P(
+                name="blue_ship",
+                side="blue",
+                domain="surface",
+                route=[W(lat=30.0, lon=120.2)],
+            ),
+        ]
+    )
+    _apply_requirement_geometry(laydown, "蓝方舰艇从 100 公里外接近红方")
+    points = _instance_points(laydown, resolve_routes(laydown))
+    distance = _point_distance(points[0][2], points[0][3], points[1][2], points[1][3])
+    assert abs(distance - 100.0) < 1.0
+    # 方位沿用模型给的（正东），没有被随意改掉
+    bearing = _point_bearing(points[0][2], points[0][3], points[1][2], points[1][3])
+    assert abs(bearing - 90.0) < 2.0
+    assert laydown.auto_notes
