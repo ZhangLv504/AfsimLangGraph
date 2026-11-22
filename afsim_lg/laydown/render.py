@@ -20,6 +20,12 @@ DEFAULT_WEAPON_RANGE_KM = 12.0
 # 太慢则在 180–300 秒的想定里打不完第二架目标
 DEFAULT_FIRE_GAP_SEC = 3.0
 DEFAULT_RELOAD_SEC = 15.0
+# 导弹模板的可用发射包线（km）。需求写“射程 80 公里”时验收按 80 判，但
+# 模板导弹迎头只能打到 45–50 km，在 60 km 外开火全是注定脱靶的弹——
+# 脚本在包线内才发射，等目标自己进来（实测 45 km 命中、50 km 脱靶）
+MISSILE_LAUNCH_ENVELOPE_KM = 40.0
+# 发射离轴角上限（度）：超出这个角度导弹要先把速度方向掰过来，末段能量不够
+FIRE_OFF_BORESIGHT_DEG = 60.0
 
 # 与 nodes.OUTPUT_SPECS 的 event_output 项保持一致：验收读得到的事件
 EVENT_ENABLES = [
@@ -228,6 +234,11 @@ def type_name(platform: PlatformSpec) -> str:
             name += f"_q{platform.weapon_quantity}"
         if platform.weapon_range_km:
             name += f"_r{platform.weapon_range_km:g}".replace(".", "p")
+        # 挂架深度与装填量也决定武器块内容，同名类型只能留一份
+        if platform.magazine_depth != 2:
+            name += f"_d{platform.magazine_depth}"
+        if platform.reload_increment:
+            name += f"_i{platform.reload_increment}"
     return name
 
 
@@ -320,22 +331,26 @@ def _missile_globals(equipment: set[str]) -> list[str]:
     return lines
 
 
-def _weapon_block(item: str, quantity: int) -> list[str]:
-    """挂载火力武器，并按弹量配一份备弹。
+def _weapon_block(
+    item: str, quantity: int, depth: int, increment: int | None = None
+) -> list[str]:
+    """挂载火力武器，并把总弹量分成“挂架 + 多轮装填”。
 
-    需求里的“N 枚”是**总弹量**，这里对半拆：一半挂在发射架上（`quantity`），
-    另一半进备弹库（`reload_inventory`）。打空后引擎按 `reload_time` 自动
-    补弹，这样一次想定里能看到“打完一轮再装填”的多波次交战；只有 1 枚时
-    没有备弹，也就没有装填。
+    需求里的“N 枚”是**总弹量**：一次挂 `depth` 枚，剩下的进备弹库。
+    打空后引擎按 `reload_time` 补 `increment` 枚，库里有就继续补——于是
+    弹量大于挂架深度时会出现多轮交战。`increment` 比 `depth` 大就是
+    “打 2 装 3”：挂架打空后一次补 3 枚，下一轮能连打 3 发。
 
     Args:
         item: `aam` 或 `sam`。
         quantity: 总弹量，来自需求里的“N 枚”。
+        depth: 挂架深度（首轮挂几枚）。
+        increment: 每次装填枚数；None 表示与挂架深度相同。
 
     Returns:
         渲染出的 weapon 块行。
     """
-    loaded = (quantity + 1) // 2
+    loaded = min(quantity, depth)
     reserve = quantity - loaded
     lines = [
         f"   weapon {item} {MISSILE_WEAPON[item]}",
@@ -344,7 +359,7 @@ def _weapon_block(item: str, quantity: int) -> list[str]:
     if reserve > 0:
         lines += [
             f"      reload_inventory {reserve}",
-            f"      reload_increment {reserve}",
+            f"      reload_increment {increment or depth}",
             # 阈值 0：打空才装填；装填期间不再接受发射请求，避免空转刷事件
             "      reload_threshold 0",
             f"      reload_time {DEFAULT_RELOAD_SEC:g} sec",
@@ -355,7 +370,12 @@ def _weapon_block(item: str, quantity: int) -> list[str]:
 
 
 def _shooter_block(item: str, range_m: float) -> list[str]:
-    """自动交战脚本：每隔几秒找射程内最近的敌方平台开一炮。
+    """自动交战脚本：每隔几秒找发射包线内最近的敌方平台开一炮。
+
+    两个圈不是一回事：`MAX_RANGE` 是需求给的**验收口径**（“射程 80 公里”），
+    `FIRE_RANGE` 是模板导弹真正能打到的距离（约 40 km）。在 60 km 外开火
+    只会得到一串注定脱靶的弹，所以实际发射门限取两者的小值，等目标进入
+    包线再打。
 
     遍历平台而不写死目标名，因为部署态里目标名由模型决定。射程外不发射，
     避免部署距离很远时打一堆注定脱靶的弹。每次只打最近的一架，打空后
@@ -363,15 +383,19 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
 
     Args:
         item: 武器实例名。
-        range_m: 交战门限（米），来自需求里的“射程 N 公里”。
+        range_m: 需求给的交战门限（米）。
 
     Returns:
         渲染出的 processor 块行。
     """
+    fire_range_m = min(range_m, MISSILE_LAUNCH_ENVELOPE_KM * 1000.0)
     return [
         "   processor shooter WSF_SCRIPT_PROCESSOR",
         "      script_variables",
         f"         double MAX_RANGE = {range_m:g};",
+        f"         double FIRE_RANGE = {fire_range_m:g};",
+        # 离轴角太大时导弹要先掉头，末段能量不够；实战也是大致对准才发射
+        f"         double OFF_BORESIGHT = {FIRE_OFF_BORESIGHT_DEG:g};",
         f"         double FIRE_GAP = {DEFAULT_FIRE_GAP_SEC:g};",
         f"         double RELOAD_WAIT = {DEFAULT_RELOAD_SEC:g};",
         f"         double next_shot = {DEFAULT_FIRE_GAP_SEC:g};",
@@ -384,14 +408,16 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
         "            if (wpn.IsValid())",
         "            {",
         "               int best = -1;",
-        "               double best_range = MAX_RANGE;",
+        "               double best_range = FIRE_RANGE;",
         "               for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)",
         "               {",
         "                  WsfPlatform tgt = WsfSimulation.PlatformEntry(i);",
         "                  if (tgt.IsValid() && tgt.Side() != PLATFORM.Side())",
         "                  {",
         "                     double r = PLATFORM.SlantRangeTo(tgt);",
-        "                     if (r <= best_range)",
+        "                     double off = PLATFORM.HeadingDifferenceOf(tgt);",
+        "                     if (r <= best_range && off <= OFF_BORESIGHT",
+        "                         && off >= -OFF_BORESIGHT)",
         "                     {",
         "                        best_range = r;",
         "                        best = i;",
@@ -587,7 +613,12 @@ def _platform_type_block(
         platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
     ) * 1000.0
     for item in fire_items:
-        lines += _weapon_block(item, platform.weapon_quantity)
+        lines += _weapon_block(
+            item,
+            platform.weapon_quantity,
+            platform.magazine_depth,
+            platform.reload_increment,
+        )
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
     if fire_items:
         lines += _shooter_block(fire_items[0], weapon_range_m)

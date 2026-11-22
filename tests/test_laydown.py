@@ -24,9 +24,11 @@ from afsim_lg.laydown.build import (
     _apply_turns,
     _apply_waves,
     _apply_weapon_params,
+    _apply_patch,
     _event_timeline,
     _failure_brief,
     _nudge_route_off_land,
+    _repair_laydown,
     _repair_worthy,
     _normalize_headings,
     _point_bearing,
@@ -897,7 +899,7 @@ def test_deploy_retries_once_after_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "_attempt", fake_attempt)
     monkeypatch.setattr(build, "parse_laydown", lambda requirement: (base, ""))
     monkeypatch.setattr(
-        build, "_repair_laydown", lambda requirement, laydown, brief: (laydown, "")
+        build, "_repair_laydown", lambda requirement, laydown, brief: (laydown, "", [])
     )
 
     report = build.deploy("红方战斗机巡逻", run_id="repair-ok")
@@ -943,7 +945,7 @@ def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
     monkeypatch.setattr(
         build,
         "_repair_laydown",
-        lambda requirement, laydown, brief: (None, "修正结果不是合法部署结构"),
+        lambda requirement, laydown, brief: (None, "修正结果不是合法部署结构", []),
     )
 
     report = build.deploy("红方战斗机巡逻", run_id="repair-skip")
@@ -1484,6 +1486,50 @@ def test_naval_route_midpoint_pulled_to_water():
     assert laydown.auto_notes == notes
 
 
+def test_nudge_moves_land_run_as_a_whole_and_keeps_route_smooth():
+    """穿过半岛的连续航路段整段平移，转角变小且不出现沿海岸的锯齿。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_destroyer",
+                side="red",
+                role="destroyer",
+                route=[
+                    W(lat=29.3, lon=122.3, alt_m=0, speed_kts=18),
+                    W(lat=29.5, lon=121.8, alt_m=0),
+                    W(lat=29.7, lon=121.9, alt_m=0),
+                    W(lat=29.9, lon=121.7, alt_m=0),
+                    W(lat=30.2, lon=122.1, alt_m=0),
+                ],
+            )
+        ]
+    )
+
+    def max_turn(points):
+        turns = []
+        for index in range(1, len(points) - 1):
+            before = _point_bearing(
+                points[index - 1].lat, points[index - 1].lon,
+                points[index].lat, points[index].lon,
+            )
+            after = _point_bearing(
+                points[index].lat, points[index].lon,
+                points[index + 1].lat, points[index + 1].lon,
+            )
+            turns.append(abs((after - before + 180) % 360 - 180))
+        return max(turns)
+
+    route = laydown.platforms[0].route
+    before = max_turn(route)
+    _nudge_route_off_land(laydown)
+    assert all(not is_land(point.lat, point.lon) for point in route)
+    # 整段平移 + 平滑后转角明显变小，而不是把三个点各吸到最近海面
+    assert max_turn(route) < before / 2
+    # 一条说明记录整段，不按点刷屏
+    land_notes = [note for note in laydown.auto_notes if "陆地" in note]
+    assert len(land_notes) == 1 and "2–4" in land_notes[0]
+
+
 def test_failure_brief_carries_evidence_and_timeline():
     """修复说明要带运行证据与事件时间线，不能只有检查名。"""
     summary = SimpleNamespace(
@@ -1524,7 +1570,7 @@ def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
     )
     monkeypatch.setattr(build, "parse_laydown", lambda requirement: (laydown, ""))
     monkeypatch.setattr(
-        build, "_repair_laydown", lambda requirement, current, brief: (current, "")
+        build, "_repair_laydown", lambda requirement, current, brief: (current, "", [])
     )
     calls: list[int] = []
 
@@ -1551,3 +1597,82 @@ def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
     assert report["status"] == "passed"
     assert report["attempts"] == 3
     assert [item["status"] for item in report["repairs"]] == ["retried", "retried"]
+
+
+def _fire_laydown(quantity: int = 8, **kwargs) -> Laydown:
+    """构造一个挂了导弹的平台，供弹匣与补丁用例复用。"""
+    return Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                equipment=["radar", "aam"],
+                weapon_quantity=quantity,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+                **kwargs,
+            )
+        ]
+    )
+
+
+def test_magazine_depth_makes_multiple_reloads():
+    """总弹量 8 枚、挂架 2 枚时要分三轮装填，而不是一次补完。"""
+    text = render(_fire_laydown(8))["main.txt"]
+    assert "quantity 2" in text
+    assert "reload_inventory 6" in text
+    assert "reload_increment 2" in text
+
+    # “打 2 装 3”：挂架 2 枚，每次补 3 枚
+    text = render(_fire_laydown(8, reload_increment=3))["main.txt"]
+    assert "quantity 2" in text
+    assert "reload_increment 3" in text
+
+    # 弹量不超过挂架深度时没有备弹，也就没有装填
+    text = render(_fire_laydown(2))["main.txt"]
+    assert "reload_inventory" not in text
+
+
+def test_patch_repair_changes_only_targeted_fields():
+    """块级补丁只改指定字段，其余平台与字段原样保留。"""
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=1,
+              route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)]),
+            P(name="blue_awacs", side="blue", role="awacs",
+              route=[W(lat=30.8, lon=120.0, alt_m=9000, speed_kts=350)]),
+        ]
+    )
+    patch = {"ops": [{"platform": "red_fighter", "set": {"count": 3}}]}
+    fixed, error = _apply_patch(laydown, patch)
+    assert error == ""
+    assert [p.count for p in fixed.platforms] == [3, 1]
+    # 原结构不能被就地改掉
+    assert laydown.platforms[0].count == 1
+
+    assert _apply_patch(laydown, {"ops": [{"platform": "nobody", "set": {"count": 2}}]})[1]
+    assert _apply_patch(laydown, {"ops": [{"platform": "red_fighter", "set": {"bogus": 1}}]})[1]
+    assert _apply_patch(laydown, {"ops": [{"platform": "red_fighter", "set": {"count": 99}}]})[1]
+
+
+def test_repair_laydown_prefers_patch(monkeypatch):
+    """补丁能用时不走整份重写，返回的补丁内容会记进报告。"""
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=1,
+              route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)])
+        ]
+    )
+    calls: list[str] = []
+
+    def fake_chat(system, prompt, json_mode=False):
+        calls.append(system[:8])
+        return '{"ops": [{"platform": "red_fighter", "set": {"count": 2}}]}'
+
+    monkeypatch.setattr(build, "chat", fake_chat)
+    fixed, error, patch = _repair_laydown("红方 2 架战斗机巡逻", laydown, "数量不足")
+    assert error == ""
+    assert fixed.platforms[0].count == 2
+    assert patch == [{"ops": [{"platform": "red_fighter", "set": {"count": 2}}]}]
+    # 只调了一次模型：补丁成功就不再整份重写
+    assert len(calls) == 1

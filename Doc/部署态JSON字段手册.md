@@ -70,8 +70,10 @@
 | `relative` | `RelativePlacement \| None` | `anchor` 必须在它之前声明 | `None` | 相对参照平台部署（见下）。给了它就用算出的首点覆盖 `route[0]` 的位置，`route` 里的高度与速度仍然生效 |
 | `spacing_km` | `float` | `0 ≤ 值 ≤ 200` | `1.0` | 同型多平台的展开间隔。0 表示完全重合，会被「编队间距」判失败 |
 | `spacing_bearing_deg` | `float` | `0 ≤ 值 < 360` | `90.0` | 展开方向；0 为正北，90 为正东 |
-| `weapon_quantity` | `int` | `1 ≤ 值 ≤ 48` | `2` | 单机载弹量。渲染成 `quantity <值>`，并参与 `platform_type` 命名 |
-| `weapon_range_km` | `float \| None` | `0 < 值 ≤ 500` | `None` | 武器交战门限（公里）。渲染成交战脚本里的 `MAX_RANGE`；`None` 时用 `DEFAULT_WEAPON_RANGE_KM`（12 km） |
+| `weapon_quantity` | `int` | `1 ≤ 值 ≤ 48` | `2` | 单机载弹总量。参与 `platform_type` 命名，渲染时按 `magazine_depth` 拆成挂架与备弹 |
+| `weapon_range_km` | `float \| None` | `0 < 值 ≤ 500` | `None` | 武器交战门限（公里）。渲染成交战脚本里的 `MAX_RANGE`；`None` 时用 `DEFAULT_WEAPON_RANGE_KM`（12 km）。脚本另按导弹包线（40 km）取小值再发射 |
+| `magazine_depth` | `int` | `1 ≤ 值 ≤ 24` | `2` | 挂架深度。总弹量大于它时会有多轮“打空 → 装填”；≥ 弹量则无备弹 |
+| `reload_increment` | `int \| None` | `1 ≤ 值 ≤ 24` | `None` | 每次装填几枚；`None` 表示等于 `magazine_depth`。填得更大就是“打 2 装 3” |
 
 相对部署 `relative` 的字段：
 
@@ -275,7 +277,7 @@
 | `esm` | `sensor esm WSF_ESM_SENSOR` | `frame_time 2 sec`、`maximum_range 200 nm`、`reports_bearing/frequency`、`frequency_band <f-1000> mhz <f+1000> mhz`（被动侦察必须声明频段） |
 | `jammer` | `weapon jammer WSF_RF_JAMMER` + `processor ecm WSF_SCRIPT_PROCESSOR` | 发射机 `power 2000 w`、`frequency_band <f-500> mhz <f+500> mhz`、`JAMMER_ANTENNA`、`electronic_attack → noise_jamming → power_effect WSF_JAMMER_POWER_EFFECT`；脚本处理器在首个 `on_update` 调 `jam.StartJamming(<f*1e6>, 10000000.0, "noise_jamming")` 后置 `started = true` |
 | `comm` | `comm datalink BASIC_COMM` | `group_join <SIDE>_NET`、`internal_link track_proc` |
-| `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 10 m 0.5`）；总弹量 `weapon_quantity` 对半拆成挂架 `quantity` 与备弹 `reload_inventory`/`reload_increment`（`reload_threshold 0`、`reload_time 15 sec`、`inhibit_while_reloading true`），只有 1 枚时无备弹；脚本每 3 s 找 `MAX_RANGE`（= `weapon_range_km`，默认 12 km）内最近敌方 `CueToTarget` + `Fire`，打空后按装填时间等待，可连续多波次交战 |
+| `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 10 m 0.5`）；总弹量按 `magazine_depth` 拆成挂架 `quantity` 与备弹 `reload_inventory`/`reload_increment`（`reload_threshold 0`、`reload_time 15 sec`、`inhibit_while_reloading true`），弹量超过挂架深度时可多轮装填；脚本每 3 s 找 `FIRE_RANGE`（= `min(需求射程, 40 km)`）内、离轴 ≤60° 的最近敌方 `CueToTarget` + `Fire`，打空后等装填 |
 | （派生） | `processor track_proc WSF_TRACK_PROCESSOR` | 有 `radar` 或 `comm` 才挂；`report_interval/update_interval 4 sec`、`purge_interval 60 sec`；有 `comm` 或 `commander` 再写 `report_to_group <SIDE>_NET via datalink` |
 
 ### 3.3 空间域 → mover
@@ -375,7 +377,7 @@
 | `雷达探测` | 任一方有 `radar`，且有敌对平台 | `evidence.detect_attempts > 0` | `探测尝试 2000 次，最远 74.138 km` |
 | `干扰发射` | 任一方有 `jammer`，且有敌对平台 | `evidence.jammings > 0` | `干扰尝试 2000 次，最大 J/S 88.51 dB` |
 | `通信链路` | 同方有 ≥2 个通信节点（按 `count` 折算实例数） | `evidence.messages > 0` | `消息 2000 条，送达率 1` |
-| `火力交战` | 有 `aam`/`sam` 且敌我最近 ≤12 km | `evidence.fires > 0` | `发射 1 次，命中 1 次，摧毁 0 个` |
+| `火力交战` | 有 `aam`/`sam` 且敌我最近 ≤12 km | `evidence.fires > 0` | `发射 8 次，命中 1 次，摧毁 1 个` |
 | `火力挂载` | 有 `aam`/`sam` 但最近敌方 >12 km | 恒 `true`（只验挂载） | `最近敌方 58 km，超出 12 km 交战距离，只验挂载` |
 | `事件顺序` | 需求里出现两类以上动作（探测/干扰/发射/摧毁） | 按原文顺序逐对比较首次时间，相等视为满足；发射在射程外时从链中摘除 | `首次探测 0s，首次干扰 0s` |
 
@@ -432,7 +434,7 @@
 | `detections` | `int` | 探测航迹条数（明细上限 2000） |
 | `fires` | `int` | 发射条数 |
 | `hits` | `int` | 命中条数 |
-| `kills` | `int` | 摧毁条数（`PLATFORM_BROKEN`） |
+| `kills` | `int` | 平台摧毁条数（`PLATFORM_BROKEN`，已排除 `Type: MISSILE` 的导弹自毁） |
 | `jammings` | `int` | 干扰尝试条数 |
 | `messages` | `int` | 收发报文条数 |
 | `detect_attempts` | `int` | 检测尝试条数 |
@@ -508,8 +510,8 @@
 
 ## 7. 已知边界
 
-1. **火力按总弹量对半拆**：`weapon_quantity` 视为总弹量，一半挂架、一半备弹，打空后按 `reload_time`（15 s）自动装填一次，因此总发射次数等于弹量；弹量只有 1 时没有备弹。`weapon_range_km` 只改发射门限，超远距离发射不会命中（导弹运动学仍由模板的 `WSF_GUIDED_MOVER` 决定）；"各 N 枚"只按「N 枚」前面最近的阵营词分配，一句里出现两方多个数字时以每方第一次为准，同一平台同时挂 `aam`/`sam` 时脚本只用第一个。
-2. **修复轮预算 2 次**：失败后把 mission 报错、未通过的检查、运行证据（探测/发射/命中/毁伤/干扰/通信计数）与事件首次时刻回灌模型重写部署结构；每轮修正前都留 `laydown.attemptN.json` / `main.attemptN.txt`。修正结果不合法、仍有语义问题或依然失败时保持原判，同一轮不会重复修。行为片段失败不会触发修复（片段有自己的重试）。
+1. **弹匣按 `magazine_depth` 分级**：总弹量先挂 `depth` 枚，其余进备弹库，每次装填 `reload_increment`（默认等于 depth），因此弹量大于挂架深度时会出现多轮交战；装填量只能是一个固定值。发射门限分两个圈：`MAX_RANGE` 是需求射程（验收口径），`FIRE_RANGE` 是模板导弹的可用包线（40 km），实际取小值；离轴角超过 60° 不发射。导弹运动学由 `WSF_GUIDED_MOVER` 决定，迎头 45–50 km 是上限，再远必然脱靶；"各 N 枚"只按「枚」前最近的阵营词分配。
+2. **修复轮预算 2 次，优先块级补丁**：模型先只输出 `ops/remove/laydown` 补丁，只改现有平台的指定字段；补丁不成立（格式、未知字段、改完仍不合法）才退回整份重写。失败说明里带运行证据与事件首次时刻，每轮修正前留 `laydown.attemptN.json` / `main.attemptN.txt`，`repairs[].patch` 记录本轮用的补丁（空数组表示整份重写）。
 3. **`route` 为空不写位置**：`_platform_instance` 在 `route` 为空时既没有 `route` 块也没有 `position` 行，平台会落在引擎默认位置。当前不作为错误拦截。
 4. **首点速度不校验**：`speed_kts` 只受 `≥ 0` 与 `≤ 3000` 约束，是否有速度靠 prompt 约束，schema 不强制。
 5. **同类型合并不看 `route`/`count`/`name`**：只要 `side + domain + 装备组合` 相同就共用一个 `platform_type`，因此同类不同航路不会冲突，但航路完全靠实例行区分。
@@ -520,7 +522,7 @@
 10. **功能检查不分阵营**：`雷达探测`/`干扰发射`/`通信链路` 只验证"产生了事件"，"红方压制蓝方"与"蓝方压制红方"都会通过。`通信链路` 只在已形成航迹（`detections > 0`）时判定，没有航迹可共享时跳过；`干扰压制` 只卡 J/S 阈值，不看 `detect_attempt_rate` 是否下降。
 11. **行为层只能编辑已存在的实例**：`count > 1` 时工程里只有 `name_1 … name_N`，写 base name 会被静态检查拦下；片段一旦判定不合规，被拒的那几次不落盘，只保留最后一次错误。
 12. **片段白名单是宽松的**：`变量.方法()` 只拦"在所有脚本类里都找不到"的名字，`trk.Platform()` 这类"存在但不属于该类"的调用会漏放，要等 `mission.exe` 编译报错才暴露；而部署态只有一次回灌修复，漏放通常会在 `mission.exe` 这一步被拦下。
-13. **陆海判定精度有限**：Natural Earth 110m 在近岸误差 1–5 km，判定覆盖整条航路；舰船首点在陆地时整场景平移（绝对经纬度会变，当前不校验绝对坐标），中途点在陆地时只把该点挪到最近海面，可能拉出一段折线。
+13. **陆海判定精度有限**：Natural Earth 110m 在近岸误差 1–5 km，判定覆盖整条航路；舰船首点在陆地时整场景平移（绝对经纬度会变，当前不校验绝对坐标），中途连续陆地段整段平移到最近海面并做平滑，可能让航路整体偏移但不会出现锯齿。
 14. **波次用 `creation_time` 表达**：固定间隔（`wave_interval_sec`）与逐批间隔（`wave_intervals`）两种写法都支持，第 k 批的入场时刻是前 k-1 段间隔之和；`count` 默认是总数按批均分，需求写“每批 N 架”时按 N×批数覆盖；逐批间隔多写会截断、少写会重复最后一项；同方同型同批的重复声明会被合并。
 15. **事件顺序只比首次时间**：相等算满足（同一时刻探测与干扰都发生在 0s），后续重复事件不参与；动作词表只有探测/干扰/发射/摧毁四类。
 16. **报告不含行级事件明细**：明细限 2000 条且只在内存，报告里只有计数与三个标量指标。

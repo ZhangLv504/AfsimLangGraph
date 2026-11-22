@@ -15,6 +15,8 @@ from pathlib import Path
 RECORD_RE = re.compile(r"^(\d+(?::\d+){0,2}(?:\.\d+)?)\s+([A-Z][A-Z0-9_]*)\b\s*(.*)$")
 SIDE_RE = re.compile(r"Side:\s*([A-Za-z_]+)")
 RESULT_RE = re.compile(r"Result:\s*([A-Za-z_]+)")
+# PLATFORM_BROKEN 带平台类型：导弹自毁也会打这条事件，必须按类型过滤
+BROKEN_TYPE_RE = re.compile(r"Type:\s*([A-Za-z_]+)")
 # 干扰效果：J/S 比和干扰距离，验收关心的是压制强度而不是次数
 JAMMING_JS_RE = re.compile(r"Noise_J/N:\s*(-?[\d.]+)")
 JAMMING_RANGE_RE = re.compile(r"Xmtr->Rcvr:\s*Range:\s*([\d.]+)\s*km")
@@ -199,6 +201,11 @@ def parse_evt(path: Path) -> EvtSummary:
                     {"time": timestamp, "victim": tokens[1], "killer": tokens[0]}
                 )
         elif event == "PLATFORM_BROKEN" and tokens[0] not in killed:
+            broken_type = BROKEN_TYPE_RE.search(rest)
+            # 导弹飞到寿命尽头也会 PLATFORM_BROKEN，那是自毁不是战果；
+            # 不排除的话“摧毁”数会随弹量虚高
+            if broken_type and broken_type.group(1).upper() == "MISSILE":
+                continue
             killed.add(tokens[0])
             # 平台损坏事件不带攻击者，killer 留空，检查时只按受害者阵营匹配
             summary.kills.append({"time": timestamp, "victim": tokens[0], "killer": ""})

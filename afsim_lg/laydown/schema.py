@@ -66,6 +66,10 @@ class PlatformSpec(BaseModel):
     # 火力参数：需求写“N 枚”“射程 N 公里”时填；默认 2 枚、12 km 交战门限
     weapon_quantity: int = Field(default=2, ge=1, le=48)
     weapon_range_km: float | None = Field(default=None, gt=0, le=500)
+    # 挂架深度：一次挂多少枚。总弹量大于它时会分成多轮“打空 → 装填”
+    magazine_depth: int = Field(default=2, ge=1, le=24)
+    # 每次装填补几枚；不填时与挂架深度一致。填得比挂架深就是“打 2 装 3”
+    reload_increment: int | None = Field(default=None, ge=1, le=24)
     # 相对参照平台部署；给了它就用算出来的首点覆盖 route[0] 的位置
     relative: RelativePlacement | None = None
     # 同型多平台的展开间隔，0 表示完全重合（会被验收判为编队缺失）

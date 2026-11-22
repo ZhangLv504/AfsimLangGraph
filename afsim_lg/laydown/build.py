@@ -47,7 +47,7 @@ from afsim_lg.laydown.roles import (
     role_by_name,
     role_mentioned,
 )
-from afsim_lg.laydown.schema import Laydown, Waypoint
+from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 from afsim_lg.llm import chat
 
 LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解析成"初始部署态" JSON，只输出 JSON，不要解释。
@@ -78,7 +78,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
-- 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）。没写就不要填，默认 2 枚 / 12 km。
+- 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
 - 每一方至少有一个平台 commander 为 true，作为指挥节点。
@@ -1080,6 +1080,11 @@ HEADING_RELATIONS = (
     ("迎面", "opposite"),
     ("对飞", "opposite"),
     ("相向", "opposite"),
+    # “从 N 公里外接近/逼近/来袭”也是迎面：漏了这三个词，目标会按模型给的
+    # 航路一路飞远，导弹发射了也只能追尾
+    ("接近", "opposite"),
+    ("逼近", "opposite"),
+    ("来袭", "opposite"),
     ("追击", "same"),
     ("尾追", "same"),
     ("同向", "same"),
@@ -1576,35 +1581,133 @@ NAVAL_ROLES = frozenset(
 )
 
 
-def _nudge_route_off_land(laydown: Laydown) -> None:
-    """把舰船航路上落在陆地的中途点挪到最近海面。
+def _smooth_route(points: list[Waypoint], rounds: int = 1) -> None:
+    """把折线拉顺：内点取前后邻点的加权平均，端点保持不动。
 
-    整场景平移只保证首点在海上，长航路仍可能横穿半岛或岛屿。这里只动
-    **该平台自己的**航路点，其他平台的位置与相互距离不变，因此不会破坏
-    需求里的相对几何。
+    单点纠偏会把一个航路点横向甩出几十公里，航向在那里出现一个尖角。
+    用一次 1-2-1 加权平均把拐点摊到相邻点上，航向变化就回到可飞的量级。
+
+    Args:
+        points: 航路点列表，就地修改。
+        rounds: 平滑轮数。
+    """
+    if len(points) < 3:
+        return
+    for _ in range(rounds):
+        source = [(point.lat, point.lon) for point in points]
+        for index in range(1, len(points) - 1):
+            lat_prev, lon_prev = source[index - 1]
+            lat_now, lon_now = source[index]
+            lat_next, lon_next = source[index + 1]
+            points[index].lat = 0.25 * lat_prev + 0.5 * lat_now + 0.25 * lat_next
+            points[index].lon = 0.25 * lon_prev + 0.5 * lon_now + 0.25 * lon_next
+
+
+def _land_runs(route: list[Waypoint]) -> list[tuple[int, int]]:
+    """航路上连续的“在陆地”区间，返回 [start, end) 列表（首点已单独处理）。
+
+    Args:
+        route: 航路点列表。
+
+    Returns:
+        连续陆地段的半开区间，按出现顺序。
+    """
+    runs: list[tuple[int, int]] = []
+    start: int | None = None
+    for index, point in enumerate(route):
+        on_land = index > 0 and is_land(point.lat, point.lon)
+        if on_land and start is None:
+            start = index
+        elif not on_land and start is not None:
+            runs.append((start, index))
+            start = None
+    if start is not None:
+        runs.append((start, len(route)))
+    return runs
+
+
+def _nudge_pass(laydown: Laydown) -> int:
+    """把落在陆地的**连续航路段**整体挪到最近海面，返回挪动点数。
+
+    逐点各找最近海面会出事：航路穿过半岛时，半岛两侧的点会被分别吸到
+    左右两片水，路线变成沿海岸来回折的锯齿。这里改用**整段统一位移**——
+    取段内离海最远的那个点的纠偏量，整段一起平移：航路形状不变，只多出
+    进出口两个拐角。
 
     Args:
         laydown: 部署结构，就地修改。
+
+    Returns:
+        被挪动的航路点个数。
     """
     placed = resolve_routes(laydown)
+    moved = 0
     for platform in laydown.platforms:
         if platform.role not in NAVAL_ROLES:
             continue
         route = placed.get(platform.name) or []
-        for index, point in enumerate(route):
-            # 首点已由整场景平移处理；这里只管中途点
-            if index == 0 or not is_land(point.lat, point.lon):
+        for start, end in _land_runs(route):
+            deepest: tuple[float, float] | None = None
+            worst = -1.0
+            for index in range(start, end):
+                point = route[index]
+                water = nearest_water(point.lat, point.lon)
+                if not water:
+                    continue
+                distance = _point_distance(point.lat, point.lon, water[0], water[1])
+                if distance > worst:
+                    deepest, worst = water, distance
+            if deepest is None:
                 continue
-            water = nearest_water(point.lat, point.lon)
-            if not water or index >= len(platform.route):
-                continue
-            shift_km = _point_distance(point.lat, point.lon, water[0], water[1])
-            target = platform.route[index]
-            target.lat += water[0] - point.lat
-            target.lon += water[1] - point.lon
-            laydown.auto_notes.append(
-                f"{platform.name} 航路点 {index + 1} 在陆地，已挪到最近海面 {shift_km:.0f} km"
+            delta_lat = deepest[0] - route[start].lat
+            delta_lon = deepest[1] - route[start].lon
+            for index in range(start, end):
+                if index >= len(platform.route):
+                    break
+                target = platform.route[index]
+                target.lat += delta_lat
+                target.lon += delta_lon
+            moved += end - start
+            span = (
+                f"航路点 {start + 1}"
+                if end - start == 1
+                else f"航路点 {start + 1}–{end}"
             )
+            laydown.auto_notes.append(
+                f"{platform.name} {span} 在陆地，整段挪到最近海面 {worst:.0f} km"
+            )
+    return moved
+
+
+def _nudge_route_off_land(laydown: Laydown) -> None:
+    """把舰船航路上落在陆地的中途点挪到最近海面，并把折线拉顺。
+
+    整场景平移只保证首点在海上，长航路仍可能横穿半岛或岛屿。这里只动
+    **该平台自己的**航路点，其他平台的位置与相互距离不变，因此不会破坏
+    需求里的相对几何。纠偏 → 平滑 → 再纠偏，直到整条航路都在水上；
+    平滑可能把点推回陆地，所以最后一轮只纠偏，硬约束优先。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    start_index = len(laydown.auto_notes)
+    for _ in range(3):
+        if not _nudge_pass(laydown):
+            break
+        for platform in laydown.platforms:
+            if platform.role in NAVAL_ROLES:
+                _smooth_route(platform.route, rounds=2)
+    _nudge_pass(laydown)
+    # 同一个点会在“纠偏 ↔ 平滑”之间来回几次，报告里只留一条说明
+    seen: list[str] = []
+    kept: list[str] = []
+    for note in laydown.auto_notes[start_index:]:
+        key = note.split("，整段挪到")[0]
+        if key in seen:
+            continue
+        seen.append(key)
+        kept.append(note)
+    laydown.auto_notes[start_index:] = kept
 
 
 def _shift_scenario_to_water(laydown: Laydown) -> None:
@@ -1788,6 +1891,24 @@ REPAIR_LAYDOWN_SYSTEM = LAYDOWN_SYSTEM + """
 请只输出修正后的完整 JSON，保持结构不变，只改导致失败的部分，不要解释。
 """
 
+# 块级补丁：让模型只报"改哪几个字段"，比整份重写省一半输出、也更容易守住
+# 已经对的部分（整份重写经常顺手改坏原本通过的字段）
+REPAIR_PATCH_SYSTEM = """你是 AFSIM 部署结构的补丁生成器。上一次部署没有通过验收，
+请只输出修改补丁，不要输出完整结构，不要解释。
+
+输出格式：
+{"laydown": {"<顶层字段>": <新值>},
+ "ops": [{"platform": "<已存在的平台名>", "set": {"<字段>": <新值>}}],
+ "remove": ["<平台名>"]}
+
+- 顶层字段：scenario、duration_sec、radar_frequency_mhz、radar_range_km；
+- 平台字段：role、domain、equipment、count、route、relative、spacing_km、
+  spacing_bearing_deg、commander、weapon_quantity、weapon_range_km、
+  magazine_depth、reload_increment、wave_count、wave_interval_sec、wave_intervals；
+- 不能新增平台；需要换位置就给 route（每点含 lat/lon/alt_m，首点带 speed_kts）；
+- 只改导致失败的字段，能改一个字段就不要重写 route；数组字段整段替换。
+"""
+
 # 修复轮预算：两次足够覆盖“首轮漏平台 + 修完又踩装备约束”这类连锁问题，
 # 再多会显著拉长单例耗时，而收益主要来自第一轮
 REPAIR_BUDGET = 2
@@ -1887,10 +2008,62 @@ def _repair_worthy(attempt: dict) -> bool:
     return True
 
 
+def _apply_patch(laydown: Laydown, patch: dict) -> tuple[Laydown | None, str]:
+    """把块级补丁应用到现有结构上，返回新结构。
+
+    补丁只描述“哪个平台改哪个字段”，已经对的平台与字段原样保留——这正是
+    整份重写最容易搞坏的地方。应用后统一走一次 `model_validate`，让
+    pydantic 重新校验取值范围，而不是把非法值直接写进结构。
+
+    Args:
+        laydown: 上一次的结构。
+        patch: 模型输出的补丁字典。
+
+    Returns:
+        (补丁后的结构或 None, 失败原因)。
+    """
+    if not isinstance(patch, dict):
+        return None, "补丁不是 JSON 对象"
+    ops = patch.get("ops") or []
+    remove = patch.get("remove") or []
+    top = patch.get("laydown") or {}
+    if not isinstance(ops, list) or not isinstance(remove, list) or not isinstance(top, dict):
+        return None, "ops/remove/laydown 的类型不对"
+    if not ops and not remove and not top:
+        return None, "补丁为空"
+    data = laydown.model_dump()
+    platforms = {item["name"]: item for item in data["platforms"]}
+    for field, value in top.items():
+        if field not in Laydown.model_fields:
+            return None, f"未知顶层字段 {field}"
+        data[field] = value
+    for op in ops:
+        if not isinstance(op, dict):
+            return None, "ops 里的条目必须是对象"
+        name = op.get("platform")
+        if name not in platforms:
+            return None, f"补丁指向不存在的平台 {name}"
+        changes = op.get("set") or {}
+        if not isinstance(changes, dict) or not changes:
+            return None, f"{name} 的补丁没有 set"
+        for field, value in changes.items():
+            if field not in PlatformSpec.model_fields:
+                return None, f"未知平台字段 {field}"
+            platforms[name][field] = value
+    for name in remove:
+        if name not in platforms:
+            return None, f"删除不存在的平台 {name}"
+        data["platforms"] = [item for item in data["platforms"] if item["name"] != name]
+    try:
+        return Laydown.model_validate(data), ""
+    except ValueError as exc:
+        return None, f"补丁应用后结构非法：{str(exc)[:200]}"
+
+
 def _repair_laydown(
     requirement: str, laydown: Laydown, brief: str
-) -> tuple[Laydown | None, str]:
-    """按失败原因重写一次部署结构。
+) -> tuple[Laydown | None, str, list[dict]]:
+    """按失败原因修正部署结构：先试块级补丁，不成立再整份重写。
 
     Args:
         requirement: 用户原始需求。
@@ -1898,7 +2071,7 @@ def _repair_laydown(
         brief: `_failure_brief` 生成的失败说明。
 
     Returns:
-        (修正后的结构或 None, 跳过原因)。
+        (修正后的结构或 None, 跳过原因, 补丁内容)；补丁为空表示走了整份重写。
     """
     prompt = (
         f"【用户想定】\n{requirement}\n\n"
@@ -1906,15 +2079,30 @@ def _repair_laydown(
         f"【失败原因】\n{brief}"
     )
     try:
+        patch = json.loads(chat(REPAIR_PATCH_SYSTEM, prompt, json_mode=True))
+    except (json.JSONDecodeError, ValueError):
+        patch = None
+    if patch is not None:
+        fixed, patch_error = _apply_patch(laydown, patch)
+        if fixed is not None:
+            problem = _semantic_problem(fixed, requirement)
+            if not problem:
+                _normalize(fixed, requirement)
+                return fixed, "", [patch]
+            patch_error = f"补丁后仍有语义问题：{problem}"
+    else:
+        patch_error = "补丁不是合法 JSON"
+    # 补丁不成（模型没按格式给、指向不存在的平台、改完仍不合法）就退回整份重写
+    try:
         raw = chat(REPAIR_LAYDOWN_SYSTEM, prompt, json_mode=True)
         fixed = Laydown.model_validate(json.loads(raw))
     except (json.JSONDecodeError, ValueError) as exc:
-        return None, f"修正结果不是合法部署结构：{str(exc)[:200]}"
+        return None, f"补丁失败（{patch_error}），整份重写也不合法：{str(exc)[:200]}", []
     problem = _semantic_problem(fixed, requirement)
     if problem:
-        return None, f"修正结果仍有语义问题：{problem}"
+        return None, f"补丁失败（{patch_error}），整份重写仍有语义问题：{problem}", []
     _normalize(fixed, requirement)
-    return fixed, ""
+    return fixed, "", []
 
 
 def _attempt(
@@ -2065,7 +2253,7 @@ def deploy(
         if parse_error or attempt["passed"] or not _repair_worthy(attempt):
             break
         brief = _failure_brief(attempt)
-        fixed, repair_error = _repair_laydown(requirement, laydown, brief)
+        fixed, repair_error, patch = _repair_laydown(requirement, laydown, brief)
         if fixed is None:
             repairs.append(
                 {
@@ -2094,6 +2282,8 @@ def deploy(
                 "reason": brief,
                 "status": "retried",
                 "passed": attempt["passed"],
+                # 补丁为空说明这一轮退回了整份重写，报告里能看出用的是哪条路
+                "patch": patch,
                 "mission_errors": attempt["mission"]["errors"][:5],
             }
         )
