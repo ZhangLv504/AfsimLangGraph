@@ -26,6 +26,7 @@ from afsim_lg.laydown.behavior import EDIT_PLATFORM_RE
 from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
 from afsim_lg.laydown.behavior import merge as merge_behavior
+from afsim_lg.laydown.geo import is_land, nearest_water
 from afsim_lg.laydown.render import (
     DEFAULT_WEAPON_RANGE_KM,
     EARTH_RADIUS_KM,
@@ -1301,6 +1302,67 @@ def _apply_detour(laydown: Laydown, requirement: str) -> None:
         )
 
 
+# 需要待在海上（或水下）的角色；雷达站虽然也是 surface，但就该在陆地
+NAVAL_ROLES = frozenset(
+    {"destroyer", "frigate", "amphibious", "missile_boat", "submarine"}
+)
+
+
+def _shift_scenario_to_water(laydown: Laydown) -> None:
+    """舰船落在陆地上时，把整个想定平移到最近海面。
+
+    模型默认把战场放在 30N/120E（内陆），舰船会直接压在陆地上。既然需求
+    没规定绝对经纬度，就把**全部平台**一起平移，相对距离与方位完全不变，
+    只有绝对方位变了——这样既保住需求里的几何关系，又不会让舰船停在陆地。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    naval = [
+        platform for platform in laydown.platforms if platform.role in NAVAL_ROLES
+    ]
+    if not naval:
+        return
+    placed = resolve_routes(laydown)
+    for platform in naval:
+        route = placed.get(platform.name) or []
+        if not route or not is_land(route[0].lat, route[0].lon):
+            continue
+        water = nearest_water(route[0].lat, route[0].lon)
+        if not water:
+            return
+        shift_lat = water[0] - route[0].lat
+        shift_lon = water[1] - route[0].lon
+        shift_km = _point_distance(route[0].lat, route[0].lon, water[0], water[1])
+        for item in laydown.platforms:
+            for point in item.route:
+                point.lat += shift_lat
+                point.lon += shift_lon
+        laydown.auto_notes.append(
+            f"{platform.name} 落在陆地，整个想定平移 {shift_km:.0f} km 到海上"
+        )
+        return
+
+
+def _physical_checks(laydown: Laydown) -> list[dict]:
+    """水面与水下平台不能落在陆地上。"""
+    stranded = [
+        f"{platform.name} 在陆地（{platform.route[0].lat:.2f}, "
+        f"{platform.route[0].lon:.2f}）"
+        for platform in laydown.platforms
+        if platform.role in NAVAL_ROLES
+        and platform.route
+        and is_land(platform.route[0].lat, platform.route[0].lon)
+    ]
+    return [
+        _check(
+            "海陆位置",
+            not stranded,
+            "；".join(stranded) if stranded else "水面/水下平台均在海上",
+        )
+    ]
+
+
 def _normalize(laydown: Laydown, requirement: str) -> None:
     """把模型给的结构按事实纠正一遍，顺序不能随意调换。
 
@@ -1317,6 +1379,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _clean_routes(laydown)
     _separate_coincident(laydown, requirement)
     _apply_requirement_geometry(laydown, requirement)
+    _shift_scenario_to_water(laydown)
     _normalize_headings(laydown, requirement)
     _apply_turns(laydown, requirement)
     _apply_patrol(laydown, requirement)
@@ -1529,6 +1592,7 @@ def _attempt(
     # 契约是部署态反推出来的，这里再用需求原文卡一遍，避免自证
     checks += _requirement_checks(requirement, laydown)
     checks += _equipment_checks(requirement, laydown)
+    checks += _physical_checks(laydown)
     checks += _geometry_checks(requirement, laydown, routes)
     checks += _effect_checks(requirement, laydown, evidence)
     checks += _sequence_checks(requirement, summary)

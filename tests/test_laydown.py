@@ -18,6 +18,8 @@ from afsim_lg.laydown.build import (
     _apply_patrol,
     _apply_requirement_geometry,
     _apply_roles,
+    _physical_checks,
+    _shift_scenario_to_water,
     _apply_turns,
     _apply_weapon_params,
     _failure_brief,
@@ -28,6 +30,7 @@ from afsim_lg.laydown.build import (
     _requirement_checks,
     _separate_coincident,
 )
+from afsim_lg.laydown.geo import is_land, nearest_water
 from afsim_lg.laydown.render import (
     destination,
     instance_names,
@@ -1125,3 +1128,60 @@ def test_patrol_skips_when_timed_turn_present():
     _apply_turns(laydown, requirement)
     _apply_patrol(laydown, requirement)
     assert len(laydown.platforms[0].route) == 3
+
+
+def test_geo_detects_land_and_water():
+    """陆地判定的基准点：内陆城市是陆地，南海与太平洋是水。"""
+    assert is_land(39.9, 116.4)
+    assert is_land(30.0, 120.0)
+    assert not is_land(15.0, 115.0)
+    assert not is_land(0.0, -160.0)
+    water = nearest_water(30.0, 120.0)
+    assert water is not None
+    assert not is_land(*water)
+
+
+def test_shift_scenario_to_water_keeps_relative_geometry():
+    """舰船在陆地时整场景平移，平台间距离保持不变。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            ),
+            P(
+                name="blue_destroyer",
+                side="blue",
+                role="destroyer",
+                route=[W(lat=30.0, lon=120.4)],
+            ),
+        ]
+    )
+    before = _point_distance(30.0, 120.0, 30.0, 120.4)
+    _shift_scenario_to_water(laydown)
+    red, blue = laydown.platforms
+    after = _point_distance(
+        red.route[0].lat, red.route[0].lon, blue.route[0].lat, blue.route[0].lon
+    )
+    assert abs(after - before) < 1.0
+    assert not is_land(blue.route[0].lat, blue.route[0].lon)
+    assert laydown.auto_notes
+
+
+def test_physical_check_flags_ship_on_land():
+    """没有归一化时，落在内陆的驱逐舰要被检查项判失败。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="blue_destroyer",
+                side="blue",
+                role="destroyer",
+                route=[W(lat=39.9, lon=116.4)],
+            )
+        ]
+    )
+    by_name = {check["name"]: check for check in _physical_checks(laydown)}
+    assert by_name["海陆位置"]["ok"] is False
+    assert "blue_destroyer" in by_name["海陆位置"]["detail"]
