@@ -477,6 +477,10 @@ PER_WAVE_RE = re.compile(
     r"每\s*个?\s*(?:批|波次)\s*(?:次|各|有|为|是)?\s*(\d+|[一二两三四五六七八九十])\s*"
     r"(?:架|个|艘|辆|台|部|门)"
 )
+# 逐批绝对时刻：“第 3 批 90 秒入场”“第 1 批 0 秒、第 2 批 30 秒进场”
+WAVE_TIME_RE = re.compile(
+    r"第\s*(\d+|[一二三四五六七八九十])\s*批[^。；;]{0,8}?(\d+(?:\.\d+)?)\s*秒"
+)
 DEFAULT_WAVE_INTERVAL_SEC = 30.0
 
 
@@ -506,17 +510,58 @@ def _per_wave(requirement: str) -> int | None:
     return int(raw) if raw.isdigit() else CN_NUMBERS.get(raw)
 
 
+def _wave_absolute_gaps(requirement: str) -> list[float]:
+    """需求写“第 N 批 X 秒入场”时，把绝对时刻换算成相邻批的间隔。
+
+    绝对时刻比“间隔 N 秒”更直观（“第 1 批 0 秒、第 2 批 30 秒、第 3 批 90 秒”），
+    但引擎只认每批的 `creation_time`，所以这里先换成间隔再落地——两种写法
+    在结构里是同一种东西。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        相邻批间隔列表；少于两批或时刻不递增时为空列表。
+    """
+    pairs: list[tuple[int, float]] = []
+    for match in WAVE_TIME_RE.finditer(requirement):
+        raw = match.group(1)
+        index = int(raw) if raw.isdigit() else CN_NUMBERS.get(raw, 0)
+        if index:
+            pairs.append((index, float(match.group(2))))
+    if len(pairs) == 1:
+        # 只写了“第二批 45 秒入场”：第一批按 0 秒算，间隔就是 45
+        index, time = pairs[0]
+        return [time] if index == 2 and time >= 0 else []
+    if len(pairs) < 2:
+        return []
+    # 按批号排序后只取时刻；批号断档时仍然按给出的时刻铺开
+    times = [time for _, time in sorted(pairs)]
+    if times[0] > 0 and sorted(pairs)[0][0] == 1:
+        # 第 1 批写了“X 秒入场”也是相对仿真开始，统一从现在起算
+        times = [0.0] + times[1:]
+    gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+    if any(gap < 0 for gap in gaps):
+        return []
+    return gaps
+
+
 def _wave_plan(requirement: str) -> WavePlan:
-    """从需求里取出批数、批间隔（固定或逐批）与每批架数。"""
+    """从需求里取出批数、批间隔（固定/逐批/绝对时刻）与每批架数。"""
+    absolute = _wave_absolute_gaps(requirement)
     match = WAVE_RE.search(requirement)
-    if not match:
-        return WavePlan()
-    raw = next((group for group in match.groups() if group), None)
-    if not raw:
-        return WavePlan()
-    count = int(raw) if raw.isdigit() else CN_NUMBERS.get(raw, 0)
+    if match:
+        raw = next((group for group in match.groups() if group), None)
+        count = int(raw) if raw and raw.isdigit() else CN_NUMBERS.get(raw or "", 0)
+    else:
+        count = 0
+    if count < 2 and absolute:
+        # 只写了“第 3 批 90 秒入场”这类时刻时，批数由时刻表推出
+        count = len(absolute) + 1
     if count < 2:
         return WavePlan()
+    if absolute:
+        return WavePlan(count, absolute[0], tuple(absolute), _per_wave(requirement))
     intervals = _wave_interval_list(requirement)
     if intervals:
         return WavePlan(count, intervals[0], tuple(intervals), _per_wave(requirement))

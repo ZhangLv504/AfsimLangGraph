@@ -1556,6 +1556,46 @@ def test_failure_brief_carries_evidence_and_timeline():
     assert "事件时间线：首次探测 0s" in brief
 
 
+def test_wave_absolute_entry_times():
+    """“第 N 批 X 秒入场”要换算成相邻批间隔，third 批落在 90 秒。"""
+    requirement = "红方 6 架战斗机分 3 批进入，第 1 批 0 秒、第 2 批 30 秒、第 3 批 90 秒入场，向东飞行"
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=6,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    _apply_waves(laydown, requirement)
+    platform = laydown.platforms[0]
+    assert platform.wave_count == 3
+    assert platform.wave_intervals == [30.0, 60.0]
+    assert [instance_creation_sec(platform, index) for index in (0, 2, 4)] == [
+        0.0,
+        30.0,
+        90.0,
+    ]
+
+    # 只写“第二批在 45 秒入场”时，第一批按 0 秒算
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=4,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    _apply_waves(laydown, "红方 4 架战斗机分两批，第二批在 45 秒时入场")
+    assert laydown.platforms[0].wave_interval_sec == 45.0
+
+
 def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
     """修复轮预算 2 次：连续两次修正后才通过，repairs 记两条。"""
     laydown = Laydown(
