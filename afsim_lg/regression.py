@@ -93,6 +93,27 @@ CASES = [
         "requirement": "红方 6 架无人机在 5000 米高度巡逻，蓝方 1 艘驱逐舰在 80 公里外警戒，仿真 300 秒",
         "metrics": {"detect_attempts_min": 1},
     },
+    {
+        # 陆海用例：舰船与潜艇必须被摆到海上
+        "name": "laydown-sea",
+        "route": "laydown",
+        "requirement": "红方 1 艘驱逐舰和 1 架反潜机在 30 度北 120 度东海域巡逻，蓝方 1 艘潜艇在水下 100 米潜航，仿真 300 秒",
+        "metrics": {"detect_attempts_min": 1},
+    },
+    {
+        # 时序用例：探测 → 干扰 → 发射
+        "name": "laydown-sequence",
+        "route": "laydown",
+        "requirement": "红方 1 架电子战飞机在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机从 80 公里外接近；红方先探测，再实施干扰，最后发射导弹，仿真 180 秒",
+        "metrics": {"jammings_min": 1},
+    },
+    {
+        # 波次用例：2 架分两批，第二批延迟入场
+        "name": "laydown-wave",
+        "route": "laydown",
+        "requirement": "红方 2 架战斗机分两批次，每批间隔 30 秒，从 30 度北 120 度东空域向东飞行，蓝方 1 架预警机在 100 公里外警戒，仿真 180 秒",
+        "metrics": {"detect_attempts_min": 1},
+    },
 ]
 
 # 指标键由“证据字段 + 方向后缀”组成，方向只能是 min/max

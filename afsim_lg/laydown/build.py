@@ -32,8 +32,10 @@ from afsim_lg.laydown.render import (
     EARTH_RADIUS_KM,
     destination,
     instance_names,
+    instances_per_wave,
     render,
     resolve_routes,
+    type_name,
 )
 from afsim_lg.laydown.roles import (
     REQUIRED_ROLE_WORDS,
@@ -56,6 +58,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
   "platforms": [
     {"name": "red_fighter", "side": "red", "domain": "air", "count": 2, "spacing_km": 5,
      "equipment": ["radar", "comm"], "commander": false,
+     "wave_count": 1, "wave_interval_sec": 0,
      "weapon_quantity": 4, "weapon_range_km": 80,
      "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
                {"lat": 30.3, "lon": 120.2, "alt_m": 8000}]},
@@ -71,6 +74,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - domain 只能是 air / ground / surface / subsurface。
 - equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
+- 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）。没写就不要填，默认 2 枚 / 12 km。
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
@@ -253,7 +257,10 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
 
     hint = _platform_count_hint(requirement)
     if hint:
-        actual = sum(platform.count for platform in laydown.platforms)
+        actual = sum(
+            instances_per_wave(platform) * platform.wave_count
+            for platform in laydown.platforms
+        )
         # 只查“少给”：需求没逐个点名敌方平台时，多出来的通常是隐含部署
         checks.append(
             _check(
@@ -315,6 +322,23 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
                 + " km",
             )
         )
+
+    waves, wave_interval = _wave_count(requirement)
+    if waves:
+        deployed = sorted({platform.wave_count for platform in laydown.platforms})
+        ok = waves in deployed
+        detail = f"需求 {waves} 批，部署 {deployed}"
+        if ok and wave_interval is not None:
+            actual_intervals = [
+                platform.wave_interval_sec
+                for platform in laydown.platforms
+                if platform.wave_count == waves
+            ]
+            ok = any(
+                abs(value - wave_interval) <= 1.0 for value in actual_intervals
+            )
+            detail += f"，批间隔 {wave_interval:g}s / 部署 {actual_intervals}"
+        checks.append(_check("需求批次", ok, detail))
     return checks
 
 
@@ -374,6 +398,86 @@ def _weapon_range(requirement: str) -> float | None:
 
 
 FIRE_WORDS = ("导弹", "火力", "打击", "交战", "发射", "开火")
+
+
+# 波次：“分两批次”“两个波次”，间隔写“每批间隔 30 秒”
+WAVE_RE = re.compile(
+    r"(\d+|[两二三四五六七八九十])\s*个?\s*(?:波次|批次)"
+    r"|分\s*(?:为)?\s*(\d+|[两二三四五六七八九十])\s*批"
+)
+WAVE_INTERVAL_RE = re.compile(r"间隔\s*(\d+(?:\.\d+)?)\s*秒")
+DEFAULT_WAVE_INTERVAL_SEC = 30.0
+
+
+def _wave_count(requirement: str) -> tuple[int | None, float | None]:
+    """从需求里取出批数与批间隔。"""
+    match = WAVE_RE.search(requirement)
+    if not match:
+        return None, None
+    raw = next((group for group in match.groups() if group), None)
+    if not raw:
+        return None, None
+    count = int(raw) if raw.isdigit() else CN_NUMBERS.get(raw, 0)
+    if count < 2:
+        return None, None
+    interval_match = WAVE_INTERVAL_RE.search(requirement)
+    interval = float(interval_match.group(1)) if interval_match else None
+    return count, interval
+
+
+def _apply_waves(laydown: Laydown, requirement: str) -> None:
+    """把“分 N 批次”落到结构：count 是每批数量，wave_count 是批数。
+
+    渲染时第 k 批实例带 `creation_time (k-1)×间隔`，用 AFSIM 的平台入场时刻
+    表达波次，比按位置错开更贴近“分批进入”的语义。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    count, interval = _wave_count(requirement)
+    if not count:
+        return
+    match = WAVE_RE.search(requirement)
+    _merge_wave_duplicates(laydown)
+    side = _side_before(requirement, match.start()) if match else None
+    delay = interval if interval is not None else DEFAULT_WAVE_INTERVAL_SEC
+    for platform in laydown.platforms:
+        if side and platform.side != side:
+            continue
+        platform.wave_count = count
+        platform.wave_interval_sec = delay
+        laydown.auto_notes.append(
+            f"{platform.name} 按需求分 {count} 批，批间隔 {delay:g} 秒"
+        )
+
+
+def _merge_wave_duplicates(laydown: Laydown) -> None:
+    """把模型按批次拆开的同型声明合并回一个。
+
+    模型常把“2 架分两批”写成两个平台、每个都带 wave_count=2，结果是
+    4 架而不是 2 架。同方同型又都分批的声明合并计数，只保留一个。
+    """
+    groups: dict[tuple[str, str], object] = {}
+    duplicates = []
+    for platform in laydown.platforms:
+        if platform.wave_count <= 1:
+            continue
+        key = (platform.side, type_name(platform))
+        keeper = groups.get(key)
+        if keeper is None:
+            groups[key] = platform
+            continue
+        keeper.count += platform.count
+        duplicates.append(platform)
+        laydown.auto_notes.append(
+            f"{platform.name} 与 {keeper.name} 同型同批，合并为 {keeper.count} 架"
+        )
+    for platform in duplicates:
+        laydown.platforms.remove(platform)
+    for platform in groups.values():
+        # 合并后名字尾部的序号会引起双层序号，剥掉
+        platform.name = re.sub(r"_\d+$", "", platform.name) or platform.name
 
 
 def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
@@ -766,7 +870,10 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
             )
     # 需求并列列出的平台被合并时（雷达站 + 干扰机写成一台），重试要求拆开
     hint = _platform_count_hint(requirement)
-    actual = sum(platform.count for platform in laydown.platforms)
+    actual = sum(
+        instances_per_wave(platform) * platform.wave_count
+        for platform in laydown.platforms
+    )
     if hint and actual < hint:
         return (
             f"需求列出 {hint} 个平台，只解析出 {actual} 个；"
@@ -1410,6 +1517,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _apply_roles(laydown)
     _prune_equipment(laydown, requirement)
     _apply_fire_equipment(laydown, requirement)
+    _apply_waves(laydown, requirement)
     _apply_weapon_params(laydown, requirement)
     _clean_routes(laydown)
     _separate_coincident(laydown, requirement)

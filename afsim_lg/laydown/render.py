@@ -151,11 +151,27 @@ def resolve_routes(laydown: Laydown) -> dict[str, list[Waypoint]]:
     return placed
 
 
+def instances_per_wave(platform: PlatformSpec) -> int:
+    """每批架数：`count` 是总数，按波次均分（不足一批的补进最后一批）。"""
+    if platform.wave_count <= 1:
+        return platform.count
+    return -(-platform.count // platform.wave_count)
+
+
 def instance_names(platform: PlatformSpec) -> list[str]:
-    """平台实例名：单平台用原名，多平台加序号。"""
-    if platform.count == 1:
+    """平台实例名：单实例用原名，多实例加序号（含波次展开后的总量）。"""
+    total = instances_per_wave(platform) * platform.wave_count
+    if total == 1:
         return [platform.name]
-    return [f"{platform.name}_{i}" for i in range(1, platform.count + 1)]
+    return [f"{platform.name}_{i}" for i in range(1, total + 1)]
+
+
+def instance_creation_sec(platform: PlatformSpec, index: int) -> float:
+    """第 index 个实例的入场时刻：按波次摊开，第一批为 0。"""
+    if platform.wave_count <= 1 or platform.wave_interval_sec <= 0:
+        return 0.0
+    wave = index // instances_per_wave(platform)
+    return wave * platform.wave_interval_sec
 
 
 def _equipment_key(platform: PlatformSpec) -> str:
@@ -523,13 +539,27 @@ def _platform_type_block(
 
 
 def _platform_instance(
-    platform: PlatformSpec, name: str, route: list[Waypoint]
+    platform: PlatformSpec,
+    name: str,
+    route: list[Waypoint],
+    creation_sec: float = 0.0,
 ) -> list[str]:
-    """渲染一个平台实例：阵营 + 航路或定点。
+    """渲染一个平台实例：阵营 + 入场时刻 + 航路或定点。
 
     航路由调用方先算好（相对部署换算、编队平移），这里只负责输出。
+
+    Args:
+        platform: 平台声明。
+        name: 实例名。
+        route: 该实例的航路。
+        creation_sec: 入场时刻（秒），0 表示仿真开始即存在。
+
+    Returns:
+        渲染出的 platform 块行。
     """
     lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
+    if creation_sec > 0:
+        lines.append(f"   creation_time {creation_sec:g} sec")
     if len(route) >= 2:
         lines += _route_block(route, "   ")
     elif route:
@@ -627,11 +657,16 @@ def render(laydown: Laydown) -> dict[str, str]:
     for platform in laydown.platforms:
         route = routes[platform.name]
         for index, name in enumerate(instance_names(platform)):
-            # 同型多平台按间隔展开，否则几架飞机会严格叠在一个点上
+            # 同型多平台按间隔展开，否则几架飞机会严格叠在一个点上；
+            # 波次只影响入场时刻，同波次内部仍然按间隔展开
             placed = offset_route(
-                route, platform.spacing_bearing_deg, index * platform.spacing_km
+                route,
+                platform.spacing_bearing_deg,
+                (index % instances_per_wave(platform)) * platform.spacing_km,
             )
-            lines += _platform_instance(platform, name, placed)
+            lines += _platform_instance(
+                platform, name, placed, instance_creation_sec(platform, index)
+            )
             lines.append("")
 
     lines.append("event_output")

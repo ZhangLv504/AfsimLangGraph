@@ -22,6 +22,7 @@ from afsim_lg.laydown.build import (
     _physical_checks,
     _shift_scenario_to_water,
     _apply_turns,
+    _apply_waves,
     _apply_weapon_params,
     _failure_brief,
     _repair_worthy,
@@ -36,6 +37,7 @@ from afsim_lg.laydown.build import (
 from afsim_lg.laydown.geo import is_land, nearest_water
 from afsim_lg.laydown.render import (
     destination,
+    instance_creation_sec,
     instance_names,
     resolve_routes,
     to_dms,
@@ -1276,3 +1278,51 @@ def test_sequence_check_skips_fire_outside_envelope():
     checks = _sequence_checks("发现目标后发射导弹", summary, near)
     assert checks and checks[0]["ok"] is False
     assert "发射" in checks[0]["detail"]
+
+
+def test_waves_parse_and_render_creation_time():
+    """“分两批次”要摊成两批实例，第二批带 creation_time。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=2,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    _apply_waves(laydown, "红方 2 架战斗机分两批次，每批间隔 30 秒向东飞行")
+    platform = laydown.platforms[0]
+    assert platform.wave_count == 2
+    assert platform.wave_interval_sec == 30.0
+    # count 是总数：2 架分 2 批 = 每批 1 架，共 2 个实例
+    assert len(instance_names(platform)) == 2
+    assert instance_creation_sec(platform, 0) == 0.0
+    assert instance_creation_sec(platform, 1) == 30.0
+
+    text = render(laydown)["main.txt"]
+    assert text.count("creation_time 30 sec") == 1
+
+
+def test_wave_requirement_check():
+    """需求写了两批、部署只有一批时要判失败。"""
+    requirement = "红方战斗机分两批次进入，每批间隔 40 秒"
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求批次"]["ok"] is False
+
+    _apply_waves(laydown, requirement)
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求批次"]["ok"] is True
+    assert "40" in by_name["需求批次"]["detail"]

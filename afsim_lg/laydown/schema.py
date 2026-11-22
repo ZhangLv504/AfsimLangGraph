@@ -53,6 +53,9 @@ class PlatformSpec(BaseModel):
     role: str | None = None
     domain: Domain = "air"
     count: int = Field(default=1, ge=1, le=24)
+    # 波次：count 是每批数量，wave_count 是批数；总实例 = 两者相乘
+    wave_count: int = Field(default=1, ge=1, le=12)
+    wave_interval_sec: float = Field(default=0.0, ge=0, le=3600)
     # 航路为空时按单点部署，渲染成 position + heading
     route: list[Waypoint] = Field(default_factory=list)
     equipment: list[Equipment] = Field(default_factory=list)
