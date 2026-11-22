@@ -4,7 +4,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from afsim_lg.config import get_settings
-from afsim_lg.laydown import Laydown, render
+from afsim_lg.laydown import Laydown, PlatformSpec, render
 from afsim_lg.laydown import build
 from afsim_lg.laydown.build import (
     _behavior_checks,
@@ -42,7 +42,6 @@ from afsim_lg.laydown.build import (
 )
 from afsim_lg.laydown.geo import is_land, nearest_water
 from afsim_lg.laydown.render import (
-    destination,
     instance_creation_sec,
     instance_names,
     resolve_routes,
@@ -882,7 +881,7 @@ def test_deploy_retries_once_after_failure(tmp_path, monkeypatch):
     )
     calls = {"count": 0}
 
-    def fake_attempt(laydown, requirement, run_dir, with_behavior):
+    def fake_attempt(laydown, requirement, run_dir, with_behavior, *args, **kwargs):
         calls["count"] += 1
         ok = calls["count"] > 1
         return {
@@ -933,7 +932,7 @@ def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
     monkeypatch.setattr(
         build,
         "_attempt",
-        lambda laydown, requirement, run_dir, with_behavior: {
+        lambda laydown, requirement, run_dir, with_behavior, *args, **kwargs: {
             "files": {"main.txt": "platform red_fighter RED_AIR_R\n"},
             "behavior": {},
             "mission": {"ok": False, "errors": ["ERROR: boom"]},
@@ -1637,7 +1636,7 @@ def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
     )
     calls: list[int] = []
 
-    def fake_attempt(current, requirement, run_dir, with_behavior):
+    def fake_attempt(current, requirement, run_dir, with_behavior, *args, **kwargs):
         calls.append(1)
         passed = len(calls) >= 3
         return {
@@ -1739,3 +1738,117 @@ def test_repair_laydown_prefers_patch(monkeypatch):
     assert patch == [{"ops": [{"platform": "red_fighter", "set": {"count": 2}}]}]
     # 只调了一次模型：补丁成功就不再整份重写
     assert len(calls) == 1
+
+
+# ---- 阶段 25 修复：绕飞距离、同名合并、每批计数、离轴门限、死输出 ----
+
+def test_separation_ignores_detour_distance():
+    """“绕过 30 公里处的禁飞区”是航路让开距离，不能当成敌我部署间距。
+
+    以前它靠“处”字命中 SEPARATION_HINTS，把 30 km 当成敌我间距去摆位，
+    最终最近 97 km，需求间距检查判失败。
+    """
+    targets = build._separation_targets(
+        "红方 2 架战斗机向东飞行，绕过 30 公里处的禁飞区，"
+        "蓝方 1 架预警机在 100 公里外警戒"
+    )
+    assert targets == [(100.0, None)]
+
+
+def test_merge_duplicate_platform_names():
+    """7B 为每批各写一个同名平台时要确定性合并，而不是让三轮解析全废。"""
+    laydown = Laydown(
+        scenario="同名合并",
+        duration_sec=180.0,
+        platforms=[
+            PlatformSpec(name="red_fighter", side="red", count=2, equipment=["radar"]),
+            PlatformSpec(name="red_fighter", side="red", count=4, equipment=["radar"]),
+            PlatformSpec(name="blue_fighter", side="blue", count=1, equipment=["radar"]),
+        ],
+    )
+    build._merge_duplicate_names(laydown, "红方 6 架战斗机，蓝方 2 架战斗机")
+    names = [p.name for p in laydown.platforms]
+    assert names == ["red_fighter", "blue_fighter"]
+    assert laydown.platforms[0].count == 6
+    assert any("重复声明" in note for note in laydown.auto_notes)
+
+
+def test_merge_same_name_across_sides_renames():
+    """同名但不同阵营不能合并，应改名避免实例名撞车。"""
+    laydown = Laydown(
+        scenario="跨阵营同名",
+        duration_sec=120.0,
+        platforms=[
+            PlatformSpec(name="fighter", side="red", equipment=["radar"]),
+            PlatformSpec(name="fighter", side="blue", equipment=["radar"]),
+        ],
+    )
+    build._merge_duplicate_names(laydown, "红方 1 架战斗机，蓝方 1 架战斗机")
+    assert [p.name for p in laydown.platforms] == ["fighter", "fighter_2"]
+
+
+def test_count_hint_skips_per_batch():
+    """“每批 2 架”是单批兵力，总数已由“6 架”给过，不能再数一遍。"""
+    assert build._platform_count_hint(
+        "红方 6 架战斗机分 3 批进入，每批 2 架；蓝方 2 架战斗机接近"
+    ) == 8
+
+
+def test_shooter_uses_relative_bearing_not_heading_diff():
+    """离轴角必须按“目标方位相对机头”算。
+
+    `HeadingDifferenceOf` 是两机航向之差，迎头恒为 180°，45° 门限会把迎头
+    交战全部挡掉（实测把门限放到 90° 才出现发射）。
+    """
+    platform = PlatformSpec(
+        name="red_fighter", side="red", role="fighter", domain="air",
+        equipment=["radar", "aam"], weapon_quantity=2,
+    )
+    text = render(Laydown(scenario="x", duration_sec=60, platforms=[platform]))["main.txt"]
+    assert "RelativeBearingTo" in text
+    assert "HeadingDifferenceOf" not in text
+    # 静止阵地可全向转动
+    assert "PLATFORM.Speed() < 1.0" in text
+
+
+def test_globals_drop_unreferenced_signature():
+    """`TARGET_SIG` 定义了却没人引用，属于死输出，产物里不应再出现。"""
+    platform = PlatformSpec(
+        name="red_fighter", side="red", role="fighter", domain="air",
+        equipment=["radar"],
+    )
+    text = render(Laydown(scenario="x", duration_sec=60, platforms=[platform]))["main.txt"]
+    assert "TARGET_SIG" not in text
+
+
+def test_merge_repeat_declaration_takes_one_copy():
+    """同一份声明按实例重复写（4 个 count=4）要取一份，不是相加成 16。"""
+    laydown = Laydown(
+        scenario="重复声明",
+        duration_sec=180.0,
+        platforms=[
+            PlatformSpec(name="red_fighter", side="red", count=4, equipment=["radar"])
+            for _ in range(4)
+        ]
+        + [PlatformSpec(name="blue_fighter", side="blue", count=2, equipment=["radar"])],
+    )
+    build._merge_duplicate_names(laydown, "红方 4 架战斗机编队飞行，蓝方 2 架战斗机接近")
+    assert len(laydown.platforms) == 2
+    assert laydown.platforms[0].count == 4
+    assert any("去重" in note for note in laydown.auto_notes)
+
+
+def test_apply_formation_spacing_from_requirement():
+    """需求写“间距 5 公里”时要落到 spacing_km，不能只靠模型填。"""
+    laydown = Laydown(
+        scenario="编队间距",
+        duration_sec=180.0,
+        platforms=[
+            PlatformSpec(name="red_fighter", side="red", count=4, spacing_km=10.0),
+            PlatformSpec(name="blue_fighter", side="blue", count=2, spacing_km=10.0),
+        ],
+    )
+    build._apply_formation_spacing(laydown, "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机接近")
+    assert laydown.platforms[0].spacing_km == 5.0
+    # 间距只约束它前面点名的那一方
+    assert laydown.platforms[1].spacing_km == 10.0

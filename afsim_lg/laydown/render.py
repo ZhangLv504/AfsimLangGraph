@@ -11,11 +11,15 @@
 
 import math
 
+from afsim_lg.laydown.platforms import PlatformModel, model_by_key
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 EARTH_RADIUS_KM = 6371.0
 # 需求没写射程时的交战门限；与 typescript 里的默认值保持一致
 DEFAULT_WEAPON_RANGE_KM = 12.0
+# 需求没写探测距离时的雷达默认值（nm）；组件命名也用这两个数，避免两处各写一遍
+DEFAULT_RADAR_RANGE_NM = 80.0
+DEFAULT_RADAR_MAX_NM = 150.0
 # 两次发射之间的间隔与打完一个挂架的装填时间：太快会一秒钟泼完所有弹，
 # 太慢则在 180–300 秒的想定里打不完第二架目标
 DEFAULT_FIRE_GAP_SEC = 3.0
@@ -27,6 +31,8 @@ MISSILE_LAUNCH_ENVELOPE_KM = 40.0
 # 发射离轴角上限（度）。这不只是“战术合不合理”的问题，而是能不能打中的问题：
 # 导弹发射时继承载机速度方向，离轴越大越要先掉头。实测同一场景下 60° 发射时
 # 导弹要掰 180°，能量全耗在转弯上，PCA 27.6 km；45° 及以内 PCA 降到 2.3 m。
+# 门限用 `RelativeBearingTo`（目标方位相对机头）判定；静止的地面/水面阵地
+# 可全向转动，不套这个门限（见 `_shooter_block`）。
 FIRE_OFF_BORESIGHT_DEG = 45.0
 
 # 与 nodes.OUTPUT_SPECS 的 event_output 项保持一致：验收读得到的事件
@@ -225,12 +231,18 @@ def _equipment_key(platform: PlatformSpec) -> str:
 
 
 def type_name(platform: PlatformSpec) -> str:
-    """platform_type 名：阵营 + 域 + 装备组合，同组合共用一个类型。
+    """platform_type 名：阵营 + 域 + 机型 + 装备组合，同组合共用一个类型。
 
-    火力参数（弹量/射程）参与命名：同名类型只能有一份武器块，
-    否则两架弹量不同的飞机会被合并成同一型号。
+    机型必须进名字，否则同一方两型战斗机（都是 radar+comm）会被合并成一个
+    `platform_type`，隐身机的雷达特征会连累非隐身机。火力参数（弹量/射程）
+    同样参与命名：同名类型只能有一份武器块，否则两架弹量不同的飞机会被合并
+    成同一型号。
     """
-    name = f"{platform.side.upper()}_{platform.domain.upper()}_{_equipment_key(platform)}"
+    scope = f"{platform.side.upper()}_{platform.domain.upper()}"
+    model = model_by_key(platform.model)
+    if model:
+        scope += f"_{model.key.upper()}"
+    name = f"{scope}_{_equipment_key(platform)}"
     if {"aam", "sam"} & set(platform.equipment):
         if platform.weapon_quantity != 2:
             name += f"_q{platform.weapon_quantity}"
@@ -389,6 +401,11 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
     避免部署距离很远时打一堆注定脱靶的弹。每次只打最近的一架，打空后
     等装填，所以弹量大于 1 时能看到连续多波次交战而不是只开一枪。
 
+    离轴角用 `RelativeBearingTo`（目标方位相对本机航向），不是
+    `HeadingDifferenceOf`（两机航向之差）：迎头交战时后者恒为 180°，45° 门限
+    会把迎头构型全部挡掉。静止平台（地面/水面阵地）速度约 0，发射架可全向
+    转动，门限放宽到 180°。
+
     Args:
         item: 武器实例名。
         range_m: 需求给的交战门限（米）。
@@ -423,9 +440,18 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
         "                  if (tgt.IsValid() && tgt.Side() != PLATFORM.Side())",
         "                  {",
         "                     double r = PLATFORM.SlantRangeTo(tgt);",
-        "                     double off = PLATFORM.HeadingDifferenceOf(tgt);",
-        "                     if (r <= best_range && off <= OFF_BORESIGHT",
-        "                         && off >= -OFF_BORESIGHT)",
+        # 离轴角 = 目标方位相对本机航向的夹角。不能用 HeadingDifferenceOf：
+        # 它是“两机航向之差”（官方示例把它打在 Header/Target 之间），迎头交战
+        # 恒为 180°，45° 门限会把所有迎头构型全部挡掉——实测同一场景把门限
+        # 放宽到 90° 才出现发射，正是这个语义错位的表现。
+        "                     double off = PLATFORM.RelativeBearingTo(tgt);",
+        "                     if (off > 180.0) off = off - 360.0;",
+        "                     if (off < -180.0) off = off + 360.0;",
+        # 地面/水面阵地是静止的，发射架可全向转动，不该受机头朝向约束。
+        # 这里不用三目运算符：AFSIM 脚本解析器不认 `?:`（实测报 `";" expected`）
+        "                     double limit = OFF_BORESIGHT;",
+        "                     if (PLATFORM.Speed() < 1.0) limit = 180.0;",
+        "                     if (r <= best_range && off <= limit && off >= -limit)",
         "                     {",
         "                        best_range = r;",
         "                        best = i;",
@@ -464,8 +490,12 @@ def _radar_block(frequency_mhz: float, range_km: float | None) -> list[str]:
     """
     # AFSIM 的距离单位习惯用 nm，需求侧统一按公里描述，这里换算一次。
     # maximum_range 给 1.3 倍余量，否则目标正好在探测边缘时检测尝试会中断。
-    detect = f"{range_km / 1.852:.1f} nm" if range_km else "80 nm"
-    maximum = f"{range_km * 1.3 / 1.852:.1f} nm" if range_km else "150 nm"
+    detect = (
+        f"{range_km / 1.852:.1f} nm" if range_km else f"{DEFAULT_RADAR_RANGE_NM:g} nm"
+    )
+    maximum = (
+        f"{range_km * 1.3 / 1.852:.1f} nm" if range_km else f"{DEFAULT_RADAR_MAX_NM:g} nm"
+    )
     return [
         "   sensor radar WSF_RADAR_SENSOR",
         "      frame_time 4 sec",
@@ -528,7 +558,7 @@ def _esm_block(frequency_mhz: float) -> list[str]:
     ]
 
 
-def _jammer_block(platform: PlatformSpec, frequency_mhz: float) -> list[str]:
+def _jammer_block(frequency_mhz: float) -> list[str]:
     """RF 噪声干扰机：武器本体 + 到点开机的脚本处理器。"""
     low = max(frequency_mhz - 500.0, 1.0)
     high = frequency_mhz + 500.0
@@ -597,11 +627,49 @@ def _comm_block(platform: PlatformSpec) -> list[str]:
     ]
 
 
+def _model_signature_name(model: PlatformModel) -> str:
+    """机型雷达特征块名：一型一个，避免把不同机型的 RCS 混成一个。"""
+    return f"{model.key.upper()}_SIG"
+
+
+def _model_signatures(laydown: Laydown) -> list[str]:
+    """为“用到了且填了雷达特征”的机型输出签名块。
+
+    签名块必须先于 `platform_type` 定义，否则引擎报 Undefined radar_signature；
+    没填 RCS 的机型不输出任何块，平台沿用引擎默认签名，行为与加机型前一致。
+    同一机型被多架平台引用时只输出一次。
+
+    Args:
+        laydown: 部署态描述。
+
+    Returns:
+        渲染出的 radar_signature 块行。
+    """
+    lines: list[str] = []
+    seen: set[str] = set()
+    for platform in laydown.platforms:
+        model = model_by_key(platform.model)
+        if not model or model.radar_rcs_m2 is None or model.key in seen:
+            continue
+        seen.add(model.key)
+        lines += [
+            f"radar_signature {_model_signature_name(model)}",
+            f"   constant {model.radar_rcs_m2:g} m^2",
+            "end_radar_signature",
+            "",
+        ]
+    return lines
+
+
 def _platform_type_block(
     platform: PlatformSpec, frequency_mhz: float, range_km: float | None
 ) -> list[str]:
     """渲染一个 platform_type：mover + 装备组件。"""
+    model = model_by_key(platform.model)
     lines = [f"platform_type {type_name(platform)} WSF_PLATFORM"]
+    # 机型自带雷达特征时才挂签名；需求给了全局探测距离时仍以需求为准
+    if model and model.radar_rcs_m2 is not None:
+        lines.append(f"   radar_signature {_model_signature_name(model)}")
     if platform.domain == "air":
         lines.append("   spatial_domain air")
     lines.append(f"   mover {DOMAIN_MOVER[platform.domain]}")
@@ -609,13 +677,17 @@ def _platform_type_block(
     lines.append("")
 
     if "radar" in platform.equipment:
-        lines += _radar_block(frequency_mhz, range_km)
+        # 探测距离优先级：需求全局 > 机型指标 > 模板默认 80 nm
+        lines += _radar_block(
+            frequency_mhz,
+            range_km or (model.radar_range_km if model else None),
+        )
     if "eoir" in platform.equipment:
         lines += _eoir_block()
     if "esm" in platform.equipment:
         lines += _esm_block(frequency_mhz)
     if "jammer" in platform.equipment:
-        lines += _jammer_block(platform, frequency_mhz)
+        lines += _jammer_block(frequency_mhz)
     fire_items = [item for item in ("aam", "sam") if item in platform.equipment]
     weapon_range_m = (
         platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
@@ -685,11 +757,11 @@ def _header(laydown: Laydown) -> list[str]:
 
 def _globals(laydown: Laydown) -> list[str]:
     """全局共享定义：信号特征、天线、数据链、通信组。"""
-    lines = [
-        "radar_signature TARGET_SIG",
-        "   constant 10 m^2",
-        "end_radar_signature",
-        "",
+    # 平台没有通用签名：未引用 radar_signature 时引擎按默认（实测等效 1000 m^2）
+    # 处理，`TARGET_SIG` 这块定义了也没人引用，属于会误导人的死输出，已删除。
+    lines: list[str] = []
+    lines += _model_signatures(laydown)
+    lines += [
         "antenna_pattern SEARCH_ANTENNA",
         "   constant 0 db",
         "end_antenna_pattern",

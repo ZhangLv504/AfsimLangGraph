@@ -1,0 +1,336 @@
+"""把部署结构组装成 AFSIM 原生的三层工程。
+
+三层是引擎自己的组织方式（`demos/shooter` 就这么写），不是本项目的发明：
+
+    globals.txt        全局定义：雷达特征、天线、气动、战斗部、导弹平台与武器类型
+    components/*.txt   组件蓝图：一组件一文件，`sensor 名字 基类型 ... end_sensor`
+    main.txt           平台层：include 前两层 + platform_type 只写引用 + 平台实例
+
+这样做的收益是**可替换**：客户给一部雷达，只把 `sensor radar <类型>` 这一行的
+类型换掉，mover、航迹处理器、数据链、武器挂载全都不动；客户只想改几个参数时，
+用派生组件（`sensor 客户雷达 默认雷达` + 差异）即可，不用重写整块。
+
+与单文件链路的取舍：参数（探测距离、频率、弹量、射程）在**生成期**决定，参数
+不同的组合各生成一个具名组件——AFSIM 的组件是静态类型，装到平台上改不了
+`mode` 内的参数，指纹命名是唯一稳妥的落地方式。
+"""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from afsim_lg.blueprint import catalog
+from afsim_lg.blueprint.customer import CustomerComponent
+from afsim_lg.config import get_settings
+from afsim_lg.laydown.platforms import model_by_key
+from afsim_lg.laydown.render import (
+    DEFAULT_WEAPON_RANGE_KM,
+    DOMAIN_MOVER,
+    EVENT_ENABLES,
+    _globals,
+    _model_signature_name,
+    _platform_instance,
+    instance_creation_sec,
+    instance_names,
+    instances_per_wave,
+    offset_route,
+    resolve_routes,
+    type_name,
+)
+from afsim_lg.laydown.schema import Laydown, PlatformSpec
+
+# 派生覆盖可以写成 "default"，表示“派生自本场景按参数生成的那个预设”
+DEFAULT_BASE = "default"
+
+
+@dataclass
+class Blueprint:
+    """一次蓝图装配的产物。"""
+
+    files: dict[str, str]
+    # 用到（或为派生而生成）的组件 key，按文件名排序
+    components: tuple[str, ...] = ()
+    # 槽位 → 客户覆盖摘要，写进 manifest
+    overrides: dict[str, dict] = field(default_factory=dict)
+
+
+def _scene_radar_range(laydown: Laydown, platform: PlatformSpec) -> float | None:
+    """本平台的雷达探测距离：需求全局优先，其次机型指标，最后模板默认。"""
+    if laydown.radar_range_km:
+        return laydown.radar_range_km
+    model = model_by_key(platform.model)
+    return model.radar_range_km if model else None
+
+
+def _scene_weapon_range(platform: PlatformSpec) -> float:
+    """交战门限（米）：与单文件链路同一套默认值。"""
+    return (platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM) * 1000.0
+
+
+class _Collector:
+    """组件收集器：同 key 必须同文本，否则是参数指纹漏了字段。"""
+
+    def __init__(self) -> None:
+        self.items: dict[str, catalog.Component] = {}
+
+    def __call__(self, component: catalog.Component) -> list[str]:
+        existing = self.items.get(component.key)
+        if existing is not None and existing.text != component.text:
+            raise ValueError(
+                f"组件 {component.key} 被生成了两份不同内容："
+                "参数指纹没有覆盖全部可变参数"
+            )
+        self.items[component.key] = component
+        return catalog.mount_lines(component)
+
+    def keys(self) -> list[str]:
+        return sorted(self.items)
+
+
+def _resolve_base(
+    slot: str,
+    override: CustomerComponent,
+    laydown: Laydown,
+    template: PlatformSpec,
+    collector: _Collector,
+) -> str:
+    """把覆盖配置的 base 解析成实际存在的组件类型名。
+
+    `"default"` 是给配置作者用的省心写法：自动落到本场景按参数生成的那个预设，
+    免得让客户去猜 `RADAR_148KM_9000MHZ` 这种指纹名字。
+    """
+    if override.base != DEFAULT_BASE:
+        if override.base not in collector.items:
+            raise ValueError(
+                f"槽位「{slot}」的派生基类型 {override.base} 没有定义；"
+                f"可用 {DEFAULT_BASE} 或已生成的组件：{collector.keys()}"
+            )
+        return override.base or ""
+    if slot == "radar":
+        component = catalog.radar(
+            _scene_radar_range(laydown, template), laydown.radar_frequency_mhz
+        )
+    elif slot == "eoir":
+        component = catalog.eoir()
+    elif slot == "esm":
+        component = catalog.esm(laydown.radar_frequency_mhz)
+    else:
+        raise ValueError(
+            f"槽位「{slot}」不支持 base=default，请写明确的组件类型名"
+        )
+    collector(component)
+    return component.key
+
+
+def _mount_slot(
+    slot: str,
+    platform: PlatformSpec,
+    laydown: Laydown,
+    overrides: dict[str, CustomerComponent],
+    collector: _Collector,
+) -> list[str]:
+    """挂载一个传感器/处理器槽位：有客户覆盖就换引用，否则走预设。"""
+    override = overrides.get(slot)
+    if override is not None:
+        instance = {
+            "radar": "radar",
+            "eoir": "eoir",
+            "esm": "esm",
+            "track_proc": "track_proc",
+            "shooter": "shooter",
+        }[slot]
+        keyword = "sensor" if slot in {"radar", "eoir", "esm"} else "processor"
+        return [f"   {keyword} {instance} {override.type_name}", f"   end_{keyword}"]
+    if slot == "radar":
+        component = catalog.radar(
+            _scene_radar_range(laydown, platform), laydown.radar_frequency_mhz
+        )
+    elif slot == "eoir":
+        component = catalog.eoir()
+    elif slot == "esm":
+        component = catalog.esm(laydown.radar_frequency_mhz)
+    elif slot == "jammer":
+        component = catalog.jammer(laydown.radar_frequency_mhz)
+    elif slot == "track_proc":
+        component = catalog.track_proc(platform)
+    elif slot == "shooter":
+        item = next(
+            item for item in ("aam", "sam") if item in platform.equipment
+        )
+        component = catalog.shooter(item, _scene_weapon_range(platform))
+    else:  # pragma: no cover - 槽位是常量集合，走不到这里
+        raise ValueError(f"未知槽位 {slot}")
+    return collector(component)
+
+
+def _platform_type_block(
+    platform: PlatformSpec,
+    laydown: Laydown,
+    overrides: dict[str, CustomerComponent],
+    collector: _Collector,
+) -> list[str]:
+    """平台类型：mover 内联，传感器/处理器只写引用，武器与数据链写挂载。"""
+    model = model_by_key(platform.model)
+    lines = [f"platform_type {type_name(platform)} WSF_PLATFORM"]
+    if model and model.radar_rcs_m2 is not None:
+        # 签名块名只有 render 一处定义，蓝图链路复用它，避免两边各写一份
+        lines.append(f"   radar_signature {_model_signature_name(model)}")
+    if platform.domain == "air":
+        lines.append("   spatial_domain air")
+    lines += [f"   mover {DOMAIN_MOVER[platform.domain]}", "   end_mover", ""]
+
+    for slot in ("radar", "eoir", "esm", "jammer"):
+        if slot in platform.equipment:
+            lines += _mount_slot(slot, platform, laydown, overrides, collector)
+    lines += catalog.weapon_mounts(platform)
+    if {"aam", "sam"} & set(platform.equipment):
+        lines += _mount_slot("shooter", platform, laydown, overrides, collector)
+    if "radar" in platform.equipment or "comm" in platform.equipment:
+        lines += _mount_slot("track_proc", platform, laydown, overrides, collector)
+    lines += catalog.comm_mounts(platform)
+
+    lines.append("end_platform_type")
+    return lines
+
+
+def _customer_blocks(
+    overrides: dict[str, CustomerComponent],
+    laydown: Laydown,
+    template: PlatformSpec,
+    collector: _Collector,
+    root: Path,
+) -> tuple[dict[str, str], str]:
+    """收集客户组件文件与派生块。
+
+    Returns:
+        (客户文件映射, 派生块文本)；没有客户覆盖时都是空。
+    """
+    files: dict[str, str] = {}
+    derived: list[str] = []
+    for slot in sorted(overrides):
+        override = overrides[slot]
+        for name in override.files:
+            path = Path(name)
+            if not path.is_absolute():
+                path = root / path
+            content = path.read_text(encoding="utf-8")
+            target = f"customer/{path.name}"
+            if target in files and files[target] != content:
+                raise ValueError(f"客户组件文件重名：{path.name}")
+            files[target] = content
+        block_lines = []
+        # 只有写了 base 才是“派生”；只给 files 的整体替换不需要生成任何块
+        if override.base is not None and override.keyword is not None:
+            base = _resolve_base(slot, override, laydown, template, collector)
+            block_lines.append(f"{override.keyword} {override.type_name} {base}")
+            block_lines += [f"   {line}" for line in override.overrides]
+            block_lines.append(f"end_{override.keyword}")
+            derived.append("\n".join(block_lines) + "\n")
+    return files, "\n".join(derived)
+
+
+def compose(
+    laydown: Laydown,
+    overrides: dict[str, CustomerComponent] | None = None,
+    root: Path | None = None,
+) -> Blueprint:
+    """按三层结构装配工程。
+
+    Args:
+        laydown: 已归一化的部署结构。
+        overrides: 客户组件覆盖表；空表示全部走预设。
+        root: 客户文件相对路径的解析基准，默认工程根。
+
+    Returns:
+        文件名到内容的映射（含 main.txt / globals.txt / components/*）。
+
+    Raises:
+        ValueError: 组件内容冲突、派生基类型缺失、客户文件缺失。
+    """
+    overrides = overrides or {}
+    root = root or get_settings().project_root
+    collector = _Collector()
+    routes = resolve_routes(laydown)
+
+    # 同型平台共用一个 platform_type：与单文件链路的合并口径保持一致
+    seen: dict[str, PlatformSpec] = {}
+    for platform in laydown.platforms:
+        seen.setdefault(type_name(platform), platform)
+
+    main: list[str] = [
+        f"# 想定：{laydown.scenario}",
+        f"# 生成方式：蓝图链路（平台类型 + 组件蓝图 + 全局定义），"
+        f"时长 {laydown.duration_sec:g} 秒",
+        "",
+    ]
+
+    type_lines: list[str] = []
+    for platform in seen.values():
+        type_lines += _platform_type_block(platform, laydown, overrides, collector)
+        type_lines.append("")
+
+    customer_files, derived = (
+        _customer_blocks(overrides, laydown, next(iter(seen.values())), collector, root)
+        if overrides and seen
+        else ({}, "")
+    )
+
+    # include 顺序：全局定义 → 客户自带文件 → 预设组件 → 派生块（依赖基类型）
+    main.append("include_once globals.txt")
+    for name in sorted(customer_files):
+        main.append(f"include_once {name}")
+    for key in collector.keys():
+        main.append(f"include_once {collector.items[key].filename}")
+    if derived:
+        main.append("include_once components/customer_overrides.txt")
+    main.append("")
+
+    main += type_lines
+    for platform in laydown.platforms:
+        route = routes[platform.name]
+        for index, name in enumerate(instance_names(platform)):
+            placed = offset_route(
+                route,
+                platform.spacing_bearing_deg,
+                (index % instances_per_wave(platform)) * platform.spacing_km,
+            )
+            main += _platform_instance(
+                platform, name, placed, instance_creation_sec(platform, index)
+            )
+            main.append("")
+
+    main.append("event_output")
+    main.append("   file output/events.evt")
+    main += [f"   enable {name}" for name in EVENT_ENABLES]
+    main.append("end_event_output")
+    main.append("")
+    main.append(f"end_time {laydown.duration_sec:g} sec")
+    main.append("")
+
+    files: dict[str, str] = {"globals.txt": "\n".join(_globals(laydown)) + "\n"}
+    files.update(customer_files)
+    for key in collector.keys():
+        component = collector.items[key]
+        files[component.filename] = component.text
+    if derived:
+        files["components/customer_overrides.txt"] = derived
+    files["main.txt"] = "\n".join(main)
+
+    return Blueprint(
+        files=files,
+        components=tuple(collector.keys()),
+        overrides={
+            slot: item.summary() for slot, item in sorted(overrides.items())
+        },
+    )
+
+
+def render_blueprint(
+    laydown: Laydown,
+    overrides: dict[str, CustomerComponent] | None = None,
+    root: Path | None = None,
+) -> dict[str, str]:
+    """给 `deploy(render_fn=...)` 用的渲染入口，只返回文件映射。"""
+    return compose(laydown, overrides, root).files
+
+
+__all__ = ["Blueprint", "compose", "render_blueprint"]

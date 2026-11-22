@@ -89,8 +89,10 @@ class PcaRecord:
 def probe_laydown() -> Laydown:
     """受控场景的部署声明。
 
-    射手是 5 点闭环巡逻（与回归里的巡逻用例同一条航路），目标无武装、直线
-    南下——只保留“拦截一个匀速直飞目标”这一件事。
+    射手是 5 点闭环巡逻，**首段朝北正对来袭目标**：交战脚本的离轴角在上线后
+    改为按“目标方位相对机头”判定，射手会在第一个朝目标的航段上开火，探针必须
+    复现这条迎头弹道，否则量的是一发近距离尾追弹（实测 PCA 489 m，会误判成
+    制导退化）。目标无武装、直线南下，只保留“拦截一个匀速直飞目标”这一件事。
 
     Returns:
         可直接交给 `render()` 的部署态。
@@ -109,11 +111,12 @@ def probe_laydown() -> Laydown:
                 weapon_quantity=1,
                 magazine_depth=1,
                 weapon_range_km=FIRE_RANGE_KM,
+                # 先北后东的闭环：首段机头正对北方 40 km 处的目标
                 route=[
                     Waypoint(lat=BASE_LAT, lon=BASE_LON, alt_m=ALT_M, speed_kts=SPEED_KTS),
-                    Waypoint(lat=29.99988, lon=BASE_LON + 0.18, alt_m=ALT_M),
-                    Waypoint(lat=29.95324, lon=BASE_LON + 0.18, alt_m=ALT_M),
-                    Waypoint(lat=29.95312, lon=BASE_LON + 0.0001, alt_m=ALT_M),
+                    Waypoint(lat=BASE_LAT + 0.18, lon=BASE_LON, alt_m=ALT_M),
+                    Waypoint(lat=BASE_LAT + 0.18, lon=BASE_LON + 0.18, alt_m=ALT_M),
+                    Waypoint(lat=BASE_LAT, lon=BASE_LON + 0.18, alt_m=ALT_M),
                     Waypoint(lat=BASE_LAT, lon=BASE_LON, alt_m=ALT_M),
                 ],
             ),

@@ -7,6 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from afsim_lg.afsim.runner import check_env, run_mission
+from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
 from afsim_lg.graph.build import build_graph, run as run_graph
 from afsim_lg.laydown.build import deploy
@@ -98,6 +99,16 @@ def main(argv: list[str] | None = None) -> int:
     laydown_parser.add_argument("requirement")
     laydown_parser.add_argument("--run-id")
 
+    blueprint_parser = sub.add_parser(
+        "blueprint",
+        help="自然语言需求 → 三层蓝图工程（平台类型 + 组件蓝图 + 全局定义）",
+    )
+    blueprint_parser.add_argument("requirement")
+    blueprint_parser.add_argument("--run-id")
+    blueprint_parser.add_argument(
+        "--customer", help="客户组件覆盖表（JSON），相对路径按项目根解析"
+    )
+
     build_parser = sub.add_parser(
         "build", help="统一入口：自动判定走部署态模板还是行为层生成"
     )
@@ -187,6 +198,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if report["summary"]["failed"] == 0 else 1
     if args.command == "laydown":
         summary = _laydown_summary(deploy(args.requirement, args.run_id))
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0 if summary["status"] == "passed" else 1
+
+    if args.command == "blueprint":
+        customer = Path(args.customer) if args.customer else None
+        if customer is not None and not customer.is_absolute():
+            customer = get_settings().project_root / customer
+        try:
+            report = deploy_blueprint(args.requirement, args.run_id, customer)
+        except ValueError as exc:
+            # 配置错误（槽位写错、客户文件缺失、派生基类型不存在）重试无益
+            print(f"蓝图配置错误：{exc}", file=sys.stderr)
+            return 2
+        summary = _laydown_summary(report)
+        summary["chain"] = report.get("chain", "blueprint")
+        summary["components"] = report.get("components", [])
+        summary["customer"] = report.get("customer", {})
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0 if summary["status"] == "passed" else 1
 

@@ -56,6 +56,14 @@ COMPONENT_HEAD_RE = re.compile(
     r"(?:\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$",
     re.I,
 )
+# 顶格组件行一律是**定义**，包括用户类型派生：`sensor 新名 基类型`。
+# 平台类型内的挂载都是缩进的（`   sensor radar XX`），所以列首位置足以区分，
+# 不必猜第三个词是不是 WSF_ —— 派生写法里它本来就不是。
+COLUMN0_COMPONENT_RE = re.compile(
+    r"^(sensor|weapon|processor|comm)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\s+[A-Za-z_][A-Za-z0-9_]*)?\s*$",
+    re.I,
+)
 # 带实例名的命令：`命令 <名字> <类型>`
 BUILTIN_CALL_RE = re.compile(
     r"(?m)^[ \t]*(platform_type|sensor|weapon|processor|comm|aero|"
@@ -302,11 +310,41 @@ def check_builtin_types(files: dict[str, str]) -> list[str]:
             break
     return errors[:MAX_ERRORS]
 
+def _column0_components(files: dict[str, str]) -> set[str]:
+    """收集顶格的组件定义名，含用户类型派生。
+
+    AFSIM 允许 `sensor 客户雷达 默认雷达` 在全局作用域派生一个类型，这种写法
+    的第三个词不是 `WSF_`，按“三 token 非 WSF_ 即引用”的老规则会把它当成引用，
+    于是派生出来的类型永远“未定义”。这里改成按**列首位置**判定：顶格即定义。
+
+    代价是“顶格书写的挂载行”会被误当成定义；本项目生成器与 demos 的挂载都在
+    platform_type 内缩进书写，因此这个前提成立。
+
+    Args:
+        files: 文件名到内容的映射。
+
+    Returns:
+        小写的组件定义名集合。
+    """
+    defined: set[str] = set()
+    for text in files.values():
+        for raw in text.splitlines():
+            # 行尾注释会破坏“到行尾”的匹配，先剥掉
+            line = raw.split("#", 1)[0].split("//", 1)[0].rstrip()
+            if not line or line[0].isspace():
+                continue
+            match = COLUMN0_COMPONENT_RE.match(line)
+            if match:
+                defined.add(match.group(2).lower())
+    return defined
+
+
 def check_component_types(files: dict[str, str]) -> list[str]:
     """检查 sensor/weapon/processor/comm 引用的类型是否有定义。
 
     引擎报 `Could not find weapon JAMMER` 时这一轮已经作废；同一个引用关系
-    在编译前就能查出来。三 token 且类型不是 WSF_ 的行是引用，其余是定义。
+    在编译前就能查出来。三 token 且类型不是 WSF_ 的行是引用，其余是定义；
+    顶格行无论第三个词是什么都算定义（派生）。
 
     Args:
         files: 文件名到内容的映射。
@@ -321,7 +359,7 @@ def check_component_types(files: dict[str, str]) -> list[str]:
         if match := COMPONENT_HEAD_RE.match(code):
             lines.append((name, lineno, code))
 
-    defined = {
+    defined = _column0_components(files) | {
         match.group(2).lower()
         for _, _, code in lines
         if (match := COMPONENT_HEAD_RE.match(code))

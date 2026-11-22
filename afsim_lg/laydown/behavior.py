@@ -264,11 +264,3 @@ __all__ = [
     "describe",
     "fragment_errors",
 ]
-
-# 供调试时直接查看 JSON 序列化后的目录
-def _debug_catalog(laydown: Laydown) -> str:  # pragma: no cover - 仅调试用
-    """返回平台目录的 JSON 形式，便于对照排查。"""
-    return json.dumps(
-        [{"name": p.name, "side": p.side, "equipment": p.equipment} for p in laydown.platforms],
-        ensure_ascii=False,
-    )

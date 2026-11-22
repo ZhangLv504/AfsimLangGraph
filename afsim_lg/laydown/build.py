@@ -9,7 +9,6 @@ import json
 import math
 import re
 from datetime import datetime
-from pathlib import Path
 from typing import NamedTuple
 
 from afsim_lg.afsim.evt import find_evt, parse_evt
@@ -28,6 +27,13 @@ from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
 from afsim_lg.laydown.behavior import merge as merge_behavior
 from afsim_lg.laydown.geo import is_land, nearest_water
+from afsim_lg.laydown.platforms import (
+    MODELS,
+    catalog_text as model_catalog_text,
+    model_by_key,
+    model_by_name,
+    model_mentioned,
+)
 from afsim_lg.laydown.render import (
     DEFAULT_WEAPON_RANGE_KM,
     EARTH_RADIUS_KM,
@@ -60,6 +66,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
   "radar_range_km": 120,
   "platforms": [
     {"name": "red_fighter", "side": "red", "domain": "air", "count": 2, "spacing_km": 5,
+     "role": "fighter", "model": "j20",
      "equipment": ["radar", "comm"], "commander": false,
      "wave_count": 1, "wave_interval_sec": 0, "wave_intervals": [],
      "weapon_quantity": 4, "weapon_range_km": 80,
@@ -78,6 +85,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
+- 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
@@ -97,10 +105,20 @@ LAYDOWN_SYSTEM += (
     "写错会被系统纠正并记入报告。\n" + catalog_text() + "\n"
 )
 
+# 机型目录同理：需求点名的型号必须能对上 key，否则渲染层只能退回通用平台
+LAYDOWN_SYSTEM += (
+    "\n选项（需求点名具体型号时填 model，只写类别时留空）：\n"
+    + model_catalog_text() + "\n"
+)
 
-def new_run_id() -> str:
-    """生成按时间排序且不重复的部署态运行标识。"""
-    return f"laydown-{datetime.now():%Y%m%d-%H%M%S}"
+
+def new_run_id(prefix: str = "laydown") -> str:
+    """生成按时间排序且不重复的运行标识。
+
+    Args:
+        prefix: 运行目录前缀，默认 `laydown`；蓝图链路传 `blueprint`。
+    """
+    return f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}"
 
 
 SIDE_WORDS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
@@ -200,6 +218,11 @@ def _platform_count_hint(requirement: str) -> int:
         tail = requirement[match.end() : match.end() + 2]
         if any(word in tail for word in COUNT_EXCLUDES):
             continue
+        # “每批 2 架”“每次 2 架”是单批兵力，总数已经由“6 架”给过一遍，
+        # 再数一次会把需求平台数算多（实测 6+2+2 被算成 10，判定“少给”而失败）
+        lead = requirement[max(0, match.start() - 3) : match.start()]
+        if any(word in lead for word in ("每批", "每波", "每次")):
+            continue
         raw = match.group(1)
         total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
     return total
@@ -255,6 +278,24 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
                 f"缺少 {'、'.join(missing_equipment)}"
                 if missing_equipment
                 else "需求提到的装备都已挂载",
+            )
+        )
+
+    declared_models = {platform.model for platform in laydown.platforms if platform.model}
+    asked_models = [
+        model for model in MODELS if model_mentioned(requirement, model)
+    ]
+    if asked_models:
+        missing_models = [
+            model.label for model in asked_models if model.key not in declared_models
+        ]
+        checks.append(
+            _check(
+                "需求机型",
+                not missing_models,
+                f"缺少 {'、'.join(missing_models)}"
+                if missing_models
+                else "点名机型已落地：" + "、".join(m.label for m in asked_models),
             )
         )
 
@@ -397,6 +438,12 @@ def _separation_targets(requirement: str) -> list[tuple[float, float | None]]:
         near = requirement[max(0, match.start() - 4) : match.start()]
         wide = requirement[max(0, match.start() - 8) : match.start()]
         after = requirement[match.end() : match.end() + 4]
+        tail = requirement[match.end() : match.end() + 8]
+        # “绕过 30 公里处的禁飞区”讲的是航路让开距离，不是敌我部署间距。
+        # 这类句子里没有“相距/间隔”这类词，全靠“处”字命中，必须按上下文排掉。
+        head = requirement[max(0, match.start() - 12) : match.start()]
+        if any(word in head for word in DETOUR_WORDS) or "禁飞" in tail:
+            continue
         if (
             "内" in after
             or any(word in near for word in RANGE_VERBS)
@@ -1067,6 +1114,20 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
         keys = "、".join(role.key for role in missing_roles)
         labels = "、".join(role.label for role in missing_roles)
         return f"需求提到{labels}，但没有平台声明对应 role（应写 {keys}）"
+    # 机型同理：需求写“歼-20”却没有任何平台填 model=j20，渲染出来只是通用战斗机，
+    # 雷达特征与包线全丢——这种“看起来生成了、实则没对上型号”的情况要早退
+    declared_models = {platform.model for platform in laydown.platforms if platform.model}
+    missing_models = [
+        model for model in MODELS
+        if model_mentioned(requirement, model) and model.key not in declared_models
+    ]
+    if missing_models:
+        labels = "、".join(model.label for model in missing_models)
+        keys = "、".join(model.key for model in missing_models)
+        return (
+            f"需求点名{labels}，但没有平台的 model 是 {keys}；"
+            "点名的机型要填到对应平台的 model 字段"
+        )
     return ""
 
 
@@ -1138,6 +1199,83 @@ HEADING_RELATIONS = (
 )
 
 
+def _apply_models(laydown: Laydown, requirement: str) -> None:
+    """按机型补角色、域、固有传感器与飞行包线。
+
+    机型是比角色更具体的一层：需求写“歼-20”时，角色“战斗机”只能给出
+    5000–13000 m 的通用包线，而歼-20 的升限是 18000 m；雷达特征与对 1 m²
+    目标的探测距离更是角色完全给不出的。这一层必须在 `_apply_roles` **之前**
+    跑，让角色从机型反推，而不是反过来覆盖机型。
+
+    **需求没点名型号就一律不认**：7B 看到“无人机”会顺手填 `wl2`，等于给一条
+    普通需求悄悄套上翼龙-2 的雷达特征与包线，实测能把一个通过的想定改成不通
+    过。型号是需求侧的事实，只能由需求给出。
+
+    key 不认识时按平台名兜底（`red_j20_1` → 歼-20）；都认不出就把未知 key
+    丢掉并留痕，避免渲染层拿一个查不到的型号去拼类型名。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求，用于确认型号确实是用户点名的。
+    """
+    for platform in laydown.platforms:
+        model = model_by_key(platform.model) or model_by_name(platform.name)
+        if model is None:
+            if platform.model:
+                laydown.auto_notes.append(
+                    f"{platform.name} 的机型「{platform.model}」不在机型目录里，已忽略"
+                )
+                platform.model = None
+            continue
+        if not model_mentioned(requirement, model):
+            laydown.auto_notes.append(
+                f"{platform.name} 指向{model.label}，但需求未点名型号，按类别处理"
+            )
+            platform.model = None
+            continue
+        platform.model = model.key
+        if platform.role != model.role:
+            laydown.auto_notes.append(
+                f"{platform.name} 机型为{model.label}，role 由 "
+                f"{platform.role or '空'} 纠正为 {model.role}"
+            )
+            platform.role = model.role
+        role = role_by_key(model.role)
+        if role and platform.domain != role.domain:
+            laydown.auto_notes.append(
+                f"{platform.name} 机型为{model.label}，域由 "
+                f"{platform.domain} 纠正为 {role.domain}"
+            )
+            platform.domain = role.domain
+        for item in model.equipment:
+            if item not in platform.equipment:
+                platform.equipment.append(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 机型为{model.label}，补齐 {item}"
+                )
+        if not platform.route:
+            continue
+        point = platform.route[0]
+        if model.alt_m:
+            low_alt, high_alt = model.alt_m
+            clamped_alt = min(max(point.alt_m, low_alt), high_alt)
+            if clamped_alt != point.alt_m:
+                laydown.auto_notes.append(
+                    f"{platform.name} 高度 {point.alt_m:g} m 超出{model.label}包线，"
+                    f"夹到 {clamped_alt:g} m"
+                )
+                point.alt_m = clamped_alt
+        if model.speed_kts and point.speed_kts is not None:
+            low_speed, high_speed = model.speed_kts
+            clamped_speed = min(max(point.speed_kts, low_speed), high_speed)
+            if clamped_speed != point.speed_kts:
+                laydown.auto_notes.append(
+                    f"{platform.name} 速度 {point.speed_kts:g} kt 超出{model.label}包线，"
+                    f"夹到 {clamped_speed:g} kt"
+                )
+                point.speed_kts = clamped_speed
+
+
 def _apply_roles(laydown: Laydown) -> None:
     """按角色补齐域、必备装备与高度速度，并把纠偏写进 `auto_notes`。
 
@@ -1166,15 +1304,19 @@ def _apply_roles(laydown: Laydown) -> None:
         if not platform.route:
             continue
         point = platform.route[0]
+        # 机型包线比角色包线具体（歼-20 升限 18000 m，fighter 角色只到 13000 m），
+        # `_apply_models` 已经按机型夹过一次，这里不能再按角色往回夹
+        model = model_by_key(platform.model)
         low_alt, high_alt = role.alt_m
-        clamped_alt = min(max(point.alt_m, low_alt), high_alt)
-        if clamped_alt != point.alt_m:
-            laydown.auto_notes.append(
-                f"{platform.name} 高度 {point.alt_m:g} m 超出{role.label}包线，"
-                f"夹到 {clamped_alt:g} m"
-            )
-            point.alt_m = clamped_alt
-        if point.speed_kts is not None:
+        if not (model and model.alt_m):
+            clamped_alt = min(max(point.alt_m, low_alt), high_alt)
+            if clamped_alt != point.alt_m:
+                laydown.auto_notes.append(
+                    f"{platform.name} 高度 {point.alt_m:g} m 超出{role.label}包线，"
+                    f"夹到 {clamped_alt:g} m"
+                )
+                point.alt_m = clamped_alt
+        if point.speed_kts is not None and not (model and model.speed_kts):
             low_speed, high_speed = role.speed_kts
             clamped_speed = min(max(point.speed_kts, low_speed), high_speed)
             if clamped_speed != point.speed_kts:
@@ -1830,18 +1972,21 @@ def _physical_checks(laydown: Laydown, routes: dict | None = None) -> list[dict]
 def _normalize(laydown: Laydown, requirement: str) -> None:
     """把模型给的结构按事实纠正一遍，顺序不能随意调换。
 
-    先按角色定域与装备（后续判断都依赖域），再裁掉越界装备、落火力参数、
-    清航路，最后才处理相对位置与航向——几何修正必须基于最终的位置。
+    先按机型定角色与包线（机型比角色具体，角色由机型反推），再按角色补齐
+    域与必备装备，然后裁掉越界装备、落火力参数、清航路，最后才处理相对位置
+    与航向——几何修正必须基于最终的位置。
 
     Args:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
+    _apply_models(laydown, requirement)
     _apply_roles(laydown)
     _prune_equipment(laydown, requirement)
     _apply_fire_equipment(laydown, requirement)
     _apply_waves(laydown, requirement)
     _apply_weapon_params(laydown, requirement)
+    _apply_formation_spacing(laydown, requirement)
     _clean_routes(laydown)
     _separate_coincident(laydown, requirement)
     _apply_requirement_geometry(laydown, requirement)
@@ -1877,7 +2022,94 @@ def _sanitize_payload(data: dict) -> dict:
             # bool 是 int 的子类，显式排除，避免 True/False 落进来
             if isinstance(value, (int, float)) and not isinstance(value, bool) and value <= 0:
                 platform.pop(key, None)
+        # model 只接受字符串 key；模型偶尔写成对象或 null，直接删键退回“无机型”
+        model = platform.get("model")
+        if model is not None and not isinstance(model, str):
+            platform.pop("model", None)
     return data
+
+
+def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
+    """把同名同阵营的重复声明合并成一个对象。
+
+    7B 有两种重复写法，语义完全不同，必须分开处理：
+
+    - **按实例重复**：同一份声明按“每架一个对象”写出来（“红方 4 架”写成 4 个
+      `count: 4` 的对象）。相加会变成 16 架，只能去重；
+    - **按批拆分**：把“4 架分 2 批”写成两个 `count: 2` 的对象。相加才是对的。
+
+    两者都表现为“同名”，区别在**相加后是否超过需求给的总数**：超过说明是重复
+    声明，取一份即可；不超过说明是拆分，相加。`_platform_count_hint` 给的就是
+    这个总数（含糊表述返回 0，此时按拆分处理）。
+
+    同名但**不同阵营**无法合并（两侧各有各的“战斗机”），保留并改名。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求，用于判断重复还是拆分。
+    """
+    hint = _platform_count_hint(requirement)
+    groups: dict[tuple[str, str], list[PlatformSpec]] = {}
+    order: list[tuple[str, str]] = []
+    for platform in laydown.platforms:
+        key = (platform.side, platform.name)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(platform)
+
+    kept: list[PlatformSpec] = []
+    for key in order:
+        items = groups[key]
+        first = items[0]
+        if len(items) > 1:
+            counts = [item.count for item in items]
+            total = sum(counts)
+            repeat = hint and total > hint and len(set(counts)) == 1
+            kept_count = counts[0] if repeat else total
+            laydown.auto_notes.append(
+                f"{first.name}（{first.side}）重复声明 {len(items)} 次，"
+                f"按{'同一份声明去重' if repeat else '分批相加'}合并为 {kept_count}"
+            )
+            # 单平台实例上限 24，合并后越界就截断，不能把非法值带进渲染
+            first.count = min(kept_count, 24)
+        kept.append(first)
+
+    # 同名不同阵营：后者改名，避免实例名与 platform_type 撞车
+    seen: dict[str, int] = {}
+    for platform in kept:
+        index = seen.get(platform.name, 0)
+        seen[platform.name] = index + 1
+        if index:
+            old = platform.name
+            platform.name = f"{old}_{index + 1}"
+            laydown.auto_notes.append(f"{old} 在多个阵营同名，已改名为 {platform.name}")
+    laydown.platforms = kept
+
+
+def _apply_formation_spacing(laydown: Laydown, requirement: str) -> None:
+    """需求写明的编队间距要落到 `spacing_km`，不能只靠模型自己填。
+
+    之前 `_formation_target` 只被「编队间距」检查用来判对错，没有任何一处把
+    需求值写进结构：模型填 10 km 就按 10 km 展开，然后检查判“5 km 不符”，
+    整条用例白跑。需求值是事实，像弹量与射程一样确定性落地。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    want, side = _formation_target(requirement)
+    if not want:
+        return
+    for platform in laydown.platforms:
+        if side and platform.side != side:
+            continue
+        if platform.count <= 1 or platform.spacing_km == want:
+            continue
+        laydown.auto_notes.append(
+            f"{platform.name} 编队间距按需求从 {platform.spacing_km:g} km 改为 {want:g} km"
+        )
+        platform.spacing_km = want
 
 
 def parse_laydown(requirement: str) -> tuple[Laydown, str]:
@@ -1902,6 +2134,7 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
             # 需求没写探测距离时清掉模型自填的值，避免把默认参数当成需求
             if not RADAR_RANGE_RE.search(requirement):
                 laydown.radar_range_km = None
+            _merge_duplicate_names(laydown, requirement)
         except (json.JSONDecodeError, ValueError) as exc:
             # pydantic 的 ValidationError 属于 ValueError，一并按解析失败处理
             error = str(exc)[:500]
@@ -2156,6 +2389,7 @@ def _repair_laydown(
     if patch is not None:
         fixed, patch_error = _apply_patch(laydown, patch)
         if fixed is not None:
+            _merge_duplicate_names(fixed, requirement)
             problem = _semantic_problem(fixed, requirement)
             if not problem:
                 _normalize(fixed, requirement)
@@ -2169,6 +2403,7 @@ def _repair_laydown(
         fixed = Laydown.model_validate(_sanitize_payload(json.loads(raw)))
     except (json.JSONDecodeError, ValueError) as exc:
         return None, f"补丁失败（{patch_error}），整份重写也不合法：{str(exc)[:200]}", []
+    _merge_duplicate_names(fixed, requirement)
     problem = _semantic_problem(fixed, requirement)
     if problem:
         return None, f"补丁失败（{patch_error}），整份重写仍有语义问题：{problem}", []
@@ -2176,8 +2411,29 @@ def _repair_laydown(
     return fixed, "", []
 
 
+def _files_text(files: dict[str, str]) -> str:
+    """把工程全部文件按写入顺序拼起来，供契约检查读取声明。
+
+    `evaluate` 检查的是“工程里有没有 end_time / 阵营 / 平台实例”，单文件链路
+    只有 main.txt，蓝图链路还要把 globals 与组件文件一起给它——否则拆分之后
+    的声明就“看不见”了。按 dict 插入顺序拼接，结果确定。
+
+    Args:
+        files: 文件名到内容的映射。
+
+    Returns:
+        合并后的工程文本。
+    """
+    return "\n".join(files.values())
+
+
 def _attempt(
-    laydown: Laydown, requirement: str, run_dir, with_behavior: bool
+    laydown: Laydown,
+    requirement: str,
+    run_dir,
+    with_behavior: bool,
+    render_fn=None,
+    check_patch=None,
 ) -> dict:
     """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。
 
@@ -2186,12 +2442,16 @@ def _attempt(
         requirement: 用户原始需求。
         run_dir: 运行目录。
         with_behavior: 是否追加行为片段。
+        render_fn: 渲染函数，默认 `render`；蓝图链路传它的三层渲染器。签名
+            与 `render` 一致，返回文件名到内容的映射。
+        check_patch: 检查项后处理钩子，接收 checks 列表并返回新列表；蓝图链路
+            用它把“客户组件接管后不再成立的数值检查”降级为说明项。
 
     Returns:
         含 `files` / `behavior` / `mission` / `checks` / `evidence` /
         `contract` / `passed` 的结果字典。
     """
-    files = render(laydown)
+    files = (render_fn or render)(laydown)
     # 验收与火力判定都要用换算后的绝对坐标，算一次复用
     routes = resolve_routes(laydown)
     fragment = ""
@@ -2206,7 +2466,10 @@ def _attempt(
         else:
             behavior = {"error": behavior_error}
     for name, text in files.items():
-        (run_dir / name).write_text(text, encoding="utf-8")
+        path = run_dir / name
+        # 蓝图链路会把组件放到 components/ 下，父目录必须先建出来
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
 
     static_errors = (
         check_platform_types(files)
@@ -2229,7 +2492,7 @@ def _attempt(
     evt_path = find_evt(run_dir)
     summary = parse_evt(evt_path) if evt_path else None
     contract = _contract_of(laydown)
-    checks, evidence = evaluate(contract, files["main.txt"], summary)
+    checks, evidence = evaluate(contract, _files_text(files), summary)
     checks += _function_checks(laydown, evidence, routes)
     # 契约是部署态反推出来的，这里再用需求原文卡一遍，避免自证
     checks += _requirement_checks(requirement, laydown)
@@ -2257,6 +2520,9 @@ def _attempt(
                 fragment, files["main.txt"], evidence, requirement
             )
 
+    if check_patch is not None:
+        checks = check_patch(checks)
+
     return {
         "files": files,
         "behavior": behavior,
@@ -2270,24 +2536,40 @@ def _attempt(
 
 
 def deploy(
-    requirement: str, run_id: str | None = None, with_behavior: bool = False
+    requirement: str,
+    run_id: str | None = None,
+    with_behavior: bool = False,
+    render_fn=None,
+    chain: str = "laydown",
+    meta: dict | None = None,
+    check_patch=None,
 ) -> dict:
     """执行一次部署态生成与验收。
+
+    解析、归一化、静态检查、mission 与三层验收全部复用，只有“结构怎么变成
+    工程文件”这一步由 `render_fn` 决定：默认是单文件的 `render`，蓝图链路传
+    三层渲染器。这样两条链路共用同一套验收口径，A/B 对比才有意义。
 
     Args:
         requirement: 用户自然语言需求。
         run_id: 指定运行标识；不传时按时间生成。
         with_behavior: 是否在态势之上追加行为层片段。
+        render_fn: 渲染函数，签名 `(Laydown) -> dict[文件名, 内容]`。
+        chain: 链路名，写进报告便于区分 `laydown` / `blueprint`。
+        meta: 额外写进报告的字段（组件清单、客户覆盖等）。**不拷贝**：渲染器
+            会把组件清单写进同一个字典，拷贝会让这些信息停在旧副本里。
+        check_patch: 检查项后处理钩子，透传给 `_attempt`。
 
     Returns:
         含状态、部署结构、检查项与证据的摘要字典。
     """
     settings = get_settings()
-    run_id = run_id or new_run_id()
+    run_id = run_id or new_run_id(chain)
     run_dir = settings.runs_dir / run_id
     (run_dir / "output").mkdir(parents=True, exist_ok=True)
     # 早退分支也要带上行为层占位，先初始化避免未赋值就引用
     behavior: dict = {}
+    extra = meta if meta is not None else {}
 
     laydown, parse_error = parse_laydown(requirement)
     (run_dir / "laydown.json").write_text(
@@ -2301,6 +2583,7 @@ def deploy(
         report = {
             "run_id": run_id,
             "requirement": requirement,
+            "chain": chain,
             "status": "failed",
             "parse_error": parse_error,
             "laydown": laydown.model_dump(),
@@ -2312,13 +2595,14 @@ def deploy(
             "repairs": [],
             "attempts": 0,
             "run_dir": str(run_dir),
+            **extra,
         }
         (run_dir / "manifest.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         return report
 
-    attempt = _attempt(laydown, requirement, run_dir, with_behavior)
+    attempt = _attempt(laydown, requirement, run_dir, with_behavior, render_fn, check_patch)
     repairs: list[dict] = []
     for round_no in range(1, REPAIR_BUDGET + 1):
         if parse_error or attempt["passed"] or not _repair_worthy(attempt):
@@ -2346,7 +2630,7 @@ def deploy(
         (run_dir / "laydown.json").write_text(
             laydown.model_dump_json(indent=1), encoding="utf-8"
         )
-        attempt = _attempt(laydown, requirement, run_dir, with_behavior)
+        attempt = _attempt(laydown, requirement, run_dir, with_behavior, render_fn, check_patch)
         repairs.append(
             {
                 "attempt": round_no,
@@ -2363,6 +2647,7 @@ def deploy(
     report = {
         "run_id": run_id,
         "requirement": requirement,
+        "chain": chain,
         "status": "passed" if passed else "failed",
         "parse_error": parse_error,
         "laydown": laydown.model_dump(),
@@ -2374,6 +2659,7 @@ def deploy(
         "repairs": repairs,
         "attempts": 1 + sum(1 for item in repairs if item["status"] == "retried"),
         "run_dir": str(run_dir),
+        **extra,
     }
     (run_dir / "manifest.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"

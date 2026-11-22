@@ -16,9 +16,6 @@ Domain = Literal["air", "ground", "surface", "subsurface"]
 # 探测/侦察/干扰/通信是态势层构件，aam/sam 是火力构件
 Equipment = Literal["radar", "eoir", "esm", "jammer", "comm", "aam", "sam"]
 
-# 每方默认的指挥所呼号后缀，渲染时用来生成唯一的平台名
-SIDE_LABEL = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
-
 
 class Waypoint(BaseModel):
     """航路点：十进制度坐标，高度米，速度节。"""
@@ -51,6 +48,9 @@ class PlatformSpec(BaseModel):
     side: Side
     # 角色决定域、必备装备与飞行包线；解析后按 roles.py 补齐与纠偏
     role: str | None = None
+    # 具体机型（歼-20 / F-35A），决定雷达特征与更精确的包线；
+    # 机型比角色更具体，解析后由 platforms.py 反推 role 并覆盖包线
+    model: str | None = None
     domain: Domain = "air"
     count: int = Field(default=1, ge=1, le=24)
     # 波次：count 是总数，wave_count 是批数；每批 = ceil(count / 批数)

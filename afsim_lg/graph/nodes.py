@@ -10,7 +10,6 @@ from afsim_lg.afsim.runner import run_mission
 from afsim_lg.afsim.statics import (
     check_builtin_types,
     check_component_types,
-    check_edit_blocks,
     check_instance_components,
     check_launched_types,
     check_platform_types,

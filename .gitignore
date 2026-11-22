@@ -7,3 +7,5 @@ workspace/
 __pycache__/
 *.py[cod]
 /mission.log
+Pdf/
+beifen/

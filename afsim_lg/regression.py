@@ -10,6 +10,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
 from afsim_lg.graph.build import run as run_graph
 from afsim_lg.laydown.build import deploy
@@ -121,6 +122,23 @@ CASES = [
         "requirement": "红方 6 架战斗机分 3 批进入，每批 2 架，两批间隔分别为 20 秒和 40 秒，从 30 度北 120 度东空域向东飞行，蓝方 1 架预警机在 120 公里外警戒，仿真 180 秒",
         "metrics": {"detect_attempts_min": 1},
     },
+    {
+        # 机型用例：点名型号要落成对应类型与雷达特征，而不是退回通用战斗机。
+        # 距离取 30 km：歼-20 的 200 km 雷达看 0.005 m² 的 F-35 约 53 km，
+        # 双方都还在彼此包线内，探测事件必须出现
+        "name": "laydown-model",
+        "route": "laydown",
+        "requirement": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近，仿真 240 秒",
+        "metrics": {"detect_attempts_min": 1},
+    },
+    {
+        # 三层链路用例：与上一条同需求，用作新老装配的对照；两者的事件证据
+        # 应当一致（2026-11-22 用 8 条真实场景做过逐项比对）
+        "name": "blueprint-model",
+        "route": "blueprint",
+        "requirement": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近，仿真 240 秒",
+        "metrics": {"detect_attempts_min": 1},
+    },
 ]
 
 # 指标键由“证据字段 + 方向后缀”组成，方向只能是 min/max
@@ -217,6 +235,29 @@ def _run_laydown_case(case: dict, with_behavior: bool, run_dir: Path) -> dict:
     }
 
 
+def _run_blueprint_case(case: dict, run_dir: Path) -> dict:
+    """走三层蓝图链路，结果字段与另外两条链路保持同构。"""
+    report = deploy_blueprint(case["requirement"], run_dir.name)
+    checks = report.get("checks", [])
+    return {
+        "status": report.get("status", "error"),
+        "generations": 1,
+        "evidence": report.get("evidence") or {},
+        "checks": checks,
+        "missing": [
+            f"{check['name']}：{check['detail']}" for check in checks if not check["ok"]
+        ],
+        "attempts": [
+            {
+                "attempt": 1,
+                "generation_mode": "blueprint",
+                "mission_ok": bool((report.get("mission") or {}).get("ok")),
+                "passed": report.get("status") == "passed",
+            }
+        ],
+    }
+
+
 def run_case(case: dict, max_attempts: int = 3) -> dict:
     """执行单个回归用例并汇总结果。
 
@@ -237,6 +278,8 @@ def run_case(case: dict, max_attempts: int = 3) -> dict:
     try:
         if route == "graph":
             outcome = _run_graph_case(case, max_attempts, run_dir)
+        elif route == "blueprint":
+            outcome = _run_blueprint_case(case, run_dir)
         else:
             outcome = _run_laydown_case(case, route == "laydown+behavior", run_dir)
         error = ""
