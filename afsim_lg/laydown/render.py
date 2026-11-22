@@ -24,8 +24,10 @@ DEFAULT_RELOAD_SEC = 15.0
 # 模板导弹迎头只能打到 45–50 km，在 60 km 外开火全是注定脱靶的弹——
 # 脚本在包线内才发射，等目标自己进来（实测 45 km 命中、50 km 脱靶）
 MISSILE_LAUNCH_ENVELOPE_KM = 40.0
-# 发射离轴角上限（度）：超出这个角度导弹要先把速度方向掰过来，末段能量不够
-FIRE_OFF_BORESIGHT_DEG = 60.0
+# 发射离轴角上限（度）。这不只是“战术合不合理”的问题，而是能不能打中的问题：
+# 导弹发射时继承载机速度方向，离轴越大越要先掉头。实测同一场景下 60° 发射时
+# 导弹要掰 180°，能量全耗在转弯上，PCA 27.6 km；45° 及以内 PCA 降到 2.3 m。
+FIRE_OFF_BORESIGHT_DEG = 45.0
 
 # 与 nodes.OUTPUT_SPECS 的 event_output 项保持一致：验收读得到的事件
 EVENT_ENABLES = [
@@ -262,7 +264,11 @@ def _route_block(route: list[Waypoint], indent: str) -> list[str]:
 def _missile_globals(equipment: set[str]) -> list[str]:
     """导弹平台与武器定义：只有平台真的挂了火力才输出。
 
-    参数取自 blocks/weapon_aam_ir.txt，那里已验证迎头 11 km 能命中。
+    阻力系数是这套模板能不能打中的第一决定因素。早期这里给的是 cd 1.35–2.0，
+    比真实空空弹高一个量级：同场景下（巡逻射手 28 km 拦截）导弹末段被阻力
+    拖到只剩 269 m/s，而目标 216 m/s，接近速度 53 m/s，制导再好也追不上。
+    把整条 cd 曲线压到 0.25–0.5 后，同一场景 PCA 从 36 m 收到 0.6 m 并真的
+    击落目标。数值按原曲线等比缩放 0.25，形状（跨声速抬升）保持不变。
     """
     items = sorted(equipment & {"aam", "sam"})
     if not items:
@@ -273,14 +279,14 @@ def _missile_globals(equipment: set[str]) -> list[str]:
         "end_radar_signature",
         "",
         "aero MISSILE_AERO WSF_AERO",
-        "   mach_and_cd    0.0 1.35",
-        "   mach_and_cd    0.8 1.35",
-        "   mach_and_cd    1.0 1.85",
-        "   mach_and_cd    1.2 2.0",
-        "   mach_and_cd    1.5 1.8",
-        "   mach_and_cd    2.0 1.65",
-        "   mach_and_cd    3.0 1.2",
-        "   mach_and_cd    4.0 1.0",
+        "   mach_and_cd    0.0 0.34",
+        "   mach_and_cd    0.8 0.34",
+        "   mach_and_cd    1.0 0.46",
+        "   mach_and_cd    1.2 0.50",
+        "   mach_and_cd    1.5 0.45",
+        "   mach_and_cd    2.0 0.41",
+        "   mach_and_cd    3.0 0.30",
+        "   mach_and_cd    4.0 0.25",
         "   reference_area 0.13635 ft2",
         "   cl_max 10.0",
         "   aspect_ratio 17.7",
@@ -314,8 +320,10 @@ def _missile_globals(equipment: set[str]) -> list[str]:
         "   end_processor",
         "end_platform_type",
         "",
+        # 制导已经能把脱靶量收到 1 m 内，10 m/0.5 会让“命中却不毁伤”占掉一半，
+        # 验收读起来像打不中。20 m 是官方中距弹的破片半径量级，pk 取 0.8。
         "weapon_effects MISSILE_EFFECT WSF_GRADUATED_LETHALITY",
-        "   radius_and_pk 10.0 m 0.5",
+        "   radius_and_pk 20.0 m 0.8",
         "end_weapon_effects",
         "",
     ]

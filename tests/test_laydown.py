@@ -37,6 +37,7 @@ from afsim_lg.laydown.build import (
     _requirement_sequence,
     _sequence_checks,
     _separate_coincident,
+    _sanitize_payload,
     _side_quantities,
 )
 from afsim_lg.laydown.geo import is_land, nearest_water
@@ -1429,6 +1430,28 @@ def test_weapon_quantity_split_by_side():
     laydown.platforms[1].weapon_quantity = 6
     by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
     assert by_name["需求弹量"]["ok"] is False
+
+
+def test_sanitize_payload_drops_zero_fire_params():
+    """模型把“没有火力”写成 0 时，删键退回默认值，而不是整份想定失败。"""
+    data = {
+        "platforms": [
+            {"name": "red_radar", "side": "red", "equipment": ["radar"]},
+            {"name": "red_jammer", "side": "red", "equipment": ["jammer"], "weapon_quantity": 0, "weapon_range_km": 0},
+            {"name": "blue_plane", "side": "blue", "equipment": ["radar", "aam"], "weapon_quantity": 4, "weapon_range_km": 80},
+        ]
+    }
+    cleaned = _sanitize_payload(data)
+
+    assert "weapon_quantity" not in cleaned["platforms"][1]
+    assert "weapon_range_km" not in cleaned["platforms"][1]
+    # 正常值不能被误删
+    assert cleaned["platforms"][2]["weapon_quantity"] == 4
+    assert cleaned["platforms"][2]["weapon_range_km"] == 80
+
+    laydown = Laydown.model_validate(cleaned)
+    assert laydown.platforms[1].weapon_quantity == 2
+    assert laydown.platforms[1].weapon_range_km is None
 
 
 def test_shooter_fires_repeatedly_and_reloads():

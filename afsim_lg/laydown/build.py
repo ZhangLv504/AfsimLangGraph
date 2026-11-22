@@ -1854,6 +1854,32 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _nudge_route_off_land(laydown)
 
 
+def _sanitize_payload(data: dict) -> dict:
+    """清掉模型写在火力参数上的 0，避免整份想定被一个 0 否掉。
+
+    “只有雷达和干扰机、没有火力”的需求里，7B 模型偶尔会给干扰机补一个
+    `weapon_quantity: 0` / `weapon_range_km: 0`。这两个字段的模型侧约束是
+    ≥1 / >0，校验直接抛错；把错误原文回灌后，模型往往照抄同一个 0，三轮用完
+    整条需求就废了。0 的语义本来就是“没有”，删键让默认值（2 枚 / 12 km）生效
+    即可，不必再花一轮去求模型改。
+
+    Args:
+        data: 模型返回的 JSON 对象。
+
+    Returns:
+        就地清洗后的同一对象。
+    """
+    for platform in data.get("platforms") or []:
+        if not isinstance(platform, dict):
+            continue
+        for key in ("weapon_quantity", "weapon_range_km"):
+            value = platform.get(key)
+            # bool 是 int 的子类，显式排除，避免 True/False 落进来
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value <= 0:
+                platform.pop(key, None)
+    return data
+
+
 def parse_laydown(requirement: str) -> tuple[Laydown, str]:
     """把自然语言解析成部署态，失败或兵力残缺时重试一次。
 
@@ -1872,7 +1898,7 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
                 prompt,
                 json_mode=True,
             )
-            laydown = Laydown.model_validate(json.loads(raw))
+            laydown = Laydown.model_validate(_sanitize_payload(json.loads(raw)))
             # 需求没写探测距离时清掉模型自填的值，避免把默认参数当成需求
             if not RADAR_RANGE_RE.search(requirement):
                 laydown.radar_range_km = None
@@ -2140,7 +2166,7 @@ def _repair_laydown(
     # 补丁不成（模型没按格式给、指向不存在的平台、改完仍不合法）就退回整份重写
     try:
         raw = chat(REPAIR_LAYDOWN_SYSTEM, prompt, json_mode=True)
-        fixed = Laydown.model_validate(json.loads(raw))
+        fixed = Laydown.model_validate(_sanitize_payload(json.loads(raw)))
     except (json.JSONDecodeError, ValueError) as exc:
         return None, f"补丁失败（{patch_error}），整份重写也不合法：{str(exc)[:200]}", []
     problem = _semantic_problem(fixed, requirement)
