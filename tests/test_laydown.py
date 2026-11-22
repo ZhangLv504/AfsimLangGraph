@@ -15,6 +15,7 @@ from afsim_lg.laydown.build import (
     _geometry_checks,
     _instance_points,
     _apply_detour,
+    _apply_fire_equipment,
     _apply_patrol,
     _apply_requirement_geometry,
     _apply_roles,
@@ -28,6 +29,8 @@ from afsim_lg.laydown.build import (
     _point_bearing,
     _point_distance,
     _requirement_checks,
+    _requirement_sequence,
+    _sequence_checks,
     _separate_coincident,
 )
 from afsim_lg.laydown.geo import is_land, nearest_water
@@ -239,9 +242,10 @@ def test_semantic_check_catches_missing_side():
     problem = _semantic_problem(laydown, "红方部署战斗机，蓝方部署坦克")
     assert "蓝方" in problem
 
-    # 需求要求火力却没挂 aam/sam 也要报出来
-    problem = _semantic_problem(laydown, "红方携带导弹巡逻")
-    assert "aam" in problem
+    # 需求要求火力但没挂武器时不再判语义错误，改由归一化按域补齐
+    assert _semantic_problem(laydown, "红方携带导弹巡逻") == ""
+    _apply_fire_equipment(laydown, "红方携带导弹巡逻")
+    assert "aam" in laydown.platforms[0].equipment
 
 
 def test_requirement_checks_use_requirement_text():
@@ -1185,3 +1189,90 @@ def test_physical_check_flags_ship_on_land():
     by_name = {check["name"]: check for check in _physical_checks(laydown)}
     assert by_name["海陆位置"]["ok"] is False
     assert "blue_destroyer" in by_name["海陆位置"]["detail"]
+
+
+def _evt_summary(det=None, jam=None, fire=None, kill=None):
+    """构造只带时间列表的轻量 evt 摘要。"""
+    return SimpleNamespace(
+        detections=det or [],
+        jammings=jam or [],
+        fires=fire or [],
+        kills=kill or [],
+    )
+
+
+def test_requirement_sequence_follows_text_order():
+    """动作链按需求里关键词出现的先后提取。"""
+    assert _requirement_sequence("先探测，再干扰，最后发射") == ["radar", "jam", "fire"]
+    assert _requirement_sequence("发现目标后发射导弹") == ["radar", "fire"]
+    assert _requirement_sequence("红方战斗机巡逻") == []
+
+
+def test_sequence_check_validates_three_stage_order():
+    """三段时序：探测 → 干扰 → 发射。"""
+    summary = _evt_summary(
+        det=[{"time": 3.0}], jam=[{"time": 5.0}], fire=[{"time": 9.0}]
+    )
+    by_name = {
+        check["name"]: check
+        for check in _sequence_checks("先探测，再干扰，最后发射", summary)
+    }
+    assert by_name["事件顺序"]["ok"] is True
+    assert "首次探测 3s" in by_name["事件顺序"]["detail"]
+    assert "首次发射 9s" in by_name["事件顺序"]["detail"]
+
+    # 发射早于干扰 → 顺序不成立
+    early = _evt_summary(
+        det=[{"time": 3.0}], jam=[{"time": 5.0}], fire=[{"time": 2.0}]
+    )
+    by_name = {
+        check["name"]: check
+        for check in _sequence_checks("先探测，再干扰，最后发射", early)
+    }
+    assert by_name["事件顺序"]["ok"] is False
+
+
+def test_sequence_check_skips_fire_outside_envelope():
+    """敌方在射程外时，“没有发射”不该判失败。"""
+    far = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                equipment=["radar", "aam"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                equipment=["radar"],
+                route=[W(lat=31.0, lon=121.0, alt_m=8000, speed_kts=420)],
+            ),
+        ]
+    )
+    summary = _evt_summary(det=[{"time": 3.0}], jam=[{"time": 6.0}])
+    checks = _sequence_checks("先探测再干扰，最后发射导弹", summary, far)
+    # 发射被摘掉，但探测→干扰的顺序仍要校验
+    assert len(checks) == 1 and checks[0]["ok"] is True
+    assert "首次干扰 6s" in checks[0]["detail"]
+    assert "发射" not in checks[0]["detail"]
+
+    near = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                equipment=["radar", "aam"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                equipment=["radar"],
+                route=[W(lat=30.05, lon=120.05, alt_m=8000, speed_kts=420)],
+            ),
+        ]
+    )
+    checks = _sequence_checks("发现目标后发射导弹", summary, near)
+    assert checks and checks[0]["ok"] is False
+    assert "发射" in checks[0]["detail"]

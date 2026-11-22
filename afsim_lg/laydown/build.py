@@ -373,6 +373,43 @@ def _weapon_range(requirement: str) -> float | None:
     return float(match.group(1) or match.group(2))
 
 
+FIRE_WORDS = ("导弹", "火力", "打击", "交战", "发射", "开火")
+
+
+def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
+    """需求要求火力却没挂武器时，按域补 `aam`（空中）或 `sam`（地面/水面）。
+
+    模型经常只写“发射导弹”的文字、忘了给平台挂武器，反复重试也不改。
+    “要打击就得有武器”是确定事实，按域补齐比拒绝更可靠。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    if not any(word in requirement for word in FIRE_WORDS):
+        return
+    if any({"aam", "sam"} & set(platform.equipment) for platform in laydown.platforms):
+        return
+    positions = [requirement.find(word) for word in FIRE_WORDS if word in requirement]
+    side = _side_before(requirement, min(positions))
+    for platform in laydown.platforms:
+        if side and platform.side != side:
+            continue
+        item = (
+            "aam"
+            if platform.domain == "air"
+            else "sam"
+            if platform.domain in ("ground", "surface")
+            else None
+        )
+        if not item:
+            continue
+        platform.equipment.append(item)
+        laydown.auto_notes.append(
+            f"{platform.name} 需求要求火力，按域补齐 {item}"
+        )
+
+
 def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
     """把需求里的“N 枚”“射程 N 公里”落到火力平台上。
 
@@ -735,10 +772,7 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
             f"需求列出 {hint} 个平台，只解析出 {actual} 个；"
             "并列的平台（如雷达站与干扰机）要各自输出，不要合并"
         )
-    # 重叠与距离不在这里拦：归一化会按需求的距离把敌对平台摆到位
-    if any(word in requirement for word in ("导弹", "火力", "打击", "交战")):
-        if not any({"aam", "sam"} & set(p.equipment) for p in laydown.platforms):
-            return "需求要求火力，但没有任何平台的 equipment 含 aam 或 sam"
+    # 火力不在这里拦：需求要求导弹时由 _apply_fire_equipment 确定性补齐
     # 需求点名的机型至少要有一个平台认领，否则“反潜机”会被静默丢掉
     effective = {
         role.key
@@ -1375,6 +1409,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     """
     _apply_roles(laydown)
     _prune_equipment(laydown, requirement)
+    _apply_fire_equipment(laydown, requirement)
     _apply_weapon_params(laydown, requirement)
     _clean_routes(laydown)
     _separate_coincident(laydown, requirement)
@@ -1595,7 +1630,7 @@ def _attempt(
     checks += _physical_checks(laydown)
     checks += _geometry_checks(requirement, laydown, routes)
     checks += _effect_checks(requirement, laydown, evidence)
-    checks += _sequence_checks(requirement, summary)
+    checks += _sequence_checks(requirement, summary, laydown)
     if laydown.auto_notes:
         checks.append(_check("结构归一化", True, "；".join(laydown.auto_notes)))
     if with_behavior:
@@ -1848,32 +1883,115 @@ def _function_checks(
     return checks
 
 
-def _sequence_checks(requirement: str, summary) -> list[dict]:
+# 事件时序：需求里这些词出现的先后，就是要求的事件顺序
+SEQUENCE_ACTIONS = (
+    ("radar", ("发现", "探测", "搜索", "侦察", "识别")),
+    ("jam", ("干扰", "压制")),
+    ("fire", ("发射", "开火", "打击", "攻击", "拦截")),
+    ("kill", ("摧毁", "击落", "命中")),
+)
+SEQUENCE_LABELS = {"radar": "探测", "jam": "干扰", "fire": "发射", "kill": "摧毁"}
+
+
+def _requirement_sequence(requirement: str) -> list[str]:
+    """按需求原文里关键词出现的先后，提取事件顺序（去重相邻重复）。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        形如 `["radar", "jam", "fire"]` 的动作序列。
+    """
+    hits: list[tuple[int, str]] = []
+    for key, words in SEQUENCE_ACTIONS:
+        positions = [requirement.find(word) for word in words if word in requirement]
+        if positions:
+            hits.append((min(positions), key))
+    chain: list[str] = []
+    for _, key in sorted(hits):
+        if not chain or chain[-1] != key:
+            chain.append(key)
+    return chain
+
+
+def _first_event_time(summary, key: str) -> float | None:
+    """某类事件的首次发生时间；没有事件返回 None。"""
+    events = {
+        "radar": summary.detections,
+        "jam": summary.jammings,
+        "fire": summary.fires,
+        "kill": summary.kills,
+    }.get(key) or []
+    return events[0]["time"] if events else None
+
+
+def _fire_within_envelope(laydown: Laydown) -> bool:
+    """敌方是否已进入火力平台的交战范围（决定“发射”是不是本该发生）。"""
+    fire_platforms = [
+        platform
+        for platform in laydown.platforms
+        if {"aam", "sam"} & set(platform.equipment)
+    ]
+    if not fire_platforms:
+        return False
+    points = _instance_points(laydown, resolve_routes(laydown))
+    nearest = min(
+        (
+            _point_distance(first[2], first[3], second[2], second[3])
+            for index, first in enumerate(points)
+            for second in points[index + 1 :]
+            if first[0] != second[0]
+        ),
+        default=float("inf"),
+    )
+    weapon_range = max(
+        platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
+        for platform in fire_platforms
+    )
+    return nearest <= weapon_range
+
+
+def _sequence_checks(
+    requirement: str, summary, laydown: Laydown | None = None
+) -> list[dict]:
     """检查需求里声明的先后关系是否真的成立。
 
     部署态只关心“有没有发生”，含行为的需求往往还要求顺序，比如“雷达发现后
-    才发射”。这里用事件时间戳做最小验证，不追求覆盖所有时序表达。
+    才发射”“先干扰再发射”。这里按需求里关键词的出现顺序取动作链，再用事件
+    时间戳做最小验证，不追求覆盖所有时序表达。
+
+    Args:
+        requirement: 用户原始需求。
+        summary: `parse_evt` 的结果。
+        laydown: 部署结构，用于判断“发射”是否本来就不该发生。
+
+    Returns:
+        检查项列表（0 或 1 项）。
     """
-    if summary is None:
+    chain = _requirement_sequence(requirement)
+    if summary is None or len(chain) < 2:
         return []
-    detect_first = any(word in requirement for word in ("发现后", "探测后", "识别后"))
-    fire_after = any(word in requirement for word in ("发射", "开火", "攻击", "打击"))
-    if not (detect_first and fire_after):
+    times = {key: _first_event_time(summary, key) for key in chain}
+    # 敌方在射程外时本来就不该发射：把它从链条里摘掉，而不是整条放弃
+    if (
+        times.get("fire") is None
+        and laydown is not None
+        and not _fire_within_envelope(laydown)
+    ):
+        chain = [key for key in chain if key != "fire"]
+    if len(chain) < 2:
         return []
-    if not summary.detections or not summary.fires:
+    ordered_text = "→".join(SEQUENCE_LABELS[key] for key in chain)
+    missing = [key for key in chain if times[key] is None]
+    if missing:
+        labels = "、".join(SEQUENCE_LABELS[key] for key in missing)
         return [
-            {
-                "name": "事件顺序",
-                "ok": False,
-                "detail": "要求先发现后发射，但缺少探测或发射事件",
-            }
+            _check("事件顺序", False, f"要求 {ordered_text}，但缺少{labels}事件")
         ]
-    detect_time = summary.detections[0]["time"]
-    fire_time = summary.fires[0]["time"]
-    return [
-        {
-            "name": "事件顺序",
-            "ok": fire_time >= detect_time,
-            "detail": f"首次探测 {detect_time:g}s，首次发射 {fire_time:g}s",
-        }
-    ]
+    detail = "，".join(
+        f"首次{SEQUENCE_LABELS[key]} {times[key]:g}s" for key in chain
+    )
+    ordered = all(
+        times[first] <= times[second] for first, second in zip(chain, chain[1:])
+    )
+    return [_check("事件顺序", ordered, detail)]
