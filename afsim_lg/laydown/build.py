@@ -290,7 +290,28 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
         if {"aam", "sam"} & set(platform.equipment)
     ]
     quantity = _missile_quantity(requirement)
-    if quantity and fire:
+    demands = _side_quantities(requirement)
+    if demands and fire:
+        # 按方口径：每一方都要对上自己的那个数，不能拿全局第一个数糊过去
+        wrong = [
+            f"{platform.name} 载 {platform.weapon_quantity} 枚"
+            for platform in fire
+            if platform.side in demands
+            and platform.weapon_quantity != demands[platform.side]
+        ]
+        checks.append(
+            _check(
+                "需求弹量",
+                not wrong,
+                "；".join(wrong)
+                if wrong
+                else "按方载弹量一致："
+                + "、".join(
+                    f"{SIDE_WORDS[side]} {value} 枚" for side, value in demands.items()
+                ),
+            )
+        )
+    elif quantity and fire:
         actual_quantity = sorted({platform.weapon_quantity for platform in fire})
         checks.append(
             _check(
@@ -402,6 +423,30 @@ def _missile_quantity(requirement: str) -> int | None:
         return None
     raw = match.group(1)
     return int(raw) if raw.isdigit() else CN_NUMBERS.get(raw)
+
+
+def _side_quantities(requirement: str) -> dict[str, int]:
+    """按阵营取弹量（“红方携带 4 枚，蓝方各 2 枚”）。
+
+    只认同一句里“N 枚”前面最近的阵营词；同一阵营出现多次时以第一次为准，
+    免得“红方 4 枚…红方主力”这种重复描述把数值改来改去。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        阵营 → 弹量；没有按方写法时为空字典。
+    """
+    result: dict[str, int] = {}
+    for match in MISSILE_QTY_RE.finditer(requirement):
+        side = _side_before(requirement, match.start())
+        if not side or side in result:
+            continue
+        raw = match.group(1)
+        value = int(raw) if raw.isdigit() else CN_NUMBERS.get(raw)
+        if value:
+            result[side] = value
+    return result
 
 
 def _weapon_range(requirement: str) -> float | None:
@@ -606,7 +651,18 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
     if not fire:
         return
     quantity = _missile_quantity(requirement)
-    if quantity:
+    demands = _side_quantities(requirement)
+    if demands:
+        # 按方写法优先：“红方 4 枚、蓝方 2 枚”不能互相覆盖；
+        # 没写弹量的一方保持模型给的值，不拿别人的数字套
+        for platform in fire:
+            want = demands.get(platform.side)
+            if want and platform.weapon_quantity != want:
+                platform.weapon_quantity = want
+                laydown.auto_notes.append(
+                    f"{platform.name} 载弹量按需求设为 {want} 枚"
+                )
+    elif quantity:
         for platform in fire:
             if platform.weapon_quantity != quantity:
                 platform.weapon_quantity = quantity
@@ -1520,12 +1576,44 @@ NAVAL_ROLES = frozenset(
 )
 
 
+def _nudge_route_off_land(laydown: Laydown) -> None:
+    """把舰船航路上落在陆地的中途点挪到最近海面。
+
+    整场景平移只保证首点在海上，长航路仍可能横穿半岛或岛屿。这里只动
+    **该平台自己的**航路点，其他平台的位置与相互距离不变，因此不会破坏
+    需求里的相对几何。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    placed = resolve_routes(laydown)
+    for platform in laydown.platforms:
+        if platform.role not in NAVAL_ROLES:
+            continue
+        route = placed.get(platform.name) or []
+        for index, point in enumerate(route):
+            # 首点已由整场景平移处理；这里只管中途点
+            if index == 0 or not is_land(point.lat, point.lon):
+                continue
+            water = nearest_water(point.lat, point.lon)
+            if not water or index >= len(platform.route):
+                continue
+            shift_km = _point_distance(point.lat, point.lon, water[0], water[1])
+            target = platform.route[index]
+            target.lat += water[0] - point.lat
+            target.lon += water[1] - point.lon
+            laydown.auto_notes.append(
+                f"{platform.name} 航路点 {index + 1} 在陆地，已挪到最近海面 {shift_km:.0f} km"
+            )
+
+
 def _shift_scenario_to_water(laydown: Laydown) -> None:
     """舰船落在陆地上时，把整个想定平移到最近海面。
 
     模型默认把战场放在 30N/120E（内陆），舰船会直接压在陆地上。既然需求
     没规定绝对经纬度，就把**全部平台**一起平移，相对距离与方位完全不变，
     只有绝对方位变了——这样既保住需求里的几何关系，又不会让舰船停在陆地。
+    平移之后仍可能有中途航路点在陆地，交给 `_nudge_route_off_land` 逐点纠偏。
 
     Args:
         laydown: 部署结构，就地修改。
@@ -1542,7 +1630,7 @@ def _shift_scenario_to_water(laydown: Laydown) -> None:
             continue
         water = nearest_water(route[0].lat, route[0].lon)
         if not water:
-            return
+            break
         shift_lat = water[0] - route[0].lat
         shift_lon = water[1] - route[0].lon
         shift_km = _point_distance(route[0].lat, route[0].lon, water[0], water[1])
@@ -1553,24 +1641,40 @@ def _shift_scenario_to_water(laydown: Laydown) -> None:
         laydown.auto_notes.append(
             f"{platform.name} 落在陆地，整个想定平移 {shift_km:.0f} km 到海上"
         )
-        return
+        break
 
 
-def _physical_checks(laydown: Laydown) -> list[dict]:
-    """水面与水下平台不能落在陆地上。"""
-    stranded = [
-        f"{platform.name} 在陆地（{platform.route[0].lat:.2f}, "
-        f"{platform.route[0].lon:.2f}）"
-        for platform in laydown.platforms
-        if platform.role in NAVAL_ROLES
-        and platform.route
-        and is_land(platform.route[0].lat, platform.route[0].lon)
-    ]
+def _physical_checks(laydown: Laydown, routes: dict | None = None) -> list[dict]:
+    """水面与水下平台的整条航路都不能落在陆地上。
+
+    Args:
+        laydown: 部署结构。
+        routes: 换算后的绝对航路；不传时退回声明里的原始航路。
+
+    Returns:
+        检查项列表。
+    """
+    routes = routes or {platform.name: platform.route for platform in laydown.platforms}
+    stranded: list[str] = []
+    for platform in laydown.platforms:
+        if platform.role not in NAVAL_ROLES:
+            continue
+        route = routes.get(platform.name) or []
+        on_land = [
+            (index, point)
+            for index, point in enumerate(route)
+            if is_land(point.lat, point.lon)
+        ]
+        if on_land:
+            index, point = on_land[0]
+            stranded.append(
+                f"{platform.name} 航路点 {index + 1} 在陆地（{point.lat:.2f}, {point.lon:.2f}）"
+            )
     return [
         _check(
             "海陆位置",
             not stranded,
-            "；".join(stranded) if stranded else "水面/水下平台均在海上",
+            "；".join(stranded) if stranded else "水面/水下平台的整条航路都在海上",
         )
     ]
 
@@ -1598,6 +1702,8 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _apply_turns(laydown, requirement)
     _apply_patrol(laydown, requirement)
     _apply_detour(laydown, requirement)
+    # 巡逻闭环、转向与绕飞都会新造航路点，逐点海陆纠偏必须放在最后
+    _nudge_route_off_land(laydown)
 
 
 def parse_laydown(requirement: str) -> tuple[Laydown, str]:
@@ -1682,9 +1788,54 @@ REPAIR_LAYDOWN_SYSTEM = LAYDOWN_SYSTEM + """
 请只输出修正后的完整 JSON，保持结构不变，只改导致失败的部分，不要解释。
 """
 
+# 修复轮预算：两次足够覆盖“首轮漏平台 + 修完又踩装备约束”这类连锁问题，
+# 再多会显著拉长单例耗时，而收益主要来自第一轮
+REPAIR_BUDGET = 2
+
+
+def _event_timeline(summary) -> str:
+    """把 evt 里各类事件的首次时刻压成一行。
+
+    检查项只说“没有发射”，看不出是没探测到还是射程外；带上时间线，
+    修复轮才能判断该改装备、改位置还是改射程。
+
+    Args:
+        summary: `EvtSummary` 或 None。
+
+    Returns:
+        形如“首次探测 0s，首次发射 6s”的说明；没有事件时为空串。
+    """
+    if summary is None:
+        return ""
+    labels = (
+        ("detections", "首次探测"),
+        ("fires", "首次发射"),
+        ("hits", "首次命中"),
+        ("kills", "首次毁伤"),
+        ("jammings", "首次干扰"),
+        ("messages", "首次通信"),
+    )
+    parts = [
+        f"{label} {items[0]['time']:g}s"
+        for field_name, label in labels
+        if (items := getattr(summary, field_name, None))
+    ]
+    return "，".join(parts)
+
 
 def _failure_brief(attempt: dict) -> str:
-    """把一次失败的证据压成一段可回灌给模型的说明。"""
+    """把一次失败的证据压成一段可回灌给模型的说明。
+
+    只列“哪条检查没过”对 7B 帮助有限，模型不知道该改哪个字段；补上运行
+    证据与事件时间线后，“探测 0 次”“发射 0 次”“命中 0 次”能直接指向
+    装备、位置或射程。
+
+    Args:
+        attempt: `_attempt` 的结果字典。
+
+    Returns:
+        不超过 1600 字的失败说明。
+    """
     lines: list[str] = []
     if not attempt["mission"]["ok"]:
         errors = attempt["mission"].get("errors") or ["mission.exe 执行失败"]
@@ -1696,10 +1847,28 @@ def _failure_brief(attempt: dict) -> str:
         lines.append(
             "未通过的检查："
             + "；".join(
-                f"{check['name']}（{check['detail'][:60]}）" for check in failed[:6]
+                f"{check['name']}（{check['detail'][:80]}）" for check in failed[:8]
             )
         )
-    return "\n".join(lines)[:1200]
+    evidence = attempt.get("evidence") or {}
+    if evidence:
+        lines.append(
+            "运行证据：仿真 {last:g}s，探测 {detect} 次，发射 {fires} 次，命中 {hits} 次，"
+            "毁伤 {kills} 个，干扰 {jam} 次，通信 {msg} 条，最大 J/S {js:g} dB".format(
+                last=evidence.get("last_time_sec") or 0.0,
+                detect=evidence.get("detections") or 0,
+                fires=evidence.get("fires") or 0,
+                hits=evidence.get("hits") or 0,
+                kills=evidence.get("kills") or 0,
+                jam=evidence.get("jammings") or 0,
+                msg=evidence.get("messages") or 0,
+                js=evidence.get("max_jammer_js_db") or 0.0,
+            )
+        )
+    timeline = attempt.get("timeline") or ""
+    if timeline:
+        lines.append("事件时间线：" + timeline)
+    return "\n".join(lines)[:1600]
 
 
 def _repair_worthy(attempt: dict) -> bool:
@@ -1806,7 +1975,7 @@ def _attempt(
     # 契约是部署态反推出来的，这里再用需求原文卡一遍，避免自证
     checks += _requirement_checks(requirement, laydown)
     checks += _equipment_checks(requirement, laydown)
-    checks += _physical_checks(laydown)
+    checks += _physical_checks(laydown, routes)
     checks += _geometry_checks(requirement, laydown, routes)
     checks += _effect_checks(requirement, laydown, evidence)
     checks += _sequence_checks(requirement, summary, laydown)
@@ -1835,6 +2004,7 @@ def _attempt(
         "mission": mission,
         "checks": checks,
         "evidence": evidence,
+        "timeline": _event_timeline(summary),
         "contract": contract,
         "passed": mission["ok"] and all(check["ok"] for check in checks),
     }
@@ -1891,40 +2061,42 @@ def deploy(
 
     attempt = _attempt(laydown, requirement, run_dir, with_behavior)
     repairs: list[dict] = []
-    if not attempt["passed"] and not parse_error and _repair_worthy(attempt):
+    for round_no in range(1, REPAIR_BUDGET + 1):
+        if parse_error or attempt["passed"] or not _repair_worthy(attempt):
+            break
         brief = _failure_brief(attempt)
         fixed, repair_error = _repair_laydown(requirement, laydown, brief)
         if fixed is None:
             repairs.append(
                 {
-                    "attempt": 1,
+                    "attempt": round_no,
                     "reason": brief,
                     "status": "skipped",
                     "error": repair_error,
                 }
             )
-        else:
-            # 第一轮留痕：修正前的结构与工程，便于对比“模型改了什么”
-            (run_dir / "laydown.attempt1.json").write_text(
-                laydown.model_dump_json(indent=1), encoding="utf-8"
-            )
-            (run_dir / "main.attempt1.txt").write_text(
-                attempt["files"]["main.txt"], encoding="utf-8"
-            )
-            laydown = fixed
-            (run_dir / "laydown.json").write_text(
-                laydown.model_dump_json(indent=1), encoding="utf-8"
-            )
-            attempt = _attempt(laydown, requirement, run_dir, with_behavior)
-            repairs.append(
-                {
-                    "attempt": 1,
-                    "reason": brief,
-                    "status": "retried",
-                    "passed": attempt["passed"],
-                    "mission_errors": attempt["mission"]["errors"][:5],
-                }
-            )
+            break
+        # 每轮都留痕：修正前的结构与工程，便于对比“模型改了什么”
+        (run_dir / f"laydown.attempt{round_no}.json").write_text(
+            laydown.model_dump_json(indent=1), encoding="utf-8"
+        )
+        (run_dir / f"main.attempt{round_no}.txt").write_text(
+            attempt["files"]["main.txt"], encoding="utf-8"
+        )
+        laydown = fixed
+        (run_dir / "laydown.json").write_text(
+            laydown.model_dump_json(indent=1), encoding="utf-8"
+        )
+        attempt = _attempt(laydown, requirement, run_dir, with_behavior)
+        repairs.append(
+            {
+                "attempt": round_no,
+                "reason": brief,
+                "status": "retried",
+                "passed": attempt["passed"],
+                "mission_errors": attempt["mission"]["errors"][:5],
+            }
+        )
 
     passed = not parse_error and attempt["passed"]
     report = {

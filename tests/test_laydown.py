@@ -24,7 +24,9 @@ from afsim_lg.laydown.build import (
     _apply_turns,
     _apply_waves,
     _apply_weapon_params,
+    _event_timeline,
     _failure_brief,
+    _nudge_route_off_land,
     _repair_worthy,
     _normalize_headings,
     _point_bearing,
@@ -33,6 +35,7 @@ from afsim_lg.laydown.build import (
     _requirement_sequence,
     _sequence_checks,
     _separate_coincident,
+    _side_quantities,
 )
 from afsim_lg.laydown.geo import is_land, nearest_water
 from afsim_lg.laydown.render import (
@@ -786,7 +789,11 @@ def test_weapon_quantity_and_range_from_requirement():
     assert laydown.auto_notes
 
     text = render(laydown)["main.txt"]
-    assert "quantity 4" in text
+    # 4 枚对半拆：2 枚挂架 + 2 枚备弹，打空后按 reload_time 自动装填
+    assert "quantity 2" in text
+    assert "reload_inventory 2" in text
+    assert "reload_increment 2" in text
+    assert "reload_time 15 sec" in text
     assert "MAX_RANGE = 80000" in text
 
     by_name = {
@@ -1387,3 +1394,160 @@ def test_wave_per_batch_count_overrides_total():
     platform.count = 3
     by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
     assert by_name["需求批次"]["ok"] is False
+
+
+def test_weapon_quantity_split_by_side():
+    """“各 N 枚”按方落地：红蓝各自的弹量互不覆盖，验收逐方比对。"""
+    requirement = "红方 1 架战斗机携带 4 枚导弹，蓝方 1 架战斗机各携带 2 枚导弹，红蓝相距 80 公里"
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                equipment=["radar", "aam"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                role="fighter",
+                equipment=["radar", "aam"],
+                route=[W(lat=30.5, lon=120.5, alt_m=8000, speed_kts=420)],
+            ),
+        ]
+    )
+    assert _side_quantities(requirement) == {"red": 4, "blue": 2}
+    _apply_weapon_params(laydown, requirement)
+    assert [platform.weapon_quantity for platform in laydown.platforms] == [4, 2]
+
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求弹量"]["ok"] is True
+
+    laydown.platforms[1].weapon_quantity = 6
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求弹量"]["ok"] is False
+
+
+def test_shooter_fires_repeatedly_and_reloads():
+    """交战脚本要循环开火：没有“打一枪就停”的 fired 标记，打空后等装填。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                equipment=["radar", "aam"],
+                weapon_quantity=4,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    text = render(laydown)["main.txt"]
+    assert "fired = true" not in text
+    assert "RELOAD_WAIT" in text
+    assert "int best = -1;" in text
+    assert "if (wpn.Fire(trk))" in text
+
+
+def test_naval_route_midpoint_pulled_to_water():
+    """航路中途点落在陆地时要挪到最近海面，验收也按全部点判定。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_destroyer",
+                side="red",
+                role="destroyer",
+                route=[
+                    W(lat=29.5, lon=122.5, alt_m=0, speed_kts=18),
+                    # 杭州附近，明确是陆地
+                    W(lat=30.1, lon=120.1, alt_m=0),
+                    W(lat=29.8, lon=122.3, alt_m=0),
+                ],
+            )
+        ]
+    )
+    assert is_land(30.1, 120.1)
+    before = {check["name"]: check for check in _physical_checks(laydown)}
+    assert before["海陆位置"]["ok"] is False
+    assert "航路点 2" in before["海陆位置"]["detail"]
+
+    _nudge_route_off_land(laydown)
+    midpoint = laydown.platforms[0].route[1]
+    assert not is_land(midpoint.lat, midpoint.lon)
+    after = {check["name"]: check for check in _physical_checks(laydown)}
+    assert after["海陆位置"]["ok"] is True
+
+    # 幂等：已经在海上的航路点不再移动，也不会重复留痕
+    notes = list(laydown.auto_notes)
+    _nudge_route_off_land(laydown)
+    assert laydown.auto_notes == notes
+
+
+def test_failure_brief_carries_evidence_and_timeline():
+    """修复说明要带运行证据与事件时间线，不能只有检查名。"""
+    summary = SimpleNamespace(
+        detections=[{"time": 0.0}],
+        fires=[{"time": 12.0}],
+        hits=[],
+        kills=[],
+        jammings=[],
+        messages=[{"time": 0.0}],
+    )
+    timeline = _event_timeline(summary)
+    assert "首次探测 0s" in timeline
+    assert "首次发射 12s" in timeline
+
+    attempt = {
+        "mission": {"ok": True, "errors": []},
+        "checks": [{"name": "需求弹量", "ok": False, "detail": "需求 4 枚，部署 [2]"}],
+        "evidence": {"last_time_sec": 180.0, "detections": 3, "fires": 0},
+        "timeline": timeline,
+    }
+    brief = _failure_brief(attempt)
+    assert "未通过的检查：需求弹量" in brief
+    assert "运行证据：" in brief and "发射 0 次" in brief
+    assert "事件时间线：首次探测 0s" in brief
+
+
+def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
+    """修复轮预算 2 次：连续两次修正后才通过，repairs 记两条。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (laydown, ""))
+    monkeypatch.setattr(
+        build, "_repair_laydown", lambda requirement, current, brief: (current, "")
+    )
+    calls: list[int] = []
+
+    def fake_attempt(current, requirement, run_dir, with_behavior):
+        calls.append(1)
+        passed = len(calls) >= 3
+        return {
+            "files": {"main.txt": "x"},
+            "behavior": {},
+            "mission": {"ok": True, "errors": []},
+            "checks": (
+                []
+                if passed
+                else [{"name": "雷达探测", "ok": False, "detail": "探测 0 次"}]
+            ),
+            "evidence": {"last_time_sec": 180.0, "detections": 0},
+            "timeline": "",
+            "contract": _contract_of(current),
+            "passed": passed,
+        }
+
+    monkeypatch.setattr(build, "_attempt", fake_attempt)
+    report = build.deploy("红方 1 架战斗机在空域巡逻", run_id="unit-repair-budget")
+    assert report["status"] == "passed"
+    assert report["attempts"] == 3
+    assert [item["status"] for item in report["repairs"]] == ["retried", "retried"]

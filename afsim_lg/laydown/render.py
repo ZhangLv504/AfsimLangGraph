@@ -16,6 +16,10 @@ from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 EARTH_RADIUS_KM = 6371.0
 # 需求没写射程时的交战门限；与 typescript 里的默认值保持一致
 DEFAULT_WEAPON_RANGE_KM = 12.0
+# 两次发射之间的间隔与打完一个挂架的装填时间：太快会一秒钟泼完所有弹，
+# 太慢则在 180–300 秒的想定里打不完第二架目标
+DEFAULT_FIRE_GAP_SEC = 3.0
+DEFAULT_RELOAD_SEC = 15.0
 
 # 与 nodes.OUTPUT_SPECS 的 event_output 项保持一致：验收读得到的事件
 EVENT_ENABLES = [
@@ -317,27 +321,45 @@ def _missile_globals(equipment: set[str]) -> list[str]:
 
 
 def _weapon_block(item: str, quantity: int) -> list[str]:
-    """挂载火力武器：实例名与装备名一致，便于脚本按名字取用。
+    """挂载火力武器，并按弹量配一份备弹。
+
+    需求里的“N 枚”是**总弹量**，这里对半拆：一半挂在发射架上（`quantity`），
+    另一半进备弹库（`reload_inventory`）。打空后引擎按 `reload_time` 自动
+    补弹，这样一次想定里能看到“打完一轮再装填”的多波次交战；只有 1 枚时
+    没有备弹，也就没有装填。
 
     Args:
         item: `aam` 或 `sam`。
-        quantity: 载弹量，来自需求里的“N 枚”。
+        quantity: 总弹量，来自需求里的“N 枚”。
 
     Returns:
         渲染出的 weapon 块行。
     """
-    return [
+    loaded = (quantity + 1) // 2
+    reserve = quantity - loaded
+    lines = [
         f"   weapon {item} {MISSILE_WEAPON[item]}",
-        f"      quantity {quantity}",
-        "   end_weapon",
+        f"      quantity {loaded}",
     ]
+    if reserve > 0:
+        lines += [
+            f"      reload_inventory {reserve}",
+            f"      reload_increment {reserve}",
+            # 阈值 0：打空才装填；装填期间不再接受发射请求，避免空转刷事件
+            "      reload_threshold 0",
+            f"      reload_time {DEFAULT_RELOAD_SEC:g} sec",
+            "      inhibit_while_reloading true",
+        ]
+    lines.append("   end_weapon")
+    return lines
 
 
 def _shooter_block(item: str, range_m: float) -> list[str]:
-    """自动交战脚本：到点后找射程内最近的敌方平台开火一次。
+    """自动交战脚本：每隔几秒找射程内最近的敌方平台开一炮。
 
     遍历平台而不写死目标名，因为部署态里目标名由模型决定。射程外不发射，
-    避免部署距离很远时打一堆注定脱靶的弹。
+    避免部署距离很远时打一堆注定脱靶的弹。每次只打最近的一架，打空后
+    等装填，所以弹量大于 1 时能看到连续多波次交战而不是只开一枪。
 
     Args:
         item: 武器实例名。
@@ -349,30 +371,45 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
     return [
         "   processor shooter WSF_SCRIPT_PROCESSOR",
         "      script_variables",
-        "         double LAUNCH_AT = 5;",
         f"         double MAX_RANGE = {range_m:g};",
-        "         bool fired = false;",
+        f"         double FIRE_GAP = {DEFAULT_FIRE_GAP_SEC:g};",
+        f"         double RELOAD_WAIT = {DEFAULT_RELOAD_SEC:g};",
+        f"         double next_shot = {DEFAULT_FIRE_GAP_SEC:g};",
         "      end_script_variables",
         "      update_interval 1 sec",
         "      on_update",
-        "         if (fired == false && TIME_NOW >= LAUNCH_AT)",
+        "         if (TIME_NOW >= next_shot)",
         "         {",
-        "            for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)",
+        f'            WsfWeapon wpn = PLATFORM.Weapon("{item}");',
+        "            if (wpn.IsValid())",
         "            {",
-        "               WsfPlatform tgt = WsfSimulation.PlatformEntry(i);",
-        "               if (fired == false && tgt.IsValid()",
-        "                   && tgt.Side() != PLATFORM.Side())",
+        "               int best = -1;",
+        "               double best_range = MAX_RANGE;",
+        "               for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)",
         "               {",
-        "                  if (PLATFORM.SlantRangeTo(tgt) <= MAX_RANGE)",
+        "                  WsfPlatform tgt = WsfSimulation.PlatformEntry(i);",
+        "                  if (tgt.IsValid() && tgt.Side() != PLATFORM.Side())",
         "                  {",
-        "                     WsfTrack trk = tgt.MakeTrack();",
-        f'                     WsfWeapon wpn = PLATFORM.Weapon("{item}");',
-        "                     if (wpn.IsValid())",
+        "                     double r = PLATFORM.SlantRangeTo(tgt);",
+        "                     if (r <= best_range)",
         "                     {",
-        "                        wpn.CueToTarget(trk);",
-        "                        wpn.Fire(trk);",
-        "                        fired = true;",
+        "                        best_range = r;",
+        "                        best = i;",
         "                     }",
+        "                  }",
+        "               }",
+        "               if (best >= 0)",
+        "               {",
+        "                  WsfPlatform tgt = WsfSimulation.PlatformEntry(best);",
+        "                  WsfTrack trk = tgt.MakeTrack();",
+        "                  wpn.CueToTarget(trk);",
+        "                  if (wpn.Fire(trk))",
+        "                  {",
+        "                     next_shot = TIME_NOW + FIRE_GAP;",
+        "                  }",
+        "                  else",
+        "                  {",
+        "                     next_shot = TIME_NOW + RELOAD_WAIT;",
         "                  }",
         "               }",
         "            }",

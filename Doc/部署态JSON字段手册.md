@@ -275,7 +275,7 @@
 | `esm` | `sensor esm WSF_ESM_SENSOR` | `frame_time 2 sec`、`maximum_range 200 nm`、`reports_bearing/frequency`、`frequency_band <f-1000> mhz <f+1000> mhz`（被动侦察必须声明频段） |
 | `jammer` | `weapon jammer WSF_RF_JAMMER` + `processor ecm WSF_SCRIPT_PROCESSOR` | 发射机 `power 2000 w`、`frequency_band <f-500> mhz <f+500> mhz`、`JAMMER_ANTENNA`、`electronic_attack → noise_jamming → power_effect WSF_JAMMER_POWER_EFFECT`；脚本处理器在首个 `on_update` 调 `jam.StartJamming(<f*1e6>, 10000000.0, "noise_jamming")` 后置 `started = true` |
 | `comm` | `comm datalink BASIC_COMM` | `group_join <SIDE>_NET`、`internal_link track_proc` |
-| `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 10 m 0.5`）；武器 `quantity <weapon_quantity>`；脚本在 5 s 后遍历平台，对 `MAX_RANGE`（= `weapon_range_km`，默认 12 km）内最近敌方 `CueToTarget` + `Fire`，只打一次 |
+| `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 10 m 0.5`）；总弹量 `weapon_quantity` 对半拆成挂架 `quantity` 与备弹 `reload_inventory`/`reload_increment`（`reload_threshold 0`、`reload_time 15 sec`、`inhibit_while_reloading true`），只有 1 枚时无备弹；脚本每 3 s 找 `MAX_RANGE`（= `weapon_range_km`，默认 12 km）内最近敌方 `CueToTarget` + `Fire`，打空后按装填时间等待，可连续多波次交战 |
 | （派生） | `processor track_proc WSF_TRACK_PROCESSOR` | 有 `radar` 或 `comm` 才挂；`report_interval/update_interval 4 sec`、`purge_interval 60 sec`；有 `comm` 或 `commander` 再写 `report_to_group <SIDE>_NET via datalink` |
 
 ### 3.3 空间域 → mover
@@ -387,7 +387,7 @@
 | `需求装备` | 需求出现装备词 | 需求提到的装备都在部署里（见 4.5 词表） | `缺少 jammer/aam` |
 | `需求数量` | 需求写「N 架/个/部/艘/辆/台/门」 | 实例数 **不少于** 需求数（只查少给）；出现「各/分别」时跳过 | `需求数到 3 个平台，部署 3 个` |
 | `探测距离` | 需求写「探测 N 公里」 | `radar_range_km` 与需求相差 ≤20% | `需求 80 km，部署 80 km` |
-| `需求弹量` | 需求写「N 枚」且有火力平台 | 存在火力平台 `weapon_quantity == N` | `需求 4 枚，部署 [4]` |
+| `需求弹量` | 需求写「N 枚」且有火力平台 | 没写按方时：存在火力平台 `weapon_quantity == N`；写了「红方 4 枚、蓝方 2 枚」时逐个阵营比对 | `按方载弹量一致：红方 4 枚、蓝方 2 枚` |
 | `需求射程` | 需求写「射程/打击距离 N 公里」 | 火力平台 `weapon_range_km` 与需求相差 ≤20% | `需求 80 km，部署 80 km` |
 | `干扰压制` | 需求写「压制」且有 `jammer`、双方都有平台 | `max_jammer_js_db ≥ 10` | `最大 J/S 80.17 dB（阈值 10 dB）` |
 
@@ -408,7 +408,7 @@
 | `装备适配` | 总会检查 | 域与装备相容：潜艇不挂 `radar`/`aam`，地面/水面不挂 `aam`，空中不挂 `sam` |
 | `装备超出需求` | 出现 `jammer`/`aam`/`sam` | 需求必须出现对应词（干扰压制 / 导弹火力…），否则判失败 |
 | `需求批次` | 需求写「分 N 批/波次」 | 存在 `wave_count == N`；写了间隔还要与部署的间隔相差 ≤1 s（写了逐批间隔就逐项比 `wave_intervals`，否则比 `wave_interval_sec`）；写了「每批 N 架」还要 `instances_per_wave == N` | `需求 3 批，部署 [1, 3]，逐批间隔 [20.0, 40.0] / 部署 [[20.0, 40.0]]，每批 2 架 / 部署 [2]` |
-| `海陆位置` | 存在 `NAVAL_ROLES` 平台 | 首点不在陆地；归一化会把整场景平移入海，仍落在陆地才判失败 |
+| `海陆位置` | 存在 `NAVAL_ROLES` 平台 | **整条航路**都不在陆地：归一化先把整场景平移入海，再把仍在陆地的中途点挪到最近海面，纠偏后仍落在陆地才判失败 | `red_destroyer 航路点 2 在陆地（30.05, 120.60）` |
 
 行为层（仅 `build` 判定需要片段时）：
 
@@ -508,8 +508,8 @@
 
 ## 7. 已知边界
 
-1. **火力只做单波次**：`weapon_quantity` 会按需求渲染，但脚本只发射一次、不装填、不区分弹种；`weapon_range_km` 只改发射门限，超远距离发射不会命中（导弹运动学仍由模板的 `WSF_GUIDED_MOVER` 决定）。需求里"各 N 枚"这类按方分配写法不处理，统一按同一数值套用。
-2. **只有一次修复轮**：失败后把 mission 报错与未通过检查回灌模型重写部署结构，预算 1 次；修正结果不合法、仍有语义问题或依然失败时保持原判。行为片段失败不会触发修复（片段有自己的重试）。
+1. **火力按总弹量对半拆**：`weapon_quantity` 视为总弹量，一半挂架、一半备弹，打空后按 `reload_time`（15 s）自动装填一次，因此总发射次数等于弹量；弹量只有 1 时没有备弹。`weapon_range_km` 只改发射门限，超远距离发射不会命中（导弹运动学仍由模板的 `WSF_GUIDED_MOVER` 决定）；"各 N 枚"只按「N 枚」前面最近的阵营词分配，一句里出现两方多个数字时以每方第一次为准，同一平台同时挂 `aam`/`sam` 时脚本只用第一个。
+2. **修复轮预算 2 次**：失败后把 mission 报错、未通过的检查、运行证据（探测/发射/命中/毁伤/干扰/通信计数）与事件首次时刻回灌模型重写部署结构；每轮修正前都留 `laydown.attemptN.json` / `main.attemptN.txt`。修正结果不合法、仍有语义问题或依然失败时保持原判，同一轮不会重复修。行为片段失败不会触发修复（片段有自己的重试）。
 3. **`route` 为空不写位置**：`_platform_instance` 在 `route` 为空时既没有 `route` 块也没有 `position` 行，平台会落在引擎默认位置。当前不作为错误拦截。
 4. **首点速度不校验**：`speed_kts` 只受 `≥ 0` 与 `≤ 3000` 约束，是否有速度靠 prompt 约束，schema 不强制。
 5. **同类型合并不看 `route`/`count`/`name`**：只要 `side + domain + 装备组合` 相同就共用一个 `platform_type`，因此同类不同航路不会冲突，但航路完全靠实例行区分。
@@ -520,7 +520,7 @@
 10. **功能检查不分阵营**：`雷达探测`/`干扰发射`/`通信链路` 只验证"产生了事件"，"红方压制蓝方"与"蓝方压制红方"都会通过。`通信链路` 只在已形成航迹（`detections > 0`）时判定，没有航迹可共享时跳过；`干扰压制` 只卡 J/S 阈值，不看 `detect_attempt_rate` 是否下降。
 11. **行为层只能编辑已存在的实例**：`count > 1` 时工程里只有 `name_1 … name_N`，写 base name 会被静态检查拦下；片段一旦判定不合规，被拒的那几次不落盘，只保留最后一次错误。
 12. **片段白名单是宽松的**：`变量.方法()` 只拦"在所有脚本类里都找不到"的名字，`trk.Platform()` 这类"存在但不属于该类"的调用会漏放，要等 `mission.exe` 编译报错才暴露；而部署态只有一次回灌修复，漏放通常会在 `mission.exe` 这一步被拦下。
-13. **陆海判定精度有限**：Natural Earth 110m 在近岸误差 1–5 km，只判首点、不校验航线中途；舰船在陆地时整场景平移，绝对经纬度会变（当前不校验绝对坐标）。
+13. **陆海判定精度有限**：Natural Earth 110m 在近岸误差 1–5 km，判定覆盖整条航路；舰船首点在陆地时整场景平移（绝对经纬度会变，当前不校验绝对坐标），中途点在陆地时只把该点挪到最近海面，可能拉出一段折线。
 14. **波次用 `creation_time` 表达**：固定间隔（`wave_interval_sec`）与逐批间隔（`wave_intervals`）两种写法都支持，第 k 批的入场时刻是前 k-1 段间隔之和；`count` 默认是总数按批均分，需求写“每批 N 架”时按 N×批数覆盖；逐批间隔多写会截断、少写会重复最后一项；同方同型同批的重复声明会被合并。
 15. **事件顺序只比首次时间**：相等算满足（同一时刻探测与干扰都发生在 0s），后续重复事件不参与；动作词表只有探测/干扰/发射/摧毁四类。
 16. **报告不含行级事件明细**：明细限 2000 条且只在内存，报告里只有计数与三个标量指标。
