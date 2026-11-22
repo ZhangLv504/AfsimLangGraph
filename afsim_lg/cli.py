@@ -1,4 +1,4 @@
-"""命令行入口：环境检查、建库、检索、单次校验、部署态渲染、自动路由、流程图导出与回归集。"""
+"""命令行入口：环境检查、建库、检索、单次校验、部署态渲染、自动路由、流程图导出、回归集与导弹探针。"""
 
 import argparse
 import json
@@ -10,6 +10,7 @@ from afsim_lg.afsim.runner import check_env, run_mission
 from afsim_lg.config import get_settings
 from afsim_lg.graph.build import build_graph, run as run_graph
 from afsim_lg.laydown.build import deploy
+from afsim_lg.missile_probe import run_probe
 from afsim_lg.rag.index import build_index, search
 from afsim_lg.regression import CASES, run_all
 from afsim_lg.router import detect_mode
@@ -84,6 +85,12 @@ def main(argv: list[str] | None = None) -> int:
     regress.add_argument("--attempts", type=int, default=3, help="每个用例的最大生成轮数")
     regress.add_argument("--case", action="append", dest="case_names", help="只跑指定用例，可重复")
     regress.add_argument("--report-dir", help="报告目录，相对路径按项目根解析")
+
+    probe = sub.add_parser(
+        "probe-missile", help="受控场景下量模板导弹的末端精度（PCA、命中、毁伤）"
+    )
+    probe.add_argument("--out", help="产物目录，相对路径按项目根解析")
+    probe.add_argument("--timeout", type=float, default=600.0, help="mission.exe 超时秒数")
 
     laydown_parser = sub.add_parser(
         "laydown", help="自然语言需求 → 兵力部署态想定（模板渲染）"
@@ -195,6 +202,12 @@ def main(argv: list[str] | None = None) -> int:
         summary["route"] = {"mode": mode, "reason": reason}
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0 if summary["status"] == "passed" else 1
+
+    if args.command == "probe-missile":
+        report = run_probe(args.out, args.timeout)
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        # 未命中说明模板退化了，和 mission 报错一样值得让 CI 红
+        return 0 if report["ok"] and report["hit"] else 1
     return 2
 
 
