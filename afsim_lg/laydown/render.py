@@ -158,20 +158,46 @@ def instances_per_wave(platform: PlatformSpec) -> int:
     return -(-platform.count // platform.wave_count)
 
 
+def total_instances(platform: PlatformSpec) -> int:
+    """展开波次后的实例总数，验收与语义校验都按这个口径数平台。"""
+    return instances_per_wave(platform) * platform.wave_count
+
+
+def wave_gaps(platform: PlatformSpec, waves: int | None = None) -> list[float]:
+    """相邻批次之间实际生效的间隔序列（共批数减一项）。
+
+    需求可能只给一个固定间隔（`wave_interval_sec`），也可能逐批给不同值
+    （`wave_intervals`）；后者优先，缺项用最后一项补齐，保证长度够用。
+
+    Args:
+        platform: 平台声明。
+        waves: 只看前 N 批的间隔；默认用平台自己的批数。
+
+    Returns:
+        长度为「批数-1」的间隔列表；单批时为空。
+    """
+    count = platform.wave_count if waves is None else waves
+    if count <= 1:
+        return []
+    gaps = platform.wave_intervals[: count - 1]
+    fallback = gaps[-1] if gaps else platform.wave_interval_sec
+    return gaps + [fallback] * (count - 1 - len(gaps))
+
+
 def instance_names(platform: PlatformSpec) -> list[str]:
     """平台实例名：单实例用原名，多实例加序号（含波次展开后的总量）。"""
-    total = instances_per_wave(platform) * platform.wave_count
+    total = total_instances(platform)
     if total == 1:
         return [platform.name]
     return [f"{platform.name}_{i}" for i in range(1, total + 1)]
 
 
 def instance_creation_sec(platform: PlatformSpec, index: int) -> float:
-    """第 index 个实例的入场时刻：按波次摊开，第一批为 0。"""
-    if platform.wave_count <= 1 or platform.wave_interval_sec <= 0:
+    """第 index 个实例的入场时刻：按批次的间隔累加，第一批为 0。"""
+    if platform.wave_count <= 1:
         return 0.0
     wave = index // instances_per_wave(platform)
-    return wave * platform.wave_interval_sec
+    return sum(wave_gaps(platform)[:wave])
 
 
 def _equipment_key(platform: PlatformSpec) -> str:

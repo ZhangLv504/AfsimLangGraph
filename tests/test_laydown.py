@@ -41,7 +41,9 @@ from afsim_lg.laydown.render import (
     instance_names,
     resolve_routes,
     to_dms,
+    total_instances,
     type_name,
+    wave_gaps,
 )
 from afsim_lg.laydown.schema import PlatformSpec as P
 from afsim_lg.laydown.schema import RelativePlacement, Waypoint as W
@@ -1326,3 +1328,62 @@ def test_wave_requirement_check():
     by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
     assert by_name["需求批次"]["ok"] is True
     assert "40" in by_name["需求批次"]["detail"]
+
+
+def test_wave_uneven_intervals():
+    """“间隔分别为 20 秒和 40 秒”要逐批累加，第三批在 60 秒入场。"""
+    requirement = "红方 6 架战斗机分 3 批进入，每批 2 架，间隔分别为 20 秒和 40 秒，向东飞行"
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=6,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    _apply_waves(laydown, requirement)
+    platform = laydown.platforms[0]
+    assert platform.wave_count == 3
+    assert platform.wave_intervals == [20.0, 40.0]
+    assert wave_gaps(platform) == [20.0, 40.0]
+    assert [
+        instance_creation_sec(platform, index) for index in range(6)
+    ] == [0.0, 0.0, 20.0, 20.0, 60.0, 60.0]
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求批次"]["ok"] is True
+
+    # 改成固定 30 秒后与需求的逐批间隔对不上，检查要判失败
+    platform.wave_intervals = []
+    platform.wave_interval_sec = 30.0
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求批次"]["ok"] is False
+
+
+def test_wave_per_batch_count_overrides_total():
+    """需求写“每批 2 架”时，模型把 count 填成 2 也要按每批口径展开。"""
+    requirement = "红方 6 架战斗机分 3 批进入，每批 2 架，向东飞行"
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=2,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    _apply_waves(laydown, requirement)
+    platform = laydown.platforms[0]
+    assert platform.count == 6
+    assert total_instances(platform) == 6
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求批次"]["ok"] is True
+
+    # 3 批只展开 3 个实例时，每批只有 1 架，与需求的每批 2 架不符
+    platform.count = 3
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求批次"]["ok"] is False

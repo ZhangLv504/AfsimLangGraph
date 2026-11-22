@@ -53,9 +53,11 @@ class PlatformSpec(BaseModel):
     role: str | None = None
     domain: Domain = "air"
     count: int = Field(default=1, ge=1, le=24)
-    # 波次：count 是每批数量，wave_count 是批数；总实例 = 两者相乘
+    # 波次：count 是总数，wave_count 是批数；每批 = ceil(count / 批数)
     wave_count: int = Field(default=1, ge=1, le=12)
     wave_interval_sec: float = Field(default=0.0, ge=0, le=3600)
+    # 逐批间隔（相邻两批各一项，共 wave_count-1 项）；为空时用固定的 wave_interval_sec
+    wave_intervals: list[float] = Field(default_factory=list, max_length=11)
     # 航路为空时按单点部署，渲染成 position + heading
     route: list[Waypoint] = Field(default_factory=list)
     equipment: list[Equipment] = Field(default_factory=list)
@@ -75,6 +77,12 @@ class PlatformSpec(BaseModel):
     def dedupe_equipment(cls, value: list[str]) -> list[str]:
         """去掉重复装备，保持声明顺序，避免生成重复组件。"""
         return list(dict.fromkeys(value))
+
+    @field_validator("wave_intervals")
+    @classmethod
+    def clamp_wave_intervals(cls, value: list[float]) -> list[float]:
+        """逐批间隔限定在 0–3600 秒；越界项不可用，直接丢掉退回固定间隔。"""
+        return [item for item in value if 0.0 <= item <= 3600.0]
 
     @model_validator(mode="after")
     def strip_duplicate_index(self) -> "PlatformSpec":

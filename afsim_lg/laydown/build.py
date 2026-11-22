@@ -10,6 +10,7 @@ import math
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from afsim_lg.afsim.evt import find_evt, parse_evt
 from afsim_lg.afsim.runner import run_mission
@@ -35,7 +36,9 @@ from afsim_lg.laydown.render import (
     instances_per_wave,
     render,
     resolve_routes,
+    total_instances,
     type_name,
+    wave_gaps,
 )
 from afsim_lg.laydown.roles import (
     REQUIRED_ROLE_WORDS,
@@ -58,7 +61,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
   "platforms": [
     {"name": "red_fighter", "side": "red", "domain": "air", "count": 2, "spacing_km": 5,
      "equipment": ["radar", "comm"], "commander": false,
-     "wave_count": 1, "wave_interval_sec": 0,
+     "wave_count": 1, "wave_interval_sec": 0, "wave_intervals": [],
      "weapon_quantity": 4, "weapon_range_km": 80,
      "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
                {"lat": 30.3, "lon": 120.2, "alt_m": 8000}]},
@@ -74,7 +77,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - domain 只能是 air / ground / surface / subsurface。
 - equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
-- 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；同一方同型平台只写一个对象，不要为每批各写一个平台。
+- 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）。没写就不要填，默认 2 枚 / 12 km。
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
@@ -257,10 +260,7 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
 
     hint = _platform_count_hint(requirement)
     if hint:
-        actual = sum(
-            instances_per_wave(platform) * platform.wave_count
-            for platform in laydown.platforms
-        )
+        actual = sum(total_instances(platform) for platform in laydown.platforms)
         # 只查“少给”：需求没逐个点名敌方平台时，多出来的通常是隐含部署
         checks.append(
             _check(
@@ -323,21 +323,36 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
             )
         )
 
-    waves, wave_interval = _wave_count(requirement)
-    if waves:
+    plan = _wave_plan(requirement)
+    if plan.count:
         deployed = sorted({platform.wave_count for platform in laydown.platforms})
-        ok = waves in deployed
-        detail = f"需求 {waves} 批，部署 {deployed}"
-        if ok and wave_interval is not None:
-            actual_intervals = [
-                platform.wave_interval_sec
-                for platform in laydown.platforms
-                if platform.wave_count == waves
-            ]
+        ok = plan.count in deployed
+        detail = f"需求 {plan.count} 批，部署 {deployed}"
+        targets = [
+            platform
+            for platform in laydown.platforms
+            if platform.wave_count == plan.count
+        ]
+        if ok and plan.intervals:
+            # 与落地时同一套归一化：多写的间隔截断，少写的重复最后一项
+            wanted = _pad_gaps(plan.intervals, plan.count)
+            actual = [wave_gaps(platform) for platform in targets]
             ok = any(
-                abs(value - wave_interval) <= 1.0 for value in actual_intervals
+                len(gaps) == len(wanted)
+                and all(abs(got - want) <= 1.0 for got, want in zip(gaps, wanted))
+                for gaps in actual
             )
-            detail += f"，批间隔 {wave_interval:g}s / 部署 {actual_intervals}"
+            detail += f"，逐批间隔 {wanted} / 部署 {actual}"
+        elif ok and plan.interval is not None:
+            actual_intervals = [platform.wave_interval_sec for platform in targets]
+            ok = any(
+                abs(value - plan.interval) <= 1.0 for value in actual_intervals
+            )
+            detail += f"，批间隔 {plan.interval:g}s / 部署 {actual_intervals}"
+        if plan.per_wave:
+            per_wave_actual = [instances_per_wave(platform) for platform in targets]
+            ok = ok and plan.per_wave in per_wave_actual
+            detail += f"，每批 {plan.per_wave} 架 / 部署 {per_wave_actual}"
         checks.append(_check("需求批次", ok, detail))
     return checks
 
@@ -406,49 +421,108 @@ WAVE_RE = re.compile(
     r"|分\s*(?:为)?\s*(\d+|[两二三四五六七八九十])\s*批"
 )
 WAVE_INTERVAL_RE = re.compile(r"间隔\s*(\d+(?:\.\d+)?)\s*秒")
+# 逐批间隔：“间隔分别为 30 秒和 60 秒”“间隔 30 秒、60 秒”
+WAVE_INTERVALS_RE = re.compile(
+    r"间隔[^。；;]{0,8}?(\d+(?:\.\d+)?)\s*秒"
+    r"(?:\s*[、,，/和与及]\s*(?:第[一二三四五六七八九十\d]+批\s*)?(?:间隔\s*)?"
+    r"(\d+(?:\.\d+)?)\s*秒)+"
+)
+# 每批架数：“每批 2 架”“每个波次两架”
+PER_WAVE_RE = re.compile(
+    r"每\s*个?\s*(?:批|波次)\s*(?:次|各|有|为|是)?\s*(\d+|[一二两三四五六七八九十])\s*"
+    r"(?:架|个|艘|辆|台|部|门)"
+)
 DEFAULT_WAVE_INTERVAL_SEC = 30.0
 
 
-def _wave_count(requirement: str) -> tuple[int | None, float | None]:
-    """从需求里取出批数与批间隔。"""
+class WavePlan(NamedTuple):
+    """需求里的波次要求；没有分批表述时 `count` 为 None。"""
+
+    count: int | None = None
+    interval: float | None = None
+    intervals: tuple[float, ...] = ()
+    per_wave: int | None = None
+
+
+def _wave_interval_list(requirement: str) -> list[float]:
+    """需求写了“分别 30 秒和 60 秒”这类逐批间隔时返回序列，否则空列表。"""
+    match = WAVE_INTERVALS_RE.search(requirement)
+    if not match:
+        return []
+    return [float(value) for value in re.findall(r"(\d+(?:\.\d+)?)\s*秒", match.group(0))]
+
+
+def _per_wave(requirement: str) -> int | None:
+    """需求写“每批 N 架”时返回每批数量，没写时为 None。"""
+    match = PER_WAVE_RE.search(requirement)
+    if not match:
+        return None
+    raw = match.group(1)
+    return int(raw) if raw.isdigit() else CN_NUMBERS.get(raw)
+
+
+def _wave_plan(requirement: str) -> WavePlan:
+    """从需求里取出批数、批间隔（固定或逐批）与每批架数。"""
     match = WAVE_RE.search(requirement)
     if not match:
-        return None, None
+        return WavePlan()
     raw = next((group for group in match.groups() if group), None)
     if not raw:
-        return None, None
+        return WavePlan()
     count = int(raw) if raw.isdigit() else CN_NUMBERS.get(raw, 0)
     if count < 2:
-        return None, None
+        return WavePlan()
+    intervals = _wave_interval_list(requirement)
+    if intervals:
+        return WavePlan(count, intervals[0], tuple(intervals), _per_wave(requirement))
     interval_match = WAVE_INTERVAL_RE.search(requirement)
     interval = float(interval_match.group(1)) if interval_match else None
-    return count, interval
+    return WavePlan(count, interval, (), _per_wave(requirement))
+
+
+def _pad_gaps(intervals: tuple[float, ...], waves: int) -> list[float]:
+    """把逐批间隔裁补到「批数-1」项：多则截断，少则重复最后一项。"""
+    if not intervals or waves <= 1:
+        return []
+    gaps = list(intervals[: waves - 1])
+    return gaps + [gaps[-1]] * (waves - 1 - len(gaps))
 
 
 def _apply_waves(laydown: Laydown, requirement: str) -> None:
-    """把“分 N 批次”落到结构：count 是每批数量，wave_count 是批数。
+    """把“分 N 批次”落到结构：wave_count 是批数，count 是总数。
 
-    渲染时第 k 批实例带 `creation_time (k-1)×间隔`，用 AFSIM 的平台入场时刻
-    表达波次，比按位置错开更贴近“分批进入”的语义。
+    渲染时第 k 批实例带 `creation_time`（前序间隔累加），用 AFSIM 的平台入场
+    时刻表达波次，比按位置错开更贴近“分批进入”的语义。需求写“每批 N 架”
+    时总数改为 N×批数，写“间隔 30 秒和 60 秒”时逐批间隔落到 `wave_intervals`。
 
     Args:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
-    count, interval = _wave_count(requirement)
-    if not count:
+    plan = _wave_plan(requirement)
+    if not plan.count:
         return
     match = WAVE_RE.search(requirement)
     _merge_wave_duplicates(laydown)
     side = _side_before(requirement, match.start()) if match else None
-    delay = interval if interval is not None else DEFAULT_WAVE_INTERVAL_SEC
+    delay = plan.interval if plan.interval is not None else DEFAULT_WAVE_INTERVAL_SEC
+    gaps = _pad_gaps(plan.intervals, plan.count)
     for platform in laydown.platforms:
         if side and platform.side != side:
             continue
-        platform.wave_count = count
-        platform.wave_interval_sec = delay
+        platform.wave_count = plan.count
+        if plan.per_wave:
+            platform.count = plan.per_wave * plan.count
+        if gaps:
+            platform.wave_intervals = gaps
+            platform.wave_interval_sec = gaps[0]
+            delay_note = "、".join(f"{gap:g}" for gap in gaps)
+        else:
+            platform.wave_intervals = []
+            platform.wave_interval_sec = delay
+            delay_note = f"{delay:g}"
         laydown.auto_notes.append(
-            f"{platform.name} 按需求分 {count} 批，批间隔 {delay:g} 秒"
+            f"{platform.name} 按需求分 {plan.count} 批，批间隔 {delay_note} 秒"
         )
 
 
@@ -870,10 +944,7 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
             )
     # 需求并列列出的平台被合并时（雷达站 + 干扰机写成一台），重试要求拆开
     hint = _platform_count_hint(requirement)
-    actual = sum(
-        instances_per_wave(platform) * platform.wave_count
-        for platform in laydown.platforms
-    )
+    actual = sum(total_instances(platform) for platform in laydown.platforms)
     if hint and actual < hint:
         return (
             f"需求列出 {hint} 个平台，只解析出 {actual} 个；"
