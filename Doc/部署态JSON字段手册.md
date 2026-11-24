@@ -210,6 +210,7 @@
 | `transport` | 运输机 | air | comm | 3000–10000 | 250–500 |
 | `helicopter` | 直升机 | air | radar | 30–3000 | 0–190 |
 | `amphibious` | 两栖舰 | surface | radar, comm | 0 | 0–22 |
+| `carrier` | 航空母舰 | surface | radar, comm | 0 | 0–30 |
 | `missile_boat` | 导弹艇 | surface | radar | 0 | 0–40 |
 | `sam_site` | 地空导弹阵地 | ground | radar, sam | 0 | 0 |
 | `command_post` | 指挥所 | ground | comm, radar | 0 | 0 |
@@ -606,7 +607,7 @@
 17. **`weapon_quantity`/`weapon_range_km` 写 0 会被静默剔除**：`_sanitize_payload` 在 `model_validate` 前把非正数删键，退回默认值（2 枚 / 12 km）。这条是为“只有雷达和干扰机、没有火力”的需求准备的——7B 偶尔给干扰机补 `weapon_quantity: 0`，而字段约束是 ≥1，三轮重试会照抄同一个 0，整条需求直接废掉。
 18. **绝对朝向只在点名时落地**：需求写「朝北/朝向 N 度/航向 N 度」才填 `heading_deg`；`_prune_heading` 在单方向写法下只保留被点名阵营的值，其它阵营被模型补上的值会清空并留痕。多方向描述（“红方朝北、蓝方朝南”）只取第一处做验收，不逐方校验。
 19. **单平台实例上限 200**：`count` 与同名合并结果都受 `MAX_PLATFORM_COUNT` 约束；超过时截断并在 `auto_notes` 留痕，需求数量检查会因“少给”判失败，不会静默通过。
-20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的编制/管式与火箭射程带/空间站与 TLE·同步轨道/声呐/非 `aam`/`sam`/`gun`/`artillery`/`rocket` 武器/区域尺寸/队形/否定句/跨句指代写法；表外语义仍可能漏报。`unsupported` 分两级：**硬拦**（空间站与 TLE、射表带外、武器等构件级缺口）在解析前直接失败，`attempts=0`；**软拦**（纯编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
+20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的编制/管式与火箭射程带/空间站与 TLE·同步轨道/声呐/非 `aam`/`sam`/`gun`/`artillery`/`rocket` 武器/区域尺寸/队形/否定句/跨句指代，以及舰载机起降的近似写法；表外语义仍可能漏报。`unsupported` 分两级：**硬拦**（空间站与 TLE、射表带外、武器等构件级缺口）在解析前直接失败，`attempts=0`；**软拦**（纯编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
 22. **间瞄射表的命名是硬约束**：`fires_table`（火箭炮为 `fires_elevation_angle_table`）、`weapon` 与弹丸 `platform_type` 必须同名（`ARTY_152` / `ROCKET_220`），发射计算机叫 `<KEY>_LC`、战斗部 `<KEY>_EFFECTS`。写成 `<KEY>_TABLE` 或把弹丸改名 `<KEY>_SHELL` 会在初始化时只报 `Platform component failed phase one initialization`，不指原因。
 23. **火箭炮的 elevation 表与齐射**：表体每行是“射程 射角 飞行时间”，没有 `range_values`；`FireSalvo(trk,4)` 产生 4 个独立 `Engagement`，单目标场景下通常只有第 1 发命中。脚本块结束标记必须是 `end_on_update`，写成 `end_update` 会报 `Unexpected End Of Data` 到文件末尾。
 21. **卫星的速度是地固系**：`initial_state_lla` 的 N/E 分量要减掉地球自转 `ω·r·cosφ`，否则轨道能量偏高（i=85°/561 km 的远地点实测 776 km，补偿后 552–604 km）。倾角由 `sin A = cos i / cos φ` 换算方位角；i<φ 时退化为等纬圆轨道（速度正东）。星下点必须用绝对坐标，卫星不参与 `relative`。

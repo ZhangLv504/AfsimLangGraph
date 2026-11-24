@@ -139,6 +139,13 @@ CASES = [
         "metrics": {"fires_min": 4, "hits_min": 1, "kills_min": 1},
     },
     {
+        # 航母骨架：水面舰 mover + 雷达/comm，验证不再被静默落成驱逐舰
+        "name": "laydown-carrier",
+        "route": "laydown",
+        "requirement": "红方 1 艘航空母舰在 28 度北 125 度东海域巡逻，蓝方 1 架战斗机在 100 公里外接近，仿真 300 秒",
+        "metrics": {"detect_attempts_min": 1},
+    },
+    {
         # 三层链路用例：与上一条同需求，用作新老装配的对照；两者的事件证据
         # 应当一致（2026-11-22 用 8 条真实场景做过逐项比对）
         "name": "blueprint-model",

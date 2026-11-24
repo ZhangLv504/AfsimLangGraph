@@ -174,3 +174,12 @@ def test_scan_tube_artillery_is_supported():
     ):
         report = scan(requirement)
         assert [item.category for item in report.hard] == ["artillery_range"], requirement
+
+
+def test_scan_carrier_is_supported_but_air_wing_is_approximated():
+    """航母平台本身放行；舰载机/甲板作业只能近似，必须显式报告。"""
+    assert scan("红方 1 艘航空母舰在 28 度北 125 度东海域巡逻，仿真 300 秒").items == ()
+    report = scan("红方 1 艘航母搭载 4 架舰载机，仿真 300 秒")
+    assert report.hard == ()
+    approximated = [item for item in report.items if item.status == "approximated"]
+    assert [item.category for item in approximated] == ["carrier_air_wing"]

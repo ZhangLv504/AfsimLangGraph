@@ -100,6 +100,12 @@ ROLES: tuple[Role, ...] = (
         "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 22.0),
     ),
     Role(
+        # 航母只建平台层：甲板作业不在模型里，舰载机需求由 capability 标近似
+        "carrier", "航空母舰",
+        ("航空母舰", "航母", "carrier"),
+        "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 30.0),
+    ),
+    Role(
         "missile_boat", "导弹艇",
         ("导弹艇", "missile boat"),
         "surface", ("radar",), (0.0, 0.0), (0.0, 40.0),

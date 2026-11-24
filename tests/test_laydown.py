@@ -2472,6 +2472,33 @@ def test_indirect_mix_keeps_role_equipment():
     assert "保留 rocket" in laydown.auto_notes[-1]
 
 
+def test_carrier_renders_as_surface_ship():
+    """航母按水面舰渲染：水面 mover + 雷达/通信，并进海陆判定角色集。"""
+    from afsim_lg.laydown.roles import role_by_key, role_by_name
+
+    # 英文平台名按别名命中；中文名靠模型填 role（与其它角色一致）
+    assert role_by_name("red_carrier").key == "carrier"
+    assert role_by_key("carrier").label == "航空母舰"
+    laydown = Laydown(
+        duration_sec=300,
+        platforms=[
+            P(
+                name="red_carrier",
+                side="red",
+                role="carrier",
+                domain="surface",
+                equipment=["radar", "comm"],
+                route=[W(lat=28.0, lon=125.0)],
+            )
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "platform_type RED_SURFACE_RC WSF_PLATFORM" in text
+    assert "mover WSF_SURFACE_MOVER" in text
+    assert "sensor radar WSF_RADAR_SENSOR" in text
+    assert "carrier" in build.NAVAL_ROLES
+
+
 def test_indirect_check_requires_long_flight():
     """间瞄要看飞行时间：秒级命中是直瞄，不算间瞄。"""
     laydown = Laydown(

@@ -117,6 +117,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 预警机 / 侦察机 / 反潜机这类平台要带 radar（必要时加 esm 或 eoir）。
 - 火力与电子战装备（aam / sam / gun / artillery / rocket / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。坦克与步战车的 gun、自行火炮的 artillery、火箭炮的 rocket 由角色自动补齐，不用手写。
 - 不要虚构需求里没有的平台；潜艇不挂 radar、aam 与任何火炮，地面/水面平台不挂 aam，空中平台不挂 sam、gun、artillery 与 rocket。
+- 航母用 role carrier（surface 域，必备 radar/comm）；需求点名舰载机时按普通战斗机平台输出，甲板起降不建模，系统会把“舰载机/起降”标为近似。
 """
 
 # 角色目录直接拼进 prompt：7B 对结构化参数的检索并不可靠，写死在提示里更稳
@@ -2334,7 +2335,7 @@ def _apply_detour(laydown: Laydown, requirement: str) -> None:
 
 # 需要待在海上（或水下）的角色；雷达站虽然也是 surface，但就该在陆地
 NAVAL_ROLES = frozenset(
-    {"destroyer", "frigate", "amphibious", "missile_boat", "submarine"}
+    {"destroyer", "frigate", "amphibious", "missile_boat", "submarine", "carrier"}
 )
 
 

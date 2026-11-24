@@ -231,7 +231,7 @@
       <h3>目录与模板</h3>
       <ul>
         <li><b>schema.py</b>：5 域 / 10 装备</li>
-        <li><b>roles.py</b>：24 角色 + 角色 mover</li>
+        <li><b>roles.py</b>：25 角色 + 角色 mover</li>
         <li><b>platforms.py</b>：10 机型（RCS/雷达/包线）</li>
         <li><b>render.py</b>：mover + 传感器 + 武器块</li>
         <li><b>blueprint/catalog.py</b>：具名组件</li>
@@ -260,8 +260,8 @@
     <div class="panel">
       <h3>质量 / 回归</h3>
       <ul>
-        <li><b>pytest</b>：18 文件 / 223 项</li>
-        <li><b>gold.json</b>：57 条（37/10/10）</li>
+        <li><b>pytest</b>：18 文件 / 225 项</li>
+        <li><b>gold.json</b>：59 条（38/11/10）</li>
         <li><b>scripts/eval_nlu.py</b>：覆盖率 / pass@N</li>
         <li><b>regression.py</b>：部署态 13/13</li>
         <li><b>missile_probe.py</b>：PCA / 命中 / 毁伤</li>
@@ -284,16 +284,16 @@
     <div class="panel">
       <h3>已覆盖（边界内）</h3>
       <div class="tags">
-        <span class="tag ok">5 域</span><span class="tag ok">24 角色</span><span class="tag ok">10 机型</span><span class="tag ok">10 装备</span>
+        <span class="tag ok">5 域</span><span class="tag ok">25 角色</span><span class="tag ok">10 机型</span><span class="tag ok">10 装备</span>
         <span class="tag ok">位置 / 航路</span><span class="tag ok">波次 / 编队</span><span class="tag ok">朝向 / 时长</span><span class="tag ok">探测距离</span>
-        <span class="tag ok">坦克 / 步战车直瞄</span><span class="tag ok">管式火炮 / 火箭炮</span><span class="tag ok">L0 可加载</span><span class="tag ok">L1 部分</span><span class="tag ok">L2 少量</span>
+        <span class="tag ok">坦克 / 步战车直瞄</span><span class="tag ok">管式火炮 / 火箭炮 / 航母</span><span class="tag ok">L0 可加载</span><span class="tag ok">L1 部分</span><span class="tag ok">L2 少量</span>
       </div>
       <p class="note" style="margin-top:10px">对外声明：supported 范围内“声称成功精确率 100% + 静默错误 0”；这只是 gold 覆盖的子集，不是完整覆盖矩阵。</p>
     </div>
     <div class="panel out">
       <h3>当前边界外（含目标覆盖）</h3>
       <div class="tags">
-        <span class="tag out">space / 卫星（目标覆盖）</span><span class="tag out">航母舰载机作业（目标覆盖）</span><span class="tag out">ARM / TBM（目标覆盖）</span>
+        <span class="tag out">space 卫星 v1 已接入；TLE 仍硬拦</span><span class="tag out">舰载机起降/甲板作业（近似）</span><span class="tag out">ARM / TBM（目标覆盖）</span>
         <span class="tag out">spg / spaa（目标覆盖）</span><span class="tag out">编制 / units[]</span><span class="tag out">phases / L3</span>
         <span class="tag out">L2 链闭合</span><span class="tag out">声呐 / 鱼雷 / 光学 / 路由</span>
       </div>

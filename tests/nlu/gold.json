@@ -1512,6 +1512,63 @@
       ],
       "duration_sec": 300,
       "note": "远程火箭炮：300mm 表（19–52 km），验证 40 km 级射程带与长飞行时间"
+    },
+    {
+      "id": "g58-carrier",
+      "requirement": "红方 1 艘航空母舰在 28 度北 125 度东海域巡逻，蓝方 1 架战斗机在 100 公里外接近，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "carrier",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "carrier",
+          "lat": 28.0,
+          "lon": 125.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 300,
+      "note": "航母骨架：水面舰 mover + radar/comm；不涉及甲板作业"
+    },
+    {
+      "id": "g59-carrier-airwing",
+      "requirement": "红方 1 艘航空母舰在 28 度北 125 度东海域，搭载 4 架舰载机，仿真 300 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "carrier",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 4
+        }
+      ],
+      "unsupported_items": [
+        "舰载机：甲板起降未建模，只生成航母平台与普通空中平台"
+      ],
+      "duration_sec": 300,
+      "note": "预期为近似：航母可生成，舰载机按普通战斗机输出，甲板作业不建模"
     }
   ]
 }
