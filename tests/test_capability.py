@@ -183,3 +183,14 @@ def test_scan_carrier_is_supported_but_air_wing_is_approximated():
     assert report.hard == ()
     approximated = [item for item in report.items if item.status == "approximated"]
     assert [item.category for item in approximated] == ["carrier_air_wing"]
+
+
+def test_scan_arm_is_supported_but_anti_ship_still_blocked():
+    """反辐射导弹已支持；反舰/巡航导弹仍在武器硬拦里。"""
+    for requirement in (
+        "红方 1 架反辐射无人机携带 2 枚反辐射导弹，射程 40 公里，仿真 300 秒",
+        "红方 1 架战斗机执行压制防空任务，反辐射导弹 2 枚，仿真 300 秒",
+    ):
+        assert scan(requirement).items == (), requirement
+    report = scan("红方 1 架战斗机携带 2 枚反舰导弹，仿真 300 秒")
+    assert [item.category for item in report.hard] == ["weapon_or_sensor"]

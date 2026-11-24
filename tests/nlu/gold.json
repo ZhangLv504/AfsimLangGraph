@@ -1569,6 +1569,70 @@
       ],
       "duration_sec": 300,
       "note": "预期为近似：航母可生成，舰载机按普通战斗机输出，甲板作业不建模"
+    },
+    {
+      "id": "g60-arm-sead",
+      "requirement": "红方 1 架反辐射无人机携带 2 枚反辐射导弹，射程 40 公里，在 34 度北 119 度东空域巡逻；蓝方 1 个雷达站在正东 30 公里外，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "uav",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "radar_site",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "uav",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 300,
+      "note": "反辐射弹：被动导引头 + 辐射源门控；打雷达站要真命中并摧毁"
+    },
+    {
+      "id": "g61-arm-no-emitter",
+      "requirement": "红方 1 架反辐射无人机携带 2 枚反辐射导弹，射程 40 公里，在 34 度北 119 度东空域巡逻；蓝方 1 辆坦克在正东 30 公里外，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "uav",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "tank",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "uav",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 300,
+      "note": "无辐射源：反辐射弹保持静默，判「反辐射目标」通过而不是火力交战失败"
     }
   ]
 }

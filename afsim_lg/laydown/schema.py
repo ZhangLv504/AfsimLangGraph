@@ -16,7 +16,7 @@ Side = Literal["red", "blue", "green", "white"]
 Domain = Literal["air", "ground", "surface", "subsurface", "space"]
 # 探测/侦察/干扰/通信是态势层构件，aam/sam 是导弹火力构件，
 # gun 是直瞄火炮（坦克/步战车），artillery 是管式间瞄火炮（自行火炮/榴弹炮），
-# rocket 是多管火箭炮（齐射、elevation 射表）
+# rocket 是多管火箭炮（齐射、elevation 射表），arm 是反辐射导弹（被动导引头）
 Equipment = Literal[
     "radar",
     "eoir",
@@ -28,6 +28,7 @@ Equipment = Literal[
     "gun",
     "artillery",
     "rocket",
+    "arm",
 ]
 
 # 单个平台声明的实例上限。早期取 24，会把“30 架战斗机”截成 24；

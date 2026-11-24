@@ -61,16 +61,19 @@ EQUIP_CODE = {
     "gun": "G",
     "artillery": "A",
     "rocket": "K",
+    "arm": "H",
 }
 
 # 火力装备名到武器名，武器名同时用作 platform_type 内的 weapon 实例名
-MISSILE_WEAPON = {"aam": "AAM", "sam": "SAM", "gun": "GUN"}
+MISSILE_WEAPON = {"aam": "AAM", "sam": "SAM", "gun": "GUN", "arm": "ARM"}
 
 # 会挂武器块的装备；弹量/射程/装填参数参与类型命名，四者共用一套后缀规则
-FIRE_ITEMS = ("aam", "sam", "gun")
+FIRE_ITEMS = ("aam", "sam", "gun", "arm")
 
 # 直瞄火炮的默认交战距离（km）：坦克主炮的有效直瞄距离就是这个量级
 DEFAULT_GUN_RANGE_KM = 3.0
+# 反辐射导弹的默认交战距离（km）：模板能量在 40 km 量级可稳定命中
+DEFAULT_ARM_RANGE_KM = 40.0
 
 
 @dataclass(frozen=True)
@@ -698,6 +701,112 @@ def _missile_globals(equipment: set[str]) -> list[str]:
     return lines
 
 
+def _arm_globals() -> list[str]:
+    """反辐射导弹：被动导引头 + 武器航迹处理器，只寻的雷达辐射。
+
+    这套模板在 `workspace/experiments/arm_probe/` 实测：46 km 外发射，
+    88.6 s 命中并摧毁雷达站；雷达关机时不发射（交战脚本按传感器开关过滤）。
+
+    与 `MISSILE` 的差别：
+    - 导引头是 `WSF_PASSIVE_SENSOR`（8–10 GHz，-180 dBw 灵敏度），不是真值跟踪；
+    - 导引头航迹经 `WSF_TRACK_PROCESSOR` 形成本地航迹，脚本把它设为当前目标；
+    - 引信用 `WSF_GROUND_TARGET_FUSE`（目标是地面雷达站）。
+
+    Returns:
+        全局定义行。
+    """
+    return [
+        "radar_signature ARM_SIG",
+        "   constant 0.1 m^2",
+        "end_radar_signature",
+        "",
+        "aero ARM_AERO WSF_AERO",
+        "   mach_and_cd    0.0 0.34",
+        "   mach_and_cd    0.8 0.34",
+        "   mach_and_cd    1.0 0.46",
+        "   mach_and_cd    1.2 0.50",
+        "   mach_and_cd    1.5 0.45",
+        "   mach_and_cd    2.0 0.41",
+        "   mach_and_cd    3.0 0.30",
+        "   reference_area 0.13635 ft2",
+        "   cl_max 10.0",
+        "   aspect_ratio 17.7",
+        "   oswalds_factor 0.9",
+        "end_aero",
+        "",
+        "weapon_effects ARM_EFFECT WSF_GRADUATED_LETHALITY",
+        "   radius_and_pk 20.0 m 0.8",
+        "end_weapon_effects",
+        "",
+        "platform_type ARM_MISSILE WSF_PLATFORM",
+        "   category WEAPON",
+        "   radar_signature ARM_SIG",
+        "   mover WSF_GUIDED_MOVER",
+        "      total_mass       188.0 lbm",
+        "      fuel_mass         61.0 lbm",
+        "      specific_impulse 222.0 sec",
+        "      thrust          2700.0 lbf",
+        "      thrust_duration    5.1 sec",
+        "      update_interval    0.10 s",
+        "      aero ARM_AERO",
+        "   end_mover",
+        "   sensor seeker WSF_PASSIVE_SENSOR",
+        "      on",
+        "      initial_mode SEARCH",
+        "      mode_template",
+        "         frame_time 0.5 sec",
+        "         maximum_range 200 nm",
+        "         reports_bearing",
+        "         reports_range",
+        "         reports_location",
+        "         reports_frequency",
+        "         ranging_time 1.0 sec",
+        "         hits_to_establish_track 2 2",
+        "         detection_sensitivity -180 dbw",
+        "      end_mode_template",
+        "      mode SEARCH",
+        "         scan_mode azimuth_and_elevation",
+        "         azimuth_field_of_view -180 deg 180 deg",
+        "         elevation_field_of_view -90 deg 90 deg",
+        "         frequency_band 8000 mhz 10000 mhz",
+        "      end_mode",
+        "      processor arm_tracks",
+        "   end_sensor",
+        "   processor arm_tracks WSF_TRACK_PROCESSOR",
+        "      purge_interval 60 sec",
+        "   end_processor",
+        # 导引头航迹成为当前目标；没有新航迹时保持最后位置（惯性记忆的近似）
+        "   processor cue WSF_SCRIPT_PROCESSOR",
+        "      update_interval 0.5 sec",
+        "      on_update",
+        '         WsfLocalTrackList tracks = PLATFORM.TrackList("arm_tracks");',
+        "         if (tracks.Count() > 0)",
+        "         {",
+        "            PLATFORM.SetCurrentTarget(tracks.Entry(0));",
+        "         }",
+        "      end_on_update",
+        "   end_processor",
+        "   processor autopilot WSF_GUIDANCE_COMPUTER",
+        "      proportional_navigation_gain 30.0",
+        "      velocity_pursuit_gain        30.0",
+        "      g_bias                        1.0",
+        "      maximum_commanded_g          40.0 g",
+        "      update_interval               0.1 s",
+        "   end_processor",
+        "   processor fuse WSF_GROUND_TARGET_FUSE",
+        "      max_time_of_flight_to_detonate 180.0 sec",
+        "   end_processor",
+        "end_platform_type",
+        "",
+        "weapon ARM WSF_EXPLICIT_WEAPON",
+        "   launched_platform_type ARM_MISSILE",
+        "   launch_delta_v 10.0 0.0 0.0 m/s",
+        "   weapon_effects ARM_EFFECT",
+        "end_weapon",
+        "",
+    ]
+
+
 def _gun_globals() -> list[str]:
     """直瞄火炮的弹丸与武器定义：只有平台真的挂了 `gun` 才输出。
 
@@ -961,6 +1070,7 @@ def _shooter_block(
     range_m: float,
     envelope_km: float = MISSILE_LAUNCH_ENVELOPE_KM,
     omni: bool = False,
+    emitter_only: bool = False,
 ) -> list[str]:
     """自动交战脚本：每隔几秒找发射包线内最近的敌方平台开一炮。
 
@@ -984,6 +1094,8 @@ def _shooter_block(
         envelope_km: 模板武器真正能打到的距离；与 `range_m` 取小值作为发射门限。
         omni: 是否忽略离轴门限。坦克炮塔可全向转动，车辆即使 30 kt 行进中
             也应该允许侧向开火，不能套飞机的机头朝向约束。
+        emitter_only: 只对开着传感器的平台开火（反辐射导弹用）。传感器全关的
+            目标不发射，避免把“打辐射源”退化成“打任何目标”。
 
     Returns:
         渲染出的 processor 块行。
@@ -997,6 +1109,7 @@ def _shooter_block(
         # 离轴角太大时导弹要先掉头，末段能量不够；实战也是大致对准才发射
         f"         double OFF_BORESIGHT = {FIRE_OFF_BORESIGHT_DEG:g};",
         f"         bool OMNI = {'true' if omni else 'false'};",
+        f"         bool EMITTER_ONLY = {'true' if emitter_only else 'false'};",
         f"         double FIRE_GAP = {DEFAULT_FIRE_GAP_SEC:g};",
         f"         double RELOAD_WAIT = {DEFAULT_RELOAD_SEC:g};",
         f"         double next_shot = {DEFAULT_FIRE_GAP_SEC:g};",
@@ -1018,6 +1131,16 @@ def _shooter_block(
         "                  if (tgt.IsValid() && tgt.Side() != PLATFORM.Side()"
         ' && !tgt.CategoryMemberOf("WEAPON"))',
         "                  {",
+        "                     bool usable = true;",
+        "                     if (EMITTER_ONLY)",
+        "                     {",
+        "                        bool emits = false;",
+        "                        for (int s = 0; s < tgt.SensorCount(); s = s + 1)",
+        "                        {",
+        "                           if (tgt.SensorEntry(s).IsTurnedOn()) emits = true;",
+        "                        }",
+        "                        usable = emits;",
+        "                     }",
         "                     double r = PLATFORM.SlantRangeTo(tgt);",
         # 离轴角 = 目标方位相对本机航向的夹角。不能用 HeadingDifferenceOf：
         # 它是“两机航向之差”（官方示例把它打在 Header/Target 之间），迎头交战
@@ -1030,7 +1153,7 @@ def _shooter_block(
         # 也能侧向开火，两者都不受机头朝向约束
         "                     double limit = OFF_BORESIGHT;",
         "                     if (OMNI || PLATFORM.Speed() < 1.0) limit = 180.0;",
-        "                     if (r <= best_range && off <= limit && off >= -limit)",
+        "                     if (usable && r <= best_range && off <= limit && off >= -limit)",
         "                     {",
         "                        best_range = r;",
         "                        best = i;",
@@ -1365,7 +1488,11 @@ def _platform_type_block(
         lines += _esm_block(frequency_mhz)
     if "jammer" in platform.equipment:
         lines += _jammer_block(frequency_mhz)
-    fire_items = [item for item in FIRE_ITEMS if item in platform.equipment]
+    # arm 优先：同一平台挂了反辐射弹时，shooter 必须先按 arm 组脚本
+    fire_items = sorted(
+        (item for item in FIRE_ITEMS if item in platform.equipment),
+        key=lambda item: item != "arm",
+    )
     if "rocket" in platform.equipment:
         # 火箭炮与管式炮共用隐式武器链路，但表是 elevation 三列、且要齐射
         table = rocket_table(platform.weapon_range_km)
@@ -1382,6 +1509,8 @@ def _platform_type_block(
     default_range_km = (
         DEFAULT_WEAPON_RANGE_KM
         if set(fire_items) & {"aam", "sam"}
+        else DEFAULT_ARM_RANGE_KM
+        if "arm" in fire_items
         else DEFAULT_GUN_RANGE_KM
     )
     weapon_range_m = (platform.weapon_range_km or default_range_km) * 1000.0
@@ -1395,11 +1524,17 @@ def _platform_type_block(
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
     if fire_items:
         direct = fire_items[0] == "gun"
+        anti_radiation = fire_items[0] == "arm"
         lines += _shooter_block(
             fire_items[0],
             weapon_range_m,
-            DEFAULT_GUN_RANGE_KM if direct else MISSILE_LAUNCH_ENVELOPE_KM,
+            DEFAULT_GUN_RANGE_KM
+            if direct
+            else DEFAULT_ARM_RANGE_KM
+            if anti_radiation
+            else MISSILE_LAUNCH_ENVELOPE_KM,
             omni=direct,
+            emitter_only=anti_radiation,
         )
     # 有雷达或需要共享航迹时才挂处理器，避免空处理器被引擎忽略
     if "radar" in platform.equipment or "comm" in platform.equipment:
@@ -1495,6 +1630,9 @@ def _globals(laydown: Laydown) -> list[str]:
     # 火力构件只在真的挂载时输出，避免空工程里塞一堆没用的导弹定义
     equipment = {item for platform in laydown.platforms for item in platform.equipment}
     lines += _missile_globals(equipment)
+    # 反辐射导弹有独立导引头与引信，不能复用 MISSILE 模板
+    if "arm" in equipment:
+        lines += _arm_globals()
     # 直瞄弹药与导弹是两套独立构件，互不依赖
     if "gun" in equipment:
         lines += _gun_globals()

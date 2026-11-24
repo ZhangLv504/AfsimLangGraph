@@ -42,11 +42,11 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     ),
     (
         re.compile(
-            r"(反辐射导弹|反舰导弹|巡航导弹|激光制导炸弹|制导炸弹|航空炸弹|"
+            r"(反舰导弹|巡航导弹|激光制导炸弹|制导炸弹|航空炸弹|"
             r"炸弹|航炮|鱼雷|深水炸弹|声呐|声纳)"
         ),
         "weapon_or_sensor",
-        "当前仅支持 radar/eoir/esm/jammer/comm/aam/sam",
+        "当前仅支持 radar/eoir/esm/jammer/comm/aam/sam/arm",
     ),
     (
         # 卫星已支持（space 域 + 圆轨道）；剩下的是“比卫星更宽或更专”的对象

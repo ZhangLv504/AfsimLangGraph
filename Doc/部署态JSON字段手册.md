@@ -107,9 +107,9 @@
 | --- | --- | --- |
 | `side` | `red` `blue` `green` `white` | `side <值>`；中文名见 `SIDE_LABEL`（红/蓝/绿/白方），当前仅用于展示语境 |
 | `domain` | `air` `ground` `surface` `subsurface` `space` | `WSF_AIR_MOVER` / `WSF_GROUND_MOVER` / `WSF_SURFACE_MOVER` / `WSF_SUBSURFACE_MOVER` / `WSF_SPACE_MOVER` |
-| `equipment` | `radar`（搜索雷达） `eoir`（光电红外） `esm`（电子侦察） `jammer`（噪声干扰） `comm`（数据链） `aam`（空空导弹） `sam`（地空导弹） `gun`（直瞄火炮） `artillery`（管式间瞄火炮） `rocket`（多管火箭炮） | 见第 3 节 |
+| `equipment` | `radar`（搜索雷达） `eoir`（光电红外） `esm`（电子侦察） `jammer`（噪声干扰） `comm`（数据链） `aam`（空空导弹） `sam`（地空导弹） `gun`（直瞄火炮） `artillery`（管式间瞄火炮） `rocket`（多管火箭炮） `arm`（反辐射导弹） | 见第 3 节 |
 
-火力（`aam` / `sam` / `gun` / `artillery` / `rocket`）已纳入枚举：导弹渲染出完整的 `MISSILE` 平台类型、`weapon_effects` 与一个自动交战脚本（见 3.2）；`gun` 渲染出 `GUN_SHELL` 弹丸、`WSF_WEAPON_FUSE` 引信与直瞄武器块；`artillery` 与 `rocket` 渲染隐式武器 + 射表 + 按坐标齐射（管式 1 发、火箭 4 发）。载弹量取 `weapon_quantity`（默认 2 枚），交战门限取 `weapon_range_km`（导弹默认 12 km、直瞄默认 3 km、管式按射表上限 10.4/30.7 km、火箭按所选表上限 8.5/20.47/34/52 km）；需求里的"N 枚""射程 N 公里"会在解析阶段落到这两个字段上。
+火力（`aam` / `sam` / `gun` / `artillery` / `rocket` / `arm`）已纳入枚举：导弹渲染出完整的 `MISSILE` 平台类型、`weapon_effects` 与一个自动交战脚本（见 3.2）；`gun` 渲染出 `GUN_SHELL` 弹丸、`WSF_WEAPON_FUSE` 引信与直瞄武器块；`artillery` 与 `rocket` 渲染隐式武器 + 射表 + 按坐标齐射（管式 1 发、火箭 4 发）。载弹量取 `weapon_quantity`（默认 2 枚），交战门限取 `weapon_range_km`（导弹默认 12 km、直瞄默认 3 km、管式按射表上限 10.4/30.7 km、火箭按所选表上限 8.5/20.47/34/52 km、反辐射默认 40 km）；需求里的"N 枚""射程 N 公里"会在解析阶段落到这两个字段上。
 
 ### 1.5 校验与归一化规则
 
@@ -319,6 +319,7 @@
 | `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`、`category WEAPON`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 20 m 0.8`）；总弹量按 `magazine_depth` 拆成挂架 `quantity` 与备弹 `reload_inventory`/`reload_increment`（`reload_threshold 0`、`reload_time 15 sec`、`inhibit_while_reloading true`），弹量超过挂架深度时可多轮装填；脚本每 3 s 找 `FIRE_RANGE`（= `min(需求射程, 40 km)`）内、离轴 ≤45°（静止平台放宽到 180°）的最近敌方 `CueToTarget` + `Fire`，打空后等装填 |
 | `gun` | `weapon gun GUN WSF_EXPLICIT_WEAPON` + 同一个 `shooter` 脚本 | 全局追加 `GUN_SHELL` 平台类型（`WSF_STRAIGHT_LINE_MOVER` `average_speed 1200 m/s` + `WSF_WEAPON_FUSE` 近炸引信 + `category WEAPON`）与 `weapon_effects GUN_EFFECT`（`radius_and_pk 10 m 0.9`）；武器带 `ignore_launch_platform_velocity`；发射门限 `min(需求射程, 3 km)`，炮塔全向（`OMNI=true`，不套机头离轴角）；目标选择跳过 `category WEAPON` 的在飞弹丸 |
 | `artillery` | `weapon arty <KEY>` + `processor fire_ctrl WSF_SCRIPT_PROCESSOR` | 全局内嵌射表（`<KEY>` = `ARTY_155` / `ARTY_152`）：`launch_computer <KEY>_LC` + `weapon <KEY> WSF_IMPLICIT_WEAPON` + `platform_type <KEY>`（`WSF_FIRES_MOVER`、`category WEAPON`）+ `<KEY>_EFFECTS`（250 m / pk 1.0）；**射表名必须与武器同名**，否则初始化失败。脚本每 30 s 找射程带内最近的敌方平台，`SetLocationLLA` + `FireSalvo(trk,1)` |
+| `arm` | `weapon arm ARM` + `processor shooter`（`EMITTER_ONLY`） | 全局追加 `ARM_MISSILE`（`WSF_GUIDED_MOVER` + `WSF_PASSIVE_SENSOR` 8–10 GHz/-180 dBw + `WSF_TRACK_PROCESSOR` + cue 脚本 + `WSF_GROUND_TARGET_FUSE`）与 `ARM_EFFECT`（20 m/0.8）；脚本只对 `SensorEntry(s).IsTurnedOn()` 的敌方平台发射；同平台挂 `arm` 时移除 aam/sam |
 | `rocket` | 同 `artillery`，但用 `fires_elevation_angle_table` | 四张火箭表（`ROCKET_107` / `122` / `220` / `300`，覆盖 2–52 km），每行“射程 射角 飞行时间”；战斗部是官方分级杀伤（250 m/0.5、65 m/0.9、40 m/0.99）；`salvo_interval` 0.5/2 s；脚本每 30 s 齐射 4 发（`FireSalvo(trk,4)`），同一目标通常只有第 1 发命中（目标已被摧毁） |
 | `space`（固定） | `spatial_domain space` + `mover WSF_SPACE_MOVER`（`epoch_date_time`）+ `sensor geo WSF_GEOMETRIC_SENSOR` | `tilt -90 deg`、`frame_time 10 s`、`maximum_range 2000 km`、`field_of_view circular half_angle 60 deg`、显式 `on`；实例写 `initial_state_lla <lat> <lon> <alt> <velN> <velE> 0`，不写 route/position |
 | （派生） | `processor track_proc WSF_TRACK_PROCESSOR` | 有 `radar` 或 `comm` 才挂；`report_interval/update_interval 4 sec`、`purge_interval 60 sec`；有 `comm` 或 `commander` 再写 `report_to_group <SIDE>_NET via datalink` |
@@ -467,6 +468,7 @@
 | `能力边界` | 需求命中 `unsupported`（硬拦）/ `approximated` | 恒 `false`；`detail` 列出命中词、类别与原因 | `侦察卫星（space 域/卫星 mover 未支持）` |
 | `能力边界（软拦）` | 需求命中软拦 `unsupported`（纯编制） | 恒 `false`；工程仍生成，`status=unsupported` | `合成营（编制层级/聚合单元不在当前 Laydown 模型）` |
 | `卫星轨道` | 有 `space` 平台且有探测尝试 | evt 首条尝试的 `Rcvr:` LLA 与星下点差 ≤0.2°、高度差 ≤3% | `星下点 34.00/119.00，高度 550 km；需求 34/119，550 km` |
+| `反辐射目标` | 反辐射弹是唯一火力、敌方没有任何雷达/干扰源 | 恒 `true`；替代「火力交战」，避免“本来就不该开火”被判失败 | `敌方没有雷达/干扰源，反辐射弹只验挂载、不要求开火` |
 | `间瞄射击` | 有 `artillery` 或 `rocket` 平台且发生过命中 | 命中时刻 − 对应发射时刻 ≥10 s（`Engagement` 配对），证明是弧线弹道 | `命中飞行时间 39.41–39.41 s（弧线弹道要求 ≥10 s）` |
 | `卫星探测` | 有 `space` 平台、双方阵营、时长 ≥30 s | `Detected: 1` 次数 >0；`detail` 给出窗口 | `探测到 17 次，窗口 0–160 s` |
 | `雷达挂载` | 有雷达、但敌方都在探测距离外 | 恒 `true`；替代「雷达探测」，避免安静场景误判 | `敌方最近 300 km，超出 148 km 探测距离，只验挂载` |
@@ -607,7 +609,8 @@
 17. **`weapon_quantity`/`weapon_range_km` 写 0 会被静默剔除**：`_sanitize_payload` 在 `model_validate` 前把非正数删键，退回默认值（2 枚 / 12 km）。这条是为“只有雷达和干扰机、没有火力”的需求准备的——7B 偶尔给干扰机补 `weapon_quantity: 0`，而字段约束是 ≥1，三轮重试会照抄同一个 0，整条需求直接废掉。
 18. **绝对朝向只在点名时落地**：需求写「朝北/朝向 N 度/航向 N 度」才填 `heading_deg`；`_prune_heading` 在单方向写法下只保留被点名阵营的值，其它阵营被模型补上的值会清空并留痕。多方向描述（“红方朝北、蓝方朝南”）只取第一处做验收，不逐方校验。
 19. **单平台实例上限 200**：`count` 与同名合并结果都受 `MAX_PLATFORM_COUNT` 约束；超过时截断并在 `auto_notes` 留痕，需求数量检查会因“少给”判失败，不会静默通过。
-20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的编制/管式与火箭射程带/空间站与 TLE·同步轨道/声呐/非 `aam`/`sam`/`gun`/`artillery`/`rocket` 武器/区域尺寸/队形/否定句/跨句指代，以及舰载机起降的近似写法；表外语义仍可能漏报。`unsupported` 分两级：**硬拦**（空间站与 TLE、射表带外、武器等构件级缺口）在解析前直接失败，`attempts=0`；**软拦**（纯编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
+20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的编制/管式与火箭射程带/空间站与 TLE·同步轨道/声呐/非 `aam`/`sam`/`gun`/`artillery`/`rocket`/`arm` 武器/区域尺寸/队形/否定句/跨句指代，以及舰载机起降的近似写法；表外语义仍可能漏报。`unsupported` 分两级：**硬拦**（空间站与 TLE、射表带外、武器等构件级缺口）在解析前直接失败，`attempts=0`；**软拦**（纯编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
 22. **间瞄射表的命名是硬约束**：`fires_table`（火箭炮为 `fires_elevation_angle_table`）、`weapon` 与弹丸 `platform_type` 必须同名（`ARTY_152` / `ROCKET_220`），发射计算机叫 `<KEY>_LC`、战斗部 `<KEY>_EFFECTS`。写成 `<KEY>_TABLE` 或把弹丸改名 `<KEY>_SHELL` 会在初始化时只报 `Platform component failed phase one initialization`，不指原因。
 23. **火箭炮的 elevation 表与齐射**：表体每行是“射程 射角 飞行时间”，没有 `range_values`；`FireSalvo(trk,4)` 产生 4 个独立 `Engagement`，单目标场景下通常只有第 1 发命中。脚本块结束标记必须是 `end_on_update`，写成 `end_update` 会报 `Unexpected End Of Data` 到文件末尾。
+24. **反辐射弹的被动导引头**：ESM 的 `frame_time`/`maximum_range` 必须写进 `mode_template`（写在 sensor 级会隐式建 mode 并报错）；`processor <name>` 链接在 sensor 级；平台实例用 `add sensor`；默认灵敏度探不到 80 km，要显式 `detection_sensitivity -180 dbw`；模式名不能叫 `Default`。
 21. **卫星的速度是地固系**：`initial_state_lla` 的 N/E 分量要减掉地球自转 `ω·r·cosφ`，否则轨道能量偏高（i=85°/561 km 的远地点实测 776 km，补偿后 552–604 km）。倾角由 `sin A = cos i / cos φ` 换算方位角；i<φ 时退化为等纬圆轨道（速度正东）。星下点必须用绝对坐标，卫星不参与 `relative`。

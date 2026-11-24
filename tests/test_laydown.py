@@ -2535,3 +2535,49 @@ def test_indirect_check_requires_long_flight():
     )
     ok = build._indirect_checks(rocket, {"indirect_flights": [65.37]})
     assert ok and ok[0]["ok"] is True
+
+
+def test_arm_renders_passive_seeker_and_emitter_gate():
+    """反辐射弹：被动导引头 + 只打辐射源的交战脚本。"""
+    laydown = Laydown(
+        duration_sec=300,
+        platforms=[
+            P(
+                name="red_sead",
+                side="red",
+                role="uav",
+                domain="air",
+                equipment=["radar", "comm", "arm"],
+                weapon_range_km=40,
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "platform_type ARM_MISSILE WSF_PLATFORM" in text
+    assert "sensor seeker WSF_PASSIVE_SENSOR" in text
+    assert "frequency_band 8000 mhz 10000 mhz" in text
+    assert "processor fuse WSF_GROUND_TARGET_FUSE" in text
+    assert "weapon arm ARM" in text
+    # 只有辐射源（传感器开机）才进入候选
+    assert "bool EMITTER_ONLY = true;" in text
+    assert "tgt.SensorEntry(s).IsTurnedOn()" in text
+
+
+def test_arm_mix_drops_conventional_missiles():
+    """挂反辐射弹时移除同平台的 aam/sam，避免拿空空弹打雷达站。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_sead",
+                side="red",
+                role="uav",
+                domain="air",
+                equipment=["arm", "aam"],
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ]
+    )
+    build._resolve_arm_mix(laydown)
+    assert laydown.platforms[0].equipment == ["arm"]
+    assert "移除常规弹种 aam" in laydown.auto_notes[-1]

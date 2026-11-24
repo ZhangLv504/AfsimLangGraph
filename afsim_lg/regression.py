@@ -146,6 +146,13 @@ CASES = [
         "metrics": {"detect_attempts_min": 1},
     },
     {
+        # 反辐射弹：只打开机的雷达站，验证发射与命中链路
+        "name": "laydown-arm",
+        "route": "laydown",
+        "requirement": "红方 1 架反辐射无人机携带 2 枚反辐射导弹，射程 40 公里，在 34 度北 119 度东空域巡逻；蓝方 1 个雷达站在正东 30 公里外，仿真 300 秒",
+        "metrics": {"fires_min": 1, "hits_min": 1, "kills_min": 1},
+    },
+    {
         # 三层链路用例：与上一条同需求，用作新老装配的对照；两者的事件证据
         # 应当一致（2026-11-22 用 8 条真实场景做过逐项比对）
         "name": "blueprint-model",

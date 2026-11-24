@@ -36,6 +36,7 @@ from afsim_lg.laydown.platforms import (
     model_mentioned,
 )
 from afsim_lg.laydown.render import (
+    DEFAULT_ARM_RANGE_KM,
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_RADAR_RANGE_NM,
     DEFAULT_WEAPON_RANGE_KM,
@@ -98,9 +99,10 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 需求里每提到一个阵营，就必须为该阵营单独输出至少一个平台对象。写“蓝方 1 架战斗机在对面空域”时，要输出一个 side 为 blue 的独立平台，不能并入红方。
 - 需求用“和/以及/、”并列多个平台时（如“2 架战斗机和 1 艘驱逐舰”），每个平台单独输出一个对象；水面舰艇、潜艇、地面雷达站同样是平台，不能因为它在句子里像背景描述就省略，也不要把两个不同角色合并成一个对象。
 - domain 只能是 air / ground / surface / subsurface（卫星用 space）。
-- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）。
+- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）、arm（反辐射导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
 - 火箭炮挂 rocket，自行火炮/榴弹炮挂 artillery，坦克/步战车挂 gun；这三类由角色自动补齐，不用手写。火箭炮与管式炮的射程都填 weapon_range_km。
+- 反辐射导弹挂 arm（只挂空中平台），需求写“反辐射/压制防空/SEAD”时才挂；挂 arm 后不要再加 aam/sam。它只打雷达/传感器开机的目标，雷达关机的目标不会发射。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
@@ -152,7 +154,8 @@ EQUIPMENT_WORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("侦察",), ("esm", "eoir")),
     (("干扰", "压制"), ("jammer",)),
     (("数据链", "通信", "组网", "共享"), ("comm",)),
-    (("导弹", "火力", "打击", "交战", "发射"), ("aam", "sam")),
+    (("导弹", "火力", "打击", "交战", "发射"), ("aam", "sam", "arm")),
+    (("反辐射", "反辐射导弹", "压制防空", "SEAD"), ("arm",)),
 )
 
 # 量词只收“平台个数”用的那几种；枚是弹药数，混进来会把平台数算错
@@ -234,9 +237,10 @@ DOMAIN_FORBIDDEN = {
         "gun": "潜艇不挂直瞄火炮",
         "artillery": "潜艇不挂间瞄火炮",
         "rocket": "潜艇不挂火箭炮",
+        "arm": "潜艇不挂反辐射导弹",
     },
-    "ground": {"aam": "地面平台不挂空空导弹"},
-    "surface": {"aam": "水面平台不挂空空导弹"},
+    "ground": {"aam": "地面平台不挂空空导弹", "arm": "地面平台不挂反辐射导弹"},
+    "surface": {"aam": "水面平台不挂空空导弹", "arm": "水面平台不挂反辐射导弹"},
     "air": {
         "sam": "空中平台不挂地空导弹",
         "gun": "空中平台不挂直瞄火炮",
@@ -251,15 +255,20 @@ EQUIPMENT_TERMS = {
     "aam": ("导弹", "空空", "火力", "打击", "交战", "发射", "击落"),
     "sam": ("导弹", "地空", "防空", "火力", "打击", "交战", "发射"),
     "rocket": ("火箭炮", "火箭弹", "齐射"),
+    "arm": ("反辐射", "反辐射导弹", "压制防空", "雷达压制", "SEAD"),
 }
 
 # 会真的开火的装备。直瞄火炮与导弹共用交战判定，但默认射程不同——
 # 坦克主炮 3 km，导弹 12 km，混用会让“超出射程只验挂载”判错。
-FIRE_EQUIPMENT = ("aam", "sam", "gun", "artillery", "rocket")
+FIRE_EQUIPMENT = ("aam", "sam", "gun", "artillery", "rocket", "arm")
 
 
 def _fire_range_km(platform: PlatformSpec) -> float:
     """平台的火力射程（km）：需求给了就用需求的，否则按弹种取默认值。"""
+    if "arm" in platform.equipment:
+        return min(
+            platform.weapon_range_km or DEFAULT_ARM_RANGE_KM, DEFAULT_ARM_RANGE_KM
+        )
     if "rocket" in platform.equipment:
         table = rocket_table(platform.weapon_range_km)
         return min(platform.weapon_range_km or table.max_km, table.max_km)
@@ -537,7 +546,7 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
     fire = [
         platform
         for platform in laydown.platforms
-        if {"aam", "sam"} & set(platform.equipment)
+        if {"aam", "sam", "arm"} & set(platform.equipment)
     ]
     quantity = _missile_quantity(requirement)
     demands = _side_quantities(requirement)
@@ -981,6 +990,28 @@ def _merge_wave_duplicates(laydown: Laydown) -> None:
         platform.name = re.sub(r"_\d+$", "", platform.name) or platform.name
 
 
+def _resolve_arm_mix(laydown: Laydown) -> None:
+    """同平台同时挂反辐射导弹与常规导弹时只保留 arm。
+
+    反辐射弹的导引头与引信自成一套，和 AAM/SAM 共用 `shooter` 脚本会按
+    `FIRE_ITEMS` 顺序选中 AAM，结果是“拿空空弹打雷达站”。需求写反辐射时
+    arm 才是主武器，其余弹种移除并留痕。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    for platform in laydown.platforms:
+        if "arm" not in platform.equipment:
+            continue
+        dropped = [item for item in ("aam", "sam") if item in platform.equipment]
+        for item in dropped:
+            platform.equipment.remove(item)
+        if dropped:
+            laydown.auto_notes.append(
+                f"{platform.name} 挂反辐射导弹，移除常规弹种 {'、'.join(dropped)}"
+            )
+
+
 def _resolve_indirect_mix(laydown: Laydown) -> None:
     """同一平台同时挂管式炮与火箭炮时，只保留角色对应的那一种。
 
@@ -1028,7 +1059,9 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
             continue
         # 角色已经说明该挂什么炮时优先按角色补：火箭炮补成 sam 会打错弹种
         item = (
-            "rocket"
+            "arm"
+            if "反辐射" in requirement and platform.domain == "air"
+            else "rocket"
             if platform.role == "mlrs"
             else "artillery"
             if platform.role == "spg"
@@ -1063,7 +1096,7 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
     fire = [
         platform
         for platform in laydown.platforms
-        if {"aam", "sam"} & set(platform.equipment)
+        if {"aam", "sam", "arm"} & set(platform.equipment)
     ]
     if not fire:
         return
@@ -2601,6 +2634,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _prune_heading(laydown, requirement)
     _prune_equipment(laydown, requirement)
     _resolve_indirect_mix(laydown)
+    _resolve_arm_mix(laydown)
     _apply_fire_equipment(laydown, requirement)
     _apply_waves(laydown, requirement)
     _apply_weapon_params(laydown, requirement)
@@ -3570,7 +3604,15 @@ def _function_checks(
         for platform in laydown.platforms
         if set(FIRE_EQUIPMENT) & set(platform.equipment)
     ]
-    if fire_platforms and engaging:
+    if _arm_only_without_emitter(laydown, fire_platforms):
+        checks.append(
+            {
+                "name": "反辐射目标",
+                "ok": True,
+                "detail": "敌方没有雷达/干扰源，反辐射弹只验挂载、不要求开火",
+            }
+        )
+    elif fire_platforms and engaging:
         # 射程 12 km 内才要求真的开火；部署相距几十公里时只验挂载。
         # 这里用换算后的实例位置，相对部署的平台不能拿 (0,0) 占位坐标去算
         points = _instance_points(laydown, routes)
@@ -3675,6 +3717,41 @@ def _first_event_time(summary, key: str) -> float | None:
     return events[0]["time"] if events else None
 
 
+def _arm_only_without_emitter(
+    laydown: Laydown, fire_platforms: list[PlatformSpec]
+) -> bool:
+    """反辐射弹是唯一火力、敌方又没有辐射源时，本来就不该开火。
+
+    只在确定“没有任何雷达/干扰源”时放行；只要敌方有辐射源，仍按正常
+    火力交战判，避免把“该开火却没打”洗成通过。
+
+    Args:
+        laydown: 部署结构。
+        fire_platforms: 挂火力的平台。
+
+    Returns:
+        是否属于“反辐射弹对无辐射源目标”的情形。
+    """
+    other_fire = {"aam", "sam", "gun", "artillery", "rocket"}
+    arm_platforms = [
+        platform for platform in fire_platforms if "arm" in platform.equipment
+    ]
+    if not arm_platforms:
+        return False
+    arm_sides = {platform.side for platform in arm_platforms}
+    # 同一方还挂着常规火力时，本函数不适用：那一方本来就该按常规交战判
+    if any(
+        platform.side in arm_sides and (other_fire & set(platform.equipment))
+        for platform in fire_platforms
+    ):
+        return False
+    return not any(
+        platform.side not in arm_sides
+        and ({"radar", "jammer"} & set(platform.equipment))
+        for platform in laydown.platforms
+    )
+
+
 def _fire_within_envelope(laydown: Laydown) -> bool:
     """敌方是否已进入火力平台的交战范围（决定“发射”是不是本该发生）。"""
     fire_platforms = [
@@ -3683,6 +3760,8 @@ def _fire_within_envelope(laydown: Laydown) -> bool:
         if set(FIRE_EQUIPMENT) & set(platform.equipment)
     ]
     if not fire_platforms:
+        return False
+    if _arm_only_without_emitter(laydown, fire_platforms):
         return False
     points = _instance_points(laydown, resolve_routes(laydown))
     nearest = min(

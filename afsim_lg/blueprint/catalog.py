@@ -16,6 +16,7 @@ AFSIM 允许在全局作用域定义 `sensor 名字 基类型`，平台类型里
 from dataclasses import dataclass
 
 from afsim_lg.laydown.render import (
+    DEFAULT_ARM_RANGE_KM,
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_RADAR_RANGE_NM,
     FIRE_ITEMS,
@@ -144,14 +145,20 @@ def shooter(item: str, range_m: float) -> Component:
     """
     key = f"SHOOTER_{item.upper()}_{round(range_m)}M"
     direct = item == "gun"
+    anti_radiation = item == "arm"
     return Component(
         key=key,
         text=_rehead(
             _shooter_block(
                 item,
                 range_m,
-                DEFAULT_GUN_RANGE_KM if direct else MISSILE_LAUNCH_ENVELOPE_KM,
+                DEFAULT_GUN_RANGE_KM
+                if direct
+                else DEFAULT_ARM_RANGE_KM
+                if anti_radiation
+                else MISSILE_LAUNCH_ENVELOPE_KM,
                 omni=direct,
+                emitter_only=anti_radiation,
             ),
             "processor shooter WSF_SCRIPT_PROCESSOR",
             f"processor {key} WSF_SCRIPT_PROCESSOR",
