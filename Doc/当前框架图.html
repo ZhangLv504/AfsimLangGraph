@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AfsimLangGraph 当前项目完整框架图</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #eef2f7; }
+  body { padding: 12px; }
+  @media (max-width: 700px) { body { padding: 6px; } }
+</style>
+</head>
+<body>
+<div class="afw">
+  <style>
+    .afw {
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #dbe3ee;
+      --card: #ffffff;
+      --bg: #f3f6fb;
+      --blue: #2563eb;
+      --blue-soft: #e8f0ff;
+      --green: #0f8a5f;
+      --green-soft: #e6f7f0;
+      --violet: #6d4aff;
+      --violet-soft: #f0ecff;
+      --orange: #c2410c;
+      --orange-soft: #fff1e8;
+      --slate-soft: #eef2f7;
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 22px;
+      line-height: 1.55;
+      font-size: 14px;
+    }
+    .afw * { box-sizing: border-box; }
+    .afw h1 { margin: 4px 0 6px; font-size: 26px; letter-spacing: .3px; }
+    .afw h2 { margin: 26px 0 10px; font-size: 16px; display: flex; align-items: center; gap: 8px; }
+    .afw h2::before { content: ""; width: 4px; height: 16px; border-radius: 2px; background: var(--blue); display: inline-block; }
+    .afw .eyebrow { font-size: 12px; letter-spacing: .12em; color: var(--blue); font-weight: 700; text-transform: uppercase; }
+    .afw .sub { color: var(--muted); margin: 0 0 12px; }
+    .afw .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .afw .chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 10px; font-size: 12px; color: #334155; }
+    .afw .chip b { color: var(--blue); }
+    .afw .legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 12px 0 0; font-size: 12px; color: var(--muted); }
+    .afw .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .afw .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+    .afw .dot.blue { background: var(--blue); }
+    .afw .dot.green { background: var(--green); }
+    .afw .dot.violet { background: var(--violet); }
+    .afw .dot.orange { background: var(--orange); }
+    .afw .dot.gray { background: #94a3b8; }
+
+    .afw .flow { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
+    .afw .node {
+      background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+      padding: 10px 12px; min-width: 120px; box-shadow: 0 1px 0 rgba(15,23,42,.03);
+    }
+    .afw .node small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+    .afw .node b { font-size: 13px; }
+    .afw .node.input { border-color: #bfdbfe; background: var(--blue-soft); }
+    .afw .node.gate { border-color: #fed7aa; background: var(--orange-soft); }
+    .afw .arrow { display: flex; align-items: center; color: #94a3b8; font-weight: 700; padding: 0 2px; }
+    .afw .down { text-align: center; color: #94a3b8; font-size: 20px; line-height: 1; margin: 8px 0; }
+
+    .afw .chains { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .afw .chain { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; border-top: 4px solid var(--blue); }
+    .afw .chain.blueprint { border-top-color: var(--green); }
+    .afw .chain.graph { border-top-color: var(--violet); }
+    .afw .chain__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .afw .chain__head b { font-size: 15px; }
+    .afw .chain__head code { font-size: 11px; color: var(--muted); background: var(--slate-soft); padding: 2px 6px; border-radius: 6px; }
+    .afw .steps { border-left: 2px solid #e2e8f0; margin-left: 8px; padding-left: 14px; }
+    .afw .step { position: relative; padding: 4px 0 8px; }
+    .afw .step::before { content: ""; position: absolute; left: -20px; top: 10px; width: 9px; height: 9px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 3px #e8f0ff; }
+    .afw .chain.blueprint .step::before { background: var(--green); box-shadow: 0 0 0 3px #e6f7f0; }
+    .afw .chain.graph .step::before { background: var(--violet); box-shadow: 0 0 0 3px #f0ecff; }
+    .afw .step b { font-size: 13px; }
+    .afw .step small { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
+    .afw .note { margin-top: 4px; background: var(--slate-soft); border: 1px dashed #cbd5e1; border-radius: 10px; padding: 8px 10px; font-size: 11px; color: #475569; }
+    .afw .note b { color: var(--ink); }
+
+    .afw .engine { display: grid; grid-template-columns: 1.1fr 1.4fr; gap: 12px; }
+    .afw .panel { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+    .afw .panel h3 { margin: 0 0 8px; font-size: 14px; }
+    .afw .panel h3 span { font-weight: 400; color: var(--muted); font-size: 11px; margin-left: 6px; }
+    .afw .checks { display: flex; flex-wrap: wrap; gap: 6px; }
+    .afw .check { background: var(--slate-soft); border: 1px solid #e2e8f0; color: #334155; border-radius: 8px; padding: 3px 8px; font-size: 11px; }
+
+    .afw .support { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .afw .support .panel { padding: 12px; }
+    .afw .support h3 { font-size: 13px; }
+    .afw .support p { margin: 6px 0 0; color: var(--muted); font-size: 11px; }
+    .afw .support ul { margin: 6px 0 0; padding-left: 16px; color: #334155; font-size: 11px; }
+    .afw .support li { margin: 2px 0; }
+
+    .afw .boundary { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .afw .boundary .panel { border-left: 4px solid var(--green); }
+    .afw .boundary .panel.out { border-left-color: var(--orange); }
+    .afw .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .afw .tag { border-radius: 999px; padding: 3px 9px; font-size: 11px; border: 1px solid var(--line); background: #fff; }
+    .afw .tag.ok { background: var(--green-soft); border-color: #b7e4d2; color: #0b6b4b; }
+    .afw .tag.out { background: var(--orange-soft); border-color: #fed7aa; color: #9a3412; }
+    .afw .tag.soft { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+
+    .afw .foot { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+
+    @media (max-width: 1100px) {
+      .afw .chains { grid-template-columns: 1fr; }
+      .afw .support { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .afw .engine { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 700px) {
+      .afw { padding: 14px; }
+      .afw .support { grid-template-columns: 1fr; }
+      .afw .boundary { grid-template-columns: 1fr; }
+      .afw h1 { font-size: 21px; }
+    }
+  </style>
+
+  <div class="eyebrow">AfsimLangGraph · 当前工作区（2026-11-23）</div>
+  <h1>当前项目完整框架图</h1>
+  <p class="sub">自然语言需求 → 部署结构 Laydown → AFSIM 工程 → mission.exe → 多层验收 → 留痕 / 修复</p>
+  <div class="chips">
+    <span class="chip"><b>4</b> 平台域</span>
+    <span class="chip"><b>20</b> 角色</span>
+    <span class="chip"><b>10</b> 机型</span>
+    <span class="chip"><b>8</b> 装备</span>
+    <span class="chip"><b>51</b> 条 gold（32 supported / 10 approximated / 9 unsupported）</span>
+    <span class="chip"><b>17</b> 测试文件 / <b>210</b> 项测试</span>
+  </div>
+  <div class="legend">
+    <span><i class="dot blue"></i>部署态主线</span>
+    <span><i class="dot green"></i>三层蓝图（并行）</span>
+    <span><i class="dot violet"></i>自由生成（对照）</span>
+    <span><i class="dot orange"></i>能力边界 / 验收</span>
+    <span><i class="dot gray"></i>支撑与产物</span>
+  </div>
+
+  <h2>入口与路由</h2>
+  <div class="flow">
+    <div class="node input"><b>用户需求</b><small>自然语言想定</small></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>CLI</b><small>11 个子命令</small></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>router.detect_mode</b><small>laydown / laydown+behavior / blueprint / run</small></div>
+    <div class="arrow">→</div>
+    <div class="node gate"><b>capability.scan</b><small>hard / soft / approximated</small></div>
+  </div>
+  <div class="down">↓</div>
+
+  <h2>三条生成链路</h2>
+  <div class="chains">
+    <div class="chain">
+      <div class="chain__head"><b>部署态主线</b><code>build / laydown</code></div>
+      <div class="steps">
+        <div class="step"><b>parse_laydown</b><small>模型只输出部署结构 JSON；最多 3 次</small></div>
+        <div class="step"><b>_normalize</b><small>机型→角色→装备→火力→波次→几何→海陆→航向→巡逻→绕飞</small></div>
+        <div class="step"><b>render</b><small>单文件确定性渲染；同组合复用 platform_type</small></div>
+        <div class="step"><b>statics</b><small>平台/组件/内置类型/实例组件静态检查</small></div>
+        <div class="step"><b>mission.exe -es</b><small>真实加载运行；events.evt 为验收事实源</small></div>
+        <div class="step"><b>evaluate</b><small>契约 / 需求 / 装备 / 几何 / 海陆 / 火力 / 时序 / 行为</small></div>
+        <div class="step"><b>repair</b><small>首次失败后最多 2 轮；块级补丁优先，整份重写兜底</small></div>
+        <div class="step"><b>manifest + 留痕</b><small>laydown.json / main.txt / events.evt / attempts</small></div>
+      </div>
+      <div class="note"><b>特点：</b>模型不接触工程正文，错误面收缩到槽位取值；模板之外的结构无法表达。</div>
+    </div>
+
+    <div class="chain blueprint">
+      <div class="chain__head"><b>三层蓝图</b><code>blueprint</code></div>
+      <div class="steps">
+        <div class="step"><b>catalog</b><small>雷达/光电/ESM/干扰/射手/航迹处理器 → 具名组件 + 参数指纹</small></div>
+        <div class="step"><b>compose</b><small>globals.txt + components/*.txt + main.txt</small></div>
+        <div class="step"><b>customer</b><small>整体替换 / 派生覆写；客户配置不经模型</small></div>
+        <div class="step"><b>statics</b><small>组件定义与挂载按列首位置区分</small></div>
+        <div class="step"><b>mission.exe -es</b><small>与单文件链路同一套引擎</small></div>
+        <div class="step"><b>evaluate</b><small>复用 laydown.deploy；可挂 check_patch 降级客户项</small></div>
+        <div class="step"><b>manifest + 留痕</b><small>main / globals / components / customer / events</small></div>
+      </div>
+      <div class="note"><b>特点：</b>组件可替换、可派生；8 条场景事件与单文件链路逐项一致。</div>
+    </div>
+
+    <div class="chain graph">
+      <div class="chain__head"><b>自由生成</b><code>run（对照）</code></div>
+      <div class="steps">
+        <div class="step"><b>parse_requirement</b><small>契约 JSON；Pydantic 校验，失败降级</small></div>
+        <div class="step"><b>retrieve</b><small>RAG 检索技能语料 Top-8</small></div>
+        <div class="step"><b>generate</b><small>首轮整份生成；修复轮只改文件</small></div>
+        <div class="step"><b>write</b><small>文件校验、output 预建、逐轮留痕</small></div>
+        <div class="step"><b>validate</b><small>静态检查 + mission.exe</small></div>
+        <div class="step"><b>assess</b><small>确定性检查 + 验收模型补充</small></div>
+        <div class="step"><b>fix</b><small>错误关键词 → ref/lesson + 技能语料</small></div>
+        <div class="step"><b>finalize</b><small>汇总 manifest；LangGraph checkpoint</small></div>
+      </div>
+      <div class="note"><b>特点：</b>StateGraph + SQLite checkpoint；当前 graph 通过率低，保留用于对照与开放场景实验。</div>
+    </div>
+  </div>
+
+  <h2>引擎层与验收层</h2>
+  <div class="engine">
+    <div class="panel">
+      <h3>AFSIM 2.9 适配层 <span>afsim/</span></h3>
+      <div class="flow">
+        <div class="node"><b>statics.py</b><small>静态引用 / 类型 / 类别</small></div>
+        <div class="arrow">→</div>
+        <div class="node"><b>runner.py</b><small>mission.exe -es / 超时 / 报错</small></div>
+        <div class="arrow">→</div>
+        <div class="node"><b>evt.py</b><small>events.evt 解析 / 事件统计</small></div>
+      </div>
+      <p class="note" style="margin-top:10px">支撑：<b>builtin_types.py</b>（官方模型索引与类别映射）、<b>afsim2.9en/</b>（运行时与 demo）、<b>config.py</b>（AFSIM_HOME / OLLAMA_HOST）。</p>
+    </div>
+    <div class="panel">
+      <h3>验收与修复 <span>build.py / checks.py / capability.py</span></h3>
+      <div class="checks">
+        <span class="check">契约结构</span><span class="check">需求原文</span><span class="check">阵营 / 数量</span>
+        <span class="check">装备适配</span><span class="check">几何 / 编队</span><span class="check">海陆位置</span>
+        <span class="check">探测 / 干扰</span><span class="check">通信 / 火力</span><span class="check">时序 / 行为</span>
+        <span class="check">J/S ≥ 10 dB</span><span class="check">能力边界</span><span class="check">manifest.checks</span>
+      </div>
+      <p class="note" style="margin-top:10px"><b>失败处理：</b>解析 ≤3 次；验收失败 ≤2 轮修复；行为片段 ≤3 次；渲染错误按代码 bug 处理，不回灌模型。</p>
+    </div>
+  </div>
+
+  <h2>支撑层</h2>
+  <div class="support">
+    <div class="panel">
+      <h3>目录与模板</h3>
+      <ul>
+        <li><b>schema.py</b>：4 域 / 8 装备</li>
+        <li><b>roles.py</b>：20 角色 + 角色 mover</li>
+        <li><b>platforms.py</b>：10 机型（RCS/雷达/包线）</li>
+        <li><b>render.py</b>：mover + 传感器 + 武器块</li>
+        <li><b>blueprint/catalog.py</b>：具名组件</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>知识 / RAG</h3>
+      <ul>
+        <li><b>afsim-tools/</b>：两套技能语料</li>
+        <li><b>rag/chunker</b> → <b>embed</b>（bge-m3）</li>
+        <li><b>data/chroma</b>：afsim_corpus</li>
+        <li><b>rag/errors</b>：报错关键词 / ref / lesson</li>
+        <li>部署态主线不检索；服务行为片段与 graph</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>运行时 / 配置</h3>
+      <ul>
+        <li><b>afsim2.9en/</b>：mission.exe + demo</li>
+        <li><b>llm.py</b>：Ollama /api/chat</li>
+        <li><b>config.py</b>：冻结 Settings</li>
+        <li><b>data/checkpoints.sqlite</b>：graph 状态</li>
+        <li>模型：qwen2.5-coder-7b / bge-m3</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>质量 / 回归</h3>
+      <ul>
+        <li><b>pytest</b>：17 文件 / 210 项</li>
+        <li><b>gold.json</b>：51 条（32/10/9）</li>
+        <li><b>scripts/eval_nlu.py</b>：覆盖率 / pass@N</li>
+        <li><b>regression.py</b>：部署态 13/13</li>
+        <li><b>missile_probe.py</b>：PCA / 命中 / 毁伤</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>产物 / 持久化</h3>
+      <ul>
+        <li><b>workspace/runs/&lt;run_id&gt;/</b></li>
+        <li>manifest / laydown / main / events</li>
+        <li><b>workspace/regressions/</b></li>
+        <li><b>workspace/nlu/</b> / <b>experiments/</b></li>
+        <li><b>data/chroma/</b> / <b>checkpoints.sqlite</b></li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>当前能力边界</h2>
+  <div class="boundary">
+    <div class="panel">
+      <h3>已覆盖（边界内）</h3>
+      <div class="tags">
+        <span class="tag ok">4 域</span><span class="tag ok">20 角色</span><span class="tag ok">10 机型</span><span class="tag ok">8 装备</span>
+        <span class="tag ok">位置 / 航路</span><span class="tag ok">波次 / 编队</span><span class="tag ok">朝向 / 时长</span><span class="tag ok">探测距离</span>
+        <span class="tag ok">坦克 / 步战车直瞄</span><span class="tag ok">L0 可加载</span><span class="tag ok">L1 部分</span><span class="tag ok">L2 少量</span>
+      </div>
+      <p class="note" style="margin-top:10px">对外声明：supported 范围内“声称成功精确率 100% + 静默错误 0”；这只是 gold 覆盖的子集，不是完整覆盖矩阵。</p>
+    </div>
+    <div class="panel out">
+      <h3>当前边界外（含目标覆盖）</h3>
+      <div class="tags">
+        <span class="tag out">space / 卫星（目标覆盖）</span><span class="tag out">航母舰载机作业（目标覆盖）</span><span class="tag out">ARM / TBM（目标覆盖）</span>
+        <span class="tag out">spg / spaa（目标覆盖）</span><span class="tag out">编制 / units[]</span><span class="tag out">phases / L3</span>
+        <span class="tag out">L2 链闭合</span><span class="tag out">声呐 / 鱼雷 / 光学 / 路由</span>
+      </div>
+      <p class="note" style="margin-top:10px"><b>拦截策略：</b>编制软拦（继续生成、整体判 unsupported）；space / 非 aam-sam-gun 武器 / 间瞄车辆硬拦（解析前失败）；区域尺寸、队形形状、否定、指代记为 approximated。</p>
+    </div>
+  </div>
+
+  <div class="foot">
+    <span>依据：afsim_lg/ 当前代码、Doc/当前能力边界.md、架构.md、tests/nlu/gold.json</span>
+    <span>注：工作区有未提交改动；数字以当前代码与 gold 为准。</span>
+  </div>
+</div>
+</body>
+</html>

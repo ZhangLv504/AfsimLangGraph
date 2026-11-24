@@ -16,7 +16,10 @@ AFSIM 允许在全局作用域定义 `sensor 名字 基类型`，平台类型里
 from dataclasses import dataclass
 
 from afsim_lg.laydown.render import (
+    DEFAULT_GUN_RANGE_KM,
     DEFAULT_RADAR_RANGE_NM,
+    FIRE_ITEMS,
+    MISSILE_LAUNCH_ENVELOPE_KM,
     _comm_block,
     _eoir_block,
     _esm_block,
@@ -134,12 +137,22 @@ def jammer(frequency_mhz: float) -> Component:
 
 
 def shooter(item: str, range_m: float) -> Component:
-    """自动交战脚本预设：弹种与射程进名字，不同射程各自一份。"""
+    """自动交战脚本预设：弹种与射程进名字，不同射程各自一份。
+
+    直瞄（`gun`）的包线与离轴规则和导弹不同：包线 3 km、炮塔全向，必须把
+    这两个参数一并传下去，否则蓝图链路会退化成“导弹式”的 40 km/45°。
+    """
     key = f"SHOOTER_{item.upper()}_{round(range_m)}M"
+    direct = item == "gun"
     return Component(
         key=key,
         text=_rehead(
-            _shooter_block(item, range_m),
+            _shooter_block(
+                item,
+                range_m,
+                DEFAULT_GUN_RANGE_KM if direct else MISSILE_LAUNCH_ENVELOPE_KM,
+                omni=direct,
+            ),
             "processor shooter WSF_SCRIPT_PROCESSOR",
             f"processor {key} WSF_SCRIPT_PROCESSOR",
         ),
@@ -172,7 +185,7 @@ def weapon_mounts(platform: PlatformSpec) -> list[str]:
     链路保持原样，不做组件化。
     """
     lines: list[str] = []
-    for item in ("aam", "sam"):
+    for item in FIRE_ITEMS:
         if item in platform.equipment:
             lines += _weapon_block(
                 item,

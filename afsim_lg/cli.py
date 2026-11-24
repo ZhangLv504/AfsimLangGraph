@@ -43,6 +43,7 @@ def _laydown_summary(report: dict) -> dict:
         "mission": report["mission"],
         "checks": report["checks"],
         "evidence": report["evidence"],
+        "capabilities": report.get("capabilities", {}),
         "manifest": str(Path(report["run_dir"]) / "manifest.json"),
     }
 

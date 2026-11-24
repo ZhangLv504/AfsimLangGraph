@@ -23,8 +23,9 @@ from afsim_lg.blueprint.customer import CustomerComponent
 from afsim_lg.config import get_settings
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
+    DEFAULT_GUN_RANGE_KM,
     DEFAULT_WEAPON_RANGE_KM,
-    DOMAIN_MOVER,
+    FIRE_ITEMS,
     EVENT_ENABLES,
     _globals,
     _model_signature_name,
@@ -32,6 +33,7 @@ from afsim_lg.laydown.render import (
     instance_creation_sec,
     instance_names,
     instances_per_wave,
+    mover_of,
     offset_route,
     resolve_routes,
     type_name,
@@ -62,8 +64,11 @@ def _scene_radar_range(laydown: Laydown, platform: PlatformSpec) -> float | None
 
 
 def _scene_weapon_range(platform: PlatformSpec) -> float:
-    """交战门限（米）：与单文件链路同一套默认值。"""
-    return (platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM) * 1000.0
+    """交战门限（米）：与单文件链路同一套默认值（直瞄 3 km，导弹 12 km）。"""
+    if platform.weapon_range_km:
+        return platform.weapon_range_km * 1000.0
+    direct = "gun" in platform.equipment and not ({"aam", "sam"} & set(platform.equipment))
+    return (DEFAULT_GUN_RANGE_KM if direct else DEFAULT_WEAPON_RANGE_KM) * 1000.0
 
 
 class _Collector:
@@ -154,7 +159,7 @@ def _mount_slot(
         component = catalog.track_proc(platform)
     elif slot == "shooter":
         item = next(
-            item for item in ("aam", "sam") if item in platform.equipment
+            item for item in FIRE_ITEMS if item in platform.equipment
         )
         component = catalog.shooter(item, _scene_weapon_range(platform))
     else:  # pragma: no cover - 槽位是常量集合，走不到这里
@@ -176,13 +181,13 @@ def _platform_type_block(
         lines.append(f"   radar_signature {_model_signature_name(model)}")
     if platform.domain == "air":
         lines.append("   spatial_domain air")
-    lines += [f"   mover {DOMAIN_MOVER[platform.domain]}", "   end_mover", ""]
+    lines += [f"   mover {mover_of(platform)}", "   end_mover", ""]
 
     for slot in ("radar", "eoir", "esm", "jammer"):
         if slot in platform.equipment:
             lines += _mount_slot(slot, platform, laydown, overrides, collector)
     lines += catalog.weapon_mounts(platform)
-    if {"aam", "sam"} & set(platform.equipment):
+    if set(FIRE_ITEMS) & set(platform.equipment):
         lines += _mount_slot("shooter", platform, laydown, overrides, collector)
     if "radar" in platform.equipment or "comm" in platform.equipment:
         lines += _mount_slot("track_proc", platform, laydown, overrides, collector)

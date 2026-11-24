@@ -25,6 +25,8 @@ class Role:
     # 典型飞行包线，超出时按边界夹取
     alt_m: tuple[float, float]
     speed_kts: tuple[float, float]
+    # 角色专属 mover；为空时按 domain 取默认。直升机与固定站点靠它区分
+    mover: str | None = None
 
 
 ROLES: tuple[Role, ...] = (
@@ -77,6 +79,7 @@ ROLES: tuple[Role, ...] = (
         "helicopter", "直升机",
         ("直升机", "helicopter"),
         "air", ("radar",), (30.0, 3000.0), (0.0, 190.0),
+        "WSF_ROTORCRAFT_MOVER",
     ),
     Role(
         "destroyer", "驱逐舰",
@@ -104,9 +107,21 @@ ROLES: tuple[Role, ...] = (
         "subsurface", ("comm",), (-400.0, -20.0), (3.0, 25.0),
     ),
     Role(
+        "tank", "坦克",
+        ("主战坦克", "坦克", "tank"),
+        "ground", ("gun",), (0.0, 0.0), (0.0, 30.0),
+    ),
+    Role(
+        "ifv", "步战车",
+        ("步战车", "步兵战车", "装甲车", "ifv"),
+        "ground", ("gun",), (0.0, 0.0), (0.0, 35.0),
+    ),
+    Role(
         "radar_site", "雷达站",
         ("雷达站", "地面雷达", "radar station", "radar site"),
-        "surface", ("radar",), (0.0, 0.0), (0.0, 0.0),
+        # 固定站点走地面 mover：用 WSF_SURFACE_MOVER 会把雷达站当成舰船，
+        # 既语义不对，也会被“整场景入海”与海陆检查当成水面平台处理
+        "ground", ("radar",), (0.0, 0.0), (0.0, 0.0),
     ),
     Role(
         "sam_site", "地空导弹阵地",

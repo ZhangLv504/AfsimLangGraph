@@ -12,6 +12,7 @@
 import math
 
 from afsim_lg.laydown.platforms import PlatformModel, model_by_key
+from afsim_lg.laydown.roles import role_by_key
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 EARTH_RADIUS_KM = 6371.0
@@ -49,10 +50,24 @@ EVENT_ENABLES = [
 ]
 
 # 装备缩写用于拼接 platform_type 名，保证同型平台复用同一个类型定义
-EQUIP_CODE = {"radar": "R", "eoir": "O", "esm": "E", "jammer": "J", "aam": "M", "sam": "S"}
+EQUIP_CODE = {
+    "radar": "R",
+    "eoir": "O",
+    "esm": "E",
+    "jammer": "J",
+    "aam": "M",
+    "sam": "S",
+    "gun": "G",
+}
 
 # 火力装备名到武器名，武器名同时用作 platform_type 内的 weapon 实例名
-MISSILE_WEAPON = {"aam": "AAM", "sam": "SAM"}
+MISSILE_WEAPON = {"aam": "AAM", "sam": "SAM", "gun": "GUN"}
+
+# 会挂武器块的装备；弹量/射程/装填参数参与类型命名，四者共用一套后缀规则
+FIRE_ITEMS = ("aam", "sam", "gun")
+
+# 直瞄火炮的默认交战距离（km）：坦克主炮的有效直瞄距离就是这个量级
+DEFAULT_GUN_RANGE_KM = 3.0
 
 # 每种空间域对应的 mover 与是否必须显式声明 spatial_domain
 DOMAIN_MOVER = {
@@ -61,6 +76,26 @@ DOMAIN_MOVER = {
     "surface": "WSF_SURFACE_MOVER",
     "subsurface": "WSF_SUBSURFACE_MOVER",
 }
+
+
+def mover_of(platform: PlatformSpec) -> str:
+    """平台 mover：角色显式指定优先，其次按域默认。
+
+    直升机的 `WSF_ROTORCRAFT_MOVER` 与固定站点的 `WSF_GROUND_MOVER` 是
+    角色属性而不是域属性——同为 air 域，固定翼和旋翼的 mover 不一样。
+
+    Args:
+        platform: 平台声明。
+
+    Returns:
+        AFSIM mover 类型名。
+    """
+    role = role_by_key(platform.role)
+    if role and role.mover:
+        return role.mover
+    # 角色比声明更权威：模型常常不填 domain，归一化才会按角色补齐
+    domain = role.domain if role else platform.domain
+    return DOMAIN_MOVER[domain]
 
 
 def to_dms(value: float, is_lat: bool) -> str:
@@ -243,7 +278,7 @@ def type_name(platform: PlatformSpec) -> str:
     if model:
         scope += f"_{model.key.upper()}"
     name = f"{scope}_{_equipment_key(platform)}"
-    if {"aam", "sam"} & set(platform.equipment):
+    if set(FIRE_ITEMS) & set(platform.equipment):
         if platform.weapon_quantity != 2:
             name += f"_q{platform.weapon_quantity}"
         if platform.weapon_range_km:
@@ -307,6 +342,8 @@ def _missile_globals(equipment: set[str]) -> list[str]:
         "",
         "platform_type MISSILE WSF_PLATFORM",
         "   category missile",
+        # 与 GUN_SHELL 共用“弹药”标记，交战脚本据此跳过在飞的弹丸
+        "   category WEAPON",
         "   radar_signature MISSILE_RADAR_SIG",
         "   mover WSF_GUIDED_MOVER",
         "      total_mass       188.0 lbm",
@@ -351,6 +388,53 @@ def _missile_globals(equipment: set[str]) -> list[str]:
     return lines
 
 
+def _gun_globals() -> list[str]:
+    """直瞄火炮的弹丸与武器定义：只有平台真的挂了 `gun` 才输出。
+
+    弹丸用 `WSF_STRAIGHT_LINE_MOVER` 直飞目标航迹，不再建气动/质量/初速表——
+    直瞄的交战距离只有几公里，直线近似的误差远小于战术意义，而少一套气动
+    表就少一个每次都要调参的变量（`WSF_UNGUIDED_MOVER` 是后续保真度选项）。
+
+    引信必须用通用 `WSF_WEAPON_FUSE`：`WSF_GROUND_TARGET_FUSE` 打地面目标时
+    会在开火瞬间判 MISS（实测 3.005 s 自毁），空中目标引信则依赖目标域。
+
+    Returns:
+        全局定义行：弹丸平台类型、战斗部、武器。
+    """
+    return [
+        "platform_type GUN_SHELL WSF_PLATFORM",
+        "   icon projectile",
+        # 交战脚本按“最近的敌方平台”选目标，弹丸本身也是敌方平台：不打标记
+        # 就会拿炮弹打炮弹（实测一半发射是朝对方在飞的弹丸开火）
+        "   category WEAPON",
+        "   mover WSF_STRAIGHT_LINE_MOVER",
+        "      average_speed 1200 m/s",
+        "      update_interval 0.01 sec",
+        "   end_mover",
+        # 近炸引信：靠与目标平台的最近点起爆，才能产生 WEAPON_HIT
+        "   processor fuse WSF_WEAPON_FUSE",
+        "      update_interval 0.01 sec",
+        "      fine_update_interval 0.005 sec",
+        "      gross_proximity_range 100 m",
+        "      hit_proximity_range 5 m",
+        "      use_current_target",
+        "   end_processor",
+        "end_platform_type",
+        "",
+        "weapon_effects GUN_EFFECT WSF_GRADUATED_LETHALITY",
+        "   radius_and_pk 10.0 m 0.9",
+        "end_weapon_effects",
+        "",
+        "weapon GUN WSF_EXPLICIT_WEAPON",
+        "   launched_platform_type GUN_SHELL",
+        "   weapon_effects GUN_EFFECT",
+        # 弹丸不继承车体速度：车辆在跑动时开炮，继承速度会让弹道歪掉
+        "   ignore_launch_platform_velocity true",
+        "end_weapon",
+        "",
+    ]
+
+
 def _weapon_block(
     item: str, quantity: int, depth: int, increment: int | None = None
 ) -> list[str]:
@@ -362,7 +446,7 @@ def _weapon_block(
     “打 2 装 3”：挂架打空后一次补 3 枚，下一轮能连打 3 发。
 
     Args:
-        item: `aam` 或 `sam`。
+        item: `aam` / `sam` / `gun`。
         quantity: 总弹量，来自需求里的“N 枚”。
         depth: 挂架深度（首轮挂几枚）。
         increment: 每次装填枚数；None 表示与挂架深度相同。
@@ -389,7 +473,12 @@ def _weapon_block(
     return lines
 
 
-def _shooter_block(item: str, range_m: float) -> list[str]:
+def _shooter_block(
+    item: str,
+    range_m: float,
+    envelope_km: float = MISSILE_LAUNCH_ENVELOPE_KM,
+    omni: bool = False,
+) -> list[str]:
     """自动交战脚本：每隔几秒找发射包线内最近的敌方平台开一炮。
 
     两个圈不是一回事：`MAX_RANGE` 是需求给的**验收口径**（“射程 80 公里”），
@@ -409,11 +498,14 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
     Args:
         item: 武器实例名。
         range_m: 需求给的交战门限（米）。
+        envelope_km: 模板武器真正能打到的距离；与 `range_m` 取小值作为发射门限。
+        omni: 是否忽略离轴门限。坦克炮塔可全向转动，车辆即使 30 kt 行进中
+            也应该允许侧向开火，不能套飞机的机头朝向约束。
 
     Returns:
         渲染出的 processor 块行。
     """
-    fire_range_m = min(range_m, MISSILE_LAUNCH_ENVELOPE_KM * 1000.0)
+    fire_range_m = min(range_m, envelope_km * 1000.0)
     return [
         "   processor shooter WSF_SCRIPT_PROCESSOR",
         "      script_variables",
@@ -421,6 +513,7 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
         f"         double FIRE_RANGE = {fire_range_m:g};",
         # 离轴角太大时导弹要先掉头，末段能量不够；实战也是大致对准才发射
         f"         double OFF_BORESIGHT = {FIRE_OFF_BORESIGHT_DEG:g};",
+        f"         bool OMNI = {'true' if omni else 'false'};",
         f"         double FIRE_GAP = {DEFAULT_FIRE_GAP_SEC:g};",
         f"         double RELOAD_WAIT = {DEFAULT_RELOAD_SEC:g};",
         f"         double next_shot = {DEFAULT_FIRE_GAP_SEC:g};",
@@ -437,7 +530,10 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
         "               for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)",
         "               {",
         "                  WsfPlatform tgt = WsfSimulation.PlatformEntry(i);",
-        "                  if (tgt.IsValid() && tgt.Side() != PLATFORM.Side())",
+        # 弹丸也是敌方平台且往往更近：不排除就会看到“拿炮弹打炮弹”，
+        # 命中数虚低（实测 4v2 场景 12 发里 9 发朝对方弹丸开火）
+        "                  if (tgt.IsValid() && tgt.Side() != PLATFORM.Side()"
+        ' && !tgt.CategoryMemberOf("WEAPON"))',
         "                  {",
         "                     double r = PLATFORM.SlantRangeTo(tgt);",
         # 离轴角 = 目标方位相对本机航向的夹角。不能用 HeadingDifferenceOf：
@@ -447,10 +543,10 @@ def _shooter_block(item: str, range_m: float) -> list[str]:
         "                     double off = PLATFORM.RelativeBearingTo(tgt);",
         "                     if (off > 180.0) off = off - 360.0;",
         "                     if (off < -180.0) off = off + 360.0;",
-        # 地面/水面阵地是静止的，发射架可全向转动，不该受机头朝向约束。
-        # 这里不用三目运算符：AFSIM 脚本解析器不认 `?:`（实测报 `";" expected`）
+        # 地面/水面阵地是静止的，发射架可全向转动；炮塔平台（omni）行进中
+        # 也能侧向开火，两者都不受机头朝向约束
         "                     double limit = OFF_BORESIGHT;",
-        "                     if (PLATFORM.Speed() < 1.0) limit = 180.0;",
+        "                     if (OMNI || PLATFORM.Speed() < 1.0) limit = 180.0;",
         "                     if (r <= best_range && off <= limit && off >= -limit)",
         "                     {",
         "                        best_range = r;",
@@ -672,7 +768,7 @@ def _platform_type_block(
         lines.append(f"   radar_signature {_model_signature_name(model)}")
     if platform.domain == "air":
         lines.append("   spatial_domain air")
-    lines.append(f"   mover {DOMAIN_MOVER[platform.domain]}")
+    lines.append(f"   mover {mover_of(platform)}")
     lines.append("   end_mover")
     lines.append("")
 
@@ -688,10 +784,14 @@ def _platform_type_block(
         lines += _esm_block(frequency_mhz)
     if "jammer" in platform.equipment:
         lines += _jammer_block(frequency_mhz)
-    fire_items = [item for item in ("aam", "sam") if item in platform.equipment]
-    weapon_range_m = (
-        platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
-    ) * 1000.0
+    fire_items = [item for item in FIRE_ITEMS if item in platform.equipment]
+    # 直瞄火炮的交战距离由炮口决定，不能沿用导弹的 12 km 默认值
+    default_range_km = (
+        DEFAULT_WEAPON_RANGE_KM
+        if set(fire_items) & {"aam", "sam"}
+        else DEFAULT_GUN_RANGE_KM
+    )
+    weapon_range_m = (platform.weapon_range_km or default_range_km) * 1000.0
     for item in fire_items:
         lines += _weapon_block(
             item,
@@ -701,7 +801,13 @@ def _platform_type_block(
         )
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
     if fire_items:
-        lines += _shooter_block(fire_items[0], weapon_range_m)
+        direct = fire_items[0] == "gun"
+        lines += _shooter_block(
+            fire_items[0],
+            weapon_range_m,
+            DEFAULT_GUN_RANGE_KM if direct else MISSILE_LAUNCH_ENVELOPE_KM,
+            omni=direct,
+        )
     # 有雷达或需要共享航迹时才挂处理器，避免空处理器被引擎忽略
     if "radar" in platform.equipment or "comm" in platform.equipment:
         lines += _track_processor(platform)
@@ -732,6 +838,10 @@ def _platform_instance(
         渲染出的 platform 块行。
     """
     lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
+    # 静止平台没有航路，朝向只能靠 heading 命令表达；有航路时首段方向
+    # 已经决定了朝向，这里再写一次也不会冲突（引擎按最后一条命令生效）。
+    if platform.heading_deg is not None:
+        lines.append(f"   heading {platform.heading_deg:g} deg")
     if creation_sec > 0:
         lines.append(f"   creation_time {creation_sec:g} sec")
     if len(route) >= 2:
@@ -778,9 +888,11 @@ def _globals(laydown: Laydown) -> list[str]:
         "",
     ]
     # 火力构件只在真的挂载时输出，避免空工程里塞一堆没用的导弹定义
-    lines += _missile_globals(
-        {item for platform in laydown.platforms for item in platform.equipment}
-    )
+    equipment = {item for platform in laydown.platforms for item in platform.equipment}
+    lines += _missile_globals(equipment)
+    # 直瞄弹药与导弹是两套独立构件，互不依赖
+    if "gun" in equipment:
+        lines += _gun_globals()
 
     # 任一方有通信需求才建网络，否则 group 会成为空壳
     if any(platform.commander or "comm" in platform.equipment for platform in laydown.platforms):

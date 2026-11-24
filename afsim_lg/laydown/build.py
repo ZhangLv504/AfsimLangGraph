@@ -26,6 +26,7 @@ from afsim_lg.laydown.behavior import EDIT_PLATFORM_RE
 from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
 from afsim_lg.laydown.behavior import merge as merge_behavior
+from afsim_lg.laydown.capability import CapabilityReport, scan
 from afsim_lg.laydown.geo import is_land, nearest_water
 from afsim_lg.laydown.platforms import (
     MODELS,
@@ -35,6 +36,7 @@ from afsim_lg.laydown.platforms import (
     model_mentioned,
 )
 from afsim_lg.laydown.render import (
+    DEFAULT_GUN_RANGE_KM,
     DEFAULT_WEAPON_RANGE_KM,
     EARTH_RADIUS_KM,
     destination,
@@ -48,12 +50,18 @@ from afsim_lg.laydown.render import (
 )
 from afsim_lg.laydown.roles import (
     REQUIRED_ROLE_WORDS,
+    ROLES,
     catalog_text,
     role_by_key,
     role_by_name,
     role_mentioned,
 )
-from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+from afsim_lg.laydown.schema import (
+    MAX_PLATFORM_COUNT,
+    Laydown,
+    PlatformSpec,
+    Waypoint,
+)
 from afsim_lg.llm import chat
 
 LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解析成"初始部署态" JSON，只输出 JSON，不要解释。
@@ -81,13 +89,15 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 规则：
 - name 用英文小写加下划线，同一方内不重名；count 表示同型平台数量。
 - 需求里每提到一个阵营，就必须为该阵营单独输出至少一个平台对象。写“蓝方 1 架战斗机在对面空域”时，要输出一个 side 为 blue 的独立平台，不能并入红方。
+- 需求用“和/以及/、”并列多个平台时（如“2 架战斗机和 1 艘驱逐舰”），每个平台单独输出一个对象；水面舰艇、潜艇、地面雷达站同样是平台，不能因为它在句子里像背景描述就省略，也不要把两个不同角色合并成一个对象。
 - domain 只能是 air / ground / surface / subsurface。
-- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）。
+- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
-- 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
+- 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
+- 需求写明“朝北/朝南/朝向 45 度/航向 090”这类绝对朝向时，给对应平台填 heading_deg（正北 0，顺时针 0-360）；只写“向东飞行/巡逻”时用 route 表达，不要填 heading_deg。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
 - 每一方至少有一个平台 commander 为 true，作为指挥节点。
 - 没有相对关系时，红蓝双方坐标拉开 30-80 公里，保证雷达能互相探测到；需求没给经纬度就用任务区附近的合理坐标（如 30N/120E），绝不能写 0,0。
@@ -95,8 +105,8 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 同型多平台要写 spacing_km：需求给了“间距/间隔 N 公里”就写 N，否则写 1-3；spacing_bearing_deg 默认 90，不要留 0，否则几架飞机会叠在一个点上。
 - 需求写了“探测/发现/作用距离 N 公里”时填 radar_range_km；没写就不要填。
 - 预警机 / 侦察机 / 反潜机这类平台要带 radar（必要时加 esm 或 eoir）。
-- 火力与电子战装备（aam / sam / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。
-- 不要虚构需求里没有的平台；潜艇不挂 radar 与 aam，地面/水面平台不挂 aam，空中平台不挂 sam。
+- 火力与电子战装备（aam / sam / gun / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。坦克与步战车的 gun 由角色自动补齐，不用手写。
+- 不要虚构需求里没有的平台；潜艇不挂 radar 与 aam，地面/水面平台不挂 aam，空中平台不挂 sam 与 gun。
 """
 
 # 角色目录直接拼进 prompt：7B 对结构化参数的检索并不可靠，写死在提示里更稳
@@ -162,6 +172,34 @@ DIRECTIONS = {
     "正南": 180.0, "南侧": 180.0, "以南": 180.0,
     "正西": 270.0, "西侧": 270.0, "以西": 270.0,
 }
+# 绝对朝向只认“朝北/朝向 45 度/航向 090”，不把“向东飞行”当朝向——
+# 后者由 route 表达，强制要求 heading_deg 会把正常航路判失败。
+HEADING_WORDS = {
+    "正北": 0.0, "北侧": 0.0, "北": 0.0,
+    "东北": 45.0, "正东": 90.0, "东侧": 90.0, "东": 90.0,
+    "东南": 135.0, "正南": 180.0, "南侧": 180.0, "南": 180.0,
+    "西南": 225.0, "正西": 270.0, "西侧": 270.0, "西": 270.0,
+    "西北": 315.0,
+}
+HEADING_PHRASE_RE = re.compile(
+    r"(?:朝|朝向|航向|机头)\s*"
+    r"(正北|北侧|北|东北|正东|东侧|东|东南|正南|南侧|南|西南|正西|西侧|西|西北)"
+    r"(?:\s*方向)?"
+)
+HEADING_DEGREE_RE = re.compile(r"(?:朝向|航向)\s*(\d+(?:\.\d+)?)\s*度")
+
+
+def _heading_target(requirement: str) -> tuple[float, int] | None:
+    """抽出需求里的绝对朝向，返回 (角度, 匹配位置)；没有时返回 None。"""
+    degree = HEADING_DEGREE_RE.search(requirement)
+    if degree:
+        return float(degree.group(1)) % 360.0, degree.start()
+    phrase = HEADING_PHRASE_RE.search(requirement)
+    if phrase:
+        return HEADING_WORDS[phrase.group(1)], phrase.start()
+    return None
+
+
 # 编队间隔的显式写法；“间距 5 公里”
 FORMATION_RE = re.compile(r"(?:间距|间隔)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
 # 雷达作用距离：“探测 80 公里”“作用距离 120 公里”
@@ -179,10 +217,10 @@ WEAPON_RANGE_RE = re.compile(
 
 # 域与装备的物理约束：违反即视为模型臆造，不靠引擎兜底
 DOMAIN_FORBIDDEN = {
-    "subsurface": {"radar": "潜艇不挂雷达", "aam": "潜艇不挂空空导弹"},
+    "subsurface": {"radar": "潜艇不挂雷达", "aam": "潜艇不挂空空导弹", "gun": "潜艇不挂直瞄火炮"},
     "ground": {"aam": "地面平台不挂空空导弹"},
     "surface": {"aam": "水面平台不挂空空导弹"},
-    "air": {"sam": "空中平台不挂地空导弹"},
+    "air": {"sam": "空中平台不挂地空导弹", "gun": "空中平台不挂直瞄火炮"},
 }
 # 只对“会改变场景性质”的装备做“需求未提及”约束。传感器（radar/eoir/esm）
 # 属于机型常识，加严会误杀“战斗机默认带雷达”这类合理默认。
@@ -192,10 +230,44 @@ EQUIPMENT_TERMS = {
     "sam": ("导弹", "地空", "防空", "火力", "打击", "交战", "发射"),
 }
 
+# 会真的开火的装备。直瞄火炮与导弹共用交战判定，但默认射程不同——
+# 坦克主炮 3 km，导弹 12 km，混用会让“超出射程只验挂载”判错。
+FIRE_EQUIPMENT = ("aam", "sam", "gun")
+
+
+def _fire_range_km(platform: PlatformSpec) -> float:
+    """平台的火力射程（km）：需求给了就用需求的，否则按弹种取默认值。"""
+    if platform.weapon_range_km:
+        return platform.weapon_range_km
+    if "gun" in platform.equipment and not ({"aam", "sam"} & set(platform.equipment)):
+        return DEFAULT_GUN_RANGE_KM
+    return DEFAULT_WEAPON_RANGE_KM
+
 
 def _check(name: str, ok: bool, detail: str) -> dict:
     """构造统一结构的检查项，与 `graph.checks` 保持同样的三键格式。"""
     return {"name": name, "ok": ok, "detail": detail}
+
+
+def _capability_check(
+    capability: CapabilityReport,
+    items: tuple | None = None,
+    name: str = "能力边界",
+) -> dict | None:
+    """能力边界检查：把命中的项拼成一条失败检查。
+
+    Args:
+        capability: 扫描结果。
+        items: 只报这个子集；不传时用全部命中项。
+        name: 检查项名称。软拦单独叫「能力边界（软拦）」，便于和硬拦区分。
+
+    Returns:
+        检查项；没有对应项时为 None。
+    """
+    chosen = capability.items if items is None else items
+    if not chosen:
+        return None
+    return _check(name, False, capability.detail(chosen))
 
 
 def _platform_count_hint(requirement: str) -> int:
@@ -210,7 +282,17 @@ def _platform_count_hint(requirement: str) -> int:
     Returns:
         平台个数；无法确定时为 0。
     """
-    if "各" in requirement or "分别" in requirement:
+    # “各 2 架”“分别 3 艘”无法折算成单一总量，跳过核对；
+    # 但“间隔分别是 20 秒和 40 秒”里的“分别”与兵力无关，不能据此放弃数量检查。
+    if re.search(
+        r"(?:各|分别)\s*(?:为|是|有)?\s*(?:\d+|[一二两三四五六七八九十])\s*"
+        r"(?:架|艘|辆|台|部|门|枚)",
+        requirement,
+    ):
+        return 0
+    # 编制/车辆级数量不是平台数：31 辆坦克 + 30 辆步战车不能当成 61 个平台。
+    # 这类需求由 capability 扫描判 unsupported，数量提示直接放弃。
+    if scan(requirement).has_org_or_vehicle:
         return 0
     total = 0
     for match in COUNT_RE.finditer(requirement):
@@ -226,6 +308,95 @@ def _platform_count_hint(requirement: str) -> int:
         raw = match.group(1)
         total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
     return total
+
+
+# 平台量词：只认这几种，避免把“2 个目标”“3 批”当成平台数
+PLATFORM_CLASSIFIERS = r"(?:架|艘|辆|台|部|门)"
+# 这些词后面的数量不是“该方总数”：“每批 2 架”“各 2 架”“其中 2 架”
+ROLE_COUNT_EXCLUDES = ("每", "各", "分别", "其中", "另")
+
+# “2 架战斗机”这类“数量 + 量词 + 角色别名”的写法。只收中文别名：
+# 英文别名在需求里少见，而且容易和平台名里的英文片段互相误伤。
+_ROLE_COUNT_PATTERNS = tuple(
+    (
+        role.key,
+        re.compile(
+            rf"(\d+|[一二两三四五六七八九十])\s*{PLATFORM_CLASSIFIERS}\s*"
+            + re.escape(alias)
+        ),
+    )
+    for role in ROLES
+    for alias in role.aliases
+    if not alias.isascii()
+)
+
+
+def _declared_role_counts(requirement: str) -> dict[tuple[str, str], int]:
+    """抽取需求里明确写出的“阵营 + 角色 + 数量”。
+
+    只认“N 架/艘/辆/台/部/门 + 角色别名”这一种语序（“红方 2 架战斗机”）。
+    带“每/各/分别/其中/另”的数量不是该方总数，直接跳过；“战斗机 2 架”
+    这种倒装也跳过——宁可漏检，也不要把含糊写法判成错误。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        (阵营, 角色 key) → 数量；没有可确定项时为空字典。
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for role_key, pattern in _ROLE_COUNT_PATTERNS:
+        for match in pattern.finditer(requirement):
+            lead = requirement[max(0, match.start() - 3) : match.start()]
+            if any(word in lead for word in ROLE_COUNT_EXCLUDES):
+                continue
+            side = _side_before(requirement, match.start())
+            if not side:
+                continue
+            raw = match.group(1)
+            value = int(raw) if raw.isdigit() else CN_NUMBERS.get(raw)
+            if not value:
+                continue
+            key = (side, role_key)
+            counts[key] = counts.get(key, 0) + value
+    return counts
+
+
+def _role_count_checks(requirement: str, laydown: Laydown) -> list[dict]:
+    """按（阵营, 角色）核对数量：少给与多给都算不一致。
+
+    「需求数量」只比总量、且只查少给；模型把“2 架战斗机”写成 4 架时
+    总量检查抓不到。这里只在需求明确写出“N 架 + 角色”时逐项比对，
+    比对不上就直接判失败。
+
+    Args:
+        requirement: 用户原始需求。
+        laydown: 部署结构。
+
+    Returns:
+        一条检查项；没有可确定的数量声明时返回空列表。
+    """
+    declared = _declared_role_counts(requirement)
+    if not declared:
+        return []
+    problems: list[str] = []
+    for (side, role_key), want in sorted(declared.items()):
+        role = role_by_key(role_key)
+        if role is None:
+            continue
+        actual = sum(
+            platform.count
+            for platform in laydown.platforms
+            if platform.side == side
+            and (role_by_key(platform.role) or role_by_name(platform.name)) == role
+        )
+        if actual != want:
+            problems.append(
+                f"{SIDE_WORDS.get(side, side)}{role.label} 需求 {want}，部署 {actual}"
+            )
+    if problems:
+        return [_check("需求数量（分方）", False, "；".join(problems))]
+    return [_check("需求数量（分方）", True, f"比对 {len(declared)} 项，一致")]
 
 
 def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
@@ -311,6 +482,9 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
             )
         )
 
+    # 总量检查只查少给；逐（阵营, 角色）比对才能抓住“2 架写成 4 架”
+    checks += _role_count_checks(requirement, laydown)
+
     range_match = RADAR_RANGE_RE.search(requirement)
     if range_match:
         want = float(range_match.group(1))
@@ -325,6 +499,8 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
             )
         )
 
+    # 这里只核导弹：“N 枚”说的是导弹数量，坦克的“N 发”不是同一口径，
+    # 把 gun 算进来会让导弹场景因坦克默认 2 发判失败
     fire = [
         platform
         for platform in laydown.platforms
@@ -416,6 +592,49 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
             ok = ok and plan.per_wave in per_wave_actual
             detail += f"，每批 {plan.per_wave} 架 / 部署 {per_wave_actual}"
         checks.append(_check("需求批次", ok, detail))
+
+    duration = _duration_target(requirement)
+    if duration is not None:
+        checks.append(
+            _check(
+                "需求时长",
+                abs(laydown.duration_sec - duration) <= 1.0,
+                f"需求 {duration:g} 秒，部署 {laydown.duration_sec:g} 秒",
+            )
+        )
+
+    heading = _heading_target(requirement)
+    if heading is not None:
+        target, pos = heading
+        side = _side_before(requirement, pos)
+        candidates = laydown.of_side(side) if side else laydown.platforms
+        routes = resolve_routes(laydown)
+        actual: list[float] = []
+        for platform in candidates:
+            route = routes.get(platform.name) or []
+            # 有航路时以实际首段为准：heading 命令只决定初始朝向，航路会立刻
+            # 把它覆盖掉，拿 heading_deg 判会放过“写着朝北、实际朝东”的航路。
+            if len(route) >= 2:
+                actual.append(
+                    _point_bearing(
+                        route[0].lat, route[0].lon, route[1].lat, route[1].lon
+                    )
+                )
+            elif platform.heading_deg is not None:
+                actual.append(platform.heading_deg)
+        ok = any(abs(_angle_diff(value, target)) <= 15.0 for value in actual)
+        checks.append(
+            _check(
+                "需求朝向",
+                ok,
+                f"需求 {target:g}°，部署 "
+                + (
+                    "、".join(f"{value:.0f}°" for value in actual)
+                    if actual
+                    else "未表达"
+                ),
+            )
+        )
     return checks
 
 
@@ -507,28 +726,51 @@ def _weapon_range(requirement: str) -> float | None:
 FIRE_WORDS = ("导弹", "火力", "打击", "交战", "发射", "开火")
 
 
+# 时间单位统一换算成秒：需求里的“2 分钟”“1 小时”与“120 秒”等价。
+TIME_UNITS = {"秒": 1.0, "分钟": 60.0, "分": 60.0, "小时": 3600.0, "时": 3600.0}
+TIME_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(秒|分钟|分|小时|时)")
+# 复用的子模式：值 + 单位，供波次与仿真时长共用
+TIME_VALUE = r"(\d+(?:\.\d+)?)\s*(秒|分钟|分|小时|时)"
+
 # 波次：“分两批次”“两个波次”，间隔写“每批间隔 30 秒”
 WAVE_RE = re.compile(
     r"(\d+|[两二三四五六七八九十])\s*个?\s*(?:波次|批次)"
     r"|分\s*(?:为)?\s*(\d+|[两二三四五六七八九十])\s*批"
 )
-WAVE_INTERVAL_RE = re.compile(r"间隔\s*(\d+(?:\.\d+)?)\s*秒")
-# 逐批间隔：“间隔分别为 30 秒和 60 秒”“间隔 30 秒、60 秒”
+WAVE_INTERVAL_RE = re.compile(r"间隔\s*" + TIME_VALUE)
+# 逐批间隔：“间隔分别为 30 秒和 60 秒”“间隔 1 分钟、90 秒”
 WAVE_INTERVALS_RE = re.compile(
-    r"间隔[^。；;]{0,8}?(\d+(?:\.\d+)?)\s*秒"
-    r"(?:\s*[、,，/和与及]\s*(?:第[一二三四五六七八九十\d]+批\s*)?(?:间隔\s*)?"
-    r"(\d+(?:\.\d+)?)\s*秒)+"
+    r"间隔[^。；;]{0,8}?" + TIME_VALUE
+    + r"(?:\s*[、,，/和与及]\s*(?:第[一二三四五六七八九十\d]+批\s*)?(?:间隔\s*)?"
+    + TIME_VALUE + r")+"
 )
 # 每批架数：“每批 2 架”“每个波次两架”
 PER_WAVE_RE = re.compile(
     r"每\s*个?\s*(?:批|波次)\s*(?:次|各|有|为|是)?\s*(\d+|[一二两三四五六七八九十])\s*"
     r"(?:架|个|艘|辆|台|部|门)"
 )
-# 逐批绝对时刻：“第 3 批 90 秒入场”“第 1 批 0 秒、第 2 批 30 秒进场”
+# 逐批绝对时刻：“第 3 批 90 秒入场”“第 2 批 2 分钟进场”
 WAVE_TIME_RE = re.compile(
-    r"第\s*(\d+|[一二三四五六七八九十])\s*批[^。；;]{0,8}?(\d+(?:\.\d+)?)\s*秒"
+    r"第\s*(\d+|[一二三四五六七八九十])\s*批[^。；;]{0,8}?" + TIME_VALUE
+)
+# 仿真时长：“仿真 240 秒”“仿真时长 3 分钟”“持续 2 小时”
+DURATION_RE = re.compile(
+    r"(?:仿真|运行|想定|持续)\s*(?:时长|时间)?\s*(?:为|是)?\s*" + TIME_VALUE
 )
 DEFAULT_WAVE_INTERVAL_SEC = 30.0
+
+
+def _to_seconds(value: float, unit: str) -> float:
+    """把需求里的时间单位统一成秒。"""
+    return value * TIME_UNITS[unit]
+
+
+def _duration_target(requirement: str) -> float | None:
+    """需求写明仿真时长时返回秒数；没写返回 None。"""
+    match = DURATION_RE.search(requirement)
+    if not match:
+        return None
+    return _to_seconds(float(match.group(1)), match.group(2))
 
 
 class WavePlan(NamedTuple):
@@ -545,7 +787,10 @@ def _wave_interval_list(requirement: str) -> list[float]:
     match = WAVE_INTERVALS_RE.search(requirement)
     if not match:
         return []
-    return [float(value) for value in re.findall(r"(\d+(?:\.\d+)?)\s*秒", match.group(0))]
+    return [
+        _to_seconds(float(value), unit)
+        for value, unit in TIME_TOKEN_RE.findall(match.group(0))
+    ]
 
 
 def _per_wave(requirement: str) -> int | None:
@@ -575,7 +820,9 @@ def _wave_absolute_gaps(requirement: str) -> list[float]:
         raw = match.group(1)
         index = int(raw) if raw.isdigit() else CN_NUMBERS.get(raw, 0)
         if index:
-            pairs.append((index, float(match.group(2))))
+            pairs.append(
+                (index, _to_seconds(float(match.group(2)), match.group(3)))
+            )
     if len(pairs) == 1:
         # 只写了“第二批 45 秒入场”：第一批按 0 秒算，间隔就是 45
         index, time = pairs[0]
@@ -613,7 +860,11 @@ def _wave_plan(requirement: str) -> WavePlan:
     if intervals:
         return WavePlan(count, intervals[0], tuple(intervals), _per_wave(requirement))
     interval_match = WAVE_INTERVAL_RE.search(requirement)
-    interval = float(interval_match.group(1)) if interval_match else None
+    interval = (
+        _to_seconds(float(interval_match.group(1)), interval_match.group(2))
+        if interval_match
+        else None
+    )
     return WavePlan(count, interval, (), _per_wave(requirement))
 
 
@@ -649,7 +900,13 @@ def _apply_waves(laydown: Laydown, requirement: str) -> None:
             continue
         platform.wave_count = plan.count
         if plan.per_wave:
-            platform.count = plan.per_wave * plan.count
+            wanted = plan.per_wave * plan.count
+            platform.count = min(wanted, MAX_PLATFORM_COUNT)
+            if wanted > MAX_PLATFORM_COUNT:
+                laydown.auto_notes.append(
+                    f"{platform.name} 每批 {plan.per_wave} 架 × {plan.count} 批 = "
+                    f"{wanted}，超过单平台上限 {MAX_PLATFORM_COUNT}，已截断"
+                )
         if gaps:
             platform.wave_intervals = gaps
             platform.wave_interval_sec = gaps[0]
@@ -703,7 +960,7 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
     """
     if not any(word in requirement for word in FIRE_WORDS):
         return
-    if any({"aam", "sam"} & set(platform.equipment) for platform in laydown.platforms):
+    if any(set(FIRE_EQUIPMENT) & set(platform.equipment) for platform in laydown.platforms):
         return
     positions = [requirement.find(word) for word in FIRE_WORDS if word in requirement]
     side = _side_before(requirement, min(positions))
@@ -735,6 +992,8 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
+    # 弹药参数同样只落导弹：直瞄的弹量与射程由角色默认值决定，
+    # 拿“射程 80 公里”去改坦克主炮只会造出一个不真实的高射程炮
     fire = [
         platform
         for platform in laydown.platforms
@@ -1413,6 +1672,51 @@ def _clean_routes(laydown: Laydown) -> None:
             )
 
 
+def _prune_heading(laydown: Laydown, requirement: str) -> None:
+    """需求只给一方写了绝对朝向时，清掉其它方的 `heading_deg`。
+
+    7B 看到“朝北”会给所有平台都填 0；朝向是需求侧事实，不能扩散到未点名的
+    一方。多方向描述（“红方朝北、蓝方朝南”）不在这里处理，保留模型值，避免
+    把另一方真正需要的朝向误删。
+    """
+    phrases = [
+        *HEADING_PHRASE_RE.finditer(requirement),
+        *HEADING_DEGREE_RE.finditer(requirement),
+    ]
+    if len(phrases) != 1:
+        return
+    side = _side_before(requirement, phrases[0].start())
+    if not side:
+        return
+    for platform in laydown.platforms:
+        if platform.side != side and platform.heading_deg is not None:
+            platform.heading_deg = None
+            laydown.auto_notes.append(
+                f"{platform.name} 不是需求点名朝向的一方，已清空 heading_deg"
+            )
+
+
+def _apply_explicit_heading(laydown: Laydown) -> None:
+    """把需求写明的绝对朝向落到航路首段。
+
+    `heading` 命令只决定初始朝向，平台一进入 `route` 就会被首段方向覆盖；
+    需求写“朝北”时实际航路也必须朝北，否则验收看到的是东向航路。单点静止
+    平台没有航路，保留 `heading` 命令即可。
+    """
+    for platform in laydown.platforms:
+        if platform.heading_deg is None or len(platform.route) < 2:
+            continue
+        start, second = platform.route[0], platform.route[1]
+        length = max(
+            _point_distance(start.lat, start.lon, second.lat, second.lon), 1.0
+        )
+        lat, lon = destination(start.lat, start.lon, platform.heading_deg, length)
+        platform.route[1] = second.model_copy(update={"lat": lat, "lon": lon})
+        laydown.auto_notes.append(
+            f"{platform.name} 按需求朝向 {platform.heading_deg:g}° 重设航路首段"
+        )
+
+
 def _normalize_headings(laydown: Laydown, requirement: str) -> None:
     """把“迎面/追击/撤离”落成航向：按双方相对位置重建航路方向。
 
@@ -1677,7 +1981,11 @@ def _apply_patrol(laydown: Laydown, requirement: str) -> None:
             < 0.1
         ):
             continue
-        heading = _current_heading(route) or 90.0
+        heading = (
+            platform.heading_deg
+            if platform.heading_deg is not None
+            else (_current_heading(route) or 90.0)
+        )
         # 一圈大致等于仿真时长：两条长边 + 两条短边
         distance_km = speed * 0.514444 * duration / 1000.0
         leg = min(max(distance_km / 3.0, PATROL_LEG_MIN_KM), PATROL_LEG_MAX_KM)
@@ -1969,6 +2277,43 @@ def _physical_checks(laydown: Laydown, routes: dict | None = None) -> list[dict]
     ]
 
 
+# 速度单位换算：需求写“900 公里/小时”，7B 常把 900 直接写进 speed_kts
+SPEED_KMH_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:公里|千米)\s*/\s*(?:小时|时)")
+
+
+def _apply_speed(requirement: str, laydown: Laydown) -> None:
+    """把需求里的“公里/小时”换算成 kts，写入航路首点。
+
+    1 kt = 1.852 km/h。模型会把“900 公里/小时”直接写成 `speed_kts 900`
+    （约 1667 km/h），偏大 85%，而且没有独立检查能发现——初始状态错了，
+    后续所有航路推算都跟着错。只改被点名阵营的平台，避免把一个值套给全场。
+
+    Args:
+        requirement: 用户原始需求。
+        laydown: 部署结构，就地修改。
+    """
+    match = SPEED_KMH_RE.search(requirement)
+    if not match:
+        return
+    want = round(float(match.group(1)) / 1.852, 1)
+    side = _side_before(requirement, match.start())
+    touched = 0
+    for platform in laydown.platforms:
+        if side and platform.side != side:
+            continue
+        for point in platform.route:
+            if point.speed_kts is None:
+                continue
+            point.speed_kts = want
+            touched += 1
+            break
+    if touched:
+        laydown.auto_notes.append(
+            f"需求 {match.group(1)} 公里/小时 → {want:g} kt，"
+            f"已写入 {touched} 条平台声明的航路首点"
+        )
+
+
 def _normalize(laydown: Laydown, requirement: str) -> None:
     """把模型给的结构按事实纠正一遍，顺序不能随意调换。
 
@@ -1982,6 +2327,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     """
     _apply_models(laydown, requirement)
     _apply_roles(laydown)
+    _prune_heading(laydown, requirement)
     _prune_equipment(laydown, requirement)
     _apply_fire_equipment(laydown, requirement)
     _apply_waves(laydown, requirement)
@@ -1991,12 +2337,28 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _separate_coincident(laydown, requirement)
     _apply_requirement_geometry(laydown, requirement)
     _shift_scenario_to_water(laydown)
+    _apply_explicit_heading(laydown)
     _normalize_headings(laydown, requirement)
     _apply_turns(laydown, requirement)
     _apply_patrol(laydown, requirement)
     _apply_detour(laydown, requirement)
     # 巡逻闭环、转向与绕飞都会新造航路点，逐点海陆纠偏必须放在最后
     _nudge_route_off_land(laydown)
+
+    # 速度放在几何之后：巡逻闭环长度由前面的速度推算，这里只订正数值
+    _apply_speed(requirement, laydown)
+
+    # 需求总数与部署总数不一致时留痕：少给由解析阶段的重试拦截，
+    # 多给目前不判失败（需求没逐个点名时多出来的通常是隐含部署），
+    # 但必须能在报告里查到，否则“2 架写成 4 架”会静默通过。
+    hint = _platform_count_hint(requirement)
+    if hint:
+        actual = sum(total_instances(platform) for platform in laydown.platforms)
+        if actual > hint:
+            laydown.auto_notes.append(
+                f"需求数到 {hint} 个平台，部署 {actual} 个；"
+                "多出的可能是隐含部署，也可能是模型多给"
+            )
 
 
 def _sanitize_payload(data: dict) -> dict:
@@ -2067,12 +2429,18 @@ def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
             total = sum(counts)
             repeat = hint and total > hint and len(set(counts)) == 1
             kept_count = counts[0] if repeat else total
+            capped = min(kept_count, MAX_PLATFORM_COUNT)
+            suffix = (
+                ""
+                if capped == kept_count
+                else f"（原 {kept_count}，超过单平台上限 {MAX_PLATFORM_COUNT} 已截断）"
+            )
             laydown.auto_notes.append(
                 f"{first.name}（{first.side}）重复声明 {len(items)} 次，"
-                f"按{'同一份声明去重' if repeat else '分批相加'}合并为 {kept_count}"
+                f"按{'同一份声明去重' if repeat else '分批相加'}合并为 {capped}{suffix}"
             )
-            # 单平台实例上限 24，合并后越界就截断，不能把非法值带进渲染
-            first.count = min(kept_count, 24)
+            # 合并后仍受单平台实例上限约束；超过时截断并留痕，不能把非法值带进渲染
+            first.count = capped
         kept.append(first)
 
     # 同名不同阵营：后者改名，避免实例名与 platform_type 撞车
@@ -2172,6 +2540,8 @@ def _contract_of(laydown: Laydown) -> ScenarioContract:
                         ("jammer", "干扰机"),
                         ("aam", "武器"),
                         ("sam", "武器"),
+                        # 直瞄火炮在契约里同样是“有武器”，验收只问有没有开火事件
+                        ("gun", "武器"),
                     )
                     if item in platform.equipment
                 ],
@@ -2571,6 +2941,45 @@ def deploy(
     behavior: dict = {}
     extra = meta if meta is not None else {}
 
+    capability = scan(requirement)
+    (run_dir / "capabilities.json").write_text(
+        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    hard_unsupported = capability.hard
+    soft_unsupported = capability.soft
+
+    if hard_unsupported:
+        # 明确不支持的需求不进入解析/渲染：否则“卫星”会被落成侦察机，
+        # 跑完 mission 还可能判通过。这里直接如实失败。
+        detail = capability.detail(hard_unsupported)
+        laydown = Laydown(scenario=requirement.strip()[:100])
+        (run_dir / "laydown.json").write_text(
+            laydown.model_dump_json(indent=1), encoding="utf-8"
+        )
+        report = {
+            "run_id": run_id,
+            "requirement": requirement,
+            "chain": chain,
+            "status": "failed",
+            "parse_error": "",
+            "laydown": laydown.model_dump(),
+            "behavior": behavior,
+            "contract": {},
+            "mission": {"ok": False, "errors": [f"能力边界不支持：{detail}"]},
+            "checks": [_check("能力边界", False, detail)],
+            "evidence": {},
+            "repairs": [],
+            "attempts": 0,
+            "capabilities": capability.as_dict(),
+            "run_dir": str(run_dir),
+            **extra,
+        }
+        (run_dir / "manifest.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return report
+
     laydown, parse_error = parse_laydown(requirement)
     (run_dir / "laydown.json").write_text(
         laydown.model_dump_json(indent=1), encoding="utf-8"
@@ -2578,8 +2987,10 @@ def deploy(
     if parse_error:
         (run_dir / "laydown_error.txt").write_text(parse_error, encoding="utf-8")
 
-    if parse_error and not laydown.platforms:
-        # 解析彻底失败时不要拿空工程去跑，直接如实报错
+    if parse_error and not laydown.platforms and not soft_unsupported:
+        # 解析彻底失败时不要拿空工程去跑，直接如实报错。
+        # 软拦例外：需求本身就是不支持的编制，空工程正是“降级产物”，
+        # 该继续走到渲染，让报告带 status=unsupported 而不是 failed。
         report = {
             "run_id": run_id,
             "requirement": requirement,
@@ -2594,6 +3005,7 @@ def deploy(
             "evidence": {},
             "repairs": [],
             "attempts": 0,
+            "capabilities": capability.as_dict(),
             "run_dir": str(run_dir),
             **extra,
         }
@@ -2603,8 +3015,23 @@ def deploy(
         return report
 
     attempt = _attempt(laydown, requirement, run_dir, with_behavior, render_fn, check_patch)
+    if capability.approximated:
+        # 近似项仍允许生成工程用于查看，但不能判通过
+        check = _capability_check(capability, capability.approximated)
+        if check:
+            attempt["checks"].append(check)
+            attempt["passed"] = False
+    if soft_unsupported:
+        # 软拦同样保留工程，但结论只能是 unsupported：编制被摊平成若干平台，
+        # 态势能看，兵力关系不成立，不能算通过
+        check = _capability_check(capability, soft_unsupported, "能力边界（软拦）")
+        if check:
+            attempt["checks"].append(check)
+            attempt["passed"] = False
     repairs: list[dict] = []
     for round_no in range(1, REPAIR_BUDGET + 1):
+        if capability.approximated or soft_unsupported:
+            break
         if parse_error or attempt["passed"] or not _repair_worthy(attempt):
             break
         brief = _failure_brief(attempt)
@@ -2644,11 +3071,17 @@ def deploy(
         )
 
     passed = not parse_error and attempt["passed"]
+    if soft_unsupported:
+        # 软拦的工程照常产出，但结论必须如实记 unsupported；这是唯一一个
+        # status 与 mission 可以不一致的状态：mission 跑通只说明语法成立
+        status = "unsupported"
+    else:
+        status = "passed" if passed else "failed"
     report = {
         "run_id": run_id,
         "requirement": requirement,
         "chain": chain,
-        "status": "passed" if passed else "failed",
+        "status": status,
         "parse_error": parse_error,
         "laydown": laydown.model_dump(),
         "behavior": attempt["behavior"],
@@ -2658,6 +3091,7 @@ def deploy(
         "evidence": attempt["evidence"],
         "repairs": repairs,
         "attempts": 1 + sum(1 for item in repairs if item["status"] == "retried"),
+        "capabilities": capability.as_dict(),
         "run_dir": str(run_dir),
         **extra,
     }
@@ -2713,7 +3147,7 @@ def _function_checks(
     fire_platforms = [
         platform
         for platform in laydown.platforms
-        if {"aam", "sam"} & set(platform.equipment)
+        if set(FIRE_EQUIPMENT) & set(platform.equipment)
     ]
     if fire_platforms and engaging:
         # 射程 12 km 内才要求真的开火；部署相距几十公里时只验挂载。
@@ -2730,11 +3164,8 @@ def _function_checks(
             ),
             default=float("inf"),
         )
-        # 交战门限按平台声明（需求给射程就按需求）；部署相距更远时只验挂载
-        weapon_range = max(
-            platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
-            for platform in fire_platforms
-        )
+        # 交战门限按平台声明（需求给射程就按需求，否则按弹种默认）；部署更远时只验挂载
+        weapon_range = max(_fire_range_km(platform) for platform in fire_platforms)
         if nearest <= weapon_range:
             fires = evidence.get("fires") or 0
             checks.append(
@@ -2828,7 +3259,7 @@ def _fire_within_envelope(laydown: Laydown) -> bool:
     fire_platforms = [
         platform
         for platform in laydown.platforms
-        if {"aam", "sam"} & set(platform.equipment)
+        if set(FIRE_EQUIPMENT) & set(platform.equipment)
     ]
     if not fire_platforms:
         return False
@@ -2842,10 +3273,7 @@ def _fire_within_envelope(laydown: Laydown) -> bool:
         ),
         default=float("inf"),
     )
-    weapon_range = max(
-        platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
-        for platform in fire_platforms
-    )
+    weapon_range = max(_fire_range_km(platform) for platform in fire_platforms)
     return nearest <= weapon_range
 
 

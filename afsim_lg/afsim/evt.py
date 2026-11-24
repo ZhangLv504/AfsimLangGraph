@@ -202,9 +202,9 @@ def parse_evt(path: Path) -> EvtSummary:
                 )
         elif event == "PLATFORM_BROKEN" and tokens[0] not in killed:
             broken_type = BROKEN_TYPE_RE.search(rest)
-            # 导弹飞到寿命尽头也会 PLATFORM_BROKEN，那是自毁不是战果；
+            # 导弹飞到寿命尽头、炮弹起爆也会 PLATFORM_BROKEN，那是自毁不是战果；
             # 不排除的话“摧毁”数会随弹量虚高
-            if broken_type and broken_type.group(1).upper() == "MISSILE":
+            if broken_type and broken_type.group(1).upper() in {"MISSILE", "GUN_SHELL"}:
                 continue
             killed.add(tokens[0])
             # 平台损坏事件不带攻击者，killer 留空，检查时只按受害者阵营匹配

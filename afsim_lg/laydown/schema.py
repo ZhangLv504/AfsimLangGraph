@@ -13,8 +13,15 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 Side = Literal["red", "blue", "green", "white"]
 Domain = Literal["air", "ground", "surface", "subsurface"]
-# 探测/侦察/干扰/通信是态势层构件，aam/sam 是火力构件
-Equipment = Literal["radar", "eoir", "esm", "jammer", "comm", "aam", "sam"]
+# 探测/侦察/干扰/通信是态势层构件，aam/sam 是导弹火力构件，
+# gun 是直瞄火炮（坦克/步战车），artillery 预留给间瞄（尚未实现）
+Equipment = Literal["radar", "eoir", "esm", "jammer", "comm", "aam", "sam", "gun"]
+
+# 单个平台声明的实例上限。早期取 24，会把“30 架战斗机”截成 24；
+# 抬到 200 后仍能挡住模型把“营/连”误读成架次后生成上万条实例。
+MAX_PLATFORM_COUNT = 200
+# 波次间隔上限：24 小时。需求里的分钟/小时先换算成秒再校验。
+MAX_WAVE_INTERVAL_SEC = 86400.0
 
 
 class Waypoint(BaseModel):
@@ -52,13 +59,16 @@ class PlatformSpec(BaseModel):
     # 机型比角色更具体，解析后由 platforms.py 反推 role 并覆盖包线
     model: str | None = None
     domain: Domain = "air"
-    count: int = Field(default=1, ge=1, le=24)
+    count: int = Field(default=1, ge=1, le=MAX_PLATFORM_COUNT)
+    # 绝对朝向（0=正北，顺时针）。只在水面/地面静止平台或需求明确写“朝北”时
+    # 使用；有航路的平台由首段方向决定朝向，这里留空即可。
+    heading_deg: float | None = Field(default=None, ge=0, lt=360)
     # 波次：count 是总数，wave_count 是批数；每批 = ceil(count / 批数)
     wave_count: int = Field(default=1, ge=1, le=12)
-    wave_interval_sec: float = Field(default=0.0, ge=0, le=3600)
+    wave_interval_sec: float = Field(default=0.0, ge=0, le=MAX_WAVE_INTERVAL_SEC)
     # 逐批间隔（相邻两批各一项，共 wave_count-1 项）；为空时用固定的 wave_interval_sec
     wave_intervals: list[float] = Field(default_factory=list, max_length=11)
-    # 航路为空时按单点部署，渲染成 position + heading
+    # 航路为空时按单点部署；heading_deg 有值时会渲染 heading 命令
     route: list[Waypoint] = Field(default_factory=list)
     equipment: list[Equipment] = Field(default_factory=list)
     # 是否作为指挥节点加入通信网络；有 comm 需求的阵营至少开一个
@@ -85,8 +95,8 @@ class PlatformSpec(BaseModel):
     @field_validator("wave_intervals")
     @classmethod
     def clamp_wave_intervals(cls, value: list[float]) -> list[float]:
-        """逐批间隔限定在 0–3600 秒；越界项不可用，直接丢掉退回固定间隔。"""
-        return [item for item in value if 0.0 <= item <= 3600.0]
+        """逐批间隔限定在 0–24 小时；越界项不可用，直接丢掉退回固定间隔。"""
+        return [item for item in value if 0.0 <= item <= MAX_WAVE_INTERVAL_SEC]
 
     @model_validator(mode="after")
     def strip_duplicate_index(self) -> "PlatformSpec":

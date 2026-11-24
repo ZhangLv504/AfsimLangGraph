@@ -241,6 +241,54 @@ def test_missile_template_rendered_only_when_equipped():
     assert "platform_type MISSILE" not in render(no_fire)["main.txt"]
 
 
+def test_gun_template_rendered_for_ground_vehicle():
+    """坦克挂直瞄火炮：弹丸/引信/武器定义齐全，mover 走地面，炮塔全向。"""
+    laydown = Laydown(
+        duration_sec=60,
+        platforms=[
+            P(
+                name="red_tank",
+                side="red",
+                role="tank",
+                domain="ground",
+                equipment=["gun"],
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "platform_type GUN_SHELL WSF_PLATFORM" in text
+    assert "mover WSF_STRAIGHT_LINE_MOVER" in text
+    # 通用引信：地面目标引信会当场判 MISS，已在探针里排除
+    assert "processor fuse WSF_WEAPON_FUSE" in text
+    assert "weapon GUN WSF_EXPLICIT_WEAPON" in text
+    assert "mover WSF_GROUND_MOVER" in text
+    assert "weapon gun GUN" in text
+    # 车辆行进中也要能侧向开火，不能套飞机的机头离轴门限
+    assert "bool OMNI = true;" in text
+    # 没有导弹装备时不输出导弹模板
+    assert "platform_type MISSILE" not in text
+
+
+def test_tank_role_fills_gun_and_default_range():
+    """角色补齐 gun；直瞄的默认射程是 3 km，不是导弹的 12 km。"""
+    laydown = Laydown(
+        duration_sec=60,
+        platforms=[
+            P(
+                name="red_tank",
+                side="red",
+                role="tank",
+                domain="ground",
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ],
+    )
+    _apply_roles(laydown)
+    assert "gun" in laydown.platforms[0].equipment
+    assert build._fire_range_km(laydown.platforms[0]) == 3.0
+
+
 def test_semantic_check_catches_missing_side():
     """需求点名的阵营没有平台时要报出来，便于重试。"""
     from afsim_lg.laydown.build import _semantic_problem
@@ -403,6 +451,65 @@ def test_deploy_rejects_partial_laydown(tmp_path, monkeypatch):
     assert report["parse_error"].startswith("需求提到蓝方")
     # 失败原因要能从检查项里读出来，而不是只有一个笼统的 failed
     assert any(check["name"] == "需求阵营" and not check["ok"] for check in report["checks"])
+
+
+def test_deploy_soft_unsupported_keeps_artifacts(tmp_path, monkeypatch):
+    """纯编制需求降级生成：结论是 unsupported，但工程与平台都留着可查。"""
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    diluted = Laydown(
+        platforms=[
+            P(
+                name="red_company",
+                side="red",
+                domain="ground",
+                equipment=["radar"],
+                route=[W(lat=34.1, lon=119.5)],
+            )
+        ]
+    )
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (diluted, ""))
+    monkeypatch.setattr(
+        build,
+        "render",
+        lambda laydown: {
+            "main.txt": (
+                "platform_type RED_GROUND_T WSF_PLATFORM\n"
+                "   mover WSF_GROUND_MOVER\n"
+                "   end_mover\n"
+                "end_platform_type\n"
+                "\n"
+                "platform red_company RED_GROUND_T\n"
+                "   side red\n"
+                "end_platform\n"
+            )
+        },
+    )
+    monkeypatch.setattr(
+        build,
+        "run_mission",
+        lambda run_dir, timeout_sec=300: SimpleNamespace(
+            ok=True, exit_code=0, elapsed_sec=0.01, errors=[], timed_out=False, output=""
+        ),
+    )
+    monkeypatch.setattr(build, "find_evt", lambda run_dir: None)
+    monkeypatch.setattr(build, "evaluate", lambda *args: ([], {"evt_present": False}))
+
+    report = build.deploy(
+        "红方 1 个合成营在 34.1 度北 119.5 度东集结，仿真 600 秒", run_id="soft-org"
+    )
+
+    # 软拦的意义就在这里：mission 跑通、平台留下来了，但结论不能是 passed
+    assert report["status"] == "unsupported"
+    assert report["mission"]["ok"] is True
+    assert report["laydown"]["platforms"]
+    assert report["capabilities"]["blocking"] == {"hard": 0, "soft": 1}
+    assert any(
+        check["name"] == "能力边界（软拦）" and not check["ok"]
+        for check in report["checks"]
+    )
+    # 软拦不是“修复能解决”的，不应触发修复轮
+    assert report["attempts"] == 1
 
 
 def test_relative_placement_uses_bearing_and_distance():
@@ -1714,7 +1821,7 @@ def test_patch_repair_changes_only_targeted_fields():
 
     assert _apply_patch(laydown, {"ops": [{"platform": "nobody", "set": {"count": 2}}]})[1]
     assert _apply_patch(laydown, {"ops": [{"platform": "red_fighter", "set": {"bogus": 1}}]})[1]
-    assert _apply_patch(laydown, {"ops": [{"platform": "red_fighter", "set": {"count": 99}}]})[1]
+    assert _apply_patch(laydown, {"ops": [{"platform": "red_fighter", "set": {"count": 999}}]})[1]
 
 
 def test_repair_laydown_prefers_patch(monkeypatch):
@@ -1838,6 +1945,98 @@ def test_merge_repeat_declaration_takes_one_copy():
     assert any("去重" in note for note in laydown.auto_notes)
 
 
+def test_mover_of_prefers_role_override():
+    """直升机和固定站点用角色专属 mover，其余按域默认。"""
+    from afsim_lg.laydown.render import mover_of
+
+    helicopter = PlatformSpec(name="red_heli", side="red", role="helicopter")
+    site = PlatformSpec(name="red_radar", side="red", role="radar_site")
+    fighter = PlatformSpec(name="red_fighter", side="red", role="fighter")
+    assert mover_of(helicopter) == "WSF_ROTORCRAFT_MOVER"
+    assert mover_of(site) == "WSF_GROUND_MOVER"
+    assert mover_of(fighter) == "WSF_AIR_MOVER"
+
+
+def test_apply_speed_converts_kmh_to_kts():
+    """「900 公里/小时」要换算成约 486 kt，不能照抄 900。"""
+    laydown = Laydown(
+        scenario="速度",
+        duration_sec=180.0,
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=900)],
+            )
+        ],
+    )
+    build._apply_speed("红方 2 架战斗机以 900 公里/小时速度向东飞行", laydown)
+    assert abs(laydown.platforms[0].route[0].speed_kts - 486.0) <= 1.0
+    assert any("900 公里/小时" in note for note in laydown.auto_notes)
+
+
+def test_declared_role_counts_skips_per_wave():
+    """「每批 2 架」不是总数，只有「6 架」计入。"""
+    assert build._declared_role_counts(
+        "红方 6 架战斗机分 3 批进入，每批 2 架，仿真 240 秒"
+    ) == {("red", "fighter"): 6}
+
+
+def test_role_count_check_catches_over_declared():
+    """需求写 2 架、部署 4 架时要判失败，不能只靠总量检查。"""
+    laydown = Laydown(
+        scenario="多给",
+        duration_sec=180.0,
+        platforms=[
+            PlatformSpec(name="red_fighter", side="red", role="fighter", count=4)
+        ],
+    )
+    by_name = {
+        check["name"]: check
+        for check in _requirement_checks("红方 2 架战斗机巡逻，仿真 180 秒", laydown)
+    }
+    # 总量视角只查少给，所以 4 ≥ 2 仍然通过；分方检查要把它拦下来
+    assert by_name["需求数量"]["ok"] is True
+    assert by_name["需求数量（分方）"]["ok"] is False
+    assert "需求 2，部署 4" in by_name["需求数量（分方）"]["detail"]
+
+
+def test_role_count_check_sums_split_declarations():
+    """模型把 2 架拆成两条各 1 架时，分方数量仍应判通过。"""
+    laydown = Laydown(
+        scenario="拆分",
+        duration_sec=180.0,
+        platforms=[
+            PlatformSpec(name="red_fighter_1", side="red", role="fighter", count=1),
+            PlatformSpec(name="red_fighter_2", side="red", role="fighter", count=1),
+        ],
+    )
+    by_name = {
+        check["name"]: check
+        for check in _requirement_checks("红方 2 架战斗机巡逻，仿真 180 秒", laydown)
+    }
+    assert by_name["需求数量（分方）"]["ok"] is True
+
+
+def test_normalize_notes_declared_count_mismatch():
+    """需求写 2 个平台、部署 4 个时要留痕，不能静默多给。"""
+    laydown = Laydown(
+        scenario="多给",
+        duration_sec=180.0,
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                count=4,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            )
+        ],
+    )
+    build._normalize(laydown, "红方 2 架战斗机巡逻，仿真 180 秒")
+    assert any("需求数到 2" in note for note in laydown.auto_notes)
+
+
 def test_apply_formation_spacing_from_requirement():
     """需求写“间距 5 公里”时要落到 spacing_km，不能只靠模型填。"""
     laydown = Laydown(
@@ -1852,3 +2051,199 @@ def test_apply_formation_spacing_from_requirement():
     assert laydown.platforms[0].spacing_km == 5.0
     # 间距只约束它前面点名的那一方
     assert laydown.platforms[1].spacing_km == 10.0
+
+
+def test_heading_is_rendered_and_checked():
+    """水面静止平台的朝北要落成 heading 命令，并能按需求原文验收。"""
+    requirement = "红方 1 艘驱逐舰在 30 度北 120 度东海域朝北警戒，仿真 60 秒"
+    laydown = Laydown(
+        scenario="朝向",
+        duration_sec=60.0,
+        platforms=[
+            P(
+                name="red_destroyer",
+                side="red",
+                domain="surface",
+                role="destroyer",
+                heading_deg=0.0,
+                route=[W(lat=30.0, lon=120.0, alt_m=0)],
+            )
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "heading 0 deg" in text
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求朝向"]["ok"] is True
+
+    # 朝向写反时要判失败，不能因为“有 heading 字段”就默认通过
+    laydown.platforms[0].heading_deg = 90.0
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求朝向"]["ok"] is False
+
+
+def test_heading_check_prefers_actual_route_for_moving_platform():
+    """有航路时以首段为准，不能拿 heading_deg 掩盖“写着朝北、实际朝东”。"""
+    requirement = "红方 1 架战斗机朝北巡逻，仿真 60 秒"
+    laydown = Laydown(
+        duration_sec=60.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                heading_deg=0.0,
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                    W(lat=30.0, lon=120.2, alt_m=8000),
+                ],
+            )
+        ],
+    )
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求朝向"]["ok"] is False
+
+    # 把首段改成正北后，同一个 heading_deg 才能通过
+    laydown.platforms[0].route = [
+        W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+        W(lat=30.2, lon=120.0, alt_m=8000),
+    ]
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求朝向"]["ok"] is True
+
+
+def test_heading_only_kept_for_named_side():
+    """需求只让红方朝北时，模型给蓝方补的 heading 要清掉。"""
+    laydown = Laydown(
+        platforms=[
+            P(name="red_ship", side="red", domain="surface", heading_deg=0.0),
+            P(name="blue_ship", side="blue", domain="surface", heading_deg=0.0),
+        ]
+    )
+    build._prune_heading(laydown, "红方驱逐舰朝北警戒，蓝方护卫舰在 80 公里外")
+    assert laydown.platforms[0].heading_deg == 0.0
+    assert laydown.platforms[1].heading_deg is None
+    assert any("清空 heading_deg" in note for note in laydown.auto_notes)
+
+
+def test_explicit_heading_rewrites_first_leg():
+    """需求写明的朝向要同时改航路首段，否则 heading 命令会被航路覆盖。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                heading_deg=0.0,
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                    W(lat=30.0, lon=120.2, alt_m=8000),
+                ],
+            )
+        ]
+    )
+    build._apply_explicit_heading(laydown)
+    route = laydown.platforms[0].route
+    heading = _point_bearing(
+        route[0].lat, route[0].lon, route[1].lat, route[1].lon
+    )
+    assert abs(heading) < 2.0 or abs(heading - 360.0) < 2.0
+    assert any("重设航路首段" in note for note in laydown.auto_notes)
+
+
+def test_wave_intervals_accept_minutes_and_mixed_units():
+    """“1 分钟和 90 秒”要换算成 60/90 秒，并逐批累加。"""
+    requirement = "红方 6 架战斗机分 3 批进入，每批 2 架，间隔分别为 1 分钟和 90 秒，向东飞行"
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=6,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    _apply_waves(laydown, requirement)
+    platform = laydown.platforms[0]
+    assert platform.wave_intervals == [60.0, 90.0]
+    assert [
+        instance_creation_sec(platform, index) for index in range(6)
+    ] == [0.0, 0.0, 60.0, 60.0, 150.0, 150.0]
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求批次"]["ok"] is True
+
+
+def test_wave_absolute_time_accepts_minutes():
+    """“第 2 批 2 分钟入场”要换算成 120 秒的批间隔。"""
+    requirement = "红方 2 架战斗机分 2 批进入，第 2 批 2 分钟入场，向东飞行"
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=2,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    _apply_waves(laydown, requirement)
+    platform = laydown.platforms[0]
+    assert platform.wave_interval_sec == 120.0
+    assert instance_creation_sec(platform, 1) == 120.0
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求批次"]["ok"] is True
+
+
+def test_duration_requirement_check_accepts_minutes():
+    """需求写“仿真 3 分钟”时要按 180 秒验收，且不能把波次间隔误当仿真时长。"""
+    requirement = "红方 1 架战斗机在 30 度北 120 度东空域巡逻，仿真 3 分钟"
+    laydown = Laydown(
+        duration_sec=180.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ],
+    )
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求时长"]["ok"] is True
+
+    laydown.duration_sec = 300.0
+    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    assert by_name["需求时长"]["ok"] is False
+
+    # “间隔 30 秒”不是仿真时长，不应额外产生一条时长检查
+    wave_only = "红方 2 架战斗机分 2 批进入，间隔 30 秒"
+    by_name = {
+        check["name"]: check
+        for check in _requirement_checks(wave_only, laydown)
+    }
+    assert "需求时长" not in by_name
+
+
+def test_count_above_24_is_kept():
+    """单型 30 架要能保留，不能按旧的 24 上限截断。"""
+    platform = P(
+        name="red_fighter",
+        side="red",
+        role="fighter",
+        count=30,
+        route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+    )
+    assert len(instance_names(platform)) == 30
+
+    # 模型把 30 架拆成两个 15 架的声明时，合并后仍是 30
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=15),
+            P(name="red_fighter", side="red", role="fighter", count=15),
+        ]
+    )
+    build._merge_duplicate_names(laydown, "红方 30 架战斗机编队飞行")
+    assert len(laydown.platforms) == 1
+    assert laydown.platforms[0].count == 30

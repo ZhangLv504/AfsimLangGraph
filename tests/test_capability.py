@@ -1,0 +1,132 @@
+"""需求能力边界扫描的单元测试。"""
+
+from afsim_lg.laydown import build
+from afsim_lg.laydown.capability import scan
+
+
+def test_scan_supported_requirement_has_no_items():
+    """当前支持的巡逻/预警机需求不应被误判。"""
+    report = scan("红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在东北方向 100 公里处警戒，仿真 300 秒")
+    assert report.items == ()
+    assert report.has_org_or_vehicle is False
+
+
+def test_scan_organization_and_vehicle():
+    """合成营只报编制；坦克/步战车已进角色目录，不该再被当成缺口。"""
+    report = scan("红方 1 个合成营在 34.1 度北 119.5 度东集结，下辖 3 个连，装备主战坦克 31 辆、步战车 30 辆，仿真 600 秒")
+    categories = {(item.status, item.category) for item in report.items}
+    assert ("unsupported", "organization") in categories
+    assert all(item.category != "ground_vehicle" for item in report.items)
+    assert report.has_org_or_vehicle is True
+    assert len(report.unsupported) >= 2
+
+
+def test_scan_space_is_unsupported():
+    """卫星/空间站不能被静默落成飞机。"""
+    report = scan("红方 1 颗侦察卫星在 34 度北 120 度东上空运行，仿真 600 秒")
+    assert any(item.category == "space" for item in report.unsupported)
+    assert report.approximated == ()
+
+
+def test_scan_patrol_area_is_approximated_not_unsupported():
+    """50×30 km 区域是近似表达，不是完全不支持。"""
+    report = scan("红方 1 架战斗机在 50×30 公里区域巡逻，仿真 300 秒")
+    assert len(report.approximated) == 1
+    assert report.approximated[0].category == "patrol_area"
+    assert report.unsupported == ()
+
+
+def test_platform_count_hint_skips_org_and_vehicle():
+    """编制/车辆数量不能按平台数统计。"""
+    requirement = "红方 1 个合成营在 34.1 度北 119.5 度东集结，下辖 3 个连，装备主战坦克 31 辆、步战车 30 辆，仿真 600 秒"
+    assert build._platform_count_hint(requirement) == 0
+    assert build._platform_count_hint("红方 4 架战斗机编队飞行，仿真 180 秒") == 4
+
+
+def test_platform_count_hint_ignores_interval_fenbie():
+    """「间隔分别是 20 秒和 40 秒」里的「分别」不是数量作用域，不能跳过核对。"""
+    requirement = "红方 6 架战斗机分 3 批进入，间隔分别是 20 秒和 40 秒，仿真 240 秒"
+    assert build._platform_count_hint(requirement) == 6
+    # 真正按方分配的写法仍然放弃核对
+    assert build._platform_count_hint("红方 2 架战斗机，蓝方分别 3 架战斗机") == 0
+
+
+def test_capability_dict_reports_counts():
+    """manifest 用的结构要同时给出明细与计数。"""
+    data = scan("红方 1 颗侦察卫星在 34 度北 120 度东上空运行").as_dict()
+    assert data["unsupported"] == 1
+    assert data["approximated"] == 0
+    assert data["blocking"] == {"hard": 1, "soft": 0}
+    assert data["items"][0]["category"] == "space"
+    assert data["items"][0]["blocking"] == "hard"
+    assert data["items"][0]["span"][0] >= 0
+
+
+def test_scan_formation_shape_is_approximated():
+    """楔形队形只按直线展开，必须标近似而不是静默通过。"""
+    report = scan("红方 4 架战斗机以楔形编队飞行，间距 5 公里，仿真 180 秒")
+    assert len(report.approximated) == 1
+    assert report.approximated[0].category == "formation_shape"
+    assert report.unsupported == ()
+
+
+def test_scan_plain_formation_is_supported():
+    """普通“编队飞行 + 间距”是支持的，不能被队形规则误伤。"""
+    report = scan("红方 4 架战斗机编队飞行，间距 5 公里，仿真 180 秒")
+    assert report.items == ()
+
+
+def test_scan_negation_is_approximated():
+    """“不携带雷达”这类否定句当前按肯定处理，必须标近似。"""
+    report = scan("红方 2 架战斗机只携带空空导弹、不携带雷达，在 30 度北 120 度东空域巡逻，仿真 180 秒")
+    assert [item.category for item in report.approximated] == ["negation"]
+    assert report.unsupported == ()
+
+
+def test_scan_anaphora_is_approximated():
+    """“其中一架”“前者/后者”无法绑定到已有平台，必须标近似。"""
+    report = scan("红方 2 架战斗机和 1 架预警机巡逻，其中一架预警机负责指挥")
+    assert any(item.category == "anaphora" for item in report.approximated)
+    report = scan("红方 1 架预警机和 1 架战斗机，前者在后方警戒，后者前出巡逻")
+    assert any(item.category == "anaphora" for item in report.approximated)
+
+
+def test_scan_plain_negation_words_not_misjudged():
+    """“不需要探测或交战”说的是任务，不是在否定装备，不能误判。"""
+    report = scan("生成一个最简单的 AFSIM 场景：蓝方一架飞机在 12000 米高度平飞 90 秒，不需要探测或交战")
+    assert report.items == ()
+
+
+def test_scan_pure_organization_is_soft():
+    """纯编制没有构件级缺口，降级生成即可，归软拦。"""
+    report = scan("红方 1 个合成营在 34.1 度北 119.5 度东集结，仿真 600 秒")
+    assert [item.category for item in report.unsupported] == ["organization"]
+    assert [item.category for item in report.soft] == ["organization"]
+    assert report.hard == ()
+    assert report.as_dict()["blocking"] == {"hard": 0, "soft": 1}
+
+
+def test_scan_space_stays_hard():
+    """卫星是构件级缺口，不能靠摊平平台糊过去，必须硬拦。"""
+    report = scan("红方 1 颗侦察卫星在 34 度北 120 度东上空运行，仿真 600 秒")
+    assert [item.category for item in report.hard] == ["space"]
+    assert report.soft == ()
+
+
+def test_scan_tank_and_ifv_are_supported():
+    """坦克与步战车已有角色与直瞄火力构件，不该再判不支持。"""
+    report = scan("红方 4 辆主战坦克和 3 辆步战车在 34 度北 119 度东集结，仿真 300 秒")
+    assert report.items == ()
+    assert report.has_org_or_vehicle is False
+    # 数量按平台数核对（4+3），不能被“车辆级装备”跳过
+    assert build._platform_count_hint("红方 4 辆主战坦克和 3 辆步战车集结") == 7
+
+
+def test_scan_artillery_hard_wins_over_organization():
+    """编制 + 间瞄火炮同时出现时按硬拦处理：火炮仍需要射表，3B 未覆盖。"""
+    report = scan(
+        "红方 1 个炮兵营在 34.1 度北 119.5 度东集结，装备自行榴弹炮 18 辆，仿真 600 秒"
+    )
+    assert any(item.category == "organization" for item in report.soft)
+    assert any(item.category == "ground_vehicle" for item in report.hard)
+    assert report.as_dict()["blocking"]["hard"] >= 1

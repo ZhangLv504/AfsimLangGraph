@@ -1,0 +1,221 @@
+"""需求能力边界扫描：把已知会静默失真的写法拦下来。
+
+这一层不是完整的 `RequirementSpec`，它只回答一个问题：**需求里有没有当前
+明确不支持、或只能近似表达的语义？** 有的话，报告必须写出来，并且不能让
+`status=passed` 把“卫星落成侦察机”这类结果当成成功。
+
+规则刻意保持保守：只匹配当前目录里确实没有对应构件的词，避免把
+“附近空域”这类含糊表述误判成不支持（那属于歧义，不是能力边界）。
+"""
+
+import re
+from dataclasses import dataclass
+
+# (正则, 类别, 原因)
+_UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(
+            r"(合成营|合成旅|装甲营|炮兵营|火炮营|导弹营|防空营|工兵营|通信营|"
+            r"保障营|保障分队|指挥所群)"
+        ),
+        "organization",
+        "编制层级/聚合单元不在当前 Laydown 模型",
+    ),
+    (
+        re.compile(
+            r"(?:\d+|[一二三四五六七八九十])\s*(?:个|支)?\s*"
+            r"(?:旅|团|营|连|排|群|分队)"
+        ),
+        "organization",
+        "编制层级/聚合单元不在当前 Laydown 模型",
+    ),
+    (
+        # 坦克/步战车已进角色目录（直瞄），这里只剩尚无条件建模的火力：
+        # 间瞄火炮与火箭炮要射表，高炮/反坦克导弹要专用弹道
+        re.compile(
+            r"(自行火炮|自行榴弹炮|自行火箭炮|自行高炮|榴弹炮|火箭炮|迫击炮|"
+            r"高射炮|反坦克导弹)"
+        ),
+        "ground_vehicle",
+        "间瞄火炮/高炮/反坦克导弹不在当前目录",
+    ),
+    (
+        re.compile(
+            r"(反辐射导弹|反舰导弹|巡航导弹|激光制导炸弹|制导炸弹|航空炸弹|"
+            r"炸弹|航炮|鱼雷|深水炸弹|声呐|声纳)"
+        ),
+        "weapon_or_sensor",
+        "当前仅支持 radar/eoir/esm/jammer/comm/aam/sam",
+    ),
+    (
+        re.compile(r"(侦察卫星|通信卫星|卫星|航天器|空间站|轨道)"),
+        "space",
+        "space 域/卫星 mover 未支持",
+    ),
+)
+
+# 软拦类别：确实不支持，但“部分产物”仍有参考价值，允许继续生成工程。
+# 编制是聚合单元，退化成若干平台后仍能当近似态势看；车辆/武器/空间这些是
+# 构件级缺口，硬拦 —— 放任继续只会在错误构件上堆出一个看起来成功的场景。
+_SOFT_CATEGORIES = frozenset({"organization"})
+
+_APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(
+            r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)?\s*(?:[×xX*]|乘)\s*"
+            r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)?\s*(?:区域|范围)"
+        ),
+        "patrol_area",
+        "巡逻区域尺寸不解析，当前只生成按速度/时长估算的闭环",
+    ),
+    (
+        # 队形只有“同型沿固定方位直线展开”，几何形状本身不建模
+        re.compile(r"(楔形|横队|纵队|菱形|梯队)\s*(?:队形|编队)"),
+        "formation_shape",
+        "队形形状不建模，当前只按固定方位等间距直线展开",
+    ),
+    (
+        # 否定句会被当成肯定句处理：角色必备装备仍会补齐
+        re.compile(
+            r"(?:不|无需|没有|不带|不携带|不挂载|不需要)\s*"
+            r"(?:携带|挂载|装备|带|安装)?\s*"
+            r"(?:雷达|导弹|干扰机|武器|传感器|火炮|声呐|电子战)"
+        ),
+        "negation",
+        "否定语义不解析，相关装备可能仍按角色补齐",
+    ),
+    (
+        # “其中一架”“前者/后者”要把修饰语绑到已有平台，当前不建模
+        re.compile(r"(?:前者|后者|其中\s*(?:\d+|[一两三四五六七八九十])\s*(?:架|艘|个|部|台))"),
+        "anaphora",
+        "跨句指代不建模，数量与位置可能落到错误平台",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class CapabilityItem:
+    """一条能力边界判定。"""
+
+    status: str
+    category: str
+    text: str
+    reason: str
+    span: tuple[int, int]
+    # 处置方式：unsupported 分 hard（直接失败）/ soft（降级生成但记 unsupported）；
+    # approximated 不涉及拦截，记 none
+    blocking: str = "hard"
+
+    def as_dict(self) -> dict:
+        """写进 manifest 的精简结构。"""
+        return {
+            "status": self.status,
+            "category": self.category,
+            "text": self.text,
+            "reason": self.reason,
+            "span": list(self.span),
+            "blocking": self.blocking,
+        }
+
+
+@dataclass(frozen=True)
+class CapabilityReport:
+    """一次需求扫描的结果。"""
+
+    items: tuple[CapabilityItem, ...] = ()
+
+    @property
+    def unsupported(self) -> tuple[CapabilityItem, ...]:
+        """明确不支持的项。"""
+        return tuple(item for item in self.items if item.status == "unsupported")
+
+    @property
+    def approximated(self) -> tuple[CapabilityItem, ...]:
+        """只能近似表达的项。"""
+        return tuple(item for item in self.items if item.status == "approximated")
+
+    @property
+    def hard(self) -> tuple[CapabilityItem, ...]:
+        """硬拦项：构件级缺口，必须当次直接失败。"""
+        return tuple(item for item in self.unsupported if item.blocking == "hard")
+
+    @property
+    def soft(self) -> tuple[CapabilityItem, ...]:
+        """软拦项：不支持但可以降级生成，结果只能是 `status=unsupported`。"""
+        return tuple(item for item in self.unsupported if item.blocking == "soft")
+
+    @property
+    def has_org_or_vehicle(self) -> bool:
+        """是否涉及编制或车辆级装备——这两种数量不能按平台数统计。"""
+        return any(
+            item.category in {"organization", "ground_vehicle"} for item in self.items
+        )
+
+    def detail(self, items: tuple[CapabilityItem, ...] | None = None) -> str:
+        """拼成检查项/报告用的一句话。
+
+        Args:
+            items: 要拼接的子集；不传时用全部命中项。软拦检查只需要写软项，
+                硬项在早退分支已经报过，重复写会让报告读起来像两份错。
+
+        Returns:
+            以中文分号分隔的“原文（原因）”串。
+        """
+        chosen = self.items if items is None else items
+        return "；".join(f"{item.text}（{item.reason}）" for item in chosen)
+
+    def as_dict(self) -> dict:
+        """写进 manifest 的完整结构。"""
+        return {
+            "items": [item.as_dict() for item in self.items],
+            "unsupported": len(self.unsupported),
+            "approximated": len(self.approximated),
+            "blocking": {"hard": len(self.hard), "soft": len(self.soft)},
+        }
+
+
+def scan(requirement: str) -> CapabilityReport:
+    """扫描需求里的能力边界项。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        按出现位置排序的判定列表；全部在当前范围内时为空。
+    """
+    items: list[CapabilityItem] = []
+    for pattern, category, reason in _UNSUPPORTED_RULES:
+        blocking = "soft" if category in _SOFT_CATEGORIES else "hard"
+        for match in pattern.finditer(requirement):
+            items.append(
+                CapabilityItem(
+                    "unsupported",
+                    category,
+                    match.group(0),
+                    reason,
+                    match.span(),
+                    blocking,
+                )
+            )
+    for pattern, category, reason in _APPROXIMATED_RULES:
+        for match in pattern.finditer(requirement):
+            items.append(
+                CapabilityItem(
+                    "approximated", category, match.group(0), reason, match.span(), "none"
+                )
+            )
+
+    # 同一条文本可能被“显式规则 + 通用规则”各命中一次，按区间/类别去重
+    unique: list[CapabilityItem] = []
+    seen: set[tuple[str, str, tuple[int, int]]] = set()
+    for item in items:
+        key = (item.status, item.category, item.span)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    unique.sort(key=lambda item: item.span[0])
+    return CapabilityReport(tuple(unique))
+
+
+__all__ = ["CapabilityItem", "CapabilityReport", "scan"]

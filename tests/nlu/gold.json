@@ -1,0 +1,1366 @@
+{
+  "version": 1,
+  "description": "当前主线的能力基线 gold。expected_status: supported / approximated / unsupported；分母来自人工标注，不来自模型输出。",
+  "cases": [
+    {
+      "id": "g01-patrol-awacs",
+      "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在东北方向 100 公里处警戒，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "awacs",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 300,
+      "note": "基础巡逻 + 相对方位；装备由角色补齐，不作为明确需求计入覆盖率"
+    },
+    {
+      "id": "g02-formation",
+      "requirement": "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机迎面接近，仿真 180 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 4
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "spacing": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "km": 5.0
+        }
+      ],
+      "duration_sec": 180,
+      "note": "同型数量与编队间距；需求未给坐标，位置项不计入分母"
+    },
+    {
+      "id": "g03-weapon",
+      "requirement": "红方 1 架战斗机携带 4 枚空空导弹，射程 80 公里，在 30 度北 120 度东空域巡逻；蓝方 1 架战斗机从 40 公里外接近，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "items": [
+            "aam"
+          ]
+        }
+      ],
+      "weapon": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "quantity": 4,
+          "range_km": 80.0
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 240
+    },
+    {
+      "id": "g04-sea",
+      "requirement": "红方 1 艘驱逐舰和 1 架反潜机在 30 度北 120 度东海域巡逻，蓝方 1 艘潜艇在水下 100 米潜航，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "destroyer",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "asw_aircraft",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "submarine",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "blue",
+          "role": "submarine",
+          "alt_m": -100.0
+        }
+      ],
+      "duration_sec": 300,
+      "note": "舰船可能为避陆整场景平移，绝对经纬度不计入；只校验潜艇深度"
+    },
+    {
+      "id": "g05-model",
+      "requirement": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "model": "j20",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "model": "f35a",
+          "count": 2
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 34.0,
+          "lon": 119.6,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 240
+    },
+    {
+      "id": "g06-wave-heading-duration",
+      "requirement": "红方 2 架战斗机分 2 批进入，每批间隔 1 分钟，在 30 度北 120 度东空域朝北巡逻，蓝方 1 架预警机在东北方向 100 公里处警戒，仿真 3 分钟",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "awacs",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "waves": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2,
+          "interval_sec": 60.0
+        }
+      ],
+      "heading": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "deg": 0.0
+        }
+      ],
+      "duration_sec": 180,
+      "note": "验证 2026-11-23 新增的分钟级波次、朝向、时长检查"
+    },
+    {
+      "id": "g07-radar-jam",
+      "requirement": "红方 1 个地面雷达站和 1 架电子战飞机，蓝方 1 架战斗机接近，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "radar_site",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ew_aircraft",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "radar_site",
+          "items": [
+            "radar"
+          ]
+        },
+        {
+          "side": "red",
+          "role": "ew_aircraft",
+          "items": [
+            "jammer"
+          ]
+        }
+      ],
+      "duration_sec": 120,
+      "note": "观察一次通过率：模型偶尔把雷达站与电子战飞机合并，重跑可恢复"
+    },
+    {
+      "id": "g08-patrol-area",
+      "requirement": "红方 1 架战斗机在 50×30 公里区域巡逻，蓝方 1 架战斗机在 80 公里外警戒，仿真 300 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "patrol_area_km": [
+        50.0,
+        30.0
+      ],
+      "duration_sec": 300,
+      "unsupported_items": [
+        "巡逻区域尺寸：当前只生成按速度/时长估算的闭环，不解析 50×30 km"
+      ],
+      "note": "预期为近似；系统没有结构化 approximated 报告"
+    },
+    {
+      "id": "g09-battalion",
+      "requirement": "红方 1 个合成营在 34.1 度北 119.5 度东集结，下辖 3 个连，装备主战坦克 31 辆、步战车 30 辆，仿真 600 秒",
+      "expected_status": "unsupported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "battalion",
+          "count": 1
+        }
+      ],
+      "duration_sec": 600,
+      "unsupported_items": [
+        "编制层级/合成营"
+      ],
+      "note": "编制软拦验收：车辆已进目录，只剩编制，结论仍是 unsupported"
+    },
+    {
+      "id": "g10-satellite",
+      "requirement": "红方 1 颗侦察卫星在 34 度北 120 度东上空运行，蓝方 1 个地面站跟踪，仿真 600 秒",
+      "expected_status": "unsupported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "satellite",
+          "count": 1
+        }
+      ],
+      "duration_sec": 600,
+      "unsupported_items": [
+        "space 域",
+        "卫星 mover/轨道参数",
+        "地面站跟踪链"
+      ],
+      "note": "预期为不支持；当前 4 域没有 space"
+    },
+    {
+      "id": "g11-three-domain",
+      "requirement": "红方 2 架战斗机和 1 艘驱逐舰在 30 度北 120 度东海域待命，蓝方 1 艘潜艇在水下 80 米潜航，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "red",
+          "role": "destroyer",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "submarine",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "blue",
+          "role": "submarine",
+          "alt_m": -80.0
+        }
+      ],
+      "duration_sec": 300,
+      "note": "空海混编是当前 7B 的弱项：10 次运行只有 1 次全对，失败有两种形态——漏掉驱逐舰（解析失败，如实报错）或战斗机 count=4（判 passed，只有精确数量比对能发现）"
+    },
+    {
+      "id": "g12-turn",
+      "requirement": "红方 2 架战斗机在 30 度北 120 度东空域朝东飞行，60 秒后转向北，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "heading": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "deg": 90.0
+        }
+      ],
+      "duration_sec": 240,
+      "note": "只校验首段朝向；延迟转向的末段方向暂不单独校验"
+    },
+    {
+      "id": "g13-intervals",
+      "requirement": "红方 6 架战斗机分 3 批进入，间隔分别是 20 秒和 40 秒，在 30 度北 120 度东空域巡逻，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 6
+        }
+      ],
+      "waves": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 3,
+          "interval_sec": 20.0
+        }
+      ],
+      "duration_sec": 240,
+      "note": "逐批间隔 [20, 40]，只校验第一段"
+    },
+    {
+      "id": "g14-altitude",
+      "requirement": "红方 2 架战斗机在 30 度北 120 度东、8000 米高度朝东飞行，仿真 180 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "alt_m": 8000.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "heading": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "deg": 90.0
+        }
+      ],
+      "duration_sec": 180
+    },
+    {
+      "id": "g15-radar-range",
+      "requirement": "红方 1 个地面雷达站探测距离 200 公里，蓝方 1 架战斗机在 150 公里外接近，仿真 180 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "radar_site",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "radar_site",
+          "items": [
+            "radar"
+          ]
+        }
+      ],
+      "radar_range": [
+        {
+          "km": 200.0
+        }
+      ],
+      "duration_sec": 180
+    },
+    {
+      "id": "g16-commander",
+      "requirement": "红方 1 架预警机指挥 2 架战斗机，蓝方 2 架战斗机接近，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "awacs",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "commander": [
+        {
+          "side": "red",
+          "role": "awacs"
+        }
+      ],
+      "duration_sec": 240,
+      "note": "指挥节点只有 commander 布尔，没有指挥关系网络"
+    },
+    {
+      "id": "g17-formation-shape",
+      "requirement": "红方 4 架战斗机以楔形编队飞行，间距 5 公里，仿真 180 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 4
+        }
+      ],
+      "unsupported_items": [
+        "楔形队形：当前只按固定方位等间距直线展开"
+      ],
+      "duration_sec": 180
+    },
+    {
+      "id": "g18-sonar",
+      "requirement": "红方 1 艘驱逐舰使用拖曳声呐搜索，蓝方 1 艘潜艇在水下潜航，仿真 300 秒",
+      "expected_status": "unsupported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "unsupported_items": [
+        "声呐"
+      ],
+      "duration_sec": 300
+    },
+    {
+      "id": "g19-antiship",
+      "requirement": "红方 2 架轰炸机携带反舰导弹，蓝方 1 艘驱逐舰在 200 公里外，仿真 300 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "反舰导弹"
+      ],
+      "duration_sec": 300
+    },
+    {
+      "id": "g20-tank",
+      "requirement": "红方 4 辆主战坦克在 34 度北 119 度东集结，仿真 300 秒",
+      "expected_status": "supported",
+      "duration_sec": 300,
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "tank",
+          "count": 4
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "tank",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "note": "直瞄车辆：4 辆坦克应生成 4 个平台并具备开火能力"
+    },
+    {
+      "id": "g21-sam-battalion",
+      "requirement": "红方 1 个防空营下辖 4 部地空导弹发射车，在 34 度北 119 度东部署，仿真 600 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "防空营"
+      ],
+      "duration_sec": 600
+    },
+    {
+      "id": "g22-model-mixed",
+      "requirement": "红方 2 架歼-20 和 2 架歼-16 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 40 公里外接近，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "model": "j20",
+          "count": 2
+        },
+        {
+          "side": "red",
+          "role": "fighter",
+          "model": "j16",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "model": "f35a",
+          "count": 2
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "model": "j20",
+          "lat": 34.0,
+          "lon": 119.6,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 240,
+      "note": "型号 + 数量组合；分方数量核对目前不抽型号写法，这里靠 model 匹配"
+    },
+    {
+      "id": "g23-four-waves",
+      "requirement": "红方 8 架战斗机分 4 批进入，间隔分别是 15 秒、30 秒和 45 秒，在 30 度北 120 度东空域巡逻，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 8
+        }
+      ],
+      "waves": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 4,
+          "interval_sec": 15.0
+        }
+      ],
+      "duration_sec": 300,
+      "note": "三段逐批间隔，只校验第一段 15 秒"
+    },
+    {
+      "id": "g24-per-wave-3",
+      "requirement": "红方 6 架战斗机分 2 批进入，每批 3 架，间隔 90 秒，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 6
+        }
+      ],
+      "waves": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2,
+          "interval_sec": 90.0
+        }
+      ],
+      "duration_sec": 240
+    },
+    {
+      "id": "g25-no-radar",
+      "requirement": "红方 2 架战斗机只携带空空导弹、不携带雷达，在 30 度北 120 度东空域巡逻，仿真 180 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "duration_sec": 180,
+      "unsupported_items": [
+        "否定句：不携带雷达"
+      ],
+      "note": "预期暴露否定语义缺口：fighter 角色会把 radar 补回来"
+    },
+    {
+      "id": "g26-no-weapon",
+      "requirement": "红方 2 架战斗机只负责侦察、不携带导弹，仿真 180 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "duration_sec": 180,
+      "unsupported_items": [
+        "否定句：不携带导弹"
+      ],
+      "note": "预期暴露否定语义缺口：导弹词表可能仍然要求火力"
+    },
+    {
+      "id": "g27-anaphora",
+      "requirement": "红方 2 架战斗机和 1 架预警机在 30 度北 120 度东空域巡逻，其中一架预警机负责指挥，仿真 240 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "red",
+          "role": "awacs",
+          "count": 1
+        }
+      ],
+      "duration_sec": 240,
+      "unsupported_items": [
+        "跨句指代：其中一架"
+      ],
+      "note": "预期暴露指代缺口：可能多建一个预警机平台"
+    },
+    {
+      "id": "g28-former-latter",
+      "requirement": "红方 1 架预警机和 1 架战斗机，前者在后方 100 公里警戒，后者前出巡逻，仿真 240 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "awacs",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "duration_sec": 240,
+      "unsupported_items": [
+        "指代：前者/后者"
+      ],
+      "note": "预期暴露指代缺口：相对位置无法绑定到具体平台"
+    },
+    {
+      "id": "g29-naval-group",
+      "requirement": "红方 1 艘驱逐舰、1 艘护卫舰和 1 架反潜机在 30 度北 120 度东海域巡逻，蓝方 1 艘潜艇在水下 80 米潜航，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "destroyer",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "frigate",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "asw_aircraft",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "submarine",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "blue",
+          "role": "submarine",
+          "alt_m": -80.0
+        }
+      ],
+      "duration_sec": 300,
+      "note": "同方三角色 + 跨域；舰船入海会整场景平移，绝对经纬度不计入"
+    },
+    {
+      "id": "g30-ground-mix",
+      "requirement": "红方 1 个地面雷达站和 1 个指挥所在 34 度北 119.5 度东部署，蓝方 1 架战斗机从 100 公里外接近，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "radar_site",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "command_post",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "duration_sec": 240
+    },
+    {
+      "id": "g31-mixed-batch",
+      "requirement": "红方 4 架战斗机分 2 批进入，每批 2 架，间隔 1 分钟；蓝方 2 架战斗机同时进入，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 4
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "waves": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2,
+          "interval_sec": 60.0
+        }
+      ],
+      "duration_sec": 240,
+      "note": "只有红方分批，蓝方应保持单批"
+    },
+    {
+      "id": "g32-multi-heading",
+      "requirement": "红方 1 架预警机朝北警戒，蓝方 2 架战斗机朝南接近，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "awacs",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "heading": [
+        {
+          "side": "red",
+          "role": "awacs",
+          "deg": 0.0
+        }
+      ],
+      "duration_sec": 240,
+      "note": "多方向写法只验第一处；蓝方朝南不单独校验"
+    },
+    {
+      "id": "g33-three-waves-one-each",
+      "requirement": "红方 3 架战斗机分 3 批进入，每批间隔 20 秒，在 30 度北 120 度东空域巡逻，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 3
+        }
+      ],
+      "waves": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 3,
+          "interval_sec": 20.0
+        }
+      ],
+      "duration_sec": 300
+    },
+    {
+      "id": "g34-blue-waves",
+      "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 4 架战斗机分 2 批进入，每批间隔 30 秒，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 4
+        }
+      ],
+      "waves": [
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2,
+          "interval_sec": 30.0
+        }
+      ],
+      "duration_sec": 240,
+      "note": "分批只落在蓝方"
+    },
+    {
+      "id": "g35-transport-tanker",
+      "requirement": "红方 2 架运输机在 30 度北 120 度东空域飞行，蓝方 1 架加油机在 100 公里外盘旋，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "transport",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "tanker",
+          "count": 1
+        }
+      ],
+      "duration_sec": 240,
+      "note": "支援类角色，装备只有 comm"
+    },
+    {
+      "id": "g36-heli-uav",
+      "requirement": "红方 2 架直升机在 34 度北 119 度东低空巡逻，蓝方 1 架无人机在 5000 米高度侦察，仿真 180 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "helicopter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "uav",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "blue",
+          "role": "uav",
+          "alt_m": 5000.0
+        }
+      ],
+      "duration_sec": 180
+    },
+    {
+      "id": "g37-naval-types",
+      "requirement": "红方 1 艘两栖舰和 1 艘导弹艇在 30 度北 120 度东海域待命，蓝方 1 艘护卫舰在 80 公里外警戒，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "amphibious",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "missile_boat",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "frigate",
+          "count": 1
+        }
+      ],
+      "duration_sec": 300,
+      "note": "舰船入海会整场景平移，绝对经纬度不计入"
+    },
+    {
+      "id": "g38-green-side",
+      "requirement": "红方 2 架战斗机和绿方 1 架预警机在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机接近，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "green",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "green",
+          "role": "awacs",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "duration_sec": 240,
+      "note": "三阵营；绿方只是第三方，不与红蓝自动敌对"
+    },
+    {
+      "id": "g39-model-wave",
+      "requirement": "红方 4 架歼-16 分 2 批进入，每批间隔 45 秒，在 34 度北 119.6 度东空域巡逻，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "model": "j16",
+          "count": 4
+        }
+      ],
+      "waves": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2,
+          "interval_sec": 45.0
+        }
+      ],
+      "duration_sec": 300,
+      "note": "型号 + 分批组合"
+    },
+    {
+      "id": "g40-speed-kmh",
+      "requirement": "红方 2 架战斗机以 900 公里/小时速度在 30 度北 120 度东空域向东飞行，仿真 180 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "speed_kts": 486.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "heading": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "deg": 90.0
+        }
+      ],
+      "duration_sec": 180,
+      "note": "900 km/h ≈ 486 kts，校验模型是否做单位换算"
+    },
+    {
+      "id": "g41-relative-far",
+      "requirement": "红方 1 架预警机在 30 度北 120 度东空域，蓝方 2 架战斗机在东北方向 120 公里处，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "awacs",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "duration_sec": 240,
+      "note": "只校验实体；相对方位由几何检查覆盖"
+    },
+    {
+      "id": "g42-long-patrol",
+      "requirement": "红方 3 架战斗机在 30 度北 120 度东空域巡逻，仿真 600 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 3
+        }
+      ],
+      "duration_sec": 600
+    },
+    {
+      "id": "g43-ew-command",
+      "requirement": "红方 1 架预警机指挥 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架电子战飞机在 100 公里外干扰，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "awacs",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "ew_aircraft",
+          "count": 1
+        }
+      ],
+      "commander": [
+        {
+          "side": "red",
+          "role": "awacs"
+        }
+      ],
+      "equipment": [
+        {
+          "side": "blue",
+          "role": "ew_aircraft",
+          "items": [
+            "jammer"
+          ]
+        }
+      ],
+      "duration_sec": 300
+    },
+    {
+      "id": "g44-area-large",
+      "requirement": "红方 2 架战斗机在 80×50 公里区域巡逻，蓝方 1 架战斗机在 120 公里外，仿真 300 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "patrol_area_km": [
+        80.0,
+        50.0
+      ],
+      "duration_sec": 300,
+      "unsupported_items": [
+        "巡逻区域尺寸：只生成按速度/时长估算的闭环"
+      ]
+    },
+    {
+      "id": "g45-echelon",
+      "requirement": "红方 4 架战斗机以梯队编队飞行，间距 3 公里，仿真 180 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 4
+        }
+      ],
+      "unsupported_items": [
+        "梯队队形：只按固定方位等间距直线展开"
+      ],
+      "duration_sec": 180
+    },
+    {
+      "id": "g46-no-jammer",
+      "requirement": "红方 1 架电子战飞机不携带干扰机，在 30 度北 120 度东空域飞行，仿真 180 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "ew_aircraft",
+          "count": 1
+        }
+      ],
+      "duration_sec": 180,
+      "unsupported_items": [
+        "否定句：不携带干扰机"
+      ]
+    },
+    {
+      "id": "g47-anaphora-count",
+      "requirement": "红方 3 架战斗机在 30 度北 120 度东空域巡逻，其中 2 架负责干扰，仿真 240 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 3
+        }
+      ],
+      "duration_sec": 240,
+      "unsupported_items": [
+        "跨句指代：其中 2 架"
+      ]
+    },
+    {
+      "id": "g48-cruise-missile",
+      "requirement": "红方 2 架轰炸机携带巡航导弹，蓝方 1 艘驱逐舰在 300 公里外，仿真 300 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "巡航导弹"
+      ],
+      "duration_sec": 300
+    },
+    {
+      "id": "g49-torpedo",
+      "requirement": "红方 1 艘潜艇携带鱼雷，蓝方 1 艘驱逐舰在 50 公里外，仿真 300 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "鱼雷"
+      ],
+      "duration_sec": 300
+    },
+    {
+      "id": "g50-bomb",
+      "requirement": "红方 2 架战斗机携带航空炸弹，蓝方 1 个地面雷达站在 100 公里外，仿真 240 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "航空炸弹"
+      ],
+      "duration_sec": 240
+    },
+    {
+      "id": "g51-battalion-only",
+      "requirement": "红方 1 个合成营在 34.1 度北 119.5 度东集结，仿真 600 秒",
+      "expected_status": "unsupported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "battalion",
+          "count": 1
+        }
+      ],
+      "duration_sec": 600,
+      "unsupported_items": [
+        "编制层级/合成营"
+      ],
+      "note": "软拦验收项：无车辆/武器缺口，允许降级产物，但 status 必须是 unsupported"
+    }
+  ]
+}
