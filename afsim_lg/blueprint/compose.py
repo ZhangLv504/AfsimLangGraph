@@ -26,10 +26,12 @@ from afsim_lg.laydown.render import (
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_WEAPON_RANGE_KM,
     FIRE_ITEMS,
+    ROCKET_SALVO,
     _artillery_block,
     _artillery_weapon_block,
     _space_type_block,
     artillery_table,
+    rocket_table,
     EVENT_ENABLES,
     _globals,
     _model_signature_name,
@@ -192,6 +194,13 @@ def _platform_type_block(
         lines.append("   spatial_domain air")
     lines += [f"   mover {mover_of(platform)}", "   end_mover", ""]
 
+    if "rocket" in platform.equipment:
+        # 火箭炮与管式炮共用隐式武器链路，差别在 elevation 表与齐射发数
+        table = rocket_table(platform.weapon_range_km)
+        lines += _artillery_weapon_block(table)
+        lines += _artillery_block(
+            table, platform.weapon_range_km or table.max_km, ROCKET_SALVO
+        )
     if "artillery" in platform.equipment:
         # 间瞄不走组件化：射表与武器同名，整块复用单文件链路的文本
         table = artillery_table(platform.weapon_range_km)

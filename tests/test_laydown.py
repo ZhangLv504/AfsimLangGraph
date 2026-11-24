@@ -2403,6 +2403,75 @@ def test_artillery_table_selection_and_bands():
     assert {table.key for table in ARTILLERY_TABLES} <= PROJECTILE_TYPES
 
 
+def test_rocket_renders_elevation_table_and_salvo():
+    """火箭炮：elevation 三列表 + 隐式武器 + 4 发齐射。"""
+    laydown = Laydown(
+        duration_sec=300,
+        platforms=[
+            P(
+                name="red_mlrs",
+                side="red",
+                role="mlrs",
+                domain="ground",
+                equipment=["rocket"],
+                weapon_range_km=30,
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "platform_type RED_GROUND_K_ROCKET_220_r30 WSF_PLATFORM" in text
+    # 表名/武器名/弹丸类型同名，且用的是 elevation 三列表
+    assert "launch_computer ROCKET_220_LC WSF_FIRES_LAUNCH_COMPUTER" in text
+    assert "   fires_elevation_angle_table ROCKET_220" in text
+    assert "      20000 15.6 39.3" in text
+    assert "   end_fires_elevation_angle_table" in text
+    assert "fires_table ROCKET_220" not in text
+    assert "weapon ROCKET_220 WSF_IMPLICIT_WEAPON" in text
+    assert "salvo_interval 2 seconds" in text
+    assert "   weapon arty ROCKET_220" in text
+    assert "FireSalvo(trk, 4)" in text
+    # 火箭弹是分级杀伤，不能沿用管式炮的“250 m 必杀”
+    assert "radius_and_pk 250.0 m 0.50" in text
+    assert "incidental_damage_allowed true" in text
+
+
+def test_rocket_table_selection_and_bands():
+    """四张火箭表拼成 2–52 km 连续射程带，按“上限最小”选表。"""
+    from afsim_lg.afsim.evt import PROJECTILE_TYPES
+    from afsim_lg.laydown.render import ROCKET_TABLES, rocket_table
+
+    assert rocket_table(3).key == "ROCKET_107"
+    assert rocket_table(8.9).key == "ROCKET_122"
+    assert rocket_table(20).key == "ROCKET_122"
+    assert rocket_table(25).key == "ROCKET_220"
+    assert rocket_table(40).key == "ROCKET_300"
+    # 带外夹到最近一张；“能不能打”由 capability 硬拦
+    assert rocket_table(1).key == "ROCKET_107"
+    assert rocket_table(60).key == "ROCKET_300"
+    # evt 的弹丸类型表必须覆盖所有射表 key，否则自毁会被算成战果
+    assert {table.key for table in ROCKET_TABLES} <= PROJECTILE_TYPES
+
+
+def test_indirect_mix_keeps_role_equipment():
+    """同平台同时挂炮与火箭炮时，按角色只留一种并留痕。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_mlrs",
+                side="red",
+                role="mlrs",
+                domain="ground",
+                equipment=["artillery", "rocket"],
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ]
+    )
+    build._resolve_indirect_mix(laydown)
+    assert laydown.platforms[0].equipment == ["rocket"]
+    assert "保留 rocket" in laydown.auto_notes[-1]
+
+
 def test_indirect_check_requires_long_flight():
     """间瞄要看飞行时间：秒级命中是直瞄，不算间瞄。"""
     laydown = Laydown(
@@ -2424,3 +2493,18 @@ def test_indirect_check_requires_long_flight():
     # 没有命中时由「火力交战」判失败，这里不重复报
     assert build._indirect_checks(laydown, {"indirect_flights": []}) == []
     assert build._indirect_checks(Laydown(platforms=[]), {"indirect_flights": [39.9]}) == []
+    # 火箭炮与管式炮共用同一条弧线弹道判据
+    rocket = Laydown(
+        platforms=[
+            P(
+                name="red_mlrs",
+                side="red",
+                role="mlrs",
+                domain="ground",
+                equipment=["rocket"],
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ]
+    )
+    ok = build._indirect_checks(rocket, {"indirect_flights": [65.37]})
+    assert ok and ok[0]["ok"] is True

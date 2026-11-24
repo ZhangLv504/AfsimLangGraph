@@ -60,6 +60,7 @@ EQUIP_CODE = {
     "sam": "S",
     "gun": "G",
     "artillery": "A",
+    "rocket": "K",
 }
 
 # 火力装备名到武器名，武器名同时用作 platform_type 内的 weapon 实例名
@@ -85,11 +86,16 @@ class FireTable:
     label: str
     min_km: float
     max_km: float
-    # 表的自变量：152mm 给最大弹道高，155mm 给射角
+    # 表的自变量：152mm 给最大弹道高，155mm 给射角，火箭炮统一给射角
     abscissa_kind: str
     abscissa: tuple[float, ...]
     ranges_m: tuple[float, ...]
     tof_sec: tuple[float, ...]
+    # 间瞄分两族：管式炮（tube）与火箭炮（rocket）。两族的射表语法、
+    # 战斗部与发射间隔都不同，渲染时按族分支，选表也按族各管各的。
+    family: str = "tube"
+    table_syntax: str = "fires_table"
+    salvo_interval_sec: float = 1.0
 
 
 ARTILLERY_TABLES: tuple[FireTable, ...] = (
@@ -126,10 +132,135 @@ ARTILLERY_TABLES: tuple[FireTable, ...] = (
     ),
 )
 
+# 火箭炮射表：官方 demos/fires 的 elevation 三列表，覆盖 2–52 km。
+# 只收四张能拼成连续射程带的表——60mm/122mm short/160mm/227mm/240mm
+# 与这四张重叠，接进来只增加维护面，不增加覆盖。
+ROCKET_TABLES: tuple[FireTable, ...] = (
+    FireTable(
+        "ROCKET_107",
+        "107mm 火箭炮",
+        2,
+        8.5,
+        "elevation_angle",
+        (
+            8, 9.3, 10.7, 12.2, 13.7, 15.4,
+            17.3, 19.3, 21.6, 24.1, 27, 30.5,
+            35, 46,
+        ),
+        (
+            2000, 2500, 3000, 3500, 4000, 4500,
+            5000, 5500, 6000, 6500, 7000, 7500,
+            8000, 8500,
+        ),
+        (
+            6.6, 8.2, 9.9, 11.7, 13.6, 15.6,
+            17.8, 20, 22.6, 25.3, 28.3, 31.8,
+            36.2, 45.9,
+        ),
+        family="rocket",
+        table_syntax="elevation_angle_table",
+        salvo_interval_sec=0.5,
+    ),
+    FireTable(
+        "ROCKET_122",
+        "122mm 火箭炮",
+        5,
+        20.47,
+        "elevation_angle",
+        (
+            3.5, 4.3, 5.2, 6.3, 7.5, 8.8,
+            10.4, 12.2, 14.2, 16.5, 19, 21.9,
+            25.1, 28.7, 33.3, 39.2, 47,
+        ),
+        (
+            5000, 6000, 7000, 8000, 9000, 10000,
+            11000, 12000, 13000, 14000, 15000, 16000,
+            17000, 18000, 19000, 20000, 20470,
+        ),
+        (
+            8.5, 10.5, 12.6, 15.2, 17.8, 20.6,
+            23.8, 27.2, 30.8, 34.7, 38.8, 43.3,
+            48.1, 53.4, 60.1, 68.3, 78.8,
+        ),
+        family="rocket",
+        table_syntax="elevation_angle_table",
+        salvo_interval_sec=0.5,
+    ),
+    FireTable(
+        "ROCKET_220",
+        "220mm 火箭炮",
+        9,
+        34,
+        "elevation_angle",
+        (
+            5.1, 5.7, 6.3, 7, 7.8, 8.7,
+            9.6, 10.6, 11.7, 12.9, 14.2, 15.6,
+            17.1, 18.7, 20.4, 22.1, 24, 25.9,
+            28, 30.1, 32.4, 34.9, 37.5, 40.5,
+            44.3, 52.2,
+        ),
+        (
+            9000, 10000, 11000, 12000, 13000, 14000,
+            15000, 16000, 17000, 18000, 19000, 20000,
+            21000, 22000, 23000, 24000, 25000, 26000,
+            27000, 28000, 29000, 30000, 31000, 32000,
+            33000, 34000,
+        ),
+        (
+            13, 14.8, 16.5, 18.4, 20.6, 22.9,
+            25.2, 27.7, 30.4, 33.2, 36.2, 39.3,
+            42.6, 46, 49.5, 53, 56.8, 60.6,
+            64.7, 68.8, 73.2, 77.9, 82.8, 88.3,
+            95.1, 108.6,
+        ),
+        family="rocket",
+        table_syntax="elevation_angle_table",
+        salvo_interval_sec=2,
+    ),
+    FireTable(
+        "ROCKET_300",
+        "300mm 火箭炮",
+        19,
+        52,
+        "elevation_angle",
+        (
+            7.4, 7.9, 8.3, 8.9, 9.4, 10,
+            10.6, 11.2, 11.8, 12.4, 13.1, 13.8,
+            14.5, 15.2, 16, 16.7, 17.5, 18.2,
+            19, 19.8, 20.6, 21.4, 22.3, 23.1,
+            23.9, 24.7, 25.5, 26.3, 27.1, 28,
+            29.6, 30.4, 31.2,
+        ),
+        (
+            19000, 20000, 21000, 22000, 23000, 24000,
+            25000, 26000, 27000, 28000, 29000, 30000,
+            31000, 32000, 33000, 34000, 35000, 36000,
+            37000, 38000, 39000, 40000, 41000, 42000,
+            43000, 44000, 45000, 46000, 47000, 48000,
+            49000, 51000, 52000,
+        ),
+        (
+            23.8, 25.3, 27, 28.7, 30.4, 32.2,
+            34, 35.9, 37.8, 39.7, 41.7, 43.8,
+            45.9, 47.9, 50.1, 52.2, 54.4, 56.5,
+            58.7, 60.9, 63.3, 65.3, 67.6, 69.8,
+            72, 74.2, 76.4, 78.6, 80.8, 83.1,
+            87.4, 89.5, 91.6,
+        ),
+        family="rocket",
+        table_syntax="elevation_angle_table",
+        salvo_interval_sec=2,
+    ),
+)
+
 # 间瞄火炮的默认交战距离：落在 152mm 表中间，够不到时由需求或实际距离改写
 DEFAULT_ARTILLERY_RANGE_KM = 20.0
 # 间瞄的发射间隔：一发弹道要飞 30–85 s，3 s 一发会在命中前把弹打光
 DEFAULT_ARTILLERY_FIRE_GAP_SEC = 30.0
+# 火箭炮默认按 20 km 选表（122mm），一次齐射 4 发：单发命中率不够，
+# 4 发面杀伤才能稳定摧毁一个点目标，又不会把 300 s 的想定打空
+DEFAULT_ROCKET_RANGE_KM = 20.0
+ROCKET_SALVO = 4
 
 
 def artillery_table(range_km: float | None) -> FireTable:
@@ -151,6 +282,33 @@ def artillery_table(range_km: float | None) -> FireTable:
             return table
     return min(
         ARTILLERY_TABLES,
+        key=lambda item: min(
+            abs(range_km - item.min_km), abs(range_km - item.max_km)
+        ),
+    )
+
+
+def rocket_table(range_km: float | None) -> FireTable:
+    """按交战距离挑火箭炮射表：覆盖该距离的表里取上限最小的一张。
+
+    四张表的射程带互相重叠（122mm 到 20.47 km、220mm 从 9 km 起），
+    取“上限最小”等于优先用能打到的最短飞行时间那张，既不浪费弹道，
+    也保证同一距离每次选表结果一致。带外由 `capability` 的
+    `rocket_range` 规则在解析前判掉。
+
+    Args:
+        range_km: 需求或实际交战距离（公里）；None 用默认距离。
+
+    Returns:
+        选中的射表。
+    """
+    if range_km is None:
+        range_km = DEFAULT_ROCKET_RANGE_KM
+    for table in ROCKET_TABLES:
+        if table.min_km <= range_km <= table.max_km:
+            return table
+    return min(
+        ROCKET_TABLES,
         key=lambda item: min(
             abs(range_km - item.min_km), abs(range_km - item.max_km)
         ),
@@ -416,6 +574,13 @@ def type_name(platform: PlatformSpec) -> str:
     if platform.domain == "space":
         # 卫星不挂装备，装备码恒为 B，光看名字分不清角色，用角色名补足可读性
         return f"{scope}_{(platform.role or 'satellite').upper()}"
+    if "rocket" in platform.equipment:
+        # 火箭炮的射表与交战距离都进类型名：同名类型只能有一份火力块与脚本
+        table = rocket_table(platform.weapon_range_km)
+        name += f"_{table.key}"
+        if platform.weapon_range_km:
+            name += f"_r{platform.weapon_range_km:g}".replace(".", "p")
+        return name
     if "artillery" in platform.equipment:
         # 射表与交战距离都进类型名：同名类型只能有一份火力块与脚本
         table = artillery_table(platform.weapon_range_km)
@@ -580,11 +745,12 @@ def _gun_globals() -> list[str]:
     ]
 
 
-def _artillery_globals(keys: set[str]) -> list[str]:
-    """间瞄火炮的全局构件：射表、战斗部、隐式武器与弹丸平台。
+def _indirect_globals(keys: set[str]) -> list[str]:
+    """间瞄火力（管式炮与火箭炮）的全局构件：射表、战斗部、隐式武器与弹丸。
 
-    只输出真正用到的表：一个想定里既有 155 又有 152 时才都写。战斗部沿用
-    官方表的 250 m/pk 1.0——这是面杀伤的粗粒度近似，不建模弹着散布。
+    只输出真正用到的表：一个想定里既有 155 又有 152、或既有榴弹炮又有火箭炮
+    时才都写。两族的射表语法与战斗部不同，这里按 `family` / `table_syntax`
+    分支；弹丸平台类型与武器/射表同名是 AFSIM 的硬约束，换名会初始化失败。
 
     Args:
         keys: 用到的射表 key 集合。
@@ -593,47 +759,72 @@ def _artillery_globals(keys: set[str]) -> list[str]:
         全局定义行。
     """
     lines: list[str] = []
-    for table in ARTILLERY_TABLES:
+    for table in ARTILLERY_TABLES + ROCKET_TABLES:
         if table.key not in keys:
             continue
-        abscissa_name = (
-            "elevation_angle_values"
-            if table.abscissa_kind == "elevation_angle"
-            else "maximum_ordinate_values"
-        )
+        if table.table_syntax == "elevation_angle_table":
+            # 火箭炮：单表三列，每行是“射程 射角 飞行时间”
+            table_lines = [
+                f"   fires_elevation_angle_table {table.key}",
+                *[
+                    f"      {range_m:g} {angle:g} {tof:g}"
+                    for range_m, angle, tof in zip(
+                        table.ranges_m, table.abscissa, table.tof_sec
+                    )
+                ],
+                "   end_fires_elevation_angle_table",
+            ]
+        else:
+            abscissa_name = (
+                "elevation_angle_values"
+                if table.abscissa_kind == "elevation_angle"
+                else "maximum_ordinate_values"
+            )
+            table_lines = [
+                f"   fires_table {table.key}",
+                f"      {abscissa_name} "
+                + " ".join(f"{value:g}" for value in table.abscissa)
+                + f" end_{abscissa_name}",
+                "      range_values "
+                + " ".join(f"{value:g}" for value in table.ranges_m)
+                + " end_range_values",
+                "      time_of_flight_values "
+                + " ".join(f"{value:g}" for value in table.tof_sec)
+                + " end_time_of_flight_values",
+                "   end_fires_table",
+            ]
+        if table.family == "rocket":
+            # 火箭弹用官方分级杀伤：单发在 250 m 内只有 0.5 概率，靠齐射补
+            effects_lines = [
+                "   radius_and_pk 250.0 m 0.50",
+                "   radius_and_pk 65.0 m 0.90",
+                "   radius_and_pk 40.0 m 0.99",
+                # 2.9 已弃用 allow_incidental_damage，新块用新写法避免 WARNING
+                "   incidental_damage_allowed true",
+            ]
+        else:
+            effects_lines = [
+                "   radius_and_pk 250.0 m 0.00",
+                "   radius_and_pk 249.9 m 1.0",
+                "   allow_incidental_damage",
+            ]
         lines += [
             f"launch_computer {table.key}_LC WSF_FIRES_LAUNCH_COMPUTER",
-            # 表名必须与武器类型同名：WSF_FIRES_LAUNCH_COMPUTER 按武器名
-            # 找表，写成 *_TABLE 会在初始化阶段报 “component failed”（实测）
-            f"   fires_table {table.key}",
-            f"      {abscissa_name} "
-            + " ".join(f"{value:g}" for value in table.abscissa)
-            + f" end_{abscissa_name}",
-            "      range_values "
-            + " ".join(f"{value:g}" for value in table.ranges_m)
-            + " end_range_values",
-            "      time_of_flight_values "
-            + " ".join(f"{value:g}" for value in table.tof_sec)
-            + " end_time_of_flight_values",
-            "   end_fires_table",
+            *table_lines,
             "end_launch_computer",
             "",
             f"weapon_effects {table.key}_EFFECTS WSF_GRADUATED_LETHALITY",
-            "   radius_and_pk 250.0 m 0.00",
-            "   radius_and_pk 249.9 m 1.0",
-            "   allow_incidental_damage",
+            *effects_lines,
             "end_weapon_effects",
             "",
             f"weapon {table.key} WSF_IMPLICIT_WEAPON",
             # 弹量放在武器类型里：炮兵不建模弹药消耗，平台层不再写 quantity
             "   quantity 1000",
-            "   salvo_interval 1.0 seconds",
+            f"   salvo_interval {table.salvo_interval_sec:g} seconds",
             "   launch_computer",
             f"      {table.key}_LC",
             "   end_launch_computer",
             f"   weapon_effects {table.key}_EFFECTS",
-            # 弹丸平台类型与武器/射表同名：官方 fires 表就是这么写的，
-            # 换成 *_SHELL 会让 WSF_IMPLICIT_WEAPON 初始化失败（实测）
             f"   launched_platform_type {table.key}",
             "end_weapon",
             "",
@@ -654,8 +845,10 @@ def _artillery_weapon_block(table: FireTable) -> list[str]:
     return [f"   weapon arty {table.key}", "   end_weapon"]
 
 
-def _artillery_block(table: FireTable, range_km: float) -> list[str]:
-    """间瞄射击脚本：找射程带内最近的敌方平台，按坐标解算并齐射一发。
+def _artillery_block(
+    table: FireTable, range_km: float, salvo: int = 1
+) -> list[str]:
+    """间瞄射击脚本：找射程带内最近的敌方平台，按坐标解算并齐射。
 
     与直瞄脚本的三点差别：
     - 只给**坐标**（`SetLocation`），不给目标航迹。间瞄由火力计算机解算弹道，
@@ -666,6 +859,7 @@ def _artillery_block(table: FireTable, range_km: float) -> list[str]:
     Args:
         table: 选中的射表。
         range_km: 需求给的交战距离；超过表上限时按表上限。
+        salvo: 一次齐射几发；管式炮 1 发，火箭炮 4 发（单发杀伤概率只有 0.5）。
 
     Returns:
         渲染出的 processor 块行。
@@ -709,7 +903,7 @@ def _artillery_block(table: FireTable, range_km: float) -> list[str]:
         "               WsfTrack trk = WsfTrack();",
         "               trk.SetLocationLLA(tgt.Latitude(), tgt.Longitude(), 0.0);",
         "               trk.Initialize();",
-        "               if (PLATFORM.WeaponEntry(0).FireSalvo(trk, 1))",
+        f"               if (PLATFORM.WeaponEntry(0).FireSalvo(trk, {salvo}))",
         "               {",
         "                  next_shot = TIME_NOW + FIRE_GAP;",
         "               }",
@@ -1172,6 +1366,13 @@ def _platform_type_block(
     if "jammer" in platform.equipment:
         lines += _jammer_block(frequency_mhz)
     fire_items = [item for item in FIRE_ITEMS if item in platform.equipment]
+    if "rocket" in platform.equipment:
+        # 火箭炮与管式炮共用隐式武器链路，但表是 elevation 三列、且要齐射
+        table = rocket_table(platform.weapon_range_km)
+        lines += _artillery_weapon_block(table)
+        lines += _artillery_block(
+            table, platform.weapon_range_km or table.max_km, ROCKET_SALVO
+        )
     if "artillery" in platform.equipment:
         # 间瞄与直瞄/导弹是两套武器模型：射表 + 隐式武器 + 按坐标齐射
         table = artillery_table(platform.weapon_range_km)
@@ -1297,15 +1498,18 @@ def _globals(laydown: Laydown) -> list[str]:
     # 直瞄弹药与导弹是两套独立构件，互不依赖
     if "gun" in equipment:
         lines += _gun_globals()
-    # 间瞄只输出真正用到的射表（155 与 152 可能同时出现）
-    if "artillery" in equipment:
-        lines += _artillery_globals(
-            {
-                artillery_table(platform.weapon_range_km).key
-                for platform in laydown.platforms
-                if "artillery" in platform.equipment
-            }
-        )
+    # 间瞄只输出真正用到的射表（155/152/火箭炮可能同时出现）
+    indirect_keys = {
+        artillery_table(platform.weapon_range_km).key
+        for platform in laydown.platforms
+        if "artillery" in platform.equipment
+    } | {
+        rocket_table(platform.weapon_range_km).key
+        for platform in laydown.platforms
+        if "rocket" in platform.equipment
+    }
+    if indirect_keys:
+        lines += _indirect_globals(indirect_keys)
 
     # 任一方有通信需求才建网络，否则 group 会成为空壳
     if any(platform.commander or "comm" in platform.equipment for platform in laydown.platforms):

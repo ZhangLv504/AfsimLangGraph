@@ -52,7 +52,18 @@ MAX_DETAILS = 2000
 
 # 弹丸平台类型：自毁/起爆不是战果，统计 kills 时要排除。
 # 间瞄弹丸的类型名与武器同名（AFSIM 的硬约束），所以这里列的是射表 key。
-PROJECTILE_TYPES = frozenset({"MISSILE", "GUN_SHELL", "ARTY_152", "ARTY_155"})
+PROJECTILE_TYPES = frozenset(
+    {
+        "MISSILE",
+        "GUN_SHELL",
+        "ARTY_152",
+        "ARTY_155",
+        "ROCKET_107",
+        "ROCKET_122",
+        "ROCKET_220",
+        "ROCKET_300",
+    }
+)
 
 
 def _int_metric(pattern: re.Pattern, text: str) -> int | None:

@@ -125,6 +125,13 @@ ROLES: tuple[Role, ...] = (
         "ground", ("artillery",), (0.0, 0.0), (0.0, 25.0),
     ),
     Role(
+        "mlrs", "火箭炮",
+        # 别名按长度降序排列：role_by_name 取最长命中，避免“火箭炮”吃掉
+        # “多管火箭炮”后角色标签变短
+        ("多管火箭炮", "自行火箭炮", "火箭炮兵", "火箭炮", "mlrs"),
+        "ground", ("rocket",), (0.0, 0.0), (0.0, 25.0),
+    ),
+    Role(
         "satellite", "卫星",
         ("卫星", "航天器", "satellite"),
         # 卫星没有航路：星下点来自 route[0]，初态由 orbit_alt_km/orbit_incl_deg 决定

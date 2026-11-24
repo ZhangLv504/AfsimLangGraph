@@ -132,6 +132,13 @@ CASES = [
         "metrics": {"detect_attempts_min": 1},
     },
     {
+        # 火箭炮：elevation 三列表 + 4 发齐射，验证真命中且飞行时间够长
+        "name": "laydown-rocket",
+        "route": "laydown",
+        "requirement": "红方 2 辆火箭炮在 34 度北 119 度东，蓝方 1 个指挥所在 25 公里外，射程 30 公里，仿真 300 秒",
+        "metrics": {"fires_min": 4, "hits_min": 1, "kills_min": 1},
+    },
+    {
         # 三层链路用例：与上一条同需求，用作新老装配的对照；两者的事件证据
         # 应当一致（2026-11-22 用 8 条真实场景做过逐项比对）
         "name": "blueprint-model",

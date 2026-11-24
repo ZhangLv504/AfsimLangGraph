@@ -132,14 +132,32 @@ def test_scan_tank_and_ifv_are_supported():
     assert build._platform_count_hint("红方 4 辆主战坦克和 3 辆步战车集结") == 7
 
 
-def test_scan_rocket_artillery_hard_wins_over_organization():
-    """编制 + 多管火箭炮同时出现时按硬拦处理：管式炮已支持，火箭炮仍拦。"""
+def test_scan_rocket_artillery_is_supported():
+    """多管火箭炮已进目录：编制仍是软拦，火箭炮本身不再硬拦。"""
     report = scan(
         "红方 1 个炮兵营在 34.1 度北 119.5 度东集结，装备火箭炮 18 辆，仿真 600 秒"
     )
     assert any(item.category == "organization" for item in report.soft)
-    assert any(item.category == "ground_vehicle" for item in report.hard)
-    assert report.as_dict()["blocking"]["hard"] >= 1
+    assert report.hard == ()
+    for requirement in (
+        "红方 2 辆火箭炮在 34 度北 119 度东，射程 30 公里，仿真 300 秒",
+        "红方 2 辆多管火箭炮射程 8 公里，仿真 300 秒",
+    ):
+        assert scan(requirement).items == (), requirement
+    # 火箭炮射表只覆盖 2–52 km，带外必须硬拦
+    for requirement in (
+        "红方 2 辆火箭炮射程 1 公里，仿真 300 秒",
+        "红方 2 辆火箭炮射程 60 公里，仿真 300 秒",
+    ):
+        report = scan(requirement)
+        assert [item.category for item in report.hard] == ["rocket_range"], requirement
+
+
+def test_scan_rocket_label_does_not_trigger_tube_range():
+    """“火箭炮兵”含“炮兵”，但不能拿管式炮的射程带去判它。"""
+    report = scan("红方 2 个火箭炮兵连，射程 20 公里，仿真 300 秒")
+    assert all(item.category != "artillery_range" for item in report.items)
+    assert all(item.category != "rocket_range" for item in report.items)
 
 
 def test_scan_tube_artillery_is_supported():

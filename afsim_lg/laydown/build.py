@@ -40,7 +40,9 @@ from afsim_lg.laydown.render import (
     DEFAULT_RADAR_RANGE_NM,
     DEFAULT_WEAPON_RANGE_KM,
     ARTILLERY_TABLES,
+    ROCKET_TABLES,
     artillery_table,
+    rocket_table,
     EARTH_RADIUS_KM,
     destination,
     instance_names,
@@ -96,8 +98,9 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 需求里每提到一个阵营，就必须为该阵营单独输出至少一个平台对象。写“蓝方 1 架战斗机在对面空域”时，要输出一个 side 为 blue 的独立平台，不能并入红方。
 - 需求用“和/以及/、”并列多个平台时（如“2 架战斗机和 1 艘驱逐舰”），每个平台单独输出一个对象；水面舰艇、潜艇、地面雷达站同样是平台，不能因为它在句子里像背景描述就省略，也不要把两个不同角色合并成一个对象。
 - domain 只能是 air / ground / surface / subsurface（卫星用 space）。
-- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）。
+- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
+- 火箭炮挂 rocket，自行火炮/榴弹炮挂 artillery，坦克/步战车挂 gun；这三类由角色自动补齐，不用手写。火箭炮与管式炮的射程都填 weapon_range_km。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
@@ -112,8 +115,8 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 同型多平台要写 spacing_km：需求给了“间距/间隔 N 公里”就写 N，否则写 1-3；spacing_bearing_deg 默认 90，不要留 0，否则几架飞机会叠在一个点上。
 - 需求写了“探测/发现/作用距离 N 公里”时填 radar_range_km；没写就不要填。
 - 预警机 / 侦察机 / 反潜机这类平台要带 radar（必要时加 esm 或 eoir）。
-- 火力与电子战装备（aam / sam / gun / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。坦克与步战车的 gun 由角色自动补齐，不用手写。
-- 不要虚构需求里没有的平台；潜艇不挂 radar 与 aam，地面/水面平台不挂 aam，空中平台不挂 sam 与 gun。
+- 火力与电子战装备（aam / sam / gun / artillery / rocket / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。坦克与步战车的 gun、自行火炮的 artillery、火箭炮的 rocket 由角色自动补齐，不用手写。
+- 不要虚构需求里没有的平台；潜艇不挂 radar、aam 与任何火炮，地面/水面平台不挂 aam，空中平台不挂 sam、gun、artillery 与 rocket。
 """
 
 # 角色目录直接拼进 prompt：7B 对结构化参数的检索并不可靠，写死在提示里更稳
@@ -229,6 +232,7 @@ DOMAIN_FORBIDDEN = {
         "aam": "潜艇不挂空空导弹",
         "gun": "潜艇不挂直瞄火炮",
         "artillery": "潜艇不挂间瞄火炮",
+        "rocket": "潜艇不挂火箭炮",
     },
     "ground": {"aam": "地面平台不挂空空导弹"},
     "surface": {"aam": "水面平台不挂空空导弹"},
@@ -236,6 +240,7 @@ DOMAIN_FORBIDDEN = {
         "sam": "空中平台不挂地空导弹",
         "gun": "空中平台不挂直瞄火炮",
         "artillery": "空中平台不挂间瞄火炮",
+        "rocket": "空中平台不挂火箭炮",
     },
 }
 # 只对“会改变场景性质”的装备做“需求未提及”约束。传感器（radar/eoir/esm）
@@ -244,15 +249,19 @@ EQUIPMENT_TERMS = {
     "jammer": ("干扰", "压制", "电子战", "电子对抗"),
     "aam": ("导弹", "空空", "火力", "打击", "交战", "发射", "击落"),
     "sam": ("导弹", "地空", "防空", "火力", "打击", "交战", "发射"),
+    "rocket": ("火箭炮", "火箭弹", "齐射"),
 }
 
 # 会真的开火的装备。直瞄火炮与导弹共用交战判定，但默认射程不同——
 # 坦克主炮 3 km，导弹 12 km，混用会让“超出射程只验挂载”判错。
-FIRE_EQUIPMENT = ("aam", "sam", "gun", "artillery")
+FIRE_EQUIPMENT = ("aam", "sam", "gun", "artillery", "rocket")
 
 
 def _fire_range_km(platform: PlatformSpec) -> float:
     """平台的火力射程（km）：需求给了就用需求的，否则按弹种取默认值。"""
+    if "rocket" in platform.equipment:
+        table = rocket_table(platform.weapon_range_km)
+        return min(platform.weapon_range_km or table.max_km, table.max_km)
     if "artillery" in platform.equipment:
         table = artillery_table(platform.weapon_range_km)
         return min(platform.weapon_range_km or table.max_km, table.max_km)
@@ -971,11 +980,37 @@ def _merge_wave_duplicates(laydown: Laydown) -> None:
         platform.name = re.sub(r"_\d+$", "", platform.name) or platform.name
 
 
+def _resolve_indirect_mix(laydown: Laydown) -> None:
+    """同一平台同时挂管式炮与火箭炮时，只保留角色对应的那一种。
+
+    两族共用 `weapon arty` 实例名，且各有一套射表脚本；同时渲染会让同名
+    类型出现两份火力块，`platform_type` 合并时互相覆盖。角色是需求侧的
+    事实，按角色留一种并留痕，比让两份脚本抢目标诚实。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    for platform in laydown.platforms:
+        if not {"artillery", "rocket"} <= set(platform.equipment):
+            continue
+        keep, drop = (
+            ("rocket", "artillery")
+            if platform.role == "mlrs"
+            else ("artillery", "rocket")
+        )
+        platform.equipment.remove(drop)
+        laydown.auto_notes.append(
+            f"{platform.name} 同时挂了 artillery 与 rocket，"
+            f"按角色保留 {keep}，移除 {drop}"
+        )
+
+
 def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
-    """需求要求火力却没挂武器时，按域补 `aam`（空中）或 `sam`（地面/水面）。
+    """需求要求火力却没挂武器时，按角色优先、域兜底补齐。
 
     模型经常只写“发射导弹”的文字、忘了给平台挂武器，反复重试也不改。
-    “要打击就得有武器”是确定事实，按域补齐比拒绝更可靠。
+    “要打击就得有武器”是确定事实，按角色补齐比拒绝更可靠；角色缺省时再
+    按域给 aam/sam（空中/地面水面）。
 
     Args:
         laydown: 部署结构，就地修改。
@@ -990,8 +1025,15 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
     for platform in laydown.platforms:
         if side and platform.side != side:
             continue
+        # 角色已经说明该挂什么炮时优先按角色补：火箭炮补成 sam 会打错弹种
         item = (
-            "aam"
+            "rocket"
+            if platform.role == "mlrs"
+            else "artillery"
+            if platform.role == "spg"
+            else "gun"
+            if platform.role in ("tank", "ifv")
+            else "aam"
             if platform.domain == "air"
             else "sam"
             if platform.domain in ("ground", "surface")
@@ -1001,7 +1043,7 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
             continue
         platform.equipment.append(item)
         laydown.auto_notes.append(
-            f"{platform.name} 需求要求火力，按域补齐 {item}"
+            f"{platform.name} 需求要求火力，按角色/域补齐 {item}"
         )
 
 
@@ -1053,32 +1095,39 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
                 )
 
 
-def _apply_artillery_range(laydown: Laydown, range_km: float | None) -> None:
-    """给间瞄火炮定射程：需求写了用需求的，没写就按实际交战距离选表。
+def _apply_indirect_range(laydown: Laydown, range_km: float | None) -> None:
+    """给间瞄火力定射程：需求写了用需求的，没写就按实际交战距离选表。
 
-    射表带是硬约束（155mm 2.5–10.4 km、152mm 17–30.7 km）。需求落在带外时
-    由 `capability` 在解析前判掉；这里只处理“没写射程”的情况——用最近的
-    敌方距离落进某张表，并留痕，避免炮兵对着够不到的目标空等。
+    管式炮与火箭炮是两套射表，射程带也不同（管式 2.5–30.7 km、火箭 2–52 km）。
+    需求落在带外时由 `capability` 在解析前判掉；这里只处理“没写射程”的情况——
+    用最近的敌方距离落进本族的某张表，并留痕，避免炮兵对着够不到的目标空等。
 
     Args:
         laydown: 部署结构，就地修改。
         range_km: 需求写明的射程；None 表示按距离推断。
     """
-    artillery = [
-        platform for platform in laydown.platforms if "artillery" in platform.equipment
+    families = (
+        ("rocket", rocket_table, "火箭炮"),
+        ("artillery", artillery_table, "间瞄"),
+    )
+    platforms = [
+        (platform, picker, label)
+        for item, picker, label in families
+        for platform in laydown.platforms
+        if item in platform.equipment
     ]
-    if not artillery:
+    if not platforms:
         return
     if range_km:
-        for platform in artillery:
+        for platform, _, label in platforms:
             if platform.weapon_range_km != range_km:
                 platform.weapon_range_km = range_km
                 laydown.auto_notes.append(
-                    f"{platform.name} 间瞄射程按需求设为 {range_km:g} km"
+                    f"{platform.name} {label}射程按需求设为 {range_km:g} km"
                 )
         return
     points = _instance_points(laydown, resolve_routes(laydown))
-    for platform in artillery:
+    for platform, picker, _ in platforms:
         if platform.weapon_range_km:
             continue
         nearest = min(
@@ -1093,7 +1142,7 @@ def _apply_artillery_range(laydown: Laydown, range_km: float | None) -> None:
         )
         if nearest is None:
             continue
-        table = artillery_table(nearest)
+        table = picker(nearest)
         platform.weapon_range_km = table.max_km
         laydown.auto_notes.append(
             f"{platform.name} 未写射程，按最近敌方 {nearest:.0f} km 选 {table.label}"
@@ -2550,6 +2599,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _apply_orbits(laydown, requirement)
     _prune_heading(laydown, requirement)
     _prune_equipment(laydown, requirement)
+    _resolve_indirect_mix(laydown)
     _apply_fire_equipment(laydown, requirement)
     _apply_waves(laydown, requirement)
     _apply_weapon_params(laydown, requirement)
@@ -2558,7 +2608,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _separate_coincident(laydown, requirement)
     _apply_requirement_geometry(laydown, requirement)
     # 间瞄射程要在位置定下来之后算：没写射程时按实际交战距离选射表
-    _apply_artillery_range(laydown, _weapon_range(requirement))
+    _apply_indirect_range(laydown, _weapon_range(requirement))
     _shift_scenario_to_water(laydown)
     _apply_explicit_heading(laydown)
     _normalize_headings(laydown, requirement)
@@ -3346,7 +3396,10 @@ def _indirect_checks(laydown: Laydown, evidence: dict) -> list[dict]:
     Returns:
         检查项列表（0–1 项）。
     """
-    if not any("artillery" in platform.equipment for platform in laydown.platforms):
+    if not any(
+        {"artillery", "rocket"} & set(platform.equipment)
+        for platform in laydown.platforms
+    ):
         return []
     flights = evidence.get("indirect_flights") or []
     if not flights:

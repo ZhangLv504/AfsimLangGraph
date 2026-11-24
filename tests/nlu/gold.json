@@ -1451,13 +1451,67 @@
     },
     {
       "id": "g56-rocket-artillery",
-      "requirement": "红方 2 辆火箭炮在 34 度北 119 度东，射程 20 公里，仿真 300 秒",
-      "expected_status": "unsupported",
-      "unsupported_items": [
-        "火箭炮"
+      "requirement": "红方 2 辆火箭炮在 34 度北 119 度东，蓝方 1 个指挥所在 25 公里外，射程 30 公里，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "mlrs",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "mlrs",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
       ],
       "duration_sec": 300,
-      "note": "多管火箭炮仍未支持，管式火炮放行后必须仍被窄规则拦住"
+      "note": "多管火箭炮：elevation 射表 + 4 发齐射；验收要求真命中且飞行时间 ≥10 s"
+    },
+    {
+      "id": "g57-rocket-long",
+      "requirement": "红方 2 辆远程火箭炮在 34 度北 119 度东，蓝方 1 个指挥所在 36 公里外，射程 40 公里，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "mlrs",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "mlrs",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 300,
+      "note": "远程火箭炮：300mm 表（19–52 km），验证 40 km 级射程带与长飞行时间"
     }
   ]
 }
