@@ -323,26 +323,29 @@
     },
     {
       "id": "g10-satellite",
-      "requirement": "红方 1 颗侦察卫星在 34 度北 120 度东上空运行，蓝方 1 个地面站跟踪，仿真 600 秒",
-      "expected_status": "unsupported",
+      "requirement": "红方 1 颗侦察卫星在 34 度北 120 度东上空运行，仿真 600 秒",
+      "expected_status": "supported",
       "sides": [
-        "red",
-        "blue"
+        "red"
       ],
       "entities": [
         {
           "side": "red",
-          "role": "satellite",
+          "role": "recon_satellite",
           "count": 1
         }
       ],
       "duration_sec": 600,
-      "unsupported_items": [
-        "space 域",
-        "卫星 mover/轨道参数",
-        "地面站跟踪链"
-      ],
-      "note": "预期为不支持；当前 4 域没有 space"
+      "note": "最小卫星用例（单方、无目标）：验证 space 域与轨道初态能生成；过顶窗口见 g52",
+      "positions": [
+        {
+          "side": "red",
+          "role": "recon_satellite",
+          "lat": 34.0,
+          "lon": 120.0,
+          "tol_deg": 0.1
+        }
+      ]
     },
     {
       "id": "g11-three-domain",
@@ -1361,6 +1364,58 @@
         "编制层级/合成营"
       ],
       "note": "软拦验收项：无车辆/武器缺口，允许降级产物，但 status 必须是 unsupported"
+    },
+    {
+      "id": "g52-space-recon",
+      "requirement": "红方 1 颗侦察卫星在 34 度北 119 度东上空运行，蓝方 1 个地面雷达站在 34 度北 119 度东，仿真 600 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "recon_satellite",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "radar_site",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "recon_satellite",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.1
+        }
+      ],
+      "duration_sec": 600,
+      "note": "基础卫星：space 域 + 圆轨道 + 对地几何传感器；验收带星下点/高度/过顶窗口"
+    },
+    {
+      "id": "g53-space-station",
+      "requirement": "红方 1 个空间站在 34 度北 119 度东上空运行，仿真 600 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "空间站"
+      ],
+      "duration_sec": 600,
+      "note": "空间站不在目录，删掉卫星粗拦后必须仍被窄规则拦住"
+    },
+    {
+      "id": "g54-space-tle",
+      "requirement": "红方 1 颗侦察卫星携带两行根数在轨运行，仿真 600 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "两行根数"
+      ],
+      "duration_sec": 600,
+      "note": "TLE/六根数属 v1 之外，不能被当成基础卫星放行"
     }
   ]
 }

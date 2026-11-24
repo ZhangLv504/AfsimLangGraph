@@ -12,7 +12,8 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 Side = Literal["red", "blue", "green", "white"]
-Domain = Literal["air", "ground", "surface", "subsurface"]
+# space 是第 5 个域：卫星没有航路，初态由 `orbit_*` 与星下点决定
+Domain = Literal["air", "ground", "surface", "subsurface", "space"]
 # 探测/侦察/干扰/通信是态势层构件，aam/sam 是导弹火力构件，
 # gun 是直瞄火炮（坦克/步战车），artillery 预留给间瞄（尚未实现）
 Equipment = Literal["radar", "eoir", "esm", "jammer", "comm", "aam", "sam", "gun"]
@@ -22,6 +23,9 @@ Equipment = Literal["radar", "eoir", "esm", "jammer", "comm", "aam", "sam", "gun
 MAX_PLATFORM_COUNT = 200
 # 波次间隔上限：24 小时。需求里的分钟/小时先换算成秒再校验。
 MAX_WAVE_INTERVAL_SEC = 86400.0
+# 卫星圆轨道的默认参数：需求没点名时用这两个值，不让模型自己编
+DEFAULT_ORBIT_ALT_KM = 550.0
+DEFAULT_ORBIT_INCL_DEG = 90.0
 
 
 class Waypoint(BaseModel):
@@ -70,6 +74,12 @@ class PlatformSpec(BaseModel):
     wave_intervals: list[float] = Field(default_factory=list, max_length=11)
     # 航路为空时按单点部署；heading_deg 有值时会渲染 heading 命令
     route: list[Waypoint] = Field(default_factory=list)
+    # 轨道参数（只对 space 域生效）：圆轨道高度与倾角。星下点取 route[0] 的经纬度；
+    # 这两个标量刻意不做嵌套对象——7B 填两个数比填一层结构稳。
+    orbit_alt_km: float = Field(default=DEFAULT_ORBIT_ALT_KM, ge=150.0, le=40000.0)
+    orbit_incl_deg: float = Field(
+        default=DEFAULT_ORBIT_INCL_DEG, ge=0.0, le=180.0
+    )
     equipment: list[Equipment] = Field(default_factory=list)
     # 是否作为指挥节点加入通信网络；有 comm 需求的阵营至少开一个
     commander: bool = False

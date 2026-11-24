@@ -21,11 +21,16 @@ def test_scan_organization_and_vehicle():
     assert len(report.unsupported) >= 2
 
 
-def test_scan_space_is_unsupported():
-    """卫星/空间站不能被静默落成飞机。"""
-    report = scan("红方 1 颗侦察卫星在 34 度北 120 度东上空运行，仿真 600 秒")
-    assert any(item.category == "space" for item in report.unsupported)
-    assert report.approximated == ()
+def test_scan_satellite_is_supported():
+    """卫星/侦察卫星已进角色目录，不能再判不支持。"""
+    for requirement in (
+        "红方 1 颗侦察卫星在 34 度北 120 度东上空运行，仿真 600 秒",
+        "蓝方 2 颗卫星在 500 公里高度运行，倾角 85 度，仿真 300 秒",
+    ):
+        assert scan(requirement).items == ()
+    # 空间站仍不在目录里，必须继续硬拦
+    report = scan("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+    assert [item.category for item in report.hard] == ["space"]
 
 
 def test_scan_patrol_area_is_approximated_not_unsupported():
@@ -53,7 +58,7 @@ def test_platform_count_hint_ignores_interval_fenbie():
 
 def test_capability_dict_reports_counts():
     """manifest 用的结构要同时给出明细与计数。"""
-    data = scan("红方 1 颗侦察卫星在 34 度北 120 度东上空运行").as_dict()
+    data = scan("红方 1 个空间站在 34 度北 120 度东上空运行").as_dict()
     assert data["unsupported"] == 1
     assert data["approximated"] == 0
     assert data["blocking"] == {"hard": 1, "soft": 0}
@@ -106,11 +111,16 @@ def test_scan_pure_organization_is_soft():
     assert report.as_dict()["blocking"] == {"hard": 0, "soft": 1}
 
 
-def test_scan_space_stays_hard():
-    """卫星是构件级缺口，不能靠摊平平台糊过去，必须硬拦。"""
-    report = scan("红方 1 颗侦察卫星在 34 度北 120 度东上空运行，仿真 600 秒")
-    assert [item.category for item in report.hard] == ["space"]
-    assert report.soft == ()
+def test_scan_tle_and_geostationary_stay_hard():
+    """TLE 与同步轨道属于 v1 之外，删掉卫星粗拦后必须靠窄规则继续拦住。"""
+    for requirement in (
+        "红方 1 颗卫星携带两行根数在轨运行",
+        "蓝方 1 颗卫星在地球同步轨道运行",
+        "红方 1 颗侦察卫星做轨道机动",
+    ):
+        report = scan(requirement)
+        assert [item.category for item in report.hard] == ["space_orbit"], requirement
+        assert report.soft == ()
 
 
 def test_scan_tank_and_ifv_are_supported():

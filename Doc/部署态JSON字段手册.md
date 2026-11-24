@@ -60,18 +60,20 @@
 | `side` | 枚举 | `red` / `blue` / `green` / `white` | 必填 | 阵营。渲染成 `side <值>`，并决定通信组名 `<SIDE>_NET` 与类型名前缀 |
 | `role` | `str \| None` | 见 1.8 的角色表 | `None` | 机型角色。决定 `domain`、必备装备与高度/速度包线；缺省时按平台名里的英文别名推断 |
 | `model` | `str \| None` | 见 1.9 的机型表 | `None` | 具体机型。决定 `platform_type` 命名、雷达特征（`radar_signature`）与对 1 m² 目标的探测距离，并提供比角色更精确的包线；缺省时按平台名推断（`red_j20` → `j20`），都认不出则忽略并留痕 |
-| `domain` | 枚举 | `air` / `ground` / `surface` / `subsurface` | `air` | 空间域。决定 mover 类型；`air` 额外写 `spatial_domain air` |
+| `domain` | 枚举 | `air` / `ground` / `surface` / `subsurface` / `space` | `air` | 空间域。决定 mover 类型；`air`/`space` 额外写 `spatial_domain`；`space` 不写 route，改写 `initial_state_lla` |
 | `count` | `int` | `1 ≤ count ≤ 200` | `1` | 同型平台总数，只影响实例个数，不复制类型定义 |
 | `heading_deg` | `float \| None` | `0 ≤ 值 < 360` | `None` | 绝对朝向（0=正北，顺时针）。有值时实例块写 `heading <值> deg`；有航路的平台由首段方向决定朝向，通常留空。需求只点名一方时，其它方被模型补上的值由 `_prune_heading` 清空并留痕 |
 | `wave_count` | `int` | `1 ≤ 值 ≤ 12` | `1` | 分几批进场；`count` 是总数，按批均分（每批 `ceil(count/批数)`） |
 | `wave_interval_sec` | `float` | `0 ≤ 值 ≤ 86400` | `0` | 固定批间隔（秒，上限 24 小时）。需求里写“1 分钟/1 小时”时先换算成秒；`wave_intervals` 为空时生效，第 k 批渲染 `creation_time (k-1)×间隔` |
 | `wave_intervals` | `list[float]` | 每项 `0–86400`，最多 11 项 | `[]` | 逐批间隔（相邻两批各一项，共 `wave_count-1` 项）；非空时优先于 `wave_interval_sec`，第 k 批的入场时刻是前 k-1 段间隔之和 |
 | `route` | `list[Waypoint]` | 可为空 | `[]` | 航路点序列（见 1.3）。长度 ≥2 走 `route` 块，长度 1 走单点 `position` |
-| `equipment` | `list[枚举]` | 自动去重、保持声明顺序 | `[]` | 装备清单（见 1.4）。决定挂哪些组件块 |
+| `equipment` | `list[枚举]` | 自动去重、保持声明顺序 | `[]` | 装备清单（见 1.4）。决定挂哪些组件块；`space` 域会被清空（卫星传感器固定在类型里） |
 | `commander` | `bool` | — | `false` | 是否作指挥节点。为真时**等价于带 `comm`**：加数据链、加入本方网络、航迹对外上报 |
 | `relative` | `RelativePlacement \| None` | `anchor` 必须在它之前声明 | `None` | 相对参照平台部署（见下）。给了它就用算出的首点覆盖 `route[0]` 的位置，`route` 里的高度与速度仍然生效 |
 | `spacing_km` | `float` | `0 ≤ 值 ≤ 200` | `1.0` | 同型多平台的展开间隔。0 表示完全重合，会被「编队间距」判失败 |
 | `spacing_bearing_deg` | `float` | `0 ≤ 值 < 360` | `90.0` | 展开方向；0 为正北，90 为正东 |
+| `orbit_alt_km` | `float` | `150 ≤ 值 ≤ 40000` | `550` | 卫星圆轨道高度（公里），只对 `space` 域生效。需求写“高度 500 公里”时落在它上面；越界值会被 `_sanitize_payload` 删键退回默认 |
+| `orbit_incl_deg` | `float` | `0 ≤ 值 ≤ 180` | `90` | 卫星轨道倾角（度，>90 为逆行）。与星下点纬度一起换算初速方位角：`sin A = cos i / cos φ` |
 | `weapon_quantity` | `int` | `1 ≤ 值 ≤ 48` | `2` | 单机载弹总量。参与 `platform_type` 命名，渲染时按 `magazine_depth` 拆成挂架与备弹 |
 | `weapon_range_km` | `float \| None` | `0 < 值 ≤ 500` | `None` | 武器交战门限（公里）。渲染成交战脚本里的 `MAX_RANGE`；`None` 时用 `DEFAULT_WEAPON_RANGE_KM`（12 km）。脚本另按导弹包线（40 km）取小值再发射 |
 | `magazine_depth` | `int` | `1 ≤ 值 ≤ 24` | `2` | 挂架深度。总弹量大于它时会有多轮“打空 → 装填”；≥ 弹量则无备弹 |
@@ -104,7 +106,7 @@
 | 枚举 | 取值 | 渲染成什么 |
 | --- | --- | --- |
 | `side` | `red` `blue` `green` `white` | `side <值>`；中文名见 `SIDE_LABEL`（红/蓝/绿/白方），当前仅用于展示语境 |
-| `domain` | `air` `ground` `surface` `subsurface` | `WSF_AIR_MOVER` / `WSF_GROUND_MOVER` / `WSF_SURFACE_MOVER` / `WSF_SUBSURFACE_MOVER` |
+| `domain` | `air` `ground` `surface` `subsurface` `space` | `WSF_AIR_MOVER` / `WSF_GROUND_MOVER` / `WSF_SURFACE_MOVER` / `WSF_SUBSURFACE_MOVER` / `WSF_SPACE_MOVER` |
 | `equipment` | `radar`（搜索雷达） `eoir`（光电红外） `esm`（电子侦察） `jammer`（噪声干扰） `comm`（数据链） `aam`（空空导弹） `sam`（地空导弹） `gun`（直瞄火炮） | 见第 3 节 |
 
 火力（`aam` / `sam` / `gun`）已纳入枚举：导弹渲染出完整的 `MISSILE` 平台类型、`weapon_effects` 与一个自动交战脚本（见 3.2）；`gun` 渲染出 `GUN_SHELL` 弹丸、`WSF_WEAPON_FUSE` 引信与直瞄武器块。载弹量取 `weapon_quantity`（默认 2 枚），交战门限取 `weapon_range_km`（导弹默认 12 km，直瞄默认 3 km）；需求里的"N 枚""射程 N 公里"会在解析阶段落到这两个字段上。
@@ -195,6 +197,8 @@
 | `destroyer` | 驱逐舰 | surface | radar, comm | 0 | 0–32 |
 | `frigate` | 护卫舰 | surface | radar, comm | 0 | 0–30 |
 | `submarine` | 潜艇 | subsurface | comm | −400 – −20 | 3–25 |
+| `satellite` | 卫星 | space | 无（固定对地传感器） | 轨道 | 轨道 |
+| `recon_satellite` | 侦察卫星 | space | 无（固定对地传感器） | 轨道 | 轨道 |
 | `tank` | 坦克 | ground | gun | 0 | 0–30 |
 | `ifv` | 步战车 | ground | gun | 0 | 0–35 |
 | `radar_site` | 雷达站 | ground | radar | 0 | 0 |
@@ -311,6 +315,7 @@
 | `comm` | `comm datalink BASIC_COMM` | `group_join <SIDE>_NET`、`internal_link track_proc` |
 | `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`、`category WEAPON`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 20 m 0.8`）；总弹量按 `magazine_depth` 拆成挂架 `quantity` 与备弹 `reload_inventory`/`reload_increment`（`reload_threshold 0`、`reload_time 15 sec`、`inhibit_while_reloading true`），弹量超过挂架深度时可多轮装填；脚本每 3 s 找 `FIRE_RANGE`（= `min(需求射程, 40 km)`）内、离轴 ≤45°（静止平台放宽到 180°）的最近敌方 `CueToTarget` + `Fire`，打空后等装填 |
 | `gun` | `weapon gun GUN WSF_EXPLICIT_WEAPON` + 同一个 `shooter` 脚本 | 全局追加 `GUN_SHELL` 平台类型（`WSF_STRAIGHT_LINE_MOVER` `average_speed 1200 m/s` + `WSF_WEAPON_FUSE` 近炸引信 + `category WEAPON`）与 `weapon_effects GUN_EFFECT`（`radius_and_pk 10 m 0.9`）；武器带 `ignore_launch_platform_velocity`；发射门限 `min(需求射程, 3 km)`，炮塔全向（`OMNI=true`，不套机头离轴角）；目标选择跳过 `category WEAPON` 的在飞弹丸 |
+| `space`（固定） | `spatial_domain space` + `mover WSF_SPACE_MOVER`（`epoch_date_time`）+ `sensor geo WSF_GEOMETRIC_SENSOR` | `tilt -90 deg`、`frame_time 10 s`、`maximum_range 2000 km`、`field_of_view circular half_angle 60 deg`、显式 `on`；实例写 `initial_state_lla <lat> <lon> <alt> <velN> <velE> 0`，不写 route/position |
 | （派生） | `processor track_proc WSF_TRACK_PROCESSOR` | 有 `radar` 或 `comm` 才挂；`report_interval/update_interval 4 sec`、`purge_interval 60 sec`；有 `comm` 或 `commander` 再写 `report_to_group <SIDE>_NET via datalink` |
 
 ### 3.3 空间域 → mover
@@ -321,6 +326,7 @@
 | `ground` | `WSF_GROUND_MOVER` | 无（land 是引擎默认值） |
 | `surface` | `WSF_SURFACE_MOVER` | 无 |
 | `subsurface` | `WSF_SUBSURFACE_MOVER` | 无 |
+| `space` | `WSF_SPACE_MOVER` | `spatial_domain space` + `epoch_date_time`；实例写 `initial_state_lla`（星下点 + 圆轨道初速） |
 
 角色可以覆盖默认 mover：`helicopter` 用 `WSF_ROTORCRAFT_MOVER`；`radar_site` 已经从 `surface` 改到 `ground`，因此走 `WSF_GROUND_MOVER`，不再被当成水面平台。
 
@@ -455,6 +461,9 @@
 | `需求朝向` | 需求写「朝北/朝向 N 度/航向 N 度」 | 被点名阵营至少一个平台的航路首段（有航路时）或 `heading_deg` 与需求相差 ≤15° | `需求 0°，部署 0°` |
 | `能力边界` | 需求命中 `unsupported`（硬拦）/ `approximated` | 恒 `false`；`detail` 列出命中词、类别与原因 | `侦察卫星（space 域/卫星 mover 未支持）` |
 | `能力边界（软拦）` | 需求命中软拦 `unsupported`（纯编制） | 恒 `false`；工程仍生成，`status=unsupported` | `合成营（编制层级/聚合单元不在当前 Laydown 模型）` |
+| `卫星轨道` | 有 `space` 平台且有探测尝试 | evt 首条尝试的 `Rcvr:` LLA 与星下点差 ≤0.2°、高度差 ≤3% | `星下点 34.00/119.00，高度 550 km；需求 34/119，550 km` |
+| `卫星探测` | 有 `space` 平台、双方阵营、时长 ≥30 s | `Detected: 1` 次数 >0；`detail` 给出窗口 | `探测到 17 次，窗口 0–160 s` |
+| `雷达挂载` | 有雷达、但敌方都在探测距离外 | 恒 `true`；替代「雷达探测」，避免安静场景误判 | `敌方最近 300 km，超出 148 km 探测距离，只验挂载` |
 | `海陆位置` | 存在 `NAVAL_ROLES` 平台 | **整条航路**都不在陆地：归一化先把整场景平移入海，再把仍在陆地的中途点挪到最近海面，纠偏后仍落在陆地才判失败 | `red_destroyer 航路点 2 在陆地（30.05, 120.60）` |
 
 行为层（仅 `build` 判定需要片段时）：
@@ -592,4 +601,5 @@
 17. **`weapon_quantity`/`weapon_range_km` 写 0 会被静默剔除**：`_sanitize_payload` 在 `model_validate` 前把非正数删键，退回默认值（2 枚 / 12 km）。这条是为“只有雷达和干扰机、没有火力”的需求准备的——7B 偶尔给干扰机补 `weapon_quantity: 0`，而字段约束是 ≥1，三轮重试会照抄同一个 0，整条需求直接废掉。
 18. **绝对朝向只在点名时落地**：需求写「朝北/朝向 N 度/航向 N 度」才填 `heading_deg`；`_prune_heading` 在单方向写法下只保留被点名阵营的值，其它阵营被模型补上的值会清空并留痕。多方向描述（“红方朝北、蓝方朝南”）只取第一处做验收，不逐方校验。
 19. **单平台实例上限 200**：`count` 与同名合并结果都受 `MAX_PLATFORM_COUNT` 约束；超过时截断并在 `auto_notes` 留痕，需求数量检查会因“少给”判失败，不会静默通过。
-20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的编制/间瞄火炮/卫星/声呐/非 `aam`/`sam`/`gun` 武器/区域尺寸/队形/否定句/跨句指代写法；表外语义仍可能漏报。`unsupported` 分两级：**硬拦**（间瞄火炮/武器/空间等构件级缺口）在解析前直接失败，`attempts=0`；**软拦**（纯编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
+20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的编制/间瞄火炮/空间站与 TLE·同步轨道/声呐/非 `aam`/`sam`/`gun` 武器/区域尺寸/队形/否定句/跨句指代写法；表外语义仍可能漏报。`unsupported` 分两级：**硬拦**（空间站与 TLE、间瞄火炮、武器等构件级缺口）在解析前直接失败，`attempts=0`；**软拦**（纯编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
+21. **卫星的速度是地固系**：`initial_state_lla` 的 N/E 分量要减掉地球自转 `ω·r·cosφ`，否则轨道能量偏高（i=85°/561 km 的远地点实测 776 km，补偿后 552–604 km）。倾角由 `sin A = cos i / cos φ` 换算方位角；i<φ 时退化为等纬圆轨道（速度正东）。星下点必须用绝对坐标，卫星不参与 `relative`。

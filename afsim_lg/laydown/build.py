@@ -37,6 +37,7 @@ from afsim_lg.laydown.platforms import (
 )
 from afsim_lg.laydown.render import (
     DEFAULT_GUN_RANGE_KM,
+    DEFAULT_RADAR_RANGE_NM,
     DEFAULT_WEAPON_RANGE_KM,
     EARTH_RADIUS_KM,
     destination,
@@ -57,6 +58,8 @@ from afsim_lg.laydown.roles import (
     role_mentioned,
 )
 from afsim_lg.laydown.schema import (
+    DEFAULT_ORBIT_ALT_KM,
+    DEFAULT_ORBIT_INCL_DEG,
     MAX_PLATFORM_COUNT,
     Laydown,
     PlatformSpec,
@@ -90,7 +93,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - name 用英文小写加下划线，同一方内不重名；count 表示同型平台数量。
 - 需求里每提到一个阵营，就必须为该阵营单独输出至少一个平台对象。写“蓝方 1 架战斗机在对面空域”时，要输出一个 side 为 blue 的独立平台，不能并入红方。
 - 需求用“和/以及/、”并列多个平台时（如“2 架战斗机和 1 艘驱逐舰”），每个平台单独输出一个对象；水面舰艇、潜艇、地面雷达站同样是平台，不能因为它在句子里像背景描述就省略，也不要把两个不同角色合并成一个对象。
-- domain 只能是 air / ground / surface / subsurface。
+- domain 只能是 air / ground / surface / subsurface（卫星用 space）。
 - equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
@@ -99,6 +102,8 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
 - 需求写明“朝北/朝南/朝向 45 度/航向 090”这类绝对朝向时，给对应平台填 heading_deg（正北 0，顺时针 0-360）；只写“向东飞行/巡逻”时用 route 表达，不要填 heading_deg。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
+- 卫星（role 为 satellite / recon_satellite）：domain 填 space，route 只写**一个**星下点（lat/lon，不写 speed_kts、不写多点航路）。orbit_alt_km 是**轨道高度公里数**（如 550），不是纬度，别把“34 度北”填进来；orbit_incl_deg 是倾角度数。需求没写就不要填，系统会用默认值。
+- 卫星不做相对部署：写“在 34 度北 119 度东上空”就用绝对坐标，不要用 relative。
 - 每一方至少有一个平台 commander 为 true，作为指挥节点。
 - 没有相对关系时，红蓝双方坐标拉开 30-80 公里，保证雷达能互相探测到；需求没给经纬度就用任务区附近的合理坐标（如 30N/120E），绝不能写 0,0。
 - 相对关系优先：需求出现“东北/东南/西北/西南/正东/正西/正南/正北 + N 公里”“相距 N 公里”“N 公里外/处”时，被描述的平台必须写 relative，anchor 指向作为参照的平台名（必须已在前文声明），bearing_deg 取 0/45/90/135/180/225/270/315，distance_km 写需求里的数字。此时 route 只保留一个点，经纬度由系统覆盖，写参照平台的坐标即可，同样不要写 0,0。
@@ -145,7 +150,7 @@ EQUIPMENT_WORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 # 量词只收“平台个数”用的那几种；枚是弹药数，混进来会把平台数算错
-COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*(?:架|个|部|艘|辆|台|门)")
+COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*(?:架|个|部|艘|辆|台|门|颗)")
 # 这些量词后面跟的是目标/批次/次数，不是平台，数进来会把数量判错
 COUNT_EXCLUDES = ("目标", "批", "波次", "枚", "次", "条", "发", "架次")
 CN_NUMBERS = {
@@ -311,7 +316,7 @@ def _platform_count_hint(requirement: str) -> int:
 
 
 # 平台量词：只认这几种，避免把“2 个目标”“3 批”当成平台数
-PLATFORM_CLASSIFIERS = r"(?:架|艘|辆|台|部|门)"
+PLATFORM_CLASSIFIERS = r"(?:架|艘|辆|台|部|门|颗)"
 # 这些词后面的数量不是“该方总数”：“每批 2 架”“各 2 架”“其中 2 架”
 ROLE_COUNT_EXCLUDES = ("每", "各", "分别", "其中", "另")
 
@@ -435,7 +440,11 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
         if not any(word in requirement for word in words):
             continue
         asked = True
-        if not any(
+        # 卫星的“侦察”由固定几何传感器承担，不需要 esm/eoir 组件
+        space_sensor = bool(set(items) & {"esm", "eoir"}) and any(
+            platform.domain == "space" for platform in laydown.platforms
+        )
+        if not space_sensor and not any(
             laydown.has_equipment(side, item)
             for side in laydown.sides
             for item in items
@@ -1078,9 +1087,15 @@ def _angle_diff(a: float, b: float) -> float:
 def _instance_points(
     laydown: Laydown, routes: dict[str, list]
 ) -> list[tuple[str, str, float, float]]:
-    """列出每个平台实例的初始位置，编队偏移已计入。"""
+    """列出每个平台实例的初始位置，编队偏移已计入。
+
+    卫星只登记星下点，不登记“平台位置”：它的真实位置在 500 km 以上，
+    把星下点当成平台位置会让“跨阵营最近距离”算出 0 km 的假重叠。
+    """
     points: list[tuple[str, str, float, float]] = []
     for platform in laydown.platforms:
+        if platform.domain == "space":
+            continue
         route = routes.get(platform.name) or platform.route
         if not route:
             continue
@@ -1364,6 +1379,10 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
         for platform in laydown.platforms
         if (role := role_by_key(platform.role) or role_by_name(platform.name))
     }
+    # 具体角色可以顶替上位角色：写了“侦察卫星”就不必再有一条“卫星”
+    for role in ROLES:
+        if any(key in effective for key in role.covers):
+            effective.add(role.key)
     missing_roles = [
         role
         for role in REQUIRED_ROLE_WORDS
@@ -1408,10 +1427,10 @@ def _separate_coincident(laydown: Laydown, requirement: str) -> None:
         return
     placed = resolve_routes(laydown)
     for index, platform in enumerate(laydown.platforms):
-        if platform.relative:
+        if platform.relative or platform.domain == "space":
             continue
         for other in laydown.platforms[:index]:
-            if platform.side == other.side:
+            if platform.side == other.side or other.domain == "space":
                 continue
             route = placed.get(platform.name) or []
             anchor_route = placed.get(other.name) or []
@@ -1563,6 +1582,10 @@ def _apply_roles(laydown: Laydown) -> None:
         if not platform.route:
             continue
         point = platform.route[0]
+        # 卫星没有飞行包线：高度由 orbit_alt_km 决定，route 的 alt_m/speed 只是
+        # 星下点的地面属性，按飞机/舰船包线夹会把 561 km 夹成 0 m
+        if platform.domain == "space":
+            continue
         # 机型包线比角色包线具体（歼-20 升限 18000 m，fighter 角色只到 13000 m），
         # `_apply_models` 已经按机型夹过一次，这里不能再按角色往回夹
         model = model_by_key(platform.model)
@@ -1586,6 +1609,116 @@ def _apply_roles(laydown: Laydown) -> None:
                 point.speed_kts = clamped_speed
 
 
+# 需求里的“高度 N 公里”与“倾角 N 度”：卫星轨道参数，两种语序都认
+SPACE_ALT_AFTER_RE = re.compile(r"(?:轨道)?高度\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+SPACE_ALT_BEFORE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)\s*(?:轨道)?高度")
+SPACE_INCL_RE = re.compile(r"倾角\s*(\d+(?:\.\d+)?)\s*(?:度|°)")
+# 星下点：只认“34 度北 119 度东”与“北纬 34 度 东经 119 度”两种写法
+SPACE_POINT_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*度\s*北\s*[，,、\s]*(\d+(?:\.\d+)?)\s*度\s*东"
+)
+SPACE_POINT_CJK_RE = re.compile(
+    r"北纬\s*(\d+(?:\.\d+)?)\s*度\s*[，,、\s]*东经\s*(\d+(?:\.\d+)?)\s*度"
+)
+# 多颗卫星按经度均布：5 度一条，避免同型多星叠在同一个星下点
+SPACE_SPACING_DEG = 5.0
+
+
+def _fill_missing_positions(laydown: Laydown, requirement: str) -> None:
+    """需求只给了一个区域坐标时，把没写位置的非卫星平台落到该坐标。
+
+    模型经常把“红方 1 颗卫星在 34 度北 119 度东上空，蓝方 1 个雷达站在同处”
+    写成只给卫星坐标，雷达站直接没有 route——渲染后它没有位置，卫星也就
+    没有目标可看，整条想定白跑。需求里只有一个绝对坐标时，缺位置的平台按
+    它落位并留痕；有相对关系的平台不动（相对部署由 `relative` 决定）。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    match = SPACE_POINT_RE.search(requirement) or SPACE_POINT_CJK_RE.search(requirement)
+    if not match:
+        return
+    lat, lon = float(match.group(1)), float(match.group(2))
+    for platform in laydown.platforms:
+        if platform.domain == "space" or platform.route or platform.relative:
+            continue
+        platform.route = [Waypoint(lat=lat, lon=lon)]
+        laydown.auto_notes.append(
+            f"{platform.name} 未给位置，按需求区域 {lat:g}N/{lon:g}E 落位"
+        )
+
+
+def _apply_orbits(laydown: Laydown, requirement: str) -> None:
+    """把卫星的星下点、轨道高度与倾角落到结构上。
+
+    卫星与飞机/舰船的根本差别是“位置”有两层：星下点在地面，平台本体在
+    500 km 以上。这里只负责星下点（route 只留一个点）与两个轨道标量，速度
+    由渲染层按 `sqrt(mu/(R+alt))` 与倾角换算。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    alt_match = SPACE_ALT_AFTER_RE.search(requirement) or SPACE_ALT_BEFORE_RE.search(
+        requirement
+    )
+    incl_match = SPACE_INCL_RE.search(requirement)
+    point_match = SPACE_POINT_RE.search(requirement) or SPACE_POINT_CJK_RE.search(
+        requirement
+    )
+    for platform in laydown.platforms:
+        if platform.domain != "space":
+            continue
+        if point_match:
+            lat, lon = float(point_match.group(1)), float(point_match.group(2))
+            point = Waypoint(lat=lat, lon=lon)
+            if platform.route:
+                old = platform.route[0]
+                if abs(old.lat - lat) > 0.01 or abs(old.lon - lon) > 0.01:
+                    laydown.auto_notes.append(
+                        f"{platform.name} 星下点按需求取 {lat:g}N/{lon:g}E"
+                        f"（模型给 {old.lat:g}/{old.lon:g}）"
+                    )
+            platform.route = [point]
+        elif not platform.route:
+            # 需求没给坐标时用任务区默认点，并留痕，避免卫星没有初始状态
+            platform.route = [Waypoint(lat=30.0, lon=120.0)]
+            laydown.auto_notes.append(
+                f"{platform.name} 未给星下点坐标，按默认任务区 30N/120E 生成"
+            )
+        elif len(platform.route) > 1:
+            platform.route = platform.route[:1]
+            laydown.auto_notes.append(
+                f"{platform.name} 是卫星，只保留首个星下点，其余航路点忽略"
+            )
+        # 轨道参数同样不让模型自己编：需求点名就按需求，没点名就回到默认值
+        want_alt = float(alt_match.group(1)) if alt_match else DEFAULT_ORBIT_ALT_KM
+        if platform.orbit_alt_km != want_alt:
+            laydown.auto_notes.append(
+                f"{platform.name} 轨道高度取 {want_alt:g} km"
+                f"（{'需求给定' if alt_match else '默认值'}，模型给 {platform.orbit_alt_km:g}）"
+            )
+            platform.orbit_alt_km = want_alt
+        want_incl = (
+            float(incl_match.group(1)) if incl_match else DEFAULT_ORBIT_INCL_DEG
+        )
+        if platform.orbit_incl_deg != want_incl:
+            laydown.auto_notes.append(
+                f"{platform.name} 轨道倾角取 {want_incl:g} 度"
+                f"（{'需求给定' if incl_match else '默认值'}，模型给 {platform.orbit_incl_deg:g}）"
+            )
+            platform.orbit_incl_deg = want_incl
+        if platform.count > 1:
+            # 同型多星沿经度展开；真实星座是相位差，这里只是一份“不重叠”的近似
+            step_km = 111.32 * math.cos(math.radians(platform.route[0].lat)) * SPACE_SPACING_DEG
+            platform.spacing_bearing_deg = 90.0
+            platform.spacing_km = round(step_km, 3)
+            laydown.auto_notes.append(
+                f"{platform.name} 共 {platform.count} 颗，按经度 {SPACE_SPACING_DEG:g} 度均布（近似星座）"
+            )
+
+
 def _prune_equipment(laydown: Laydown, requirement: str) -> None:
     """去掉与平台域矛盾、或需求没要求的武器/电子战装备。
 
@@ -1597,6 +1730,18 @@ def _prune_equipment(laydown: Laydown, requirement: str) -> None:
         requirement: 用户原始需求。
     """
     for platform in laydown.platforms:
+        # v1 的卫星只有固定的对地几何传感器：模型按“侦察机要带雷达”的习惯
+        # 补上的 radar/eoir/comm 在这里清掉，否则契约会要求工程里出现雷达块，
+        # 而 space 类型根本不渲染这些组件，验收会永远差一项
+        if platform.domain == "space":
+            if platform.equipment or platform.commander:
+                dropped = "、".join(platform.equipment) or "（无）"
+                platform.equipment = []
+                platform.commander = False
+                laydown.auto_notes.append(
+                    f"{platform.name} 是卫星，传感器固定为对地几何传感器，已移除 {dropped}"
+                )
+            continue
         for item, reason in DOMAIN_FORBIDDEN.get(platform.domain, {}).items():
             if item in platform.equipment:
                 platform.equipment.remove(item)
@@ -1810,6 +1955,12 @@ def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
     shift_lat = lat - moving_route[0].lat
     shift_lon = lon - moving_route[0].lon
     for platform in moving:
+        # 卫星星下点按需求原文落位，不参与相对距离重算（v1 不支持卫星的相对部署）
+        if platform.domain == "space":
+            laydown.auto_notes.append(
+                f"{platform.name} 是卫星，忽略相对距离重算，星下点保持需求坐标"
+            )
+            continue
         route = placed.get(platform.name) or platform.route
         for point in route:
             point.lat += shift_lat
@@ -2233,6 +2384,9 @@ def _shift_scenario_to_water(laydown: Laydown) -> None:
         shift_lon = water[1] - route[0].lon
         shift_km = _point_distance(route[0].lat, route[0].lon, water[0], water[1])
         for item in laydown.platforms:
+            # 卫星的星下点是需求点名的绝对位置，不随海面平移
+            if item.domain == "space":
+                continue
             for point in item.route:
                 point.lat += shift_lat
                 point.lon += shift_lon
@@ -2327,6 +2481,11 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     """
     _apply_models(laydown, requirement)
     _apply_roles(laydown)
+    # 需求只给一个区域坐标时，先给缺位置的平台补上；卫星由 _apply_orbits 处理
+    _fill_missing_positions(laydown, requirement)
+    # 卫星的星下点/高度/倾角要早于几何修正：后面的摆位与海陆纠偏都假设
+    # 平台在地面，卫星只保留一个星下点
+    _apply_orbits(laydown, requirement)
     _prune_heading(laydown, requirement)
     _prune_equipment(laydown, requirement)
     _apply_fire_equipment(laydown, requirement)
@@ -2388,6 +2547,16 @@ def _sanitize_payload(data: dict) -> dict:
         model = platform.get("model")
         if model is not None and not isinstance(model, str):
             platform.pop("model", None)
+        # 轨道参数越界多半是把纬度/高度写串了（实测“34 度北”被填进
+        # orbit_alt_km=34）：删键回到默认值，比让整条需求重试三次强
+        alt = platform.get("orbit_alt_km")
+        if isinstance(alt, (int, float)) and not isinstance(alt, bool):
+            if not 150.0 <= float(alt) <= 40000.0:
+                platform.pop("orbit_alt_km", None)
+        incl = platform.get("orbit_incl_deg")
+        if isinstance(incl, (int, float)) and not isinstance(incl, bool):
+            if not 0.0 <= float(incl) <= 180.0:
+                platform.pop("orbit_incl_deg", None)
     return data
 
 
@@ -3101,6 +3270,61 @@ def deploy(
     return report
 
 
+def _space_checks(
+    platforms: list[PlatformSpec],
+    evidence: dict,
+    routes: dict,
+    laydown: Laydown,
+) -> list[dict]:
+    """卫星语义检查：星下点/轨道高度、过顶探测窗口。
+
+    只看“有探测事件”会把飞错位置、传感器关着的卫星也算通过。这里用 evt 里
+    接收机的真实 LLA 核对星下点与高度（星下点由需求给出，高度由 `orbit_alt_km`
+    决定），再用 `detected_attempts` 确认目标真的进过视场。
+
+    Args:
+        platforms: 场景里的卫星平台声明。
+        evidence: `parse_evt` 汇总出的证据。
+        routes: 换算后的绝对航路（卫星只有星下点）。
+        laydown: 部署结构，用来看时长与阵营数。
+
+    Returns:
+        检查项列表（0–2 项）。
+    """
+    checks: list[dict] = []
+    state = evidence.get("receiver_lla") or {}
+    actor = state.get("actor", "")
+    matched = next(
+        (platform for platform in platforms if actor in instance_names(platform)), None
+    )
+    if state and matched:
+        point = (routes.get(matched.name) or matched.route or [None])[0]
+        if point is not None:
+            alt_km = state["alt_m"] / 1000.0
+            d_lat = abs(state["lat"] - point.lat)
+            d_lon = abs(state["lon"] - point.lon)
+            d_alt = abs(alt_km - matched.orbit_alt_km) / matched.orbit_alt_km
+            checks.append(
+                _check(
+                    "卫星轨道",
+                    d_lat <= 0.2 and d_lon <= 0.2 and d_alt <= 0.03,
+                    f"星下点 {state['lat']:.2f}/{state['lon']:.2f}，高度 {alt_km:.0f} km；"
+                    f"需求 {point.lat:g}/{point.lon:g}，{matched.orbit_alt_km:g} km",
+                )
+            )
+    if len(laydown.sides) >= 2 and laydown.duration_sec >= 30:
+        detected = evidence.get("detected_attempts") or 0
+        first = evidence.get("first_detected_sec")
+        last = evidence.get("last_detected_sec")
+        window = (
+            f"{first:g}–{last:g} s" if first is not None and last is not None else "无"
+        )
+        checks.append(
+            _check("卫星探测", detected > 0, f"探测到 {detected} 次，窗口 {window}")
+        )
+    return checks
+
+
 def _function_checks(
     laydown: Laydown, evidence: dict, routes: dict | None = None
 ) -> list[dict]:
@@ -3125,15 +3349,62 @@ def _function_checks(
     instances = sum(platform.count for platform in laydown.platforms)
     engaging = len(sides) >= 2 and instances >= 2
     if engaging and any(laydown.has_equipment(side, "radar") for side in sides):
-        attempts = evidence.get("detect_attempts") or 0
-        checks.append(
-            {
-                "name": "雷达探测",
-                "ok": attempts > 0,
-                "detail": f"探测尝试 {attempts} 次，最远 "
-                f"{evidence.get('max_detect_range_km', 0.0):g} km",
-            }
+        # 只数“真的挂雷达的平台”的尝试：卫星的对地传感器也会刷
+        # SENSOR_DETECTION_ATTEMPT，混在一起会让地面雷达白捡一次通过
+        radar_names = {
+            name
+            for platform in laydown.platforms
+            if "radar" in platform.equipment
+            for name in instance_names(platform)
+        }
+        by_actor = evidence.get("attempts_by_actor") or {}
+        attempts = (
+            sum(count for actor, count in by_actor.items() if actor in radar_names)
+            if by_actor
+            else evidence.get("detect_attempts") or 0
         )
+        # 探测距离是场景级参数（需求写“探测 200 公里”时落在 laydown 上）
+        radar_range = laydown.radar_range_km or DEFAULT_RADAR_RANGE_NM * 1.852
+        radar_sides = {
+            platform.side for platform in laydown.platforms if "radar" in platform.equipment
+        }
+        points = _instance_points(laydown, routes)
+        nearest = min(
+            (
+                _point_distance(first[2], first[3], second[2], second[3])
+                for index, first in enumerate(points)
+                for second in points[index + 1 :]
+                if first[0] != second[0]
+                and (first[0] in radar_sides or second[0] in radar_sides)
+            ),
+            default=float("inf"),
+        )
+        if not math.isfinite(nearest):
+            checks.append(
+                {
+                    "name": "雷达挂载",
+                    "ok": True,
+                    "detail": "无对端地面/空中目标（卫星不计入），只验挂载",
+                }
+            )
+        elif nearest > radar_range:
+            checks.append(
+                {
+                    "name": "雷达挂载",
+                    "ok": True,
+                    "detail": f"敌方最近 {nearest:.0f} km，超出 {radar_range:g} km "
+                    "探测距离，只验挂载",
+                }
+            )
+        else:
+            checks.append(
+                {
+                    "name": "雷达探测",
+                    "ok": attempts > 0,
+                    "detail": f"探测尝试 {attempts} 次，最远 "
+                    f"{evidence.get('max_detect_range_km', 0.0):g} km",
+                }
+            )
     if engaging and any(laydown.has_equipment(side, "jammer") for side in sides):
         jammings = evidence.get("jammings") or 0
         checks.append(
@@ -3144,6 +3415,11 @@ def _function_checks(
                 f"{evidence.get('max_jammer_js_db', 0.0):g} dB",
             }
         )
+    space_platforms = [
+        platform for platform in laydown.platforms if platform.domain == "space"
+    ]
+    if space_platforms:
+        checks += _space_checks(space_platforms, evidence, routes, laydown)
     fire_platforms = [
         platform
         for platform in laydown.platforms

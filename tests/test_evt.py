@@ -82,3 +82,41 @@ def test_parses_jamming_message_and_detection_metrics():
     # S/(N+C+J) 是干扰是否生效的唯一依据，必须单独取出
     assert attempt["snr_j_db"] == -27.11
     assert attempt["detected"] is True
+
+
+def test_space_detection_window_and_receiver_lla():
+    """卫星的探测尝试要能区分“尝试”和“探测到”，并取出接收机真实位置。"""
+    text = "\n".join(
+        [
+            f"0.00000 SENSOR_DETECTION_ATTEMPT sat target Sensor: geo {BS}",
+            f" Rcvr: Type: WSF_GEOMETRIC_SENSOR LLA: 34:00:00.00n 119:00:00.00e 561000.00 m {BS}",
+            f" Rcvr->Tgt: Range: 561.0 km Brg: 180 deg El: -90 deg {BS}",
+            " Pd: 1 RequiredPd: 0.7 Detected: 1",
+            f"10.00000 SENSOR_DETECTION_ATTEMPT sat target Sensor: geo {BS}",
+            f" Rcvr: Type: WSF_GEOMETRIC_SENSOR LLA: 34:05:00.00n 119:00:00.00e 561200.00 m {BS}",
+            f" Rcvr->Tgt: Range: 700.0 km Brg: 180 deg El: -53 deg {BS}",
+            " Detected: 1",
+            f"20.00000 SENSOR_DETECTION_ATTEMPT sat target Sensor: geo {BS}",
+            f" Rcvr: Type: WSF_GEOMETRIC_SENSOR LLA: 34:10:00.00n 119:00:00.00e 561400.00 m {BS}",
+            f" Rcvr->Tgt: Range: 2100.0 km Brg: 180 deg El: -15 deg {BS}",
+            " Rcvr_Range_Limits_Exceeded Detected: 0",
+        ]
+    )
+    path = Path(__file__).parent / "_tmp_space.evt"
+    path.write_text(text, encoding="utf-8")
+    try:
+        summary = parse_evt(path)
+    finally:
+        path.unlink()
+
+    assert summary.detected_attempts == 2
+    assert summary.first_detected_sec == 0.0
+    assert summary.last_detected_sec == 10.0
+    assert summary.attempts_by_actor["sat"] == 3
+    # 几何传感器的距离写法只有 Rcvr->Tgt，也要能取到
+    assert summary.detect_attempts[0]["range_km"] == 561.0
+    lla = summary.receiver_lla
+    assert lla["actor"] == "sat"
+    assert abs(lla["lat"] - 34.0) < 1e-6
+    assert abs(lla["lon"] - 119.0) < 1e-6
+    assert lla["alt_m"] == 561000.0

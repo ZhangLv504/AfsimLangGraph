@@ -27,6 +27,9 @@ class Role:
     speed_kts: tuple[float, float]
     # 角色专属 mover；为空时按 domain 取默认。直升机与固定站点靠它区分
     mover: str | None = None
+    # 上位角色：列出的具体角色也能满足本角色（侦察卫星也是卫星）。
+    # 别名有包含关系时（“侦察卫星”含“卫星”）靠它避免误报“角色未声明”
+    covers: tuple[str, ...] = ()
 
 
 ROLES: tuple[Role, ...] = (
@@ -117,6 +120,18 @@ ROLES: tuple[Role, ...] = (
         "ground", ("gun",), (0.0, 0.0), (0.0, 35.0),
     ),
     Role(
+        "satellite", "卫星",
+        ("卫星", "航天器", "satellite"),
+        # 卫星没有航路：星下点来自 route[0]，初态由 orbit_alt_km/orbit_incl_deg 决定
+        "space", (), (0.0, 0.0), (0.0, 0.0),
+        covers=("recon_satellite",),
+    ),
+    Role(
+        "recon_satellite", "侦察卫星",
+        ("侦察卫星", "成像卫星", "recon satellite"),
+        "space", (), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
         "radar_site", "雷达站",
         ("雷达站", "地面雷达", "radar station", "radar site"),
         # 固定站点走地面 mover：用 WSF_SURFACE_MOVER 会把雷达站当成舰船，
@@ -175,6 +190,13 @@ def catalog_text() -> str:
     lines = []
     for role in ROLES:
         equipment = "/".join(role.equipment) or "无"
+        if role.domain == "space":
+            # 卫星没有高度/速度包线，轨道由 orbit_alt_km/orbit_incl_deg 决定
+            lines.append(
+                f"- {role.key}（{role.label}）：space，无固定包线，"
+                "轨道由 orbit_alt_km/orbit_incl_deg 决定"
+            )
+            continue
         altitude = (
             f"{role.alt_m[0]:g}m" if role.alt_m[0] == role.alt_m[1]
             else f"{role.alt_m[0]:g}-{role.alt_m[1]:g}m"

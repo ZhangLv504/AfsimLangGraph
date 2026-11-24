@@ -26,6 +26,7 @@ from afsim_lg.laydown.render import (
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_WEAPON_RANGE_KM,
     FIRE_ITEMS,
+    _space_type_block,
     EVENT_ENABLES,
     _globals,
     _model_signature_name,
@@ -179,6 +180,11 @@ def _platform_type_block(
     if model and model.radar_rcs_m2 is not None:
         # 签名块名只有 render 一处定义，蓝图链路复用它，避免两边各写一份
         lines.append(f"   radar_signature {_model_signature_name(model)}")
+    if platform.domain == "space":
+        # 卫星不参与组件化：轨道 mover 与对地传感器复用单文件链路的同一段文本
+        lines += _space_type_block(platform)
+        lines.append("end_platform_type")
+        return lines
     if platform.domain == "air":
         lines.append("   spatial_domain air")
     lines += [f"   mover {mover_of(platform)}", "   end_mover", ""]

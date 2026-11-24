@@ -379,6 +379,12 @@ def evaluate(
         "jammings": len(evt.jammings) if evt else 0,
         "messages": len(evt.messages) if evt else 0,
         "detect_attempts": len(evt.detect_attempts) if evt else 0,
+        # 真正探测到的次数与窗口：卫星过顶覆盖只能靠这三个值验证
+        "detected_attempts": evt.detected_attempts if evt else 0,
+        "attempts_by_actor": dict(evt.attempts_by_actor) if evt else {},
+        "first_detected_sec": evt.first_detected_sec if evt else None,
+        "last_detected_sec": evt.last_detected_sec if evt else None,
+        "receiver_lla": evt.receiver_lla if evt else None,
         # 三个标量指标：进 checkpoint 也不占体积，但能支撑指标型验收
         "max_detect_range_km": (
             round(max((r["range_km"] or 0.0 for r in evt.detect_attempts), default=0.0), 3)

@@ -24,13 +24,25 @@ JAMMING_RANGE_RE = re.compile(r"Xmtr->Rcvr:\s*Range:\s*([\d.]+)\s*km")
 MESSAGE_SYSTEM_RE = re.compile(r"System:\s*([A-Za-z_][A-Za-z0-9_]*)")
 MESSAGE_NUMBER_RE = re.compile(r"Number:\s*(\d+)")
 # 检测尝试：距离、信噪比、检测概率三项合起来才能判断雷达性能
-ATTEMPT_RANGE_RE = re.compile(r"Xmtr/Rcvr->Tgt:\s*Range:\s*([\d.]+)\s*km")
+# 雷达是 `Xmtr/Rcvr->Tgt`，几何传感器（卫星）只有 `Rcvr->Tgt`
+ATTEMPT_RANGE_RE = re.compile(r"(?:Xmtr/)?Rcvr->Tgt:\s*Range:\s*([\d.]+)\s*km")
 # 排除 S/(N+C+J) 这种带括号的同类字段，只取真正的 S/N
 ATTEMPT_SNR_RE = re.compile(r"(?<![\w/])S/N:\s*(-?[\d.]+)")
 # 含干扰的信噪比：干扰是否生效只能看这个字段，S/N 里不含 J
 ATTEMPT_SNR_J_RE = re.compile(r"S/\(N\+C\+J\):\s*(-?[\d.]+)")
 ATTEMPT_PD_RE = re.compile(r"\bPd:\s*([\d.]+)")
 ATTEMPT_DETECTED_RE = re.compile(r"\bDetected:\s*(\d)")
+# 接收机位置：`Rcvr: Type: ... LLA: 34:00:00.00n 119:00:00.00e 561000.00 m`
+RECEIVER_LLA_RE = re.compile(
+    r"Rcvr:.*?LLA:\s*(\d+):(\d+):([\d.]+)([nNsS])\s+"
+    r"(\d+):(\d+):([\d.]+)([eEwW])\s+(-?[\d.]+)\s*m"
+)
+
+
+def _dms_to_deg(deg: str, minute: str, second: str, hemi: str) -> float:
+    """DMS → 十进制度；南纬/西经取负。"""
+    value = int(deg) + int(minute) / 60.0 + float(second) / 3600.0
+    return -value if hemi.lower() in {"s", "w"} else value
 # 明细上限：长时长多目标场景的 evt 可能有几十万条，留太多会撑爆 checkpoint
 MAX_DETAILS = 2000
 
@@ -58,6 +70,16 @@ class EvtSummary:
     jammings: list[dict] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
     detect_attempts: list[dict] = field(default_factory=list)
+    # 按平台记尝试次数：混编场景里卫星与地面雷达都在探测，验收要能分开算
+    attempts_by_actor: Counter = field(default_factory=Counter)
+    # 真正被判定为“探测到”的尝试次数与首末时刻。明细列表有上限（MAX_DETAILS），
+    # 大场景会截断，所以计数单独累加——卫星覆盖窗口就是靠这两个数验证的。
+    detected_attempts: int = 0
+    first_detected_sec: float | None = None
+    last_detected_sec: float | None = None
+    # 首条探测尝试里接收机的真实位置（DMS 解出来的 lat/lon/alt）；
+    # 卫星验收用它核对星下点与轨道高度，比只看“有没有事件”强
+    receiver_lla: dict | None = None
     parse_errors: int = 0
 
     def to_dict(self) -> dict:
@@ -74,6 +96,11 @@ class EvtSummary:
             "jammings": self.jammings,
             "messages": self.messages,
             "detect_attempts": self.detect_attempts,
+            "attempts_by_actor": dict(self.attempts_by_actor),
+            "detected_attempts": self.detected_attempts,
+            "first_detected_sec": self.first_detected_sec,
+            "last_detected_sec": self.last_detected_sec,
+            "receiver_lla": self.receiver_lla,
             "parse_errors": self.parse_errors,
         }
 
@@ -239,8 +266,24 @@ def parse_evt(path: Path) -> EvtSummary:
                 )
         elif event == "SENSOR_DETECTION_ATTEMPT" and len(tokens) >= 2:
             # 每次尝试都带距离/信噪比/检测概率，是雷达性能验收的唯一来源
+            detected = _metric(ATTEMPT_DETECTED_RE, rest)
+            summary.attempts_by_actor[tokens[0]] += 1
+            if summary.receiver_lla is None:
+                lla = RECEIVER_LLA_RE.search(rest)
+                if lla:
+                    summary.receiver_lla = {
+                        "actor": tokens[0],
+                        "lat": round(_dms_to_deg(*lla.group(1, 2, 3, 4)), 5),
+                        "lon": round(_dms_to_deg(*lla.group(5, 6, 7, 8)), 5),
+                        "alt_m": round(float(lla.group(9)), 1),
+                        "time": timestamp,
+                    }
+            if detected:
+                summary.detected_attempts += 1
+                if summary.first_detected_sec is None:
+                    summary.first_detected_sec = timestamp
+                summary.last_detected_sec = timestamp
             if len(summary.detect_attempts) < MAX_DETAILS:
-                detected = _metric(ATTEMPT_DETECTED_RE, rest)
                 summary.detect_attempts.append(
                     {
                         "time": timestamp,

@@ -75,7 +75,55 @@ DOMAIN_MOVER = {
     "ground": "WSF_GROUND_MOVER",
     "surface": "WSF_SURFACE_MOVER",
     "subsurface": "WSF_SUBSURFACE_MOVER",
+    "space": "WSF_SPACE_MOVER",
 }
+
+# 太空域的固定历元：轨道初态必须绑定一个时刻，否则卫星位置无法确定。
+# 先写死一个常量，等需求真的点名历元再升成字段（v1 只做基础卫星）。
+SPACE_START_DATE = "jun 07 2020"
+SPACE_START_TIME = "00:00:00"
+SPACE_EPOCH = f"{SPACE_START_DATE} {SPACE_START_TIME}.00"
+# 圆轨道初速与地球自转补偿用到的常数
+EARTH_MU = 3.986004418e14
+EARTH_RADIUS_M = 6371000.0
+EARTH_OMEGA = 7.2921159e-5
+
+
+def orbit_velocity(
+    lat_deg: float, alt_km: float, incl_deg: float
+) -> tuple[float, float, float]:
+    """圆轨道初速（地固 NED，m/s）：北、东、下三分量。
+
+    AFSIM 的 `initial_state_lla` 速度在地固系里，必须减掉地球自转的东向
+    分量 `ωR·cosφ`；不减的话轨道能量偏高，实测 i=85°/561 km 时远地点被拉到
+    776 km，补偿后回到 552–604 km（剩余起伏是椭球高度，不是误差）。
+
+    方位角由倾角与纬度决定：`sin A = cos i / cos φ`。倾角小于纬度时轨道到
+    不了该纬度，退化成等纬度圆轨道（速度正东），这也是物理上的极值点。
+
+    Args:
+        lat_deg: 星下点纬度（度）。
+        alt_km: 圆轨道高度（公里）。
+        incl_deg: 轨道倾角（度，0–180，>90 为逆行）。
+
+    Returns:
+        (velN, velE, velD)，单位 m/s。
+    """
+    radius = EARTH_RADIUS_M + alt_km * 1000.0
+    speed = math.sqrt(EARTH_MU / radius)
+    phi = math.radians(lat_deg)
+    cos_phi = math.cos(phi)
+    if abs(cos_phi) < 1e-6:
+        # 正上方是极点：任何倾角都过顶，取正北
+        return speed, 0.0, 0.0
+    sin_a = math.cos(math.radians(incl_deg)) / cos_phi
+    sin_a = max(-1.0, min(1.0, sin_a))
+    azimuth = math.asin(sin_a)
+    vel_n = speed * math.cos(azimuth)
+    # 地固系：减去随地球一起转的东向速度（用卫星所在半径，不是地面半径），
+    # 剩下的才是相对地面的速度
+    vel_e = speed * math.sin(azimuth) - EARTH_OMEGA * radius * cos_phi
+    return vel_n, vel_e, 0.0
 
 
 def mover_of(platform: PlatformSpec) -> str:
@@ -278,6 +326,9 @@ def type_name(platform: PlatformSpec) -> str:
     if model:
         scope += f"_{model.key.upper()}"
     name = f"{scope}_{_equipment_key(platform)}"
+    if platform.domain == "space":
+        # 卫星不挂装备，装备码恒为 B，光看名字分不清角色，用角色名补足可读性
+        return f"{scope}_{(platform.role or 'satellite').upper()}"
     if set(FIRE_ITEMS) & set(platform.equipment):
         if platform.weapon_quantity != 2:
             name += f"_q{platform.weapon_quantity}"
@@ -757,6 +808,99 @@ def _model_signatures(laydown: Laydown) -> list[str]:
     return lines
 
 
+def _space_sensor_block() -> list[str]:
+    """卫星对地几何传感器。
+
+    用 `WSF_GEOMETRIC_SENSOR` 而不是雷达：它只做几何可见性判定（视场 + 距离 +
+    遮挡），正好对应“卫星能不能看到这块地面”。`on` 必须显式写——关着的话
+    一条探测事件都不会产生（实测）。
+
+    Returns:
+        渲染出的 sensor 块行。
+    """
+    return [
+        "   sensor geo WSF_GEOMETRIC_SENSOR",
+        "      tilt -90 deg",
+        "      frame_time 10 s",
+        "      maximum_range 2000 km",
+        "      field_of_view circular",
+        "         half_angle 60 deg",
+        "      end_field_of_view",
+        "      ignore_same_side",
+        "      reports_location",
+        "      on",
+        "   end_sensor",
+    ]
+
+
+def _space_type_block(platform: PlatformSpec) -> list[str]:
+    """卫星平台类型：space 域 + 轨道 mover（历元固定）+ 对地传感器。
+
+    卫星没有航路，`initial_state_lla` 写在实例上（每颗星一套轨道），类型层
+    只放历元与传感器，同一角色的多颗星共用一个 `platform_type`。
+
+    Args:
+        platform: 平台声明（只用 role/domain，其余在实例层）。
+
+    Returns:
+        平台类型体内除 `platform_type` 首行以外的所有行。
+    """
+    return [
+        "   spatial_domain space",
+        "   mover WSF_SPACE_MOVER",
+        f"      epoch_date_time {SPACE_EPOCH}",
+        "   end_mover",
+        "",
+    ] + _space_sensor_block()
+
+
+def _space_instance_block(
+    platform: PlatformSpec,
+    name: str,
+    point: Waypoint,
+    creation_sec: float,
+) -> list[str]:
+    """卫星实例：星下点 + 圆轨道初速，用 `initial_state_lla` 一次写完。
+
+    轨道根数写法的星下点由历元与升交点经度共同决定（升交点经度 = 格林尼治
+    恒星时），锁不住“在 34N/119E 上空”这种需求；`initial_state_lla` 可以。
+
+    Args:
+        platform: 平台声明（取轨道高度/倾角）。
+        name: 实例名。
+        point: 星下点（取 lat/lon，高度由 `orbit_alt_km` 决定）。
+        creation_sec: 入场时刻；卫星一般从 0 开始。
+
+    Returns:
+        渲染出的 platform 块行。
+    """
+    vel_n, vel_e, vel_d = orbit_velocity(
+        point.lat, platform.orbit_alt_km, platform.orbit_incl_deg
+    )
+    lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
+    if creation_sec > 0:
+        lines.append(f"   creation_time {creation_sec:g} sec")
+    lines += [
+        "   mover",
+        f"      initial_state_lla {_lat_text(point.lat)} {_lon_text(point.lon)} "
+        f"{platform.orbit_alt_km:g} km "
+        f"{vel_n:.1f} m/s {vel_e:.1f} m/s {vel_d:.1f} m/s",
+        "   end_mover",
+        "end_platform",
+    ]
+    return lines
+
+
+def _lat_text(lat: float) -> str:
+    """纬度写成 AFSIM 认的 `34n` / `34s`。"""
+    return f"{abs(lat):g}{'n' if lat >= 0 else 's'}"
+
+
+def _lon_text(lon: float) -> str:
+    """经度写成 AFSIM 认的 `119e` / `119w`。"""
+    return f"{abs(lon):g}{'e' if lon >= 0 else 'w'}"
+
+
 def _platform_type_block(
     platform: PlatformSpec, frequency_mhz: float, range_km: float | None
 ) -> list[str]:
@@ -766,6 +910,11 @@ def _platform_type_block(
     # 机型自带雷达特征时才挂签名；需求给了全局探测距离时仍以需求为准
     if model and model.radar_rcs_m2 is not None:
         lines.append(f"   radar_signature {_model_signature_name(model)}")
+    if platform.domain == "space":
+        # 卫星既没有航路也不挂雷达/干扰，传感器固定在类型里
+        lines += _space_type_block(platform)
+        lines.append("end_platform_type")
+        return lines
     if platform.domain == "air":
         lines.append("   spatial_domain air")
     lines.append(f"   mover {mover_of(platform)}")
@@ -837,6 +986,10 @@ def _platform_instance(
     Returns:
         渲染出的 platform 块行。
     """
+    if platform.domain == "space":
+        # 卫星用轨道初态代替航路，位置/朝向都从 mover 出
+        point = route[0] if route else Waypoint(lat=30.0, lon=120.0)
+        return _space_instance_block(platform, name, point, creation_sec)
     lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
     # 静止平台没有航路，朝向只能靠 heading 命令表达；有航路时首段方向
     # 已经决定了朝向，这里再写一次也不会冲突（引擎按最后一条命令生效）。
@@ -870,6 +1023,14 @@ def _globals(laydown: Laydown) -> list[str]:
     # 平台没有通用签名：未引用 radar_signature 时引擎按默认（实测等效 1000 m^2）
     # 处理，`TARGET_SIG` 这块定义了也没人引用，属于会误导人的死输出，已删除。
     lines: list[str] = []
+    # 有卫星时把历元也写进场景层：AFSIM 文档要求 start_date/start_time 与
+    # mover 的 epoch_date_time 一致，否则星历推算会缺参照
+    if any(platform.domain == "space" for platform in laydown.platforms):
+        lines += [
+            f"start_date {SPACE_START_DATE}",
+            f"start_time {SPACE_START_TIME}",
+            "",
+        ]
     lines += _model_signatures(laydown)
     lines += [
         "antenna_pattern SEARCH_ANTENNA",

@@ -48,9 +48,21 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "当前仅支持 radar/eoir/esm/jammer/comm/aam/sam",
     ),
     (
-        re.compile(r"(侦察卫星|通信卫星|卫星|航天器|空间站|轨道)"),
+        # 卫星已支持（space 域 + 圆轨道）；剩下的是“比卫星更宽或更专”的对象
+        re.compile(r"(空间站|空间实验室|轨道站|航天器)"),
         "space",
-        "space 域/卫星 mover 未支持",
+        "空间站/航天器不在当前目录（当前只支持卫星）",
+    ),
+    (
+        # 两行根数/六根数属于轨道模型级输入，v1 只做“高度 + 倾角”的圆轨道
+        re.compile(r"(两行根数|两行元素|TLE|轨道根数|六根数|开普勒根数)", re.IGNORECASE),
+        "space_orbit",
+        "TLE/六根数轨道未支持，当前只支持圆轨道 + 高度 + 倾角",
+    ),
+    (
+        re.compile(r"(同步轨道|地球静止|GEO|椭圆轨道|变轨|轨道机动)", re.IGNORECASE),
+        "space_orbit",
+        "同步/椭圆轨道与变轨未支持，当前只生成圆轨道",
     ),
 )
 

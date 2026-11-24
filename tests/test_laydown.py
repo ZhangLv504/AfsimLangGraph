@@ -1,5 +1,6 @@
 """部署态渲染与契约推导的单元测试。"""
 
+import math
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -2247,3 +2248,110 @@ def test_count_above_24_is_kept():
     build._merge_duplicate_names(laydown, "红方 30 架战斗机编队飞行")
     assert len(laydown.platforms) == 1
     assert laydown.platforms[0].count == 30
+
+
+def test_space_platform_renders_orbit_and_sensor():
+    """卫星：space 域 + 轨道 mover + 星下点初态 + 对地传感器，不写航路。"""
+    laydown = Laydown(
+        duration_sec=600,
+        platforms=[
+            P(
+                name="red_sat",
+                side="red",
+                role="recon_satellite",
+                domain="space",
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "platform_type RED_SPACE_RECON_SATELLITE WSF_PLATFORM" in text
+    assert "spatial_domain space" in text
+    assert "mover WSF_SPACE_MOVER" in text
+    assert "epoch_date_time" in text
+    # 高度取 orbit_alt_km（默认 550），速度由倾角算出来
+    assert "initial_state_lla 34n 119e 550 km" in text
+    assert "sensor geo WSF_GEOMETRIC_SENSOR" in text
+    assert "      on" in text
+    # 卫星与地面平台不同：不写 route，也不写 position
+    assert "   route\n" not in text
+    assert "   position " not in text
+    assert "start_date jun 07 2020" in text
+
+
+def test_orbit_velocity_is_circular_and_matches_inclination():
+    """速度分解：加回自转分量后是圆速度，方位角由倾角决定。"""
+    from afsim_lg.laydown.render import (
+        EARTH_MU,
+        EARTH_OMEGA,
+        EARTH_RADIUS_M,
+        orbit_velocity,
+    )
+
+    radius = EARTH_RADIUS_M + 550e3
+    speed = math.sqrt(EARTH_MU / radius)
+    spin = EARTH_OMEGA * radius * math.cos(math.radians(34.0))
+
+    vn, ve, vd = orbit_velocity(34.0, 550.0, 90.0)
+    assert abs(vn - speed) < 1.0
+    assert abs(ve + spin) < 1.0
+    assert vd == 0.0
+
+    vn85, ve85, _ = orbit_velocity(34.0, 550.0, 85.0)
+    azimuth = math.degrees(math.atan2(ve85 + spin, vn85))
+    assert abs(azimuth - 6.03) < 0.1
+
+    # 倾角小于纬度：轨道到不了该纬度，退化为等纬度（速度正东）
+    vn34, ve34, _ = orbit_velocity(34.0, 550.0, 34.0)
+    assert abs(vn34) < 1.0
+    assert ve34 > 0
+
+
+def test_apply_orbits_uses_requirement_and_defaults():
+    """星下点与轨道参数由需求决定；需求没写就用默认值覆盖模型的臆造。"""
+    laydown = Laydown(
+        duration_sec=600,
+        platforms=[
+            P(
+                name="red_sat",
+                side="red",
+                role="recon_satellite",
+                domain="space",
+                orbit_alt_km=800.0,
+                orbit_incl_deg=0.0,
+            )
+        ],
+    )
+    build._apply_orbits(
+        laydown, "红方 1 颗侦察卫星在 34 度北 119 度东上空运行，仿真 600 秒"
+    )
+    platform = laydown.platforms[0]
+    assert len(platform.route) == 1
+    assert abs(platform.route[0].lat - 34.0) < 1e-6
+    assert abs(platform.route[0].lon - 119.0) < 1e-6
+    assert platform.orbit_alt_km == 550.0
+    assert platform.orbit_incl_deg == 90.0
+    assert any("默认值" in note for note in laydown.auto_notes)
+
+    build._apply_orbits(
+        laydown,
+        "红方 1 颗侦察卫星在 20 度北 110 度东上空运行，高度 700 公里，倾角 60 度，仿真 600 秒",
+    )
+    assert abs(platform.route[0].lat - 20.0) < 1e-6
+    assert platform.orbit_alt_km == 700.0
+    assert platform.orbit_incl_deg == 60.0
+
+
+def test_sanitize_drops_out_of_range_orbit_values():
+    """把纬度误填进轨道高度时要退回默认值，而不是让整条需求重试三次。"""
+    data = {
+        "platforms": [
+            {"name": "sat", "side": "red", "domain": "space", "orbit_alt_km": 34},
+            {"name": "sat2", "side": "blue", "domain": "space", "orbit_incl_deg": 200},
+            {"name": "sat3", "side": "red", "domain": "space", "orbit_alt_km": 550},
+        ]
+    }
+    cleaned = _sanitize_payload(data)
+    assert "orbit_alt_km" not in cleaned["platforms"][0]
+    assert "orbit_incl_deg" not in cleaned["platforms"][1]
+    assert cleaned["platforms"][2]["orbit_alt_km"] == 550

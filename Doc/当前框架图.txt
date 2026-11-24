@@ -71,8 +71,8 @@ statics → mission.exe -es → events.evt
 
 [支撑层]
 目录模板：
-  schema.py（4 域 / 8 装备）
-  roles.py（20 角色）
+  schema.py（5 域 / 8 装备）
+  roles.py（22 角色）
   platforms.py（10 机型）
   render.py（mover/传感器/武器）
   blueprint/catalog.py（具名组件）
@@ -82,8 +82,8 @@ statics → mission.exe -es → events.evt
 运行时：
   Ollama qwen2.5-coder-7b / bge-m3
 质量：
-  gold 51 条（32 supported / 10 approx / 9 unsupported）
-  pytest 17 文件 / 210 项
+  gold 54 条（34 supported / 10 approx / 10 unsupported）
+  pytest 18 文件 / 215 项
 产物：
   workspace/runs/<run_id>/
   workspace/regressions/
@@ -91,7 +91,7 @@ statics → mission.exe -es → events.evt
 
 [当前边界]
 已覆盖：
-  4 域 / 20 角色 / 10 机型 / 8 装备
+  5 域 / 22 角色 / 10 机型 / 8 装备
   位置 / 航路 / 波次 / 编队
   朝向 / 时长 / 探测距离
   坦克 / 步战车直瞄
