@@ -132,11 +132,27 @@ def test_scan_tank_and_ifv_are_supported():
     assert build._platform_count_hint("红方 4 辆主战坦克和 3 辆步战车集结") == 7
 
 
-def test_scan_artillery_hard_wins_over_organization():
-    """编制 + 间瞄火炮同时出现时按硬拦处理：火炮仍需要射表，3B 未覆盖。"""
+def test_scan_rocket_artillery_hard_wins_over_organization():
+    """编制 + 多管火箭炮同时出现时按硬拦处理：管式炮已支持，火箭炮仍拦。"""
     report = scan(
-        "红方 1 个炮兵营在 34.1 度北 119.5 度东集结，装备自行榴弹炮 18 辆，仿真 600 秒"
+        "红方 1 个炮兵营在 34.1 度北 119.5 度东集结，装备火箭炮 18 辆，仿真 600 秒"
     )
     assert any(item.category == "organization" for item in report.soft)
     assert any(item.category == "ground_vehicle" for item in report.hard)
     assert report.as_dict()["blocking"]["hard"] >= 1
+
+
+def test_scan_tube_artillery_is_supported():
+    """管式间瞄火炮（自行火炮/榴弹炮）已进目录，射表带内应放行。"""
+    for requirement in (
+        "红方 2 辆自行火炮在 34 度北 119 度东，对 20 公里外目标射击，仿真 300 秒",
+        "红方 2 辆榴弹炮射程 8 公里，仿真 300 秒",
+    ):
+        assert scan(requirement).items == (), requirement
+    # 射表带外（10.4–16.95 与 >30.7 km）必须硬拦，不能随便挑一张表糊过去
+    for requirement in (
+        "红方 2 辆自行火炮射程 12 公里，仿真 300 秒",
+        "红方 2 辆自行火炮射程 35 公里，仿真 300 秒",
+    ):
+        report = scan(requirement)
+        assert [item.category for item in report.hard] == ["artillery_range"], requirement

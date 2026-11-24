@@ -11,6 +11,8 @@
 import re
 from dataclasses import dataclass
 
+from afsim_lg.laydown.render import ARTILLERY_TABLES
+
 # (正则, 类别, 原因)
 _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (
@@ -30,14 +32,13 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "编制层级/聚合单元不在当前 Laydown 模型",
     ),
     (
-        # 坦克/步战车已进角色目录（直瞄），这里只剩尚无条件建模的火力：
-        # 间瞄火炮与火箭炮要射表，高炮/反坦克导弹要专用弹道
+        # 坦克/步战车（直瞄）与管式间瞄火炮已进目录；这里只剩要专用弹道/射表的：
+        # 火箭炮（多管齐射）、迫击炮（曲射小口径）、高炮与反坦克导弹
         re.compile(
-            r"(自行火炮|自行榴弹炮|自行火箭炮|自行高炮|榴弹炮|火箭炮|迫击炮|"
-            r"高射炮|反坦克导弹)"
+            r"(自行火箭炮|火箭炮|迫击炮|自行高炮|高射炮|反坦克导弹|反坦克炮)"
         ),
         "ground_vehicle",
-        "间瞄火炮/高炮/反坦克导弹不在当前目录",
+        "火箭炮/迫击炮/高炮/反坦克导弹不在当前目录",
     ),
     (
         re.compile(
@@ -186,6 +187,49 @@ class CapabilityReport:
         }
 
 
+# 间瞄火炮：射程必须落在某张射表的带里，落在带外打不中
+_ARTILLERY_WORDS = re.compile(r"(自行火炮|自行榴弹炮|榴弹炮|加农炮|间瞄|炮兵)")
+_ARTILLERY_RANGE_RE = re.compile(
+    r"(?:射程|打击距离|交战距离)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
+)
+
+
+def _artillery_range_items(requirement: str) -> list["CapabilityItem"]:
+    """检查需求的间瞄射程是否落在射表带内。
+
+    152mm 表从 16.95 km 起、155mm 表到 10.4 km 止，中间 10.4–16.95 km 与
+    >30.7 km 没有射表。硬拦比“随便挑一张表”诚实：挑错表只会得到一发
+    注定脱靶的弹，验收却会判成链路故障。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        命中带外射程时的判定项；否则空列表。
+    """
+    if not _ARTILLERY_WORDS.search(requirement):
+        return []
+    match = _ARTILLERY_RANGE_RE.search(requirement)
+    if not match:
+        return []
+    range_km = float(match.group(1))
+    if any(table.min_km <= range_km <= table.max_km for table in ARTILLERY_TABLES):
+        return []
+    bands = "、".join(
+        f"{table.min_km:g}–{table.max_km:g}" for table in ARTILLERY_TABLES
+    )
+    return [
+        CapabilityItem(
+            "unsupported",
+            "artillery_range",
+            match.group(0),
+            f"间瞄射程只覆盖 {bands} km，{range_km:g} km 没有可用射表",
+            match.span(),
+            "hard",
+        )
+    ]
+
+
 def scan(requirement: str) -> CapabilityReport:
     """扫描需求里的能力边界项。
 
@@ -209,6 +253,7 @@ def scan(requirement: str) -> CapabilityReport:
                     blocking,
                 )
             )
+    items.extend(_artillery_range_items(requirement))
     for pattern, category, reason in _APPROXIMATED_RULES:
         for match in pattern.finditer(requirement):
             items.append(

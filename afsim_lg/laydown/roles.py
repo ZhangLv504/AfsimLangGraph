@@ -120,6 +120,11 @@ ROLES: tuple[Role, ...] = (
         "ground", ("gun",), (0.0, 0.0), (0.0, 35.0),
     ),
     Role(
+        "spg", "自行火炮",
+        ("自行火炮", "自行榴弹炮", "榴弹炮", "加农炮", "spg", "artillery"),
+        "ground", ("artillery",), (0.0, 0.0), (0.0, 25.0),
+    ),
+    Role(
         "satellite", "卫星",
         ("卫星", "航天器", "satellite"),
         # 卫星没有航路：星下点来自 route[0]，初态由 orbit_alt_km/orbit_incl_deg 决定

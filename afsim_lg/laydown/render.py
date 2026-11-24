@@ -10,6 +10,7 @@
 """
 
 import math
+from dataclasses import dataclass
 
 from afsim_lg.laydown.platforms import PlatformModel, model_by_key
 from afsim_lg.laydown.roles import role_by_key
@@ -58,6 +59,7 @@ EQUIP_CODE = {
     "aam": "M",
     "sam": "S",
     "gun": "G",
+    "artillery": "A",
 }
 
 # 火力装备名到武器名，武器名同时用作 platform_type 内的 weapon 实例名
@@ -68,6 +70,91 @@ FIRE_ITEMS = ("aam", "sam", "gun")
 
 # 直瞄火炮的默认交战距离（km）：坦克主炮的有效直瞄距离就是这个量级
 DEFAULT_GUN_RANGE_KM = 3.0
+
+
+@dataclass(frozen=True)
+class FireTable:
+    """一张间瞄射表：名字、射程带与查表数据。
+
+    数据来自 AFSIM 官方 `demos/fires` 的 152mm/155mm 射表（已在
+    `workspace/experiments/fires_probe/` 实测命中）。表内嵌进 main.txt，
+    不依赖外部 include——静态检查只认单文件文本。
+    """
+
+    key: str
+    label: str
+    min_km: float
+    max_km: float
+    # 表的自变量：152mm 给最大弹道高，155mm 给射角
+    abscissa_kind: str
+    abscissa: tuple[float, ...]
+    ranges_m: tuple[float, ...]
+    tof_sec: tuple[float, ...]
+
+
+ARTILLERY_TABLES: tuple[FireTable, ...] = (
+    FireTable(
+        "ARTY_155",
+        "155mm 榴弹炮",
+        2.5,
+        10.4,
+        "elevation_angle",
+        (100, 200, 300, 400, 500, 600, 700, 800),
+        (2500, 4550, 6300, 7750, 8900, 9700, 10200, 10400),
+        (7, 14, 21, 26.5, 33, 38.5, 44.3, 49.2),
+    ),
+    FireTable(
+        "ARTY_152",
+        "152mm 榴弹炮",
+        16.9548,
+        30.6869,
+        "maximum_ordinate",
+        (
+            1262.84, 1424.94, 1747.79, 2025.67, 2351.48, 2693.45, 2988.04,
+            3412.53, 3856.25, 4444.4, 4892.21, 5454.56, 6189.51, 6874.48,
+            7586.17, 8302.16, 9153.56,
+        ),
+        (
+            16954.8, 17772, 18657.5, 19507.1, 20368.3, 21218.2, 22028,
+            22897.5, 23748.2, 24647.6, 25484.9, 26333.9, 27220.9, 28083.2,
+            28915.5, 29815.9, 30686.9,
+        ),
+        (
+            29.51, 31.91, 35.01, 37.86, 40.86, 43.96, 46.66, 49.91, 53.26,
+            57.26, 60.36, 64.01, 68.56, 72.66, 76.86, 80.86, 85.46,
+        ),
+    ),
+)
+
+# 间瞄火炮的默认交战距离：落在 152mm 表中间，够不到时由需求或实际距离改写
+DEFAULT_ARTILLERY_RANGE_KM = 20.0
+# 间瞄的发射间隔：一发弹道要飞 30–85 s，3 s 一发会在命中前把弹打光
+DEFAULT_ARTILLERY_FIRE_GAP_SEC = 30.0
+
+
+def artillery_table(range_km: float | None) -> FireTable:
+    """按交战距离挑射表。
+
+    射程带是硬约束：落在哪张表里就用哪张；落在带外时夹到最近的一张，
+    “能不能打”由 `capability` 的 `artillery_range` 规则在解析前判掉。
+
+    Args:
+        range_km: 需求或实际交战距离（公里）；None 用默认距离。
+
+    Returns:
+        选中的射表。
+    """
+    if range_km is None:
+        range_km = DEFAULT_ARTILLERY_RANGE_KM
+    for table in ARTILLERY_TABLES:
+        if table.min_km <= range_km <= table.max_km:
+            return table
+    return min(
+        ARTILLERY_TABLES,
+        key=lambda item: min(
+            abs(range_km - item.min_km), abs(range_km - item.max_km)
+        ),
+    )
 
 # 每种空间域对应的 mover 与是否必须显式声明 spatial_domain
 DOMAIN_MOVER = {
@@ -329,6 +416,13 @@ def type_name(platform: PlatformSpec) -> str:
     if platform.domain == "space":
         # 卫星不挂装备，装备码恒为 B，光看名字分不清角色，用角色名补足可读性
         return f"{scope}_{(platform.role or 'satellite').upper()}"
+    if "artillery" in platform.equipment:
+        # 射表与交战距离都进类型名：同名类型只能有一份火力块与脚本
+        table = artillery_table(platform.weapon_range_km)
+        name += f"_{table.key}"
+        if platform.weapon_range_km:
+            name += f"_r{platform.weapon_range_km:g}".replace(".", "p")
+        return name
     if set(FIRE_ITEMS) & set(platform.equipment):
         if platform.weapon_quantity != 2:
             name += f"_q{platform.weapon_quantity}"
@@ -483,6 +577,150 @@ def _gun_globals() -> list[str]:
         "   ignore_launch_platform_velocity true",
         "end_weapon",
         "",
+    ]
+
+
+def _artillery_globals(keys: set[str]) -> list[str]:
+    """间瞄火炮的全局构件：射表、战斗部、隐式武器与弹丸平台。
+
+    只输出真正用到的表：一个想定里既有 155 又有 152 时才都写。战斗部沿用
+    官方表的 250 m/pk 1.0——这是面杀伤的粗粒度近似，不建模弹着散布。
+
+    Args:
+        keys: 用到的射表 key 集合。
+
+    Returns:
+        全局定义行。
+    """
+    lines: list[str] = []
+    for table in ARTILLERY_TABLES:
+        if table.key not in keys:
+            continue
+        abscissa_name = (
+            "elevation_angle_values"
+            if table.abscissa_kind == "elevation_angle"
+            else "maximum_ordinate_values"
+        )
+        lines += [
+            f"launch_computer {table.key}_LC WSF_FIRES_LAUNCH_COMPUTER",
+            # 表名必须与武器类型同名：WSF_FIRES_LAUNCH_COMPUTER 按武器名
+            # 找表，写成 *_TABLE 会在初始化阶段报 “component failed”（实测）
+            f"   fires_table {table.key}",
+            f"      {abscissa_name} "
+            + " ".join(f"{value:g}" for value in table.abscissa)
+            + f" end_{abscissa_name}",
+            "      range_values "
+            + " ".join(f"{value:g}" for value in table.ranges_m)
+            + " end_range_values",
+            "      time_of_flight_values "
+            + " ".join(f"{value:g}" for value in table.tof_sec)
+            + " end_time_of_flight_values",
+            "   end_fires_table",
+            "end_launch_computer",
+            "",
+            f"weapon_effects {table.key}_EFFECTS WSF_GRADUATED_LETHALITY",
+            "   radius_and_pk 250.0 m 0.00",
+            "   radius_and_pk 249.9 m 1.0",
+            "   allow_incidental_damage",
+            "end_weapon_effects",
+            "",
+            f"weapon {table.key} WSF_IMPLICIT_WEAPON",
+            # 弹量放在武器类型里：炮兵不建模弹药消耗，平台层不再写 quantity
+            "   quantity 1000",
+            "   salvo_interval 1.0 seconds",
+            "   launch_computer",
+            f"      {table.key}_LC",
+            "   end_launch_computer",
+            f"   weapon_effects {table.key}_EFFECTS",
+            # 弹丸平台类型与武器/射表同名：官方 fires 表就是这么写的，
+            # 换成 *_SHELL 会让 WSF_IMPLICIT_WEAPON 初始化失败（实测）
+            f"   launched_platform_type {table.key}",
+            "end_weapon",
+            "",
+            f"platform_type {table.key} WSF_PLATFORM",
+            "   icon SA-10_Missile",
+            # 弹丸也是敌方平台：不打标记，交战脚本会拿炮弹打炮弹
+            "   category WEAPON",
+            "   mover WSF_FIRES_MOVER",
+            "   end_mover",
+            "end_platform_type",
+            "",
+        ]
+    return lines
+
+
+def _artillery_weapon_block(table: FireTable) -> list[str]:
+    """炮位上的间瞄武器：弹量在武器类型里，这里只挂一个实例。"""
+    return [f"   weapon arty {table.key}", "   end_weapon"]
+
+
+def _artillery_block(table: FireTable, range_km: float) -> list[str]:
+    """间瞄射击脚本：找射程带内最近的敌方平台，按坐标解算并齐射一发。
+
+    与直瞄脚本的三点差别：
+    - 只给**坐标**（`SetLocation`），不给目标航迹。间瞄由火力计算机解算弹道，
+      不需要弹上导引；官方 `WARLOCK_FireAtLocation` 就是这个写法。
+    - 有**最小射程**：射表的下界之外打不到（152mm 仰角打不到 10 km 内）。
+    - 发射失败要等更久：解算不出来时 30 s 后再试，避免每帧刷请求。
+
+    Args:
+        table: 选中的射表。
+        range_km: 需求给的交战距离；超过表上限时按表上限。
+
+    Returns:
+        渲染出的 processor 块行。
+    """
+    max_range_m = min(range_km, table.max_km) * 1000.0
+    min_range_m = table.min_km * 1000.0
+    return [
+        "   processor fire_ctrl WSF_SCRIPT_PROCESSOR",
+        "      script_variables",
+        f"         double MIN_RANGE = {min_range_m:.1f};",
+        f"         double MAX_RANGE = {max_range_m:.1f};",
+        f"         double FIRE_GAP = {DEFAULT_ARTILLERY_FIRE_GAP_SEC:g};",
+        f"         double next_shot = {DEFAULT_ARTILLERY_FIRE_GAP_SEC:g};",
+        "      end_script_variables",
+        "      update_interval 2 sec",
+        "      on_update",
+        "         if (TIME_NOW >= next_shot)",
+        "         {",
+        "            int best = -1;",
+        "            double best_range = MAX_RANGE;",
+        "            for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)",
+        "            {",
+        "               WsfPlatform tgt = WsfSimulation.PlatformEntry(i);",
+        # 弹丸同样带 category WEAPON，不跳过会朝在飞的炮弹开火
+        "               if (tgt.IsValid() && tgt.Side() != PLATFORM.Side()"
+        ' && !tgt.CategoryMemberOf("WEAPON"))',
+        "               {",
+        "                  double r = PLATFORM.SlantRangeTo(tgt);",
+        "                  if (r >= MIN_RANGE && r <= best_range)",
+        "                  {",
+        "                     best_range = r;",
+        "                     best = i;",
+        "                  }",
+        "               }",
+        "            }",
+        "            if (best >= 0)",
+        "            {",
+        "               WsfPlatform tgt = WsfSimulation.PlatformEntry(best);",
+        # 间瞄只需要一个目标点：SetLocationLLA 直接把经纬度写进航迹，
+        # 不用先构造 WsfGeoPoint（2.9 的 WsfGeoPoint 没有 SetLatLonAlt）
+        "               WsfTrack trk = WsfTrack();",
+        "               trk.SetLocationLLA(tgt.Latitude(), tgt.Longitude(), 0.0);",
+        "               trk.Initialize();",
+        "               if (PLATFORM.WeaponEntry(0).FireSalvo(trk, 1))",
+        "               {",
+        "                  next_shot = TIME_NOW + FIRE_GAP;",
+        "               }",
+        "               else",
+        "               {",
+        "                  next_shot = TIME_NOW + 30.0;",
+        "               }",
+        "            }",
+        "         }",
+        "      end_on_update",
+        "   end_processor",
     ]
 
 
@@ -934,6 +1172,11 @@ def _platform_type_block(
     if "jammer" in platform.equipment:
         lines += _jammer_block(frequency_mhz)
     fire_items = [item for item in FIRE_ITEMS if item in platform.equipment]
+    if "artillery" in platform.equipment:
+        # 间瞄与直瞄/导弹是两套武器模型：射表 + 隐式武器 + 按坐标齐射
+        table = artillery_table(platform.weapon_range_km)
+        lines += _artillery_weapon_block(table)
+        lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     # 直瞄火炮的交战距离由炮口决定，不能沿用导弹的 12 km 默认值
     default_range_km = (
         DEFAULT_WEAPON_RANGE_KM
@@ -1054,6 +1297,15 @@ def _globals(laydown: Laydown) -> list[str]:
     # 直瞄弹药与导弹是两套独立构件，互不依赖
     if "gun" in equipment:
         lines += _gun_globals()
+    # 间瞄只输出真正用到的射表（155 与 152 可能同时出现）
+    if "artillery" in equipment:
+        lines += _artillery_globals(
+            {
+                artillery_table(platform.weapon_range_km).key
+                for platform in laydown.platforms
+                if "artillery" in platform.equipment
+            }
+        )
 
     # 任一方有通信需求才建网络，否则 group 会成为空壳
     if any(platform.commander or "comm" in platform.equipment for platform in laydown.platforms):

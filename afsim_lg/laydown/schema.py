@@ -15,8 +15,10 @@ Side = Literal["red", "blue", "green", "white"]
 # space 是第 5 个域：卫星没有航路，初态由 `orbit_*` 与星下点决定
 Domain = Literal["air", "ground", "surface", "subsurface", "space"]
 # 探测/侦察/干扰/通信是态势层构件，aam/sam 是导弹火力构件，
-# gun 是直瞄火炮（坦克/步战车），artillery 预留给间瞄（尚未实现）
-Equipment = Literal["radar", "eoir", "esm", "jammer", "comm", "aam", "sam", "gun"]
+# gun 是直瞄火炮（坦克/步战车），artillery 是间瞄火炮（自行火炮/榴弹炮）
+Equipment = Literal[
+    "radar", "eoir", "esm", "jammer", "comm", "aam", "sam", "gun", "artillery"
+]
 
 # 单个平台声明的实例上限。早期取 24，会把“30 架战斗机”截成 24；
 # 抬到 200 后仍能挡住模型把“营/连”误读成架次后生成上万条实例。

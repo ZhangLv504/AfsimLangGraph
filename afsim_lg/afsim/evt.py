@@ -32,6 +32,9 @@ ATTEMPT_SNR_RE = re.compile(r"(?<![\w/])S/N:\s*(-?[\d.]+)")
 ATTEMPT_SNR_J_RE = re.compile(r"S/\(N\+C\+J\):\s*(-?[\d.]+)")
 ATTEMPT_PD_RE = re.compile(r"\bPd:\s*([\d.]+)")
 ATTEMPT_DETECTED_RE = re.compile(r"\bDetected:\s*(\d)")
+# 交战编号：间瞄的 WEAPON_FIRED 目标是 <NO-TARGET>（按坐标齐射），
+# 只能靠 Engagement 把发射与命中配成一对
+ENGAGEMENT_RE = re.compile(r"Engagement:\s*(\d+)")
 # 接收机位置：`Rcvr: Type: ... LLA: 34:00:00.00n 119:00:00.00e 561000.00 m`
 RECEIVER_LLA_RE = re.compile(
     r"Rcvr:.*?LLA:\s*(\d+):(\d+):([\d.]+)([nNsS])\s+"
@@ -45,6 +48,17 @@ def _dms_to_deg(deg: str, minute: str, second: str, hemi: str) -> float:
     return -value if hemi.lower() in {"s", "w"} else value
 # 明细上限：长时长多目标场景的 evt 可能有几十万条，留太多会撑爆 checkpoint
 MAX_DETAILS = 2000
+
+
+# 弹丸平台类型：自毁/起爆不是战果，统计 kills 时要排除。
+# 间瞄弹丸的类型名与武器同名（AFSIM 的硬约束），所以这里列的是射表 key。
+PROJECTILE_TYPES = frozenset({"MISSILE", "GUN_SHELL", "ARTY_152", "ARTY_155"})
+
+
+def _int_metric(pattern: re.Pattern, text: str) -> int | None:
+    """取一个整数指标，缺失时返回 None。"""
+    match = pattern.search(text)
+    return int(match.group(1)) if match else None
 
 
 def _metric(pattern: re.Pattern, text: str) -> float | None:
@@ -210,6 +224,7 @@ def parse_evt(path: Path) -> EvtSummary:
                     "target": tokens[1],
                     # 第三个 token 才是武器名，部分记录可能没有
                     "weapon": tokens[2] if len(tokens) > 2 else "",
+                    "engagement": _int_metric(ENGAGEMENT_RE, rest),
                 }
             )
         elif event == "WEAPON_HIT" and len(tokens) >= 2:
@@ -219,6 +234,7 @@ def parse_evt(path: Path) -> EvtSummary:
                 "actor": tokens[0],
                 "target": tokens[1],
                 "result": result.group(1) if result else "",
+                "engagement": _int_metric(ENGAGEMENT_RE, rest),
             }
             summary.hits.append(hit)
             # 命中不等于毁伤：只有 Result 为 KILLED/DESTROYED 才计入 kills
@@ -231,7 +247,7 @@ def parse_evt(path: Path) -> EvtSummary:
             broken_type = BROKEN_TYPE_RE.search(rest)
             # 导弹飞到寿命尽头、炮弹起爆也会 PLATFORM_BROKEN，那是自毁不是战果；
             # 不排除的话“摧毁”数会随弹量虚高
-            if broken_type and broken_type.group(1).upper() in {"MISSILE", "GUN_SHELL"}:
+            if broken_type and broken_type.group(1).upper() in PROJECTILE_TYPES:
                 continue
             killed.add(tokens[0])
             # 平台损坏事件不带攻击者，killer 留空，检查时只按受害者阵营匹配

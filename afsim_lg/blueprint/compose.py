@@ -26,7 +26,10 @@ from afsim_lg.laydown.render import (
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_WEAPON_RANGE_KM,
     FIRE_ITEMS,
+    _artillery_block,
+    _artillery_weapon_block,
     _space_type_block,
+    artillery_table,
     EVENT_ENABLES,
     _globals,
     _model_signature_name,
@@ -189,6 +192,11 @@ def _platform_type_block(
         lines.append("   spatial_domain air")
     lines += [f"   mover {mover_of(platform)}", "   end_mover", ""]
 
+    if "artillery" in platform.equipment:
+        # 间瞄不走组件化：射表与武器同名，整块复用单文件链路的文本
+        table = artillery_table(platform.weapon_range_km)
+        lines += _artillery_weapon_block(table)
+        lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     for slot in ("radar", "eoir", "esm", "jammer"):
         if slot in platform.equipment:
             lines += _mount_slot(slot, platform, laydown, overrides, collector)

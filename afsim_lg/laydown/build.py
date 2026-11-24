@@ -39,6 +39,8 @@ from afsim_lg.laydown.render import (
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_RADAR_RANGE_NM,
     DEFAULT_WEAPON_RANGE_KM,
+    ARTILLERY_TABLES,
+    artillery_table,
     EARTH_RADIUS_KM,
     destination,
     instance_names,
@@ -222,10 +224,19 @@ WEAPON_RANGE_RE = re.compile(
 
 # 域与装备的物理约束：违反即视为模型臆造，不靠引擎兜底
 DOMAIN_FORBIDDEN = {
-    "subsurface": {"radar": "潜艇不挂雷达", "aam": "潜艇不挂空空导弹", "gun": "潜艇不挂直瞄火炮"},
+    "subsurface": {
+        "radar": "潜艇不挂雷达",
+        "aam": "潜艇不挂空空导弹",
+        "gun": "潜艇不挂直瞄火炮",
+        "artillery": "潜艇不挂间瞄火炮",
+    },
     "ground": {"aam": "地面平台不挂空空导弹"},
     "surface": {"aam": "水面平台不挂空空导弹"},
-    "air": {"sam": "空中平台不挂地空导弹", "gun": "空中平台不挂直瞄火炮"},
+    "air": {
+        "sam": "空中平台不挂地空导弹",
+        "gun": "空中平台不挂直瞄火炮",
+        "artillery": "空中平台不挂间瞄火炮",
+    },
 }
 # 只对“会改变场景性质”的装备做“需求未提及”约束。传感器（radar/eoir/esm）
 # 属于机型常识，加严会误杀“战斗机默认带雷达”这类合理默认。
@@ -237,11 +248,14 @@ EQUIPMENT_TERMS = {
 
 # 会真的开火的装备。直瞄火炮与导弹共用交战判定，但默认射程不同——
 # 坦克主炮 3 km，导弹 12 km，混用会让“超出射程只验挂载”判错。
-FIRE_EQUIPMENT = ("aam", "sam", "gun")
+FIRE_EQUIPMENT = ("aam", "sam", "gun", "artillery")
 
 
 def _fire_range_km(platform: PlatformSpec) -> float:
     """平台的火力射程（km）：需求给了就用需求的，否则按弹种取默认值。"""
+    if "artillery" in platform.equipment:
+        table = artillery_table(platform.weapon_range_km)
+        return min(platform.weapon_range_km or table.max_km, table.max_km)
     if platform.weapon_range_km:
         return platform.weapon_range_km
     if "gun" in platform.equipment and not ({"aam", "sam"} & set(platform.equipment)):
@@ -1037,6 +1051,54 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
                 laydown.auto_notes.append(
                     f"{platform.name} 交战射程按需求设为 {range_km:g} km"
                 )
+
+
+def _apply_artillery_range(laydown: Laydown, range_km: float | None) -> None:
+    """给间瞄火炮定射程：需求写了用需求的，没写就按实际交战距离选表。
+
+    射表带是硬约束（155mm 2.5–10.4 km、152mm 17–30.7 km）。需求落在带外时
+    由 `capability` 在解析前判掉；这里只处理“没写射程”的情况——用最近的
+    敌方距离落进某张表，并留痕，避免炮兵对着够不到的目标空等。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        range_km: 需求写明的射程；None 表示按距离推断。
+    """
+    artillery = [
+        platform for platform in laydown.platforms if "artillery" in platform.equipment
+    ]
+    if not artillery:
+        return
+    if range_km:
+        for platform in artillery:
+            if platform.weapon_range_km != range_km:
+                platform.weapon_range_km = range_km
+                laydown.auto_notes.append(
+                    f"{platform.name} 间瞄射程按需求设为 {range_km:g} km"
+                )
+        return
+    points = _instance_points(laydown, resolve_routes(laydown))
+    for platform in artillery:
+        if platform.weapon_range_km:
+            continue
+        nearest = min(
+            (
+                _point_distance(first[2], first[3], second[2], second[3])
+                for index, first in enumerate(points)
+                for second in points[index + 1 :]
+                if first[0] != second[0]
+                and (first[0] == platform.side or second[0] == platform.side)
+            ),
+            default=None,
+        )
+        if nearest is None:
+            continue
+        table = artillery_table(nearest)
+        platform.weapon_range_km = table.max_km
+        laydown.auto_notes.append(
+            f"{platform.name} 未写射程，按最近敌方 {nearest:.0f} km 选 {table.label}"
+            f"（{table.min_km:g}–{table.max_km:g} km）"
+        )
 
 
 def _formation_target(requirement: str) -> tuple[float | None, str | None]:
@@ -2495,6 +2557,8 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _clean_routes(laydown)
     _separate_coincident(laydown, requirement)
     _apply_requirement_geometry(laydown, requirement)
+    # 间瞄射程要在位置定下来之后算：没写射程时按实际交战距离选射表
+    _apply_artillery_range(laydown, _weapon_range(requirement))
     _shift_scenario_to_water(laydown)
     _apply_explicit_heading(laydown)
     _normalize_headings(laydown, requirement)
@@ -3270,6 +3334,32 @@ def deploy(
     return report
 
 
+def _indirect_checks(laydown: Laydown, evidence: dict) -> list[dict]:
+    """间瞄弹道检查：命中的飞行时间要够长，证明走的是弧线而不是直瞄。
+
+    只有真的命中才判；没命中时「火力交战」已经判失败了，这里不重复报。
+
+    Args:
+        laydown: 部署结构。
+        evidence: `parse_evt` 汇总出的证据。
+
+    Returns:
+        检查项列表（0–1 项）。
+    """
+    if not any("artillery" in platform.equipment for platform in laydown.platforms):
+        return []
+    flights = evidence.get("indirect_flights") or []
+    if not flights:
+        return []
+    return [
+        _check(
+            "间瞄射击",
+            max(flights) >= 10.0,
+            f"命中飞行时间 {min(flights):g}–{max(flights):g} s（弧线弹道要求 ≥10 s）",
+        )
+    ]
+
+
 def _space_checks(
     platforms: list[PlatformSpec],
     evidence: dict,
@@ -3415,6 +3505,7 @@ def _function_checks(
                 f"{evidence.get('max_jammer_js_db', 0.0):g} dB",
             }
         )
+    checks += _indirect_checks(laydown, evidence)
     space_platforms = [
         platform for platform in laydown.platforms if platform.domain == "space"
     ]

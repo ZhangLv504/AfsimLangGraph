@@ -169,6 +169,40 @@ def _expectation_count(expectation: Expectation, evt: EvtSummary) -> int:
     return 0
 
 
+def _flight_times(fires: list[dict], hits: list[dict]) -> list[float]:
+    """命中对应的飞行时间：同射手同目标、早于命中的最近一次发射。
+
+    Args:
+        fires: WEAPON_FIRED 明细。
+        hits: WEAPON_HIT 明细。
+
+    Returns:
+        飞行时间列表（秒，两位小数）；找不到配对的命中不计入。
+    """
+    times: list[float] = []
+    for hit in hits:
+        # 优先按交战编号配对：间瞄的发射目标是 <NO-TARGET>，靠目标名对不上
+        candidates = [
+            fire["time"]
+            for fire in fires
+            if fire.get("actor") == hit.get("actor")
+            and hit.get("engagement") is not None
+            and fire.get("engagement") == hit.get("engagement")
+            and fire["time"] <= hit["time"]
+        ]
+        if not candidates:
+            candidates = [
+                fire["time"]
+                for fire in fires
+                if fire.get("actor") == hit.get("actor")
+                and fire.get("target") == hit.get("target")
+                and fire["time"] <= hit["time"]
+            ]
+        if candidates:
+            times.append(round(hit["time"] - max(candidates), 2))
+    return times
+
+
 def _delivery_ratio(messages: list[dict]) -> float:
     """按消息编号算通信送达率：发出且被收到的比例。"""
     sent = {r["number"] for r in messages if r["direction"] == "tx"}
@@ -386,6 +420,8 @@ def evaluate(
         "last_detected_sec": evt.last_detected_sec if evt else None,
         "receiver_lla": evt.receiver_lla if evt else None,
         # 三个标量指标：进 checkpoint 也不占体积，但能支撑指标型验收
+        # 每次命中的飞行时间：间瞄要 30 s 以上，直瞄是秒级；用它区分两种弹道
+        "indirect_flights": _flight_times(evt.fires, evt.hits) if evt else [],
         "max_detect_range_km": (
             round(max((r["range_km"] or 0.0 for r in evt.detect_attempts), default=0.0), 3)
             if evt

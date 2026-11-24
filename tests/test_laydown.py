@@ -2355,3 +2355,72 @@ def test_sanitize_drops_out_of_range_orbit_values():
     assert "orbit_alt_km" not in cleaned["platforms"][0]
     assert "orbit_incl_deg" not in cleaned["platforms"][1]
     assert cleaned["platforms"][2]["orbit_alt_km"] == 550
+
+
+def test_artillery_renders_fires_table_and_script():
+    """炮兵：射表 + 隐式武器 + 按坐标齐射，弹丸带 WEAPON 标记。"""
+    laydown = Laydown(
+        duration_sec=300,
+        platforms=[
+            P(
+                name="red_spg",
+                side="red",
+                role="spg",
+                domain="ground",
+                equipment=["artillery"],
+                weapon_range_km=20,
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "platform_type RED_GROUND_A_ARTY_152_r20 WSF_PLATFORM" in text
+    # 表名/武器名/弹丸类型必须同名，否则 WSF_IMPLICIT_WEAPON 初始化失败
+    assert "launch_computer ARTY_152_LC WSF_FIRES_LAUNCH_COMPUTER" in text
+    assert "   fires_table ARTY_152" in text
+    assert "weapon ARTY_152 WSF_IMPLICIT_WEAPON" in text
+    assert "platform_type ARTY_152 WSF_PLATFORM" in text
+    assert "mover WSF_FIRES_MOVER" in text
+    assert "   weapon arty ARTY_152" in text
+    # 间瞄按坐标齐射，不需要航迹绑定
+    assert "SetLocationLLA" in text
+    assert "FireSalvo(trk, 1)" in text
+    # 发射间隔按弹道飞行时间放宽
+    assert "double FIRE_GAP = 30;" in text
+
+
+def test_artillery_table_selection_and_bands():
+    """按射程选表：带内直取，带外夹到最近一张。"""
+    from afsim_lg.laydown.render import ARTILLERY_TABLES, artillery_table
+
+    assert artillery_table(5).key == "ARTY_155"
+    assert artillery_table(20).key == "ARTY_152"
+    assert artillery_table(12).key == "ARTY_155"  # 10.4–16.95 的缺口，夹到 155
+    assert artillery_table(50).key == "ARTY_152"
+    # evt 的弹丸类型表必须覆盖所有射表 key，否则自毁会被算成战果
+    from afsim_lg.afsim.evt import PROJECTILE_TYPES
+
+    assert {table.key for table in ARTILLERY_TABLES} <= PROJECTILE_TYPES
+
+
+def test_indirect_check_requires_long_flight():
+    """间瞄要看飞行时间：秒级命中是直瞄，不算间瞄。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_spg",
+                side="red",
+                role="spg",
+                domain="ground",
+                equipment=["artillery"],
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ]
+    )
+    ok = build._indirect_checks(laydown, {"indirect_flights": [39.9]})
+    assert ok and ok[0]["ok"] is True
+    bad = build._indirect_checks(laydown, {"indirect_flights": [1.2]})
+    assert bad and bad[0]["ok"] is False
+    # 没有命中时由「火力交战」判失败，这里不重复报
+    assert build._indirect_checks(laydown, {"indirect_flights": []}) == []
+    assert build._indirect_checks(Laydown(platforms=[]), {"indirect_flights": [39.9]}) == []
