@@ -2581,3 +2581,50 @@ def test_arm_mix_drops_conventional_missiles():
     build._resolve_arm_mix(laydown)
     assert laydown.platforms[0].equipment == ["arm"]
     assert "移除常规弹种 aam" in laydown.auto_notes[-1]
+
+
+def test_tbm_renders_ballistic_mover_and_single_fire_role():
+    """弹道导弹：TBM mover + 地面引信；发射车只保留 tbm。"""
+    laydown = Laydown(
+        duration_sec=300,
+        platforms=[
+            P(
+                name="red_tbm",
+                side="red",
+                role="tbm_launcher",
+                domain="ground",
+                equipment=["tbm", "sam"],
+                weapon_range_km=300,
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ],
+    )
+    build._resolve_tbm_mix(laydown)
+    assert laydown.platforms[0].equipment == ["tbm"]
+    text = render(laydown)["main.txt"]
+    assert "platform_type TBM_MISSILE WSF_PLATFORM" in text
+    assert "mover WSF_TBM_MOVER" in text
+    assert "trajectory_type        depressed" in text
+    assert "processor fuse WSF_GROUND_TARGET_FUSE" in text
+    assert "weapon tbm TBM" in text
+    assert build._fire_range_km(laydown.platforms[0]) == 300.0
+
+
+def test_tbm_check_requires_long_flight():
+    """弹道导弹命中飞行时间要 ≥60 s，秒级命中是直瞄。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_tbm",
+                side="red",
+                role="tbm_launcher",
+                domain="ground",
+                equipment=["tbm"],
+                route=[W(lat=34.0, lon=119.0)],
+            )
+        ]
+    )
+    ok = build._tbm_checks(laydown, {"indirect_flights": [204.9]})
+    assert ok and ok[0]["ok"] is True
+    bad = build._tbm_checks(laydown, {"indirect_flights": [12.0]})
+    assert bad and bad[0]["ok"] is False

@@ -100,6 +100,12 @@ ROLES: tuple[Role, ...] = (
         "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 22.0),
     ),
     Role(
+        # 弹道导弹发射车：目标按坐标装订，弹道由 WSF_TBM_MOVER 解算
+        "tbm_launcher", "弹道导弹发射车",
+        ("战术弹道导弹发射车", "弹道导弹发射车", "火箭军发射车", "tbm launcher"),
+        "ground", ("tbm",), (0.0, 0.0), (0.0, 25.0),
+    ),
+    Role(
         # 航母只建平台层：甲板作业不在模型里，舰载机需求由 capability 标近似
         "carrier", "航空母舰",
         ("航空母舰", "航母", "carrier"),

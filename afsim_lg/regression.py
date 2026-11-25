@@ -153,6 +153,13 @@ CASES = [
         "metrics": {"fires_min": 1, "hits_min": 1, "kills_min": 1},
     },
     {
+        # 弹道导弹：300 km 级，验证弹道飞行时间与命中
+        "name": "laydown-tbm",
+        "route": "laydown",
+        "requirement": "红方 1 辆战术弹道导弹发射车在 34 度北 119 度东，射程 300 公里；蓝方 1 个指挥所在正东 280 公里外，仿真 300 秒",
+        "metrics": {"fires_min": 1, "hits_min": 1, "kills_min": 1},
+    },
+    {
         # 三层链路用例：与上一条同需求，用作新老装配的对照；两者的事件证据
         # 应当一致（2026-11-22 用 8 条真实场景做过逐项比对）
         "name": "blueprint-model",

@@ -62,18 +62,21 @@ EQUIP_CODE = {
     "artillery": "A",
     "rocket": "K",
     "arm": "H",
+    "tbm": "T",
 }
 
 # 火力装备名到武器名，武器名同时用作 platform_type 内的 weapon 实例名
-MISSILE_WEAPON = {"aam": "AAM", "sam": "SAM", "gun": "GUN", "arm": "ARM"}
+MISSILE_WEAPON = {"aam": "AAM", "sam": "SAM", "gun": "GUN", "arm": "ARM", "tbm": "TBM"}
 
 # 会挂武器块的装备；弹量/射程/装填参数参与类型命名，四者共用一套后缀规则
-FIRE_ITEMS = ("aam", "sam", "gun", "arm")
+FIRE_ITEMS = ("aam", "sam", "gun", "arm", "tbm")
 
 # 直瞄火炮的默认交战距离（km）：坦克主炮的有效直瞄距离就是这个量级
 DEFAULT_GUN_RANGE_KM = 3.0
 # 反辐射导弹的默认交战距离（km）：模板能量在 40 km 量级可稳定命中
 DEFAULT_ARM_RANGE_KM = 40.0
+# 弹道导弹默认射程（km）：模板按 300 km 级装订，更远交给需求门限
+DEFAULT_TBM_RANGE_KM = 300.0
 
 
 @dataclass(frozen=True)
@@ -807,6 +810,44 @@ def _arm_globals() -> list[str]:
     ]
 
 
+def _tbm_globals() -> list[str]:
+    """弹道导弹：WSF_TBM_MOVER 解算弹道，目标按坐标装订。
+
+    参数取自官方 `demos/tbm_demos/weapons/ssm/tbm1.txt`；`trajectory_type`
+    固定 `depressed`：300 km 级飞行约 213 s，落在 300 s 仿真窗口内。
+    `lofted` 同距离要 681 s，只有更远射程才值得用（v1 不接）。
+
+    Returns:
+        全局定义行。
+    """
+    return [
+        "platform_type TBM_MISSILE WSF_PLATFORM",
+        "   category WEAPON",
+        "   icon Scud_Missile",
+        "   mover WSF_TBM_MOVER",
+        "      total_mass             6481 kg",
+        "      fuel_mass_fraction     0.751",
+        "      specific_impulse       253 sec",
+        "      ballistic_coefficient  98000.0 nt/m^2",
+        "      thrust_duration        79.2 sec",
+        "      trajectory_type        depressed",
+        "   end_mover",
+        "   processor fuse WSF_GROUND_TARGET_FUSE",
+        "   end_processor",
+        "end_platform_type",
+        "",
+        "weapon_effects TBM_EFFECT WSF_GRADUATED_LETHALITY",
+        "   radius_and_pk 150.0 m 1.0",
+        "end_weapon_effects",
+        "",
+        "weapon TBM WSF_EXPLICIT_WEAPON",
+        "   launched_platform_type TBM_MISSILE",
+        "   weapon_effects TBM_EFFECT",
+        "end_weapon",
+        "",
+    ]
+
+
 def _gun_globals() -> list[str]:
     """直瞄火炮的弹丸与武器定义：只有平台真的挂了 `gun` 才输出。
 
@@ -1491,7 +1532,7 @@ def _platform_type_block(
     # arm 优先：同一平台挂了反辐射弹时，shooter 必须先按 arm 组脚本
     fire_items = sorted(
         (item for item in FIRE_ITEMS if item in platform.equipment),
-        key=lambda item: item != "arm",
+        key=lambda item: item not in ("arm", "tbm"),
     )
     if "rocket" in platform.equipment:
         # 火箭炮与管式炮共用隐式武器链路，但表是 elevation 三列、且要齐射
@@ -1507,7 +1548,9 @@ def _platform_type_block(
         lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     # 直瞄火炮的交战距离由炮口决定，不能沿用导弹的 12 km 默认值
     default_range_km = (
-        DEFAULT_WEAPON_RANGE_KM
+        DEFAULT_TBM_RANGE_KM
+        if "tbm" in fire_items
+        else DEFAULT_WEAPON_RANGE_KM
         if set(fire_items) & {"aam", "sam"}
         else DEFAULT_ARM_RANGE_KM
         if "arm" in fire_items
@@ -1525,6 +1568,7 @@ def _platform_type_block(
     if fire_items:
         direct = fire_items[0] == "gun"
         anti_radiation = fire_items[0] == "arm"
+        ballistic = fire_items[0] == "tbm"
         lines += _shooter_block(
             fire_items[0],
             weapon_range_m,
@@ -1532,6 +1576,8 @@ def _platform_type_block(
             if direct
             else DEFAULT_ARM_RANGE_KM
             if anti_radiation
+            else DEFAULT_TBM_RANGE_KM
+            if ballistic
             else MISSILE_LAUNCH_ENVELOPE_KM,
             omni=direct,
             emitter_only=anti_radiation,
@@ -1633,6 +1679,8 @@ def _globals(laydown: Laydown) -> list[str]:
     # 反辐射导弹有独立导引头与引信，不能复用 MISSILE 模板
     if "arm" in equipment:
         lines += _arm_globals()
+    if "tbm" in equipment:
+        lines += _tbm_globals()
     # 直瞄弹药与导弹是两套独立构件，互不依赖
     if "gun" in equipment:
         lines += _gun_globals()

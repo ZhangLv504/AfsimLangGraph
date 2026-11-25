@@ -24,6 +24,7 @@ from afsim_lg.config import get_settings
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
+    DEFAULT_TBM_RANGE_KM,
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_WEAPON_RANGE_KM,
     FIRE_ITEMS,
@@ -74,6 +75,8 @@ def _scene_weapon_range(platform: PlatformSpec) -> float:
     """交战门限（米）：与单文件链路同一套默认值（直瞄 3 km，导弹 12 km）。"""
     if platform.weapon_range_km:
         return platform.weapon_range_km * 1000.0
+    if "tbm" in platform.equipment:
+        return DEFAULT_TBM_RANGE_KM * 1000.0
     if "arm" in platform.equipment:
         return DEFAULT_ARM_RANGE_KM * 1000.0
     direct = "gun" in platform.equipment and not ({"aam", "sam"} & set(platform.equipment))

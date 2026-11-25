@@ -29,6 +29,7 @@ Equipment = Literal[
     "artillery",
     "rocket",
     "arm",
+    "tbm",
 ]
 
 # 单个平台声明的实例上限。早期取 24，会把“30 架战斗机”截成 24；

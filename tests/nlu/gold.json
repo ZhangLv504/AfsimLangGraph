@@ -1633,6 +1633,48 @@
       ],
       "duration_sec": 300,
       "note": "无辐射源：反辐射弹保持静默，判「反辐射目标」通过而不是火力交战失败"
+    },
+    {
+      "id": "g62-tbm-strike",
+      "requirement": "红方 1 辆战术弹道导弹发射车在 34 度北 119 度东，射程 300 公里；蓝方 1 个指挥所在正东 280 公里外，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "tbm_launcher",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "tbm_launcher",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 300,
+      "note": "弹道导弹：WSF_TBM_MOVER + 地面引信；命中飞行时间要求 ≥60 s"
+    },
+    {
+      "id": "g63-tbm-out-of-range",
+      "requirement": "红方 1 辆战术弹道导弹发射车在 34 度北 119 度东，射程 600 公里，仿真 300 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "弹道导弹射程 600 公里超出 50–300 km"
+      ],
+      "duration_sec": 300,
+      "note": "带外射程硬拦：600 km 飞行时间超出常规仿真窗口"
     }
   ]
 }

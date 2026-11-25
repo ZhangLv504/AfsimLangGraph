@@ -63,6 +63,7 @@ PROJECTILE_TYPES = frozenset(
         "ROCKET_220",
         "ROCKET_300",
         "ARM_MISSILE",
+        "TBM_MISSILE",
     }
 )
 

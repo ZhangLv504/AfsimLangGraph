@@ -194,3 +194,12 @@ def test_scan_arm_is_supported_but_anti_ship_still_blocked():
         assert scan(requirement).items == (), requirement
     report = scan("红方 1 架战斗机携带 2 枚反舰导弹，仿真 300 秒")
     assert [item.category for item in report.hard] == ["weapon_or_sensor"]
+
+
+def test_scan_tbm_supported_band_and_limits():
+    """弹道导弹支持 50–300 km；带外与洲际/中程写法仍硬拦。"""
+    assert scan("红方 1 辆战术弹道导弹发射车，射程 300 公里，仿真 600 秒").items == ()
+    report = scan("红方 1 辆战术弹道导弹发射车，射程 600 公里，仿真 600 秒")
+    assert [item.category for item in report.hard] == ["tbm_range"]
+    report = scan("红方 1 枚洲际弹道导弹，仿真 600 秒")
+    assert "weapon_or_sensor" in [item.category for item in report.hard]

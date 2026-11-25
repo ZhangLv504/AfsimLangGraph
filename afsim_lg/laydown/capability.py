@@ -42,7 +42,8 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     ),
     (
         re.compile(
-            r"(反舰导弹|巡航导弹|激光制导炸弹|制导炸弹|航空炸弹|"
+            r"(洲际弹道导弹|ICBM|中程弹道导弹|IRBM|潜射弹道导弹|SLBM|分导|多弹头|"
+            r"反舰导弹|巡航导弹|激光制导炸弹|制导炸弹|航空炸弹|"
             r"炸弹|航炮|鱼雷|深水炸弹|声呐|声纳)"
         ),
         "weapon_or_sensor",
@@ -199,6 +200,7 @@ _ARTILLERY_WORDS = re.compile(
     r"(自行火炮|自行榴弹炮|榴弹炮|加农炮|间瞄|(?<!火箭)炮兵)"
 )
 _ROCKET_WORDS = re.compile(r"(火箭炮|火箭弹|多管火箭|rocket)")
+_TBM_WORDS = re.compile(r"(弹道导弹|战术弹道导弹|TBM)")
 _ARTILLERY_RANGE_RE = re.compile(
     r"(?:射程|打击距离|交战距离)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
 )
@@ -275,6 +277,38 @@ def _rocket_range_items(requirement: str) -> list["CapabilityItem"]:
     ]
 
 
+def _tbm_range_items(requirement: str) -> list["CapabilityItem"]:
+    """检查需求的弹道导弹射程是否落在 50–300 km 的支持带内。
+
+    模板按 300 km 级装订；更远虽然 mover 能飞（600 km 探针也命中），但飞行
+    时间会超过 10 分钟，超出常规仿真窗口，v1 直接硬拦。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        命中带外射程时的判定项；否则空列表。
+    """
+    if not _TBM_WORDS.search(requirement):
+        return []
+    match = _ARTILLERY_RANGE_RE.search(requirement)
+    if not match:
+        return []
+    range_km = float(match.group(1))
+    if 50.0 <= range_km <= 300.0:
+        return []
+    return [
+        CapabilityItem(
+            "unsupported",
+            "tbm_range",
+            match.group(0),
+            f"弹道导弹只支持 50–300 km，{range_km:g} km 超出当前弹道模板",
+            match.span(),
+            "hard",
+        )
+    ]
+
+
 def scan(requirement: str) -> CapabilityReport:
     """扫描需求里的能力边界项。
 
@@ -300,6 +334,7 @@ def scan(requirement: str) -> CapabilityReport:
             )
     items.extend(_artillery_range_items(requirement))
     items.extend(_rocket_range_items(requirement))
+    items.extend(_tbm_range_items(requirement))
     for pattern, category, reason in _APPROXIMATED_RULES:
         for match in pattern.finditer(requirement):
             items.append(

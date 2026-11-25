@@ -38,6 +38,7 @@ from afsim_lg.laydown.platforms import (
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
     DEFAULT_GUN_RANGE_KM,
+    DEFAULT_TBM_RANGE_KM,
     DEFAULT_RADAR_RANGE_NM,
     DEFAULT_WEAPON_RANGE_KM,
     ARTILLERY_TABLES,
@@ -102,6 +103,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）、arm（反辐射导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
 - 火箭炮挂 rocket，自行火炮/榴弹炮挂 artillery，坦克/步战车挂 gun；这三类由角色自动补齐，不用手写。火箭炮与管式炮的射程都填 weapon_range_km。
+- 弹道导弹挂 tbm（只挂地面发射车），需求写“弹道导弹/战术弹道导弹”时才挂，射程 50–300 公里。
 - 反辐射导弹挂 arm（只挂空中平台），需求写“反辐射/压制防空/SEAD”时才挂；挂 arm 后不要再加 aam/sam。它只打雷达/传感器开机的目标，雷达关机的目标不会发射。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
@@ -154,8 +156,9 @@ EQUIPMENT_WORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("侦察",), ("esm", "eoir")),
     (("干扰", "压制"), ("jammer",)),
     (("数据链", "通信", "组网", "共享"), ("comm",)),
-    (("导弹", "火力", "打击", "交战", "发射"), ("aam", "sam", "arm")),
+    (("导弹", "火力", "打击", "交战", "发射"), ("aam", "sam", "arm", "tbm")),
     (("反辐射", "反辐射导弹", "压制防空", "SEAD"), ("arm",)),
+    (("弹道导弹", "战术弹道导弹", "TBM"), ("tbm",)),
 )
 
 # 量词只收“平台个数”用的那几种；枚是弹药数，混进来会把平台数算错
@@ -238,14 +241,20 @@ DOMAIN_FORBIDDEN = {
         "artillery": "潜艇不挂间瞄火炮",
         "rocket": "潜艇不挂火箭炮",
         "arm": "潜艇不挂反辐射导弹",
+        "tbm": "潜艇不挂弹道导弹",
     },
     "ground": {"aam": "地面平台不挂空空导弹", "arm": "地面平台不挂反辐射导弹"},
-    "surface": {"aam": "水面平台不挂空空导弹", "arm": "水面平台不挂反辐射导弹"},
+    "surface": {
+        "aam": "水面平台不挂空空导弹",
+        "arm": "水面平台不挂反辐射导弹",
+        "tbm": "水面平台不挂弹道导弹",
+    },
     "air": {
         "sam": "空中平台不挂地空导弹",
         "gun": "空中平台不挂直瞄火炮",
         "artillery": "空中平台不挂间瞄火炮",
         "rocket": "空中平台不挂火箭炮",
+        "tbm": "空中平台不挂弹道导弹",
     },
 }
 # 只对“会改变场景性质”的装备做“需求未提及”约束。传感器（radar/eoir/esm）
@@ -256,15 +265,20 @@ EQUIPMENT_TERMS = {
     "sam": ("导弹", "地空", "防空", "火力", "打击", "交战", "发射"),
     "rocket": ("火箭炮", "火箭弹", "齐射"),
     "arm": ("反辐射", "反辐射导弹", "压制防空", "雷达压制", "SEAD"),
+    "tbm": ("弹道导弹", "战术弹道导弹", "TBM"),
 }
 
 # 会真的开火的装备。直瞄火炮与导弹共用交战判定，但默认射程不同——
 # 坦克主炮 3 km，导弹 12 km，混用会让“超出射程只验挂载”判错。
-FIRE_EQUIPMENT = ("aam", "sam", "gun", "artillery", "rocket", "arm")
+FIRE_EQUIPMENT = ("aam", "sam", "gun", "artillery", "rocket", "arm", "tbm")
 
 
 def _fire_range_km(platform: PlatformSpec) -> float:
     """平台的火力射程（km）：需求给了就用需求的，否则按弹种取默认值。"""
+    if "tbm" in platform.equipment:
+        return min(
+            platform.weapon_range_km or DEFAULT_TBM_RANGE_KM, DEFAULT_TBM_RANGE_KM
+        )
     if "arm" in platform.equipment:
         return min(
             platform.weapon_range_km or DEFAULT_ARM_RANGE_KM, DEFAULT_ARM_RANGE_KM
@@ -546,7 +560,7 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
     fire = [
         platform
         for platform in laydown.platforms
-        if {"aam", "sam", "arm"} & set(platform.equipment)
+        if {"aam", "sam", "arm", "tbm"} & set(platform.equipment)
     ]
     quantity = _missile_quantity(requirement)
     demands = _side_quantities(requirement)
@@ -1061,6 +1075,8 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
         item = (
             "arm"
             if "反辐射" in requirement and platform.domain == "air"
+            else "tbm"
+            if platform.role == "tbm_launcher"
             else "rocket"
             if platform.role == "mlrs"
             else "artillery"
@@ -1096,7 +1112,7 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
     fire = [
         platform
         for platform in laydown.platforms
-        if {"aam", "sam", "arm"} & set(platform.equipment)
+        if {"aam", "sam", "arm", "tbm"} & set(platform.equipment)
     ]
     if not fire:
         return
@@ -2635,6 +2651,7 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _prune_equipment(laydown, requirement)
     _resolve_indirect_mix(laydown)
     _resolve_arm_mix(laydown)
+    _resolve_tbm_mix(laydown)
     _apply_fire_equipment(laydown, requirement)
     _apply_waves(laydown, requirement)
     _apply_weapon_params(laydown, requirement)
@@ -3448,6 +3465,33 @@ def _indirect_checks(laydown: Laydown, evidence: dict) -> list[dict]:
     ]
 
 
+def _tbm_checks(laydown: Laydown, evidence: dict) -> list[dict]:
+    """弹道导弹检查：命中的飞行时间必须够长，证明是高抛弹道。
+
+    与间瞄共用 `indirect_flights`（按 Engagement 配对）；只有真的命中才判，
+    没命中时「火力交战」已经判失败。
+
+    Args:
+        laydown: 部署结构。
+        evidence: `parse_evt` 汇总出的证据。
+
+    Returns:
+        检查项列表（0–1 项）。
+    """
+    if not any("tbm" in platform.equipment for platform in laydown.platforms):
+        return []
+    flights = evidence.get("indirect_flights") or []
+    if not flights:
+        return []
+    return [
+        _check(
+            "弹道导弹",
+            max(flights) >= 60.0,
+            f"命中飞行时间 {min(flights):g}–{max(flights):g} s（弹道要求 ≥60 s）",
+        )
+    ]
+
+
 def _space_checks(
     platforms: list[PlatformSpec],
     evidence: dict,
@@ -3594,6 +3638,7 @@ def _function_checks(
             }
         )
     checks += _indirect_checks(laydown, evidence)
+    checks += _tbm_checks(laydown, evidence)
     space_platforms = [
         platform for platform in laydown.platforms if platform.domain == "space"
     ]
@@ -3717,6 +3762,28 @@ def _first_event_time(summary, key: str) -> float | None:
     return events[0]["time"] if events else None
 
 
+def _resolve_tbm_mix(laydown: Laydown) -> None:
+    """弹道导弹发射车只保留 `tbm`：同平台的防空/直瞄/间瞄火力都移除。
+
+    7B 看到“导弹”会给发射车补 `sam`，于是类型名和武器块里同时出现两套
+    火力；弹道导弹发射车在 v1 就是单一用途平台，保留一种并留痕。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    other_fire = ("aam", "sam", "arm", "gun", "artillery", "rocket")
+    for platform in laydown.platforms:
+        if "tbm" not in platform.equipment:
+            continue
+        dropped = [item for item in other_fire if item in platform.equipment]
+        for item in dropped:
+            platform.equipment.remove(item)
+        if dropped:
+            laydown.auto_notes.append(
+                f"{platform.name} 为弹道导弹发射车，移除其它火力 {'、'.join(dropped)}"
+            )
+
+
 def _arm_only_without_emitter(
     laydown: Laydown, fire_platforms: list[PlatformSpec]
 ) -> bool:
@@ -3732,7 +3799,7 @@ def _arm_only_without_emitter(
     Returns:
         是否属于“反辐射弹对无辐射源目标”的情形。
     """
-    other_fire = {"aam", "sam", "gun", "artillery", "rocket"}
+    other_fire = {"aam", "sam", "gun", "artillery", "rocket", "tbm"}
     arm_platforms = [
         platform for platform in fire_platforms if "arm" in platform.equipment
     ]
