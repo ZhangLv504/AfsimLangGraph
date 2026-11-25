@@ -29,3 +29,16 @@ def test_unknown_command_reports_error(tmp_path: Path):
     result = run_mission(tmp_path)
     assert not result.ok
     assert any("Unknown command: bogus_command" in e for e in result.errors)
+
+
+def test_extract_link_warnings_catches_broken_internal_link():
+    """构件链接断裂要单独提取：它是 0 退出码下的静默失效。"""
+    from afsim_lg.afsim.runner import extract_link_warnings
+
+    output = (
+        "***** WARNING: Platform part unable to link.\n"
+        "***** WARNING: Undefined radar signature.\n"
+        "***** WARNING: Platform part unable to link.\n"
+    )
+    warnings = extract_link_warnings(output)
+    assert warnings == ["WARNING: Platform part unable to link."]

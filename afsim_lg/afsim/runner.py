@@ -53,6 +53,31 @@ def extract_errors(output: str) -> list[str]:
     return errors
 
 
+def extract_link_warnings(output: str) -> list[str]:
+    """提取构件链接类告警。
+
+    `Platform part unable to link` 表示某个 sensor/comm 的 `internal_link`
+    指向了不存在的处理器：工程能跑、退出码也是 0，但那条链路是断的，
+    检测或上报会静默失效。它属于渲染缺陷，必须让部署态判失败，不能只当
+    日志噪声。
+
+    Args:
+        output: mission.exe 的完整标准输出与标准错误。
+
+    Returns:
+        去重后的链接告警列表；没有时为空。
+    """
+    markers = ("Platform part unable to link",)
+    seen: list[str] = []
+    for line in output.splitlines():
+        stripped = line.strip()
+        if any(marker in stripped for marker in markers):
+            message = stripped.lstrip("* ").strip()
+            if message not in seen:
+                seen.append(message)
+    return seen
+
+
 def run_mission(
     workdir: Path | str,
     input_file: str = "main.txt",

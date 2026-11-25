@@ -1781,6 +1781,133 @@
       ],
       "duration_sec": 300,
       "note": "带外射程硬拦：20 km 超出两张迫击炮射表的覆盖带"
+    },
+    {
+      "id": "g68-comm-hub",
+      "requirement": "红方 1 个通信枢纽在 34 度北 119 度东，蓝方 1 架战斗机在正东 60 公里外、高度 8000 米，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "comm_hub",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "comm_hub",
+          "items": [
+            "comm"
+          ]
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "comm_hub",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "通信枢纽：只挂 comm，固定定点；验证数据链入网不报链接告警"
+    },
+    {
+      "id": "g69-ew-station",
+      "requirement": "红方 1 个电子对抗站在 34 度北 119 度东，蓝方 1 架预警机在正东 40 公里外、高度 9000 米，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "ew_station",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "awacs",
+          "count": 1
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "ew_station",
+          "items": [
+            "esm",
+            "jammer",
+            "comm"
+          ]
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "ew_station",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "电子对抗站：esm+jammer+comm，干扰要向预警机雷达真发射（JAMMING_ATTEMPT > 0）"
+    },
+    {
+      "id": "g70-observation-post",
+      "requirement": "红方 1 个观通站在 30.2 度北 121.4 度东，蓝方 1 艘驱逐舰在正东 45 公里外，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "observation_post",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "destroyer",
+          "count": 1
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "observation_post",
+          "items": [
+            "eoir",
+            "radar",
+            "comm"
+          ]
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "observation_post",
+          "lat": 30.2,
+          "lon": 121.4,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "观通站：eoir+radar+comm；坐标放在杭州湾南岸陆地，正东 45 km 即海，避免整场景平移"
     }
   ]
 }

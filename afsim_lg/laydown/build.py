@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import NamedTuple
 
 from afsim_lg.afsim.evt import find_evt, parse_evt
-from afsim_lg.afsim.runner import run_mission
+from afsim_lg.afsim.runner import extract_link_warnings, run_mission
 from afsim_lg.afsim.statics import (
     check_builtin_types,
     check_component_types,
@@ -74,6 +74,7 @@ from afsim_lg.laydown.schema import (
     MAX_PLATFORM_COUNT,
     Laydown,
     PlatformSpec,
+    RelativePlacement,
     Waypoint,
 )
 from afsim_lg.llm import chat
@@ -1535,6 +1536,90 @@ def _behavior_checks(
     return checks
 
 
+def _break_anchor_cycles(laydown: Laydown, requirement: str) -> None:
+    """打破“双方互相当锚点”的循环引用。
+
+    需求写“红方 X 在 34 度北 119 度东，蓝方 Y 在正东 280 公里外”时，模型
+    常把两台平台都写成 relative、anchor 互相指向，结果谁都解析不出坐标，
+    重试也未必改对。需求里的绝对坐标已经指定了主体方，直接让该方落地、
+    保留另一方的 relative，几何关系就闭合了。
+
+    只在需求给了绝对坐标、且坐标所属阵营确实是环中一方时才动手；其余
+    情况留给重试，避免猜错谁该绝对定位。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    match = SPACE_POINT_RE.search(requirement) or SPACE_POINT_CJK_RE.search(requirement)
+    if not match:
+        return
+    side = _side_before(requirement, match.start())
+    if not side:
+        return
+    lat, lon = float(match.group(1)), float(match.group(2))
+    by_name = {platform.name: platform for platform in laydown.platforms}
+    for platform in laydown.platforms:
+        relative = platform.relative
+        if not relative or platform.side != side:
+            continue
+        other = by_name.get(relative.anchor)
+        if not other or other.side == side:
+            continue
+        if not other.relative or other.relative.anchor != platform.name:
+            continue
+        # 主体方用需求坐标落地；它原来的 route 若是模型抄的锚点坐标，一并覆盖
+        platform.relative = None
+        platform.route = [Waypoint(lat=lat, lon=lon)]
+        laydown.auto_notes.append(
+            f"{platform.name} 与 {other.name} 互为相对锚点，"
+            f"{platform.name} 按需求坐标 {lat:g}N/{lon:g}E 定位"
+        )
+
+
+def _order_by_anchors(laydown: Laydown) -> str:
+    """按 `relative.anchor` 依赖重排平台，让锚点先于引用者出现。
+
+    模型经常把红方发射车写在前、被参照的蓝方目标写在后，而相对部署要靠
+    前文的锚点取坐标。书写顺序不是需求语义，为此判失败会让同一条需求
+    时好时坏；这里做稳定拓扑重排，只有锚点确实不存在或存在循环引用时
+    才报错。
+
+    Args:
+        laydown: 部署结构，就地重排。
+
+    Returns:
+        错误描述；重排成功（含无需重排）时为空字符串。
+    """
+    if not any(platform.relative for platform in laydown.platforms):
+        return ""
+    placed: set[str] = set()
+    ordered: list[PlatformSpec] = []
+    remaining = list(laydown.platforms)
+    while remaining:
+        ready = [
+            platform
+            for platform in remaining
+            if not platform.relative or platform.relative.anchor in placed
+        ]
+        if not ready:
+            # 剩下的都卡在未满足的锚点上：要么锚点名字不存在，要么成环
+            stuck = remaining[0]
+            anchor = stuck.relative.anchor if stuck.relative else ""
+            return (
+                f"{stuck.name} 的 relative.anchor「{anchor}」"
+                "不在它之前声明的平台里"
+            )
+        for platform in ready:
+            placed.add(platform.name)
+            ordered.append(platform)
+        remaining = [item for item in remaining if item.name not in placed]
+    if [item.name for item in ordered] != [item.name for item in laydown.platforms]:
+        laydown.platforms = ordered
+        laydown.auto_notes.append("按 relative.anchor 依赖重排平台顺序")
+    return ""
+
+
 def _semantic_problem(laydown: Laydown, requirement: str) -> str:
     """检查解析结果是否漏了需求里点名的阵营或平台。
 
@@ -2132,8 +2217,8 @@ def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
     """需求写明“相距/某方向 N 公里”时，把敌对平台按该距离摆到位。
 
     模型经常忽略相对关系，或干脆不用 `relative` 直接给绝对坐标。既然需求
-    已经规定了距离（有时还有方位），就保留模型给的方位、用需求的距离重算
-    位置——比要求 7B 自己算大圆距离可靠。
+    已经规定了距离（有时还有方位），就按需求的距离与方位重算位置——比要求
+    7B 自己算大圆距离可靠。需求只给距离时沿用模型给的方位。
 
     Args:
         laydown: 部署结构，就地修改。
@@ -2177,11 +2262,20 @@ def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
                 f"{platform.name} 是卫星，忽略相对距离重算，星下点保持需求坐标"
             )
             continue
-        route = placed.get(platform.name) or platform.route
-        for point in route:
-            point.lat += shift_lat
-            point.lon += shift_lon
-        placed[platform.name] = route
+        if platform.relative:
+            # 相对平台的位置由 bearing/distance 决定，平移临时 route 不会写回声明；
+            # 直接把相对关系改成需求给定的值，否则方位写反时纠正不生效
+            platform.relative = RelativePlacement(
+                anchor=platform.relative.anchor,
+                bearing_deg=bearing,
+                distance_km=distance_target,
+            )
+        else:
+            route = placed.get(platform.name) or platform.route
+            for point in route:
+                point.lat += shift_lat
+                point.lon += shift_lon
+            platform.route = route
         laydown.auto_notes.append(
             f"{platform.name} 按需求摆到 {anchors[0].name} 的 {bearing:.0f}° / "
             f"{distance_target:g} km"
@@ -2893,6 +2987,12 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
             if not RADAR_RANGE_RE.search(requirement):
                 laydown.radar_range_km = None
             _merge_duplicate_names(laydown, requirement)
+            # 先把互相引用解开，再按依赖重排；两者都是书写顺序问题，不是语义
+            _break_anchor_cycles(laydown, requirement)
+            problem = _order_by_anchors(laydown)
+            if problem:
+                error = problem
+                continue
         except (json.JSONDecodeError, ValueError) as exc:
             # pydantic 的 ValidationError 属于 ValueError，一并按解析失败处理
             error = str(exc)[:500]
@@ -3245,6 +3345,7 @@ def _attempt(
             "exit_code": result.exit_code,
             "elapsed_sec": round(result.elapsed_sec, 3),
             "errors": result.errors,
+            "link_warnings": extract_link_warnings(result.output),
             "timed_out": result.timed_out,
         }
         (run_dir / "mission_stdout.log").write_text(result.output, encoding="utf-8")
@@ -3261,6 +3362,15 @@ def _attempt(
     checks += _geometry_checks(requirement, laydown, routes)
     checks += _effect_checks(requirement, laydown, evidence)
     checks += _sequence_checks(requirement, summary, laydown)
+    # 链接告警不阻塞引擎，但会让传感/通信静默失效，必须当成验收项
+    link_warnings = mission.get("link_warnings") or []
+    checks.append(
+        _check(
+            "构件链接",
+            not link_warnings,
+            "；".join(link_warnings) if link_warnings else "构件引用都有目标",
+        )
+    )
     if laydown.auto_notes:
         checks.append(_check("结构归一化", True, "；".join(laydown.auto_notes)))
     if with_behavior:

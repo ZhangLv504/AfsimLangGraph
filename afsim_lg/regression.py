@@ -169,6 +169,15 @@ CASES = [
         "metrics": {"fires_min": 1, "hits_min": 1, "kills_min": 1},
     },
     {
+        # S32 固定站点：电子对抗站只用 esm/jammer/comm 三个既有组件，但
+        # esm 的 internal_link 依赖 track_proc；这里同时卡“干扰真的发出去”
+        # 与“构件链接不断”，后者是 0 退出码下的静默失效
+        "name": "laydown-station",
+        "route": "laydown",
+        "requirement": "红方 1 个电子对抗站在 34 度北 119 度东，蓝方 1 架预警机在正东 40 公里外、高度 9000 米，仿真 120 秒",
+        "metrics": {"jammings_min": 1},
+    },
+    {
         # 三层链路用例：与上一条同需求，用作新老装配的对照；两者的事件证据
         # 应当一致（2026-11-22 用 8 条真实场景做过逐项比对）
         "name": "blueprint-model",

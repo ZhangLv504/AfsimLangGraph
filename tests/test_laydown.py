@@ -2657,3 +2657,78 @@ def test_ground_vehicle_fire_renders_and_counts_once():
     checks = build._ground_fire_checks(laydown, {"indirect_flights": [3.5, 40.8, 15.6]})
     assert [check["name"] for check in checks] == ["高炮直瞄", "反坦克导弹"]
     assert all(check["ok"] for check in checks)
+
+
+def test_station_roles_fill_reused_components():
+    """三类固定站点复用现有组件：角色补齐后不新增任何构件块。"""
+    laydown = Laydown(
+        scenario="站点",
+        duration_sec=120.0,
+        platforms=[
+            P(name="red_hub", side="red", role="comm_hub", domain="ground",
+              route=[W(lat=34.0, lon=119.0)]),
+            P(name="red_ew", side="red", role="ew_station", domain="ground",
+              route=[W(lat=34.0, lon=119.0)]),
+            P(name="red_op", side="red", role="observation_post", domain="ground",
+              route=[W(lat=34.0, lon=119.0)]),
+        ],
+    )
+    build._apply_roles(laydown)
+    hub, ew, op = laydown.platforms
+    assert hub.equipment == ["comm"]
+    assert set(ew.equipment) == {"esm", "jammer", "comm"}
+    assert set(op.equipment) == {"eoir", "radar", "comm"}
+    # 站点是定点平台：速度包线为 0，mover 走地面而非水面
+    from afsim_lg.laydown.render import mover_of
+
+    assert all(platform.domain == "ground" for platform in laydown.platforms)
+    assert {mover_of(platform) for platform in laydown.platforms} == {"WSF_GROUND_MOVER"}
+
+
+def test_esm_alone_gets_track_processor():
+    """只挂 esm 的平台也要有航迹处理器，否则 internal_link 断裂。"""
+    laydown = Laydown(
+        scenario="对抗站",
+        duration_sec=60.0,
+        platforms=[
+            P(name="red_ew", side="red", role="ew_station", domain="ground",
+              equipment=["esm", "jammer", "comm"], route=[W(lat=34.0, lon=119.0)]),
+            P(name="red_eoir", side="red", role="observation_post", domain="ground",
+              equipment=["eoir"], route=[W(lat=34.0, lon=119.0)]),
+        ],
+    )
+    blocks = render(laydown)["main.txt"]
+    # 两台平台各有一个 track_proc：esm 与 eoir 的 internal_link 都要有落点
+    assert blocks.count("processor track_proc WSF_TRACK_PROCESSOR") == 2
+
+
+def test_break_anchor_cycles_uses_requirement_coordinate():
+    """双方互为锚点时，需求坐标所属一方落地，另一方保留相对关系。"""
+    from afsim_lg.laydown.schema import RelativePlacement
+    from afsim_lg.laydown.render import resolve_routes
+
+    requirement = (
+        "红方 1 辆战术弹道导弹发射车在 34 度北 119 度东，射程 300 公里；"
+        "蓝方 1 个指挥所在正东 280 公里外，仿真 300 秒"
+    )
+    laydown = Laydown(
+        scenario="互锚",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_tbm", side="red", role="tbm_launcher", domain="ground",
+              equipment=["tbm"],
+              relative=RelativePlacement(anchor="blue_cmd", bearing_deg=90, distance_km=280)),
+            P(name="blue_cmd", side="blue", role="command_post", domain="ground",
+              relative=RelativePlacement(anchor="red_tbm", bearing_deg=270, distance_km=280)),
+        ],
+    )
+    build._break_anchor_cycles(laydown, requirement)
+    assert laydown.platforms[0].relative is None
+    assert laydown.platforms[0].route[0].lat == 34.0
+    assert laydown.platforms[1].relative.anchor == "red_tbm"
+    # 重排后锚点在前，渲染才能解析；需求方位“正东”要纠正模型写反的 270°
+    assert build._order_by_anchors(laydown) == ""
+    build._normalize(laydown, requirement)
+    routes = resolve_routes(laydown)
+    assert routes["blue_cmd"][0].lon > 121.0
+    assert laydown.platforms[1].relative.bearing_deg == 90.0

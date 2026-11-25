@@ -1797,8 +1797,14 @@ def _platform_type_block(
             emitter_only=anti_radiation,
             fire_gap_sec=fire_gap_sec,
         )
-    # 有雷达或需要共享航迹时才挂处理器，避免空处理器被引擎忽略
-    if "radar" in platform.equipment or "comm" in platform.equipment:
+    # 所有会产生航迹的传感器都要挂处理器：esm/eoir 的 internal_link 直接指向
+    # track_proc，只按 radar/comm 判断会让“只挂电子侦察的对抗站”报
+    # `Platform part unable to link`，检测结果进不了航迹。
+    # commander 也要算：指挥节点即使没挂 comm 也会输出 datalink 块
+    # （见下面的 `_comm_block` 条件），没有 track_proc 同样断链。
+    if platform.commander or {"radar", "comm", "esm", "eoir"} & set(
+        platform.equipment
+    ):
         lines += _track_processor(platform)
     if "comm" in platform.equipment or platform.commander:
         lines += _comm_block(platform)
