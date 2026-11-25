@@ -3233,6 +3233,81 @@ def _sanitize_payload(data: dict) -> dict:
     return data
 
 
+def _drop_unrequested_relative(laydown: Laydown, requirement: str) -> None:
+    """需求只写绝对坐标时，丢掉模型自造的相对关系。
+
+    7B 在多群需求里会给已经带绝对坐标的平台再补一个 `relative`（实测三个蓝方
+    平台全部锚到同一架战斗机、统一 45°/100 km），而 `resolve_routes` 以相对
+    关系优先，需求给的坐标被整体覆盖成另一处位置。需求里没有“相距/某方向
+    N 公里”这类相对语义时，相对关系不是需求事实，删掉才能让部署回到需求坐标。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    # 需求本身写了间距/方位时，相对关系是需求事实，保留
+    if _separation_targets(requirement):
+        return
+    for platform in laydown.platforms:
+        # 没有航路时 relative 是唯一的位置来源，不能删
+        if platform.relative and platform.route:
+            platform.relative = None
+            laydown.auto_notes.append(
+                f"{platform.name} 需求未写相对方位，忽略模型自填的 relative，"
+                "按绝对坐标部署"
+            )
+
+
+def _merge_sibling_declarations(laydown: Laydown) -> None:
+    """把同方、同角色、同坐标的单点声明合并成一条多实例声明。
+
+    7B 表达“4 辆主战坦克”有两种写法：一条 `count: 4`，或 `red_tank_1..4`
+    各 `count: 1`。后者实例数对得上，但四条声明停在同一坐标，渲染出的四辆车
+    完全重叠；合并成一条 `count: 4` 才会走 `spacing_km` 编队展开。
+
+    只处理单点航路（静态平台）：多点航路承载飞行方向，合并会丢掉其中一条。
+    编制展开的车辆也不能合并——指挥链是按车建的（`org_per_unit > 0`）。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    groups: dict[tuple, list[PlatformSpec]] = {}
+    order: list[tuple] = []
+    for platform in laydown.platforms:
+        if platform.count != 1 or platform.org_per_unit or platform.relative:
+            continue
+        if len(platform.route) != 1 or not platform.role:
+            continue
+        point = platform.route[0]
+        key = (
+            platform.side,
+            platform.role,
+            round(point.lat, 3),
+            round(point.lon, 3),
+            round(point.alt_m, 1),
+        )
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(platform)
+
+    for key in order:
+        items = groups[key]
+        if len(items) < 2:
+            continue
+        keeper = items[0]
+        for extra in items[1:]:
+            laydown.platforms.remove(extra)
+        keeper.count = len(items)
+        base = re.sub(r"_\d+$", "", keeper.name)
+        if all(re.sub(r"_\d+$", "", item.name) == base for item in items):
+            keeper.name = base
+        laydown.auto_notes.append(
+            f"{keeper.name} 同坐标单实例声明 {len(items)} 次，"
+            f"合并为一条 count={len(items)}，按编队间隔展开"
+        )
+
+
 def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
     """把同名同阵营的重复声明合并成一个对象。
 
@@ -3243,8 +3318,11 @@ def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
     - **按批拆分**：把“4 架分 2 批”写成两个 `count: 2` 的对象。相加才是对的。
 
     两者都表现为“同名”，区别在**相加后是否超过需求给的总数**：超过说明是重复
-    声明，取一份即可；不超过说明是拆分，相加。`_platform_count_hint` 给的就是
-    这个总数（含糊表述返回 0，此时按拆分处理）。
+    声明，取一份即可；不超过说明是拆分，相加。
+
+    上限优先取「阵营 + 角色」的数量（`_declared_role_counts`），取不到才回落到
+    全场景平台总数（`_platform_count_hint`）。多域需求里全场景总数远大于单型
+    数量，拿它当上限会把“红方 2 架战斗机”的两条重复声明判成分批相加成 4 架。
 
     同名但**不同阵营**无法合并（两侧各有各的“战斗机”），保留并改名。
 
@@ -3253,6 +3331,7 @@ def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
         requirement: 用户原始需求，用于判断重复还是拆分。
     """
     hint = _platform_count_hint(requirement)
+    role_hints = _declared_role_counts(requirement)
     groups: dict[tuple[str, str], list[PlatformSpec]] = {}
     order: list[tuple[str, str]] = []
     for platform in laydown.platforms:
@@ -3269,7 +3348,10 @@ def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
         if len(items) > 1:
             counts = [item.count for item in items]
             total = sum(counts)
-            repeat = hint and total > hint and len(set(counts)) == 1
+            # 角色名在模型漏填时为空，此时只能退回全场景总数
+            role_limit = role_hints.get((first.side, first.role), 0) if first.role else 0
+            limit = role_limit or hint
+            repeat = limit and total > limit and len(set(counts)) == 1
             kept_count = counts[0] if repeat else total
             capped = min(kept_count, MAX_PLATFORM_COUNT)
             suffix = (
@@ -3345,6 +3427,10 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
             if not RADAR_RANGE_RE.search(requirement):
                 laydown.radar_range_km = None
             _merge_duplicate_names(laydown, requirement)
+            # 绝对坐标优先于模型自造的相对关系，必须在解析航路之前清
+            _drop_unrequested_relative(laydown, requirement)
+            # 同坐标的单实例声明合并成一条，否则编队间隔无从展开
+            _merge_sibling_declarations(laydown)
             # 先把互相引用解开，再按依赖重排；两者都是书写顺序问题，不是语义
             _break_anchor_cycles(laydown, requirement)
             problem = _order_by_anchors(laydown)

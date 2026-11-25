@@ -1946,6 +1946,179 @@ def test_merge_repeat_declaration_takes_one_copy():
     assert any("去重" in note for note in laydown.auto_notes)
 
 
+def test_merge_repeat_declaration_uses_role_count_in_mixed_scenario():
+    """多域需求不能用全场景总数当上限。
+
+    实测：一条“红方 2 架战斗机 / 1 艘驱逐舰 / 1 艘护卫舰 / 4 辆坦克 …”的需求
+    里，模型把战斗机写成两条 `count=2`。全场景总数 11 让 4 被当成“分批”保留，
+    「需求数量（分方）」判红方战斗机需求 2 部署 4。上限必须取角色数量。
+    """
+    laydown = Laydown(
+        scenario="多域重复声明",
+        duration_sec=600.0,
+        platforms=[
+            PlatformSpec(name="red_fighter", side="red", role="fighter", count=2),
+            PlatformSpec(name="red_fighter", side="red", role="fighter", count=2),
+            PlatformSpec(name="red_destroyer", side="red", role="destroyer", count=1),
+            PlatformSpec(name="red_frigate", side="red", role="frigate", count=1),
+            PlatformSpec(name="red_tank", side="red", role="tank", count=4),
+        ],
+    )
+    build._merge_duplicate_names(
+        laydown,
+        "红方 2 架战斗机在 30 度北 120 度东空域巡逻，红方 1 艘驱逐舰和 1 艘护卫舰"
+        "在 30 度北 122 度东海域巡逻，红方 4 辆主战坦克在 33 度北 118 度东集结；"
+        "仿真 600 秒",
+    )
+    fighters = [item for item in laydown.platforms if item.name == "red_fighter"]
+    assert len(fighters) == 1
+    assert fighters[0].count == 2
+    assert any("去重" in note for note in laydown.auto_notes)
+    # 其余平台不能被这条规则连带改动
+    assert {item.role: item.count for item in laydown.platforms} == {
+        "fighter": 2,
+        "destroyer": 1,
+        "frigate": 1,
+        "tank": 4,
+    }
+
+
+def test_drop_unrequested_relative_prefers_absolute_coordinates():
+    """需求只写绝对坐标时，模型自造的 relative 不能覆盖需求坐标。
+
+    实测：三个蓝方平台都被补上 45°/100 km、锚到同一架战斗机的 relative，
+    `resolve_routes` 以相对关系优先，31N/123E、30N/124E、33.5N/120E 被挪到
+    同一处，三个群重叠。
+    """
+    from afsim_lg.laydown.schema import RelativePlacement, Waypoint
+
+    laydown = Laydown(
+        scenario="绝对坐标优先",
+        duration_sec=600.0,
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=8000.0)],
+            ),
+            PlatformSpec(
+                name="blue_awacs",
+                side="blue",
+                role="awacs",
+                route=[Waypoint(lat=31.0, lon=123.0, alt_m=10000.0)],
+                relative=RelativePlacement(
+                    anchor="red_fighter", bearing_deg=45.0, distance_km=100.0
+                ),
+            ),
+        ],
+    )
+    build._drop_unrequested_relative(
+        laydown,
+        "红方 2 架战斗机在 30 度北 120 度东空域巡逻；"
+        "蓝方 1 架预警机在 31 度北 123 度东空域警戒；仿真 600 秒",
+    )
+    assert laydown.platforms[1].relative is None
+    assert any("忽略模型自填的 relative" in note for note in laydown.auto_notes)
+
+
+def test_drop_unrequested_relative_keeps_requested_separation():
+    """需求写了“相距 N 公里”时，相对关系是需求事实，必须保留。"""
+    from afsim_lg.laydown.schema import RelativePlacement, Waypoint
+
+    laydown = Laydown(
+        scenario="相对关系",
+        duration_sec=600.0,
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=8000.0)],
+            ),
+            PlatformSpec(
+                name="blue_awacs",
+                side="blue",
+                role="awacs",
+                relative=RelativePlacement(
+                    anchor="red_fighter", bearing_deg=45.0, distance_km=80.0
+                ),
+            ),
+        ],
+    )
+    build._drop_unrequested_relative(
+        laydown,
+        "红方 2 架战斗机在 30 度北 120 度东空域巡逻，"
+        "蓝方 1 架预警机在东北方向相距 80 公里；仿真 600 秒",
+    )
+    assert laydown.platforms[1].relative is not None
+
+
+def test_merge_sibling_declarations_expands_static_vehicles():
+    """`red_tank_1..4` 各 count=1 同坐标要合并成一条，才会按间隔展开。
+
+    实测：模型把“4 辆主战坦克”写成四条单实例声明，渲染出的四辆车停在同一点，
+    编队间距检查只看 `spacing_km` 字段，会把这个重叠判成通过。
+    """
+    from afsim_lg.laydown.schema import Waypoint
+
+    laydown = Laydown(
+        scenario="同坐标多车",
+        duration_sec=300.0,
+        platforms=[
+            PlatformSpec(
+                name=f"red_tank_{index}",
+                side="red",
+                role="tank",
+                domain="ground",
+                count=1,
+                route=[Waypoint(lat=33.0, lon=118.0, alt_m=0.0)],
+            )
+            for index in range(1, 5)
+        ],
+    )
+    build._merge_sibling_declarations(laydown)
+    assert [item.name for item in laydown.platforms] == ["red_tank"]
+    assert laydown.platforms[0].count == 4
+    assert any("同坐标单实例声明" in note for note in laydown.auto_notes)
+
+
+def test_merge_sibling_declarations_skips_routes_and_org():
+    """多点航路与编制车辆不能合并：前者方向不同，后者指挥链按车建。"""
+    from afsim_lg.laydown.schema import Waypoint
+
+    patrol = [
+        Waypoint(lat=30.0, lon=120.0, alt_m=8000.0),
+        Waypoint(lat=30.2, lon=120.2, alt_m=8000.0),
+    ]
+    laydown = Laydown(
+        scenario="不合并",
+        duration_sec=300.0,
+        platforms=[
+            PlatformSpec(
+                name="red_fighter_1", side="red", role="fighter", domain="air",
+                route=patrol,
+            ),
+            PlatformSpec(
+                name="red_fighter_2", side="red", role="fighter", domain="air",
+                route=[point.model_copy() for point in patrol],
+            ),
+            PlatformSpec(
+                name="red_tank_1", side="red", role="tank", domain="ground",
+                org_per_unit=3, org_companies=3,
+                route=[Waypoint(lat=33.0, lon=118.0, alt_m=0.0)],
+            ),
+            PlatformSpec(
+                name="red_tank_2", side="red", role="tank", domain="ground",
+                org_per_unit=3, org_companies=3,
+                route=[Waypoint(lat=33.0, lon=118.0, alt_m=0.0)],
+            ),
+        ],
+    )
+    build._merge_sibling_declarations(laydown)
+    assert len(laydown.platforms) == 4
+
+
 def test_mover_of_prefers_role_override():
     """直升机和固定站点用角色专属 mover，其余按域默认。"""
     from afsim_lg.laydown.render import mover_of
