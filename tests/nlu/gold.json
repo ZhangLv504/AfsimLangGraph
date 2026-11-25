@@ -2037,6 +2037,121 @@
       ],
       "duration_sec": 300,
       "note": "只写“两行根数”不粘原文：推不出轨道，解析前硬拦（硬拦时长为占位默认值 300 s）"
+    },
+    {
+      "id": "g76-recon-ship",
+      "requirement": "红方 1 艘电子侦察船在 30 度北 122 度东，蓝方 1 艘驱逐舰在 30 度北 123 度东，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "recon_ship",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "destroyer",
+          "count": 1
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "recon_ship",
+          "items": [
+            "esm"
+          ]
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "recon_ship",
+          "lat": 30.0,
+          "lon": 122.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "电子侦察船：esm+eoir+comm、不开雷达；被动收驱逐舰的雷达信号（实测 61 次 esm 探测）"
+    },
+    {
+      "id": "g77-helicopter-model",
+      "requirement": "红方 2 架直-10 在 30 度北 122 度东低空巡逻，蓝方 1 艘驱逐舰在 30 度北 123 度东，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "helicopter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "destroyer",
+          "count": 1
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "helicopter",
+          "items": [
+            "eoir"
+          ]
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "helicopter",
+          "lat": 30.0,
+          "lon": 122.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "直升机机型：直-10 的机型包线（低空低速）与旋翼 mover 生效，机型自带光电"
+    },
+    {
+      "id": "g78-tanker-model",
+      "requirement": "红方 1 架轰油-6 加油机在 30 度北 122 度东、高度 8000 米巡逻，蓝方 1 架战斗机在 30 度北 123 度东、高度 8000 米，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "tanker",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "tanker",
+          "lat": 30.0,
+          "lon": 122.0,
+          "tol_deg": 0.25,
+          "alt_m": 8000.0
+        }
+      ],
+      "duration_sec": 120,
+      "note": "加油机：平台层 + 机型（RCS/包线）；空中加油本身不在模型里（2.9 无 WSF_TANKED_FUEL）"
     }
   ]
 }

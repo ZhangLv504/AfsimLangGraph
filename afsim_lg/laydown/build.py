@@ -2664,7 +2664,15 @@ def _apply_detour(laydown: Laydown, requirement: str) -> None:
 
 # 需要待在海上（或水下）的角色；雷达站虽然也是 surface，但就该在陆地
 NAVAL_ROLES = frozenset(
-    {"destroyer", "frigate", "amphibious", "missile_boat", "submarine", "carrier"}
+    {
+        "destroyer",
+        "frigate",
+        "amphibious",
+        "missile_boat",
+        "submarine",
+        "carrier",
+        "recon_ship",
+    }
 )
 
 

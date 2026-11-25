@@ -186,6 +186,14 @@ CASES = [
         "metrics": {"detect_attempts_min": 1},
     },
     {
+        # S34 电子侦察船：被动侦察，验收卡“真的收到对方雷达信号”；
+        # 它自己不开雷达，所以探测事件只能来自 esm
+        "name": "laydown-recon-ship",
+        "route": "laydown",
+        "requirement": "红方 1 艘电子侦察船在 30 度北 122 度东，蓝方 1 艘驱逐舰在 30 度北 123 度东，仿真 120 秒",
+        "metrics": {"detect_attempts_min": 1},
+    },
+    {
         # 三层链路用例：与上一条同需求，用作新老装配的对照；两者的事件证据
         # 应当一致（2026-11-22 用 8 条真实场景做过逐项比对）
         "name": "blueprint-model",

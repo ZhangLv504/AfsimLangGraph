@@ -167,3 +167,72 @@ def test_apply_models_requires_requirement_mention() -> None:
     platform = laydown.platforms[0]
     assert platform.model is None
     assert any("未点名型号" in note for note in laydown.auto_notes)
+
+
+def test_s34_models_map_to_expected_roles() -> None:
+    """S34 新增的加油机/直升机/电子侦察船机型要落在正确角色上。"""
+    expected = {
+        "hy6": "tanker",
+        "kc135r": "tanker",
+        "kc46a": "tanker",
+        "z9": "helicopter",
+        "z10": "helicopter",
+        "z20": "helicopter",
+        "ah64e": "helicopter",
+        "mi17": "helicopter",
+        "type815a": "recon_ship",
+    }
+    for key, role in expected.items():
+        model = model_by_key(key)
+        assert model is not None, key
+        assert model.role == role
+
+
+def test_helicopter_model_narrows_envelope_and_keeps_rotorcraft_mover() -> None:
+    """直-10：机型包线覆盖角色包线，mover 仍是旋翼机而不是固定翼。"""
+    from afsim_lg.laydown.render import mover_of
+
+    laydown = _laydown(
+        PlatformSpec(name="red_z10", side="red", domain="air", role="helicopter",
+                     model="z10", route=[Waypoint(lat=30.0, lon=122.0, alt_m=9000, speed_kts=300)]),
+    )
+    _apply_models(laydown, "红方 2 架直-10 低空巡逻")
+    _apply_roles(laydown)
+    platform = laydown.platforms[0]
+    assert platform.model == "z10"
+    assert mover_of(platform) == "WSF_ROTORCRAFT_MOVER"
+    assert "eoir" in platform.equipment
+    # 机型包线在 _apply_models 里夹：9000 m / 300 kt 会被压到直-10 的 3000 m / 170 kt
+    assert platform.route[0].alt_m == 3000.0
+    assert platform.route[0].speed_kts == 170.0
+
+
+def test_recon_ship_role_is_passive_and_naval() -> None:
+    """电子侦察船：水面域 + esm/eoir/comm，且不默认挂雷达（被动侦察）。"""
+    from afsim_lg.laydown.build import NAVAL_ROLES
+
+    assert "recon_ship" in NAVAL_ROLES
+    laydown = _laydown(
+        PlatformSpec(name="red_recon_ship", side="red", domain="surface",
+                     role="recon_ship", route=[Waypoint(lat=30.0, lon=122.0, speed_kts=12)]),
+    )
+    _apply_roles(laydown)
+    platform = laydown.platforms[0]
+    assert set(platform.equipment) == {"esm", "eoir", "comm"}
+    assert "radar" not in platform.equipment
+
+
+def test_tanker_renders_as_large_aircraft_with_comm() -> None:
+    """加油机：平台层 + 机型事实（RCS/包线），只有通信，不带火力。"""
+    laydown = _laydown(
+        PlatformSpec(name="red_tanker", side="red", domain="air", role="tanker",
+                     model="hy6", route=[Waypoint(lat=30.0, lon=122.0, alt_m=8000, speed_kts=400)]),
+    )
+    _apply_models(laydown, "红方 1 架轰油-6 在 8000 米高度巡逻")
+    _apply_roles(laydown)
+    platform = laydown.platforms[0]
+    assert platform.model == "hy6"
+    assert platform.equipment == ["comm"]
+    text = render(laydown)["main.txt"]
+    assert "platform_type RED_AIR_HY6_C WSF_PLATFORM" in text
+    assert "radar_signature HY6_SIG" in text

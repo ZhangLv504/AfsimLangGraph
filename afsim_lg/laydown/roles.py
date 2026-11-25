@@ -85,6 +85,12 @@ ROLES: tuple[Role, ...] = (
         "WSF_ROTORCRAFT_MOVER",
     ),
     Role(
+        # 电子侦察船：被动收电子情报，自己不开雷达（开雷达就成了被侦察的目标）
+        "recon_ship", "电子侦察船",
+        ("电子侦察船", "电子侦察舰", "侦察船", "情报收集船", "测量船", "recon ship"),
+        "surface", ("esm", "eoir", "comm"), (0.0, 0.0), (0.0, 20.0),
+    ),
+    Role(
         "destroyer", "驱逐舰",
         ("驱逐舰", "destroyer"),
         "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 32.0),
