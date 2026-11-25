@@ -99,6 +99,17 @@ class PlatformSpec(BaseModel):
     orbit_incl_deg: float = Field(
         default=DEFAULT_ORBIT_INCL_DEG, ge=0.0, le=180.0
     )
+    # 偏心率：0 是圆轨道；需求写“偏心率 0.1”或给了远地点高度时才有值。
+    # 圆轨道场景下它恒为 0，渲染层据此走圆轨道初速（不动 90% 的既有场景）。
+    orbit_ecc: float = Field(default=0.0, ge=0.0, le=0.9)
+    # 远地点高度：与 orbit_alt_km（此时按近地点解释）一起决定半长轴与偏心率
+    orbit_apo_alt_km: float | None = Field(default=None, gt=0, le=40000)
+    # 两行根数原文（两行，各 69 字符）。有值时改用 NORAD mover，
+    # 星下点由 TLE 历元与根数决定，不再接受需求里的“某地上空”
+    orbit_tle: list[str] = Field(default_factory=list, max_length=2)
+    # 单次切向变轨：时刻与速度增量。空表示不机动
+    orbit_burn_sec: float | None = Field(default=None, ge=0, le=86400)
+    orbit_burn_dv_mps: float | None = Field(default=None, gt=0, le=3000)
     equipment: list[Equipment] = Field(default_factory=list)
     # 是否作为指挥节点加入通信网络；有 comm 需求的阵营至少开一个
     commander: bool = False

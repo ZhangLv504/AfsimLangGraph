@@ -1908,6 +1908,135 @@
       ],
       "duration_sec": 120,
       "note": "观通站：eoir+radar+comm；坐标放在杭州湾南岸陆地，正东 45 km 即海，避免整场景平移"
+    },
+    {
+      "id": "g71-geostationary",
+      "requirement": "红方 1 颗地球同步通信卫星定点在 110 度东上空，蓝方 1 个指挥所在 1 度北 110 度东，仿真 3600 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "satellite",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "satellite",
+          "lat": 0.0,
+          "lon": 110.0,
+          "tol_deg": 0.2
+        }
+      ],
+      "duration_sec": 3600,
+      "note": "同步轨道：高度 35786 km、倾角 0 由轨道力学定死；一小时定点漂移 < 0.01 度，探测窗口覆盖全程"
+    },
+    {
+      "id": "g72-elliptic-orbit",
+      "requirement": "红方 1 颗侦察卫星在 30 度北 120 度东上空，近地点 500 公里，远地点 2000 公里，倾角 30 度；蓝方 1 个指挥所在 30 度北 123 度东，仿真 3600 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "recon_satellite",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "recon_satellite",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 3600,
+      "note": "椭圆轨道：近地点速度按活力公式换算成地固系，实测高度 500–2009 km；倾角 30 度由纬度峰值核对"
+    },
+    {
+      "id": "g73-tle-orbit",
+      "requirement": "红方 1 颗侦察卫星按两行根数部署：\n1 20580U 90037B   20216.30423610  .00000333  00000-0  92680-5 0  9996\n2 20580  28.4681 168.2117 0002666 190.3324 294.3699 15.09238375401891\n蓝方 1 个指挥所在 5 度北 112 度东，仿真 1800 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "recon_satellite",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "duration_sec": 1800,
+      "note": "两行根数：NORAD mover 的 orbit 块原样吃 TLE；高度 536–542 km、倾角 28.47 度都由根数推算，星下点不按需求坐标核"
+    },
+    {
+      "id": "g74-orbit-burn",
+      "requirement": "红方 1 颗侦察卫星在 30 度北 120 度东上空，轨道高度 500 公里，倾角 30 度，在 600 秒时变轨，速度增量 200 米每秒；蓝方 1 个指挥所在 30 度北 123 度东，仿真 1800 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "recon_satellite",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "recon_satellite",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 1800,
+      "note": "切向变轨：600 s 点火 +200 m/s，点火前 499–500 km、点火后抬到 774 km；脚本走 WsfTangentManeuver"
+    },
+    {
+      "id": "g75-tle-without-lines",
+      "requirement": "红方 1 颗卫星按两行根数在轨运行，仿真 1800 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "TLE/六根数需要给出两行根数原文（两行各 69 字符），只写名称无法推算轨道"
+      ],
+      "duration_sec": 300,
+      "note": "只写“两行根数”不粘原文：推不出轨道，解析前硬拦（硬拦时长为占位默认值 300 s）"
     }
   ]
 }

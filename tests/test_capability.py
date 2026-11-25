@@ -111,16 +111,25 @@ def test_scan_pure_organization_is_soft():
     assert report.as_dict()["blocking"] == {"hard": 0, "soft": 1}
 
 
-def test_scan_tle_and_geostationary_stay_hard():
-    """TLE 与同步轨道属于 v1 之外，删掉卫星粗拦后必须靠窄规则继续拦住。"""
-    for requirement in (
-        "红方 1 颗卫星携带两行根数在轨运行",
-        "蓝方 1 颗卫星在地球同步轨道运行",
-        "红方 1 颗侦察卫星做轨道机动",
-    ):
-        report = scan(requirement)
-        assert [item.category for item in report.hard] == ["space_orbit"], requirement
-        assert report.soft == ()
+def test_scan_space_orbit_rules_are_conditional():
+    """轨道能力按参数齐不齐判定：同步轨道已支持，TLE 要原文，变轨要增量。"""
+    # 只写“两行根数”不粘原文：推不出轨道，硬拦
+    assert [item.category for item in scan("红方 1 颗卫星携带两行根数在轨运行").hard] == [
+        "space_orbit"
+    ]
+    # 同步轨道已支持（高度与倾角由轨道力学定死）
+    assert scan("蓝方 1 颗卫星在地球同步轨道运行").items == ()
+    # 只写“变轨”不给时刻与增量：不生成机动段，标近似
+    report = scan("红方 1 颗侦察卫星做轨道机动")
+    assert [item.category for item in report.approximated] == ["orbit_burn"]
+    assert report.hard == ()
+    # 粘了两行根数原文：可推算轨道，按支持处理
+    tle = (
+        "红方 1 颗卫星按两行根数部署\n"
+        "1 20580U 90037B   20216.30423610  .00000333  00000-0  92680-5 0  9996\n"
+        "2 20580  28.4681 168.2117 0002666 190.3324 294.3699 15.09238375401891"
+    )
+    assert scan(tle).items == ()
 
 
 def test_scan_tank_and_ifv_are_supported():

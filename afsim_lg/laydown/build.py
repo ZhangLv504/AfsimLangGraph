@@ -11,7 +11,7 @@ import re
 from datetime import datetime
 from typing import NamedTuple
 
-from afsim_lg.afsim.evt import find_evt, parse_evt
+from afsim_lg.afsim.evt import find_evt, parse_evt, parse_orbit_states
 from afsim_lg.afsim.runner import extract_link_warnings, run_mission
 from afsim_lg.afsim.statics import (
     check_builtin_types,
@@ -118,6 +118,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 需求写明“朝北/朝南/朝向 45 度/航向 090”这类绝对朝向时，给对应平台填 heading_deg（正北 0，顺时针 0-360）；只写“向东飞行/巡逻”时用 route 表达，不要填 heading_deg。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
 - 卫星（role 为 satellite / recon_satellite）：domain 填 space，route 只写**一个**星下点（lat/lon，不写 speed_kts、不写多点航路）。orbit_alt_km 是**轨道高度公里数**（如 550），不是纬度，别把“34 度北”填进来；orbit_incl_deg 是倾角度数。需求没写就不要填，系统会用默认值。
+- 卫星的椭圆轨道把**远地点**高度填进 orbit_apo_alt_km（orbit_alt_km 此时是近地点），偏心率填 orbit_ecc（0-0.9）；需求粘了两行根数就原样抄进 orbit_tle（两行各 69 字符，不要加序号和引号）。同步/静止卫星不用填高度与倾角，系统按 35786 km、倾角 0 处理。需求写了“某秒变轨 + 速度增量”就填 orbit_burn_sec 与 orbit_burn_dv_mps。
 - 卫星不做相对部署：写“在 34 度北 119 度东上空”就用绝对坐标，不要用 relative。
 - 每一方至少有一个平台 commander 为 true，作为指挥节点。
 - 没有相对关系时，红蓝双方坐标拉开 30-80 公里，保证雷达能互相探测到；需求没给经纬度就用任务区附近的合理坐标（如 30N/120E），绝不能写 0,0。
@@ -1921,6 +1922,36 @@ SPACE_POINT_RE = re.compile(
 SPACE_POINT_CJK_RE = re.compile(
     r"北纬\s*(\d+(?:\.\d+)?)\s*度\s*[，,、\s]*东经\s*(\d+(?:\.\d+)?)\s*度"
 )
+# 同步/静止轨道：高度与倾角由轨道力学定死（35786 km、i≈0），需求只能改定点经度
+SPACE_GEO_RE = re.compile(r"(地球同步|地球静止|同步轨道|静止轨道|GEO)", re.IGNORECASE)
+SPACE_GEO_ALT_KM = 35786.0
+# 定点经度：“定点在 110 度东”“定点于 110 度东经上空”。必须带“定点/位于”
+# 前缀，否则会把普通星下点的“119 度东”也当成定点经度
+SPACE_GEO_LON_RE = re.compile(
+    r"(?:定点|固定|定位|位于|在)\s*(?:于)?\s*(\d+(?:\.\d+)?)\s*(?:度|°)\s*"
+    r"(东经|西经|东|西)(?:上空|附近|定点)?"
+)
+# 椭圆轨道：近地点/远地点高度、偏心率，以及“高度 A 到 B 公里”的区间写法
+SPACE_PERIGEE_RE = re.compile(r"近地点(?:高度)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+SPACE_APOGEE_RE = re.compile(r"远地点(?:高度)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+SPACE_ECC_RE = re.compile(r"偏心率\s*([01](?:\.\d+)?)")
+SPACE_ALT_RANGE_RE = re.compile(
+    r"高度\s*(\d+(?:\.\d+)?)\s*(?:到|至|~|-|—)\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
+)
+# 两行根数：需求里直接粘两行（第 1 行以 “1 NNNNN” 开头，第 2 行以 “2 NNNNN”）
+SPACE_TLE_RE = re.compile(
+    r"^\s*(1 [0-9]{5}[A-Z].{20,}|2 [0-9]{5}\s.{20,})\s*$", re.MULTILINE
+)
+# 单次变轨：时刻与速度增量，两句可以挨着也可以分开写
+SPACE_BURN_RE = re.compile(
+    r"(?:第|在|于)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:时|时刻)?\s*"
+    r"(?:执行|进行|实施|开始|点火)?\s*(?:一次)?变轨"
+)
+SPACE_BURN_DV_RE = re.compile(
+    r"(?:速度增量|Δv|delta[-_ ]?v)\s*(?:为|是|=)?\s*(\d+(?:\.\d+)?)\s*"
+    r"(?:米每秒|米/秒|m/s)",
+    re.IGNORECASE,
+)
 # 多颗卫星按经度均布：5 度一条，避免同型多星叠在同一个星下点
 SPACE_SPACING_DEG = 5.0
 
@@ -1951,16 +1982,34 @@ def _fill_missing_positions(laydown: Laydown, requirement: str) -> None:
 
 
 def _apply_orbits(laydown: Laydown, requirement: str) -> None:
-    """把卫星的星下点、轨道高度与倾角落到结构上。
+    """把卫星的星下点、轨道参数与变轨落到结构上。
 
     卫星与飞机/舰船的根本差别是“位置”有两层：星下点在地面，平台本体在
-    500 km 以上。这里只负责星下点（route 只留一个点）与两个轨道标量，速度
-    由渲染层按 `sqrt(mu/(R+alt))` 与倾角换算。
+    500 km 以上。这里只负责星下点（route 只留一个点）与几个轨道标量，初速
+    由渲染层按活力公式与倾角换算。
+
+    三种轨道来源，优先级从高到低：
+
+    1. **两行根数**：需求里粘了两行 TLE 原文，星下点由根数与历元决定，
+       不再接受“某地上空”的坐标（两者只能取一个）；
+    2. **同步/静止轨道**：高度 35786 km、倾角 0 由轨道力学定死，需求只能
+       改定点经度；
+    3. **星下点 + 高度/倾角**：默认圆轨道；给了近地点/远地点或偏心率时
+       转成椭圆，近地点速度仍由渲染层用活力公式算。
 
     Args:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
+    tle_pair: list[str] = []
+    tle_lines = [line.strip() for line in SPACE_TLE_RE.findall(requirement)]
+    for index in range(len(tle_lines) - 1):
+        first, second = tle_lines[index], tle_lines[index + 1]
+        if first.startswith("1 ") and second.startswith("2 ") and 65 <= len(first) <= 72:
+            tle_pair = [first, second]
+            break
+    geo = bool(SPACE_GEO_RE.search(requirement))
+    geo_lon = SPACE_GEO_LON_RE.search(requirement) if geo else None
     alt_match = SPACE_ALT_AFTER_RE.search(requirement) or SPACE_ALT_BEFORE_RE.search(
         requirement
     )
@@ -1968,10 +2017,58 @@ def _apply_orbits(laydown: Laydown, requirement: str) -> None:
     point_match = SPACE_POINT_RE.search(requirement) or SPACE_POINT_CJK_RE.search(
         requirement
     )
+    # 椭圆的两种写法：近/远地点高度，或“高度 A 到 B 公里”的区间；也可以只给偏心率
+    perigee_match = SPACE_PERIGEE_RE.search(requirement)
+    apogee_match = SPACE_APOGEE_RE.search(requirement)
+    alt_range = SPACE_ALT_RANGE_RE.search(requirement)
+    ecc_match = SPACE_ECC_RE.search(requirement)
+    want_peri: float | None = None
+    want_apo: float | None = None
+    if alt_range:
+        want_peri, want_apo = sorted(
+            (float(alt_range.group(1)), float(alt_range.group(2)))
+        )
+    elif perigee_match and apogee_match:
+        want_peri = float(perigee_match.group(1))
+        want_apo = float(apogee_match.group(1))
+    want_ecc = float(ecc_match.group(1)) if ecc_match else 0.0
+    burn_match = SPACE_BURN_RE.search(requirement)
+    burn_dv_match = SPACE_BURN_DV_RE.search(requirement)
     for platform in laydown.platforms:
         if platform.domain != "space":
             continue
-        if point_match:
+        if tle_pair:
+            platform.orbit_tle = list(tle_pair)
+            # 根数已经定义整条轨道，模型另填的椭圆/变轨参数必须清掉，
+            # 否则验收会拿模型编的“远地点 12000 km”去卡一颗 540 km 的星
+            platform.orbit_ecc = 0.0
+            platform.orbit_apo_alt_km = None
+            platform.orbit_burn_sec = None
+            platform.orbit_burn_dv_mps = None
+            # 倾角直接从第二行第 9–16 列读：不读的话倾角检查会拿默认 90 度
+            # 去卡一颗 28 度的哈勃轨道，把正确的根数判成错误
+            try:
+                platform.orbit_incl_deg = float(tle_pair[1][8:16])
+            except ValueError:
+                pass
+            laydown.auto_notes.append(
+                f"{platform.name} 按两行根数部署（{tle_pair[0][2:7].strip()}），"
+                f"星下点由根数与历元决定，倾角 {platform.orbit_incl_deg:g} 度"
+            )
+            continue
+        if geo:
+            # 同步轨道必须落在赤道面上；定点经度取需求，缺省沿用模型给的点
+            lon = (
+                float(geo_lon.group(1))
+                * (-1 if geo_lon.group(2).startswith("西") else 1)
+                if geo_lon
+                else (platform.route[0].lon if platform.route else 120.0)
+            )
+            platform.route = [Waypoint(lat=0.0, lon=lon)]
+            laydown.auto_notes.append(
+                f"{platform.name} 按地球同步轨道部署，定点 {lon:g}E"
+            )
+        elif point_match:
             lat, lon = float(point_match.group(1)), float(point_match.group(2))
             point = Waypoint(lat=lat, lon=lon)
             if platform.route:
@@ -1994,22 +2091,56 @@ def _apply_orbits(laydown: Laydown, requirement: str) -> None:
                 f"{platform.name} 是卫星，只保留首个星下点，其余航路点忽略"
             )
         # 轨道参数同样不让模型自己编：需求点名就按需求，没点名就回到默认值
-        want_alt = float(alt_match.group(1)) if alt_match else DEFAULT_ORBIT_ALT_KM
+        if geo:
+            want_alt, want_incl = SPACE_GEO_ALT_KM, 0.0
+        else:
+            want_alt = (
+                want_peri
+                if want_peri is not None
+                else float(alt_match.group(1))
+                if alt_match
+                else DEFAULT_ORBIT_ALT_KM
+            )
+            want_incl = (
+                float(incl_match.group(1)) if incl_match else DEFAULT_ORBIT_INCL_DEG
+            )
         if platform.orbit_alt_km != want_alt:
             laydown.auto_notes.append(
                 f"{platform.name} 轨道高度取 {want_alt:g} km"
-                f"（{'需求给定' if alt_match else '默认值'}，模型给 {platform.orbit_alt_km:g}）"
+                f"（{'同步轨道' if geo else '需求给定' if alt_match or want_peri else '默认值'}，"
+                f"模型给 {platform.orbit_alt_km:g}）"
             )
             platform.orbit_alt_km = want_alt
-        want_incl = (
-            float(incl_match.group(1)) if incl_match else DEFAULT_ORBIT_INCL_DEG
-        )
         if platform.orbit_incl_deg != want_incl:
             laydown.auto_notes.append(
                 f"{platform.name} 轨道倾角取 {want_incl:g} 度"
-                f"（{'需求给定' if incl_match else '默认值'}，模型给 {platform.orbit_incl_deg:g}）"
+                f"（{'需求给定' if incl_match or geo else '默认值'}，模型给 {platform.orbit_incl_deg:g}）"
             )
             platform.orbit_incl_deg = want_incl
+        # 椭圆：偏心率由近/远地点反算（r 用地球半径加高度），
+        # 只给偏心率时按近地点高度与该偏心率生成
+        if want_apo is not None and want_apo > want_alt:
+            platform.orbit_apo_alt_km = want_apo
+            platform.orbit_ecc = round(
+                (want_apo - want_alt) / (2.0 * EARTH_RADIUS_KM + want_apo + want_alt), 4
+            )
+            laydown.auto_notes.append(
+                f"{platform.name} 椭圆轨道：近地点 {want_alt:g} km、远地点 {want_apo:g} km"
+                f"（偏心率 {platform.orbit_ecc:g}）"
+            )
+        elif want_ecc > 0.0:
+            platform.orbit_ecc = want_ecc
+            laydown.auto_notes.append(
+                f"{platform.name} 椭圆轨道：偏心率 {want_ecc:g}、近地点 {want_alt:g} km"
+            )
+        # 变轨：只支持一次切向点火，时刻与速度增量都必须写到
+        if burn_match and burn_dv_match:
+            platform.orbit_burn_sec = float(burn_match.group(1))
+            platform.orbit_burn_dv_mps = float(burn_dv_match.group(1))
+            laydown.auto_notes.append(
+                f"{platform.name} 在 {platform.orbit_burn_sec:g} s 沿速度方向变轨，"
+                f"Δv {platform.orbit_burn_dv_mps:g} m/s"
+            )
         if platform.count > 1:
             # 同型多星沿经度展开；真实星座是相位差，这里只是一份“不重叠”的近似
             step_km = 111.32 * math.cos(math.radians(platform.route[0].lat)) * SPACE_SPACING_DEG
@@ -2872,6 +3003,39 @@ def _sanitize_payload(data: dict) -> dict:
         if isinstance(incl, (int, float)) and not isinstance(incl, bool):
             if not 0.0 <= float(incl) <= 180.0:
                 platform.pop("orbit_incl_deg", None)
+        # 椭圆与变轨参数同样按范围清掉：模型常把远地点写成 1200 却忘了
+        # 近地点比它低，反过来生成一条“负高度”的轨道
+        apo = platform.get("orbit_apo_alt_km")
+        if isinstance(apo, (int, float)) and not isinstance(apo, bool):
+            peri = platform.get("orbit_alt_km")
+            if not 150.0 <= float(apo) <= 40000.0 or (
+                isinstance(peri, (int, float)) and float(apo) <= float(peri)
+            ):
+                platform.pop("orbit_apo_alt_km", None)
+        ecc = platform.get("orbit_ecc")
+        if isinstance(ecc, (int, float)) and not isinstance(ecc, bool):
+            if not 0.0 <= float(ecc) <= 0.9:
+                platform.pop("orbit_ecc", None)
+        tle = platform.get("orbit_tle")
+        if isinstance(tle, list) and not all(
+            isinstance(line, str) and len(line) >= 65 for line in tle
+        ):
+            platform.pop("orbit_tle", None)
+        # 变轨参数同理：模型见过一次“变轨”就爱给 dv=0，两个字段必须成对且为正
+        burn_dv = platform.get("orbit_burn_dv_mps")
+        if not (
+            isinstance(burn_dv, (int, float))
+            and not isinstance(burn_dv, bool)
+            and 0 < float(burn_dv) <= 3000.0
+        ):
+            platform.pop("orbit_burn_dv_mps", None)
+        burn_sec = platform.get("orbit_burn_sec")
+        if not (
+            isinstance(burn_sec, (int, float))
+            and not isinstance(burn_sec, bool)
+            and 0 <= float(burn_sec) <= 86400.0
+        ):
+            platform.pop("orbit_burn_sec", None)
     return data
 
 
@@ -3338,8 +3502,10 @@ def _attempt(
         + check_instance_components(files)
     )
     mission: dict = {"ok": False, "errors": static_errors}
+    mission_output = ""
     if not static_errors:
         result = run_mission(run_dir, timeout_sec=300)
+        mission_output = result.output
         mission = {
             "ok": result.ok,
             "exit_code": result.exit_code,
@@ -3354,6 +3520,8 @@ def _attempt(
     summary = parse_evt(evt_path) if evt_path else None
     contract = _contract_of(laydown)
     checks, evidence = evaluate(contract, _files_text(files), summary)
+    # 卫星的星下点/高度/倾角只能从平台遥测里取：evt 里没有周期性的位置事件
+    evidence["orbit_samples"] = parse_orbit_states(mission_output)
     checks += _function_checks(laydown, evidence, routes)
     # 契约是部署态反推出来的，这里再用需求原文卡一遍，避免自证
     checks += _requirement_checks(requirement, laydown)
@@ -3703,51 +3871,158 @@ def _space_checks(
     routes: dict,
     laydown: Laydown,
 ) -> list[dict]:
-    """卫星语义检查：星下点/轨道高度、过顶探测窗口。
+    """卫星语义检查：星下点 / 轨道高度 / 倾角 / 过顶窗口。
 
-    只看“有探测事件”会把飞错位置、传感器关着的卫星也算通过。这里用 evt 里
-    接收机的真实 LLA 核对星下点与高度（星下点由需求给出，高度由 `orbit_alt_km`
-    决定），再用 `detected_attempts` 确认目标真的进过视场。
+    四条都用同一个证据源——平台类型自带的 `orbit_telemetry` 遥测（每 60 s
+    一行星下点与高度）。只看“有探测事件”会把飞错位置、传感器关着的卫星
+    也算通过；只看首帧又判不出椭圆与倾角，所以按样本序列算极值：
+
+    - 星下点：首帧样本与需求坐标比对（TLE 卫星由根数决定，不按坐标核）；
+    - 轨道高度：圆轨道看是否落在需求高度 ±3%；椭圆看近地点与远地点极值；
+    - 倾角：|纬度| 不得超过倾角（飞不到更高纬度），覆盖够长时还要接近倾角；
+    - 过顶窗口：探测事件的首末时刻（沿用既有口径）。
 
     Args:
         platforms: 场景里的卫星平台声明。
-        evidence: `parse_evt` 汇总出的证据。
+        evidence: `parse_evt` 汇总出的证据（含 `orbit_samples` 遥测）。
         routes: 换算后的绝对航路（卫星只有星下点）。
         laydown: 部署结构，用来看时长与阵营数。
 
     Returns:
-        检查项列表（0–2 项）。
+        每个卫星 0–3 项检查，加最多 1 项过顶窗口检查。
     """
     checks: list[dict] = []
-    state = evidence.get("receiver_lla") or {}
-    actor = state.get("actor", "")
-    matched = next(
-        (platform for platform in platforms if actor in instance_names(platform)), None
-    )
-    if state and matched:
-        point = (routes.get(matched.name) or matched.route or [None])[0]
-        if point is not None:
-            alt_km = state["alt_m"] / 1000.0
-            d_lat = abs(state["lat"] - point.lat)
-            d_lon = abs(state["lon"] - point.lon)
-            d_alt = abs(alt_km - matched.orbit_alt_km) / matched.orbit_alt_km
+    samples = evidence.get("orbit_samples") or {}
+    for platform in platforms:
+        track = next(
+            (samples[name] for name in instance_names(platform) if samples.get(name)),
+            [],
+        )
+        if not track:
+            checks.append(
+                _check("卫星轨道", False, f"{platform.name} 没有轨道遥测样本")
+            )
+            continue
+        first = track[0]
+        # 星下点：TLE 卫星的星下点由根数与历元决定，需求坐标对它没有约束力
+        if not platform.orbit_tle:
+            point = (routes.get(platform.name) or platform.route or [None])[0]
+            if point is not None:
+                d_lat = abs(first["lat"] - point.lat)
+                d_lon = abs(first["lon"] - point.lon)
+                checks.append(
+                    _check(
+                        "卫星星下点",
+                        d_lat <= 0.2 and d_lon <= 0.2,
+                        f"首帧 {first['lat']:.2f}/{first['lon']:.2f}；"
+                        f"需求 {point.lat:g}/{point.lon:g}",
+                    )
+                )
+        alts = [sample["alt_km"] for sample in track]
+        if platform.orbit_tle:
+            # 根数卫星只看“能飞起来、高度合理”：星下点与倾角都由根数决定，
+            # 椭圆/变轨参数已在归一化时清空
             checks.append(
                 _check(
                     "卫星轨道",
-                    d_lat <= 0.2 and d_lon <= 0.2 and d_alt <= 0.03,
-                    f"星下点 {state['lat']:.2f}/{state['lon']:.2f}，高度 {alt_km:.0f} km；"
-                    f"需求 {point.lat:g}/{point.lon:g}，{matched.orbit_alt_km:g} km",
+                    min(alts) > 120.0,
+                    f"高度 {min(alts):.0f}–{max(alts):.0f} km（两行根数推算）",
                 )
             )
-    if len(laydown.sides) >= 2 and laydown.duration_sec >= 30:
+        elif platform.orbit_apo_alt_km:
+            # 椭圆：近期点看最小值，远地点看最大值；采样窗口不够半周期时
+            # 最大值可能还没到远地点，只卡“不超界”
+            semi_major = (
+                EARTH_RADIUS_KM
+                + 0.5 * (platform.orbit_alt_km + platform.orbit_apo_alt_km)
+            )
+            period_sec = 2 * math.pi * math.sqrt(semi_major**3 / 398600.4418)
+            reached = track[-1]["time"] - track[0]["time"] >= period_sec / 2
+            near_ok = abs(min(alts) - platform.orbit_alt_km) <= 60.0
+            far_ok = max(alts) <= platform.orbit_apo_alt_km * 1.08 and (
+                not reached or max(alts) >= platform.orbit_apo_alt_km * 0.92
+            )
+            checks.append(
+                _check(
+                    "卫星轨道",
+                    near_ok and far_ok,
+                    f"高度 {min(alts):.0f}–{max(alts):.0f} km；"
+                    f"需求近地点 {platform.orbit_alt_km:g}、远地点 "
+                    f"{platform.orbit_apo_alt_km:g} km",
+                )
+            )
+        elif platform.orbit_burn_sec is not None and platform.orbit_burn_dv_mps:
+            # 变轨场景：点火前必须还在圆轨道上，点火后要有可见抬升。
+            # 只卡“全程 ±3%”会把正确的变轨判成失败，只卡“有变化”又放过
+            # 根本没点火的场景，所以按点火时刻切成两段分别判。
+            burn = platform.orbit_burn_sec
+            before = [sample["alt_km"] for sample in track if sample["time"] < burn]
+            after = [sample["alt_km"] for sample in track if sample["time"] >= burn]
+            pre_ok = all(
+                abs(alt - platform.orbit_alt_km) / platform.orbit_alt_km <= 0.03
+                for alt in before
+            ) if before else True
+            # 点火后至少观察 300 s 才判抬升：太短的窗口里抬高量还小于数值噪声
+            long_enough = bool(after) and track[-1]["time"] - burn >= 300.0
+            post_ok = (
+                max(after) >= platform.orbit_alt_km + 50.0 if long_enough else True
+            )
+            checks.append(
+                _check(
+                    "卫星轨道",
+                    pre_ok and post_ok and bool(after),
+                    f"点火前 {min(before) if before else 0:.0f}–"
+                    f"{max(before) if before else 0:.0f} km、点火后 "
+                    f"{min(after) if after else 0:.0f}–{max(after) if after else 0:.0f} km；"
+                    f"需求 {platform.orbit_alt_km:g} km + Δv "
+                    f"{platform.orbit_burn_dv_mps:g} m/s",
+                )
+            )
+        else:
+            d_alt = max(
+                abs(alt - platform.orbit_alt_km) / platform.orbit_alt_km
+                for alt in alts
+            )
+            checks.append(
+                _check(
+                    "卫星轨道",
+                    d_alt <= 0.03,
+                    f"高度 {min(alts):.0f}–{max(alts):.0f} km；"
+                    f"需求 {platform.orbit_alt_km:g} km",
+                )
+            )
+        # 倾角：纬度极值不能超过倾角（极轨/顺行都成立），窗口够长时要接近它
+        max_lat = max(abs(sample["lat"]) for sample in track)
+        incl = platform.orbit_incl_deg
+        span_ok = True
+        if incl <= 89.0 and laydown.duration_sec >= 6000:
+            span_ok = max_lat >= incl - 3.0
+        checks.append(
+            _check(
+                "卫星倾角",
+                max_lat <= incl + 0.5 and span_ok,
+                f"|纬度| 峰值 {max_lat:.1f} 度；需求倾角 {incl:g} 度",
+            )
+        )
+    # 过顶窗口只对“星下点由需求给定”的卫星成立：TLE 卫星的轨道由根数锁定，
+    # 目标在不在其地面轨迹下方是需求作者管不了的事，硬判会让正确的根数失败
+    if (
+        len(laydown.sides) >= 2
+        and laydown.duration_sec >= 30
+        and any(not platform.orbit_tle for platform in platforms)
+    ):
         detected = evidence.get("detected_attempts") or 0
-        first = evidence.get("first_detected_sec")
-        last = evidence.get("last_detected_sec")
+        first_detected = evidence.get("first_detected_sec")
+        last_detected = evidence.get("last_detected_sec")
         window = (
-            f"{first:g}–{last:g} s" if first is not None and last is not None else "无"
+            f"{first_detected:g}–{last_detected:g} s"
+            if first_detected is not None and last_detected is not None
+            else "无"
         )
         checks.append(
-            _check("卫星探测", detected > 0, f"探测到 {detected} 次，窗口 {window}")
+            _check(
+                "卫星探测", detected > 0, f"探测到 {detected} 次，窗口 {window}"
+            )
         )
     return checks
 

@@ -72,8 +72,13 @@
 | `relative` | `RelativePlacement \| None` | `anchor` 必须在它之前声明 | `None` | 相对参照平台部署（见下）。给了它就用算出的首点覆盖 `route[0]` 的位置，`route` 里的高度与速度仍然生效 |
 | `spacing_km` | `float` | `0 ≤ 值 ≤ 200` | `1.0` | 同型多平台的展开间隔。0 表示完全重合，会被「编队间距」判失败 |
 | `spacing_bearing_deg` | `float` | `0 ≤ 值 < 360` | `90.0` | 展开方向；0 为正北，90 为正东 |
-| `orbit_alt_km` | `float` | `150 ≤ 值 ≤ 40000` | `550` | 卫星圆轨道高度（公里），只对 `space` 域生效。需求写“高度 500 公里”时落在它上面；越界值会被 `_sanitize_payload` 删键退回默认 |
-| `orbit_incl_deg` | `float` | `0 ≤ 值 ≤ 180` | `90` | 卫星轨道倾角（度，>90 为逆行）。与星下点纬度一起换算初速方位角：`sin A = cos i / cos φ` |
+| `orbit_alt_km` | `float` | `150 ≤ 值 ≤ 40000` | `550` | 卫星轨道高度（公里），只对 `space` 域生效。圆轨道是轨道高度，**椭圆轨道下是近地点高度**。需求写“高度 500 公里”时落在它上面；越界值会被 `_sanitize_payload` 删键退回默认 |
+| `orbit_incl_deg` | `float` | `0 ≤ 值 ≤ 180` | `90` | 卫星轨道倾角（度，>90 为逆行）。与星下点纬度一起换算初速方位角：`sin A = cos i / cos φ`。TLE 卫星由根数第二行第 9–16 列覆盖 |
+| `orbit_ecc` | `float` | `0 ≤ 值 ≤ 0.9` | `0` | 偏心率。需求写“偏心率 0.2”时落在这里；给了 `orbit_apo_alt_km` 时按近远地点反算，优先级更高 |
+| `orbit_apo_alt_km` | `float \| None` | `0 < 值 ≤ 40000` 且大于 `orbit_alt_km` | `None` | 远地点高度（公里）。与 `orbit_alt_km` 一起决定半长轴，渲染层按活力公式算近地点速度 |
+| `orbit_tle` | `list[str]` | 两行、各 ≥65 字符 | `[]` | 两行根数原文。有值时改用 `WSF_NORAD_SPACE_MOVER` 的 `orbit … end_orbit`，实例不再写 `initial_state_lla`（星下点由根数决定） |
+| `orbit_burn_sec` | `float \| None` | `0 ≤ 值 ≤ 86400` | `None` | 单次切向变轨的点火时刻（秒）。与 `orbit_burn_dv_mps` 必须成对出现 |
+| `orbit_burn_dv_mps` | `float \| None` | `0 < 值 ≤ 3000` | `None` | 变轨速度增量（米/秒）。脚本用 `WsfTangentManeuver` 沿速度方向施加 |
 | `weapon_quantity` | `int` | `1 ≤ 值 ≤ 48` | `2` | 单机载弹总量。参与 `platform_type` 命名，渲染时按 `magazine_depth` 拆成挂架与备弹 |
 | `weapon_range_km` | `float \| None` | `0 < 值 ≤ 500` | `None` | 武器交战门限（公里）。渲染成交战脚本里的 `MAX_RANGE`；`None` 时用 `DEFAULT_WEAPON_RANGE_KM`（12 km）。脚本另按导弹包线（40 km）取小值再发射 |
 | `magazine_depth` | `int` | `1 ≤ 值 ≤ 24` | `2` | 挂架深度。总弹量大于它时会有多轮“打空 → 装填”；≥ 弹量则无备弹 |

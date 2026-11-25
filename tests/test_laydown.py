@@ -2265,7 +2265,8 @@ def test_space_platform_renders_orbit_and_sensor():
         ],
     )
     text = render(laydown)["main.txt"]
-    assert "platform_type RED_SPACE_RECON_SATELLITE WSF_PLATFORM" in text
+    # 轨道参数进类型名：同名类型只能有一份 mover 与变轨脚本
+    assert "platform_type RED_SPACE_RECON_SATELLITE_550K90I WSF_PLATFORM" in text
     assert "spatial_domain space" in text
     assert "mover WSF_SPACE_MOVER" in text
     assert "epoch_date_time" in text
@@ -2732,3 +2733,107 @@ def test_break_anchor_cycles_uses_requirement_coordinate():
     routes = resolve_routes(laydown)
     assert routes["blue_cmd"][0].lon > 121.0
     assert laydown.platforms[1].relative.bearing_deg == 90.0
+
+
+def test_orbit_velocity_vis_viva_for_ellipse():
+    """椭圆轨道近地点速度按活力公式：必须高于同高度的圆速度。"""
+    from afsim_lg.laydown.render import EARTH_MU, EARTH_RADIUS_M, orbit_velocity
+
+    peri_km, apo_km = 500.0, 2000.0
+    vn_c, ve_c, _ = orbit_velocity(0.0, peri_km, 0.0)
+    vn_e, ve_e, _ = orbit_velocity(0.0, peri_km, 0.0, 0.0, apo_km)
+    radius = EARTH_RADIUS_M + peri_km * 1000.0
+    semi_major = 0.5 * (radius + EARTH_RADIUS_M + apo_km * 1000.0)
+    want = math.sqrt(EARTH_MU * (2.0 / radius - 1.0 / semi_major))
+    # 赤道顺行：地固系东向分量 = 惯性速度 - 自转线速度
+    assert ve_e > ve_c
+    assert math.isclose(ve_e, want - 7.2921159e-5 * radius, rel_tol=1e-6)
+    assert abs(vn_e) < 1e-6
+
+
+def test_space_ellipse_and_tle_render_different_movers():
+    """椭圆走圆轨道 mover + 活力公式初速；TLE 走 NORAD mover + orbit 块。"""
+    tle_lines = [
+        "1 20580U 90037B   20216.30423610  .00000333  00000-0  92680-5 0  9996",
+        "2 20580  28.4681 168.2117 0002666 190.3324 294.3699 15.09238375401891",
+    ]
+    laydown = Laydown(
+        duration_sec=1800,
+        platforms=[
+            P(name="red_ell", side="red", role="recon_satellite", domain="space",
+              orbit_alt_km=500.0, orbit_apo_alt_km=2000.0, orbit_incl_deg=0.0,
+              route=[W(lat=0.0, lon=119.0)]),
+            P(name="blue_tle", side="blue", role="recon_satellite", domain="space",
+              orbit_tle=tle_lines, route=[]),
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    # 椭圆：初速大于圆速度（地面 500 km 圆轨道约 7115 m/s，椭圆约 7481 m/s）
+    assert "initial_state_lla 0n 119e 500 km 0.0 m/s 7481.5 m/s" in text
+    assert "mover WSF_NORAD_SPACE_MOVER" in text
+    assert "      orbit\n" in text
+    assert tle_lines[1] in text
+    # TLE 卫星不再写星下点初态：位置由根数决定
+    assert text.count("initial_state_lla") == 1
+
+
+def test_space_telemetry_and_burn_blocks():
+    """卫星必须带遥测（否则四项检查取不到样本），变轨要生成切向机动脚本。"""
+    laydown = Laydown(
+        duration_sec=1800,
+        platforms=[
+            P(name="red_burn", side="red", role="recon_satellite", domain="space",
+              orbit_alt_km=500.0, orbit_incl_deg=30.0,
+              orbit_burn_sec=600.0, orbit_burn_dv_mps=200.0,
+              route=[W(lat=30.0, lon=120.0)]),
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "processor orbit_telemetry WSF_SCRIPT_PROCESSOR" in text
+    assert 'writeln("ORBIT_STATE "' in text
+    assert "processor orbit_burn WSF_SCRIPT_PROCESSOR" in text
+    assert "WsfTangentManeuver.Construct(" in text
+    assert "TIME_NOW >= 600" in text
+    # 轨道参数进类型名，避免两颗不同轨道的同角色卫星共用一份变轨脚本
+    assert "RED_SPACE_RECON_SATELLITE_500K30IB600_200" in text
+
+
+def test_apply_orbits_reads_geostationary_ellipse_and_burn():
+    """需求原文的三种轨道写法都要落到结构上：定点经度、近远地点、变轨。"""
+    from afsim_lg.laydown.schema import RelativePlacement  # noqa: F401
+
+    geo = Laydown(
+        scenario="geo", duration_sec=3600,
+        platforms=[P(name="s", side="red", role="satellite", domain="space",
+                     route=[W(lat=34.0, lon=119.0)])],
+    )
+    build._apply_orbits(geo, "红方 1 颗地球同步卫星定点在 110 度东上空，仿真 3600 秒")
+    platform = geo.platforms[0]
+    assert platform.orbit_alt_km == 35786.0
+    assert platform.orbit_incl_deg == 0.0
+    assert (platform.route[0].lat, platform.route[0].lon) == (0.0, 110.0)
+
+    ellipse = Laydown(
+        scenario="ellipse", duration_sec=3600,
+        platforms=[P(name="s", side="red", role="satellite", domain="space",
+                     route=[W(lat=30.0, lon=120.0)])],
+    )
+    build._apply_orbits(
+        ellipse,
+        "红方 1 颗侦察卫星在 30 度北 120 度东上空，近地点 500 公里，远地点 2000 公里，倾角 30 度",
+    )
+    platform = ellipse.platforms[0]
+    assert (platform.orbit_alt_km, platform.orbit_apo_alt_km) == (500.0, 2000.0)
+    assert math.isclose(platform.orbit_ecc, 0.0984, abs_tol=1e-3)
+
+    burn = Laydown(
+        scenario="burn", duration_sec=1800,
+        platforms=[P(name="s", side="red", role="satellite", domain="space",
+                     route=[W(lat=30.0, lon=120.0)])],
+    )
+    build._apply_orbits(
+        burn,
+        "红方 1 颗侦察卫星在 30 度北 120 度东上空，轨道高度 500 公里，在 600 秒时变轨，速度增量 200 米每秒",
+    )
+    platform = burn.platforms[0]
+    assert (platform.orbit_burn_sec, platform.orbit_burn_dv_mps) == (600.0, 200.0)

@@ -430,27 +430,44 @@ EARTH_OMEGA = 7.2921159e-5
 
 
 def orbit_velocity(
-    lat_deg: float, alt_km: float, incl_deg: float
+    lat_deg: float,
+    alt_km: float,
+    incl_deg: float,
+    ecc: float = 0.0,
+    apo_alt_km: float | None = None,
 ) -> tuple[float, float, float]:
-    """圆轨道初速（地固 NED，m/s）：北、东、下三分量。
+    """轨道初速（地固 NED，m/s）：北、东、下三分量。
 
     AFSIM 的 `initial_state_lla` 速度在地固系里，必须减掉地球自转的东向
     分量 `ωR·cosφ`；不减的话轨道能量偏高，实测 i=85°/561 km 时远地点被拉到
     776 km，补偿后回到 552–604 km（剩余起伏是椭球高度，不是误差）。
+    探针 `workspace/experiments/s33_probe/` 复核了这条约定：按惯性速度直接填
+    “近地点 500 / 远地点 2000”会把远地点顶到 4700 km，扣掉自转分量后才回到
+    2020 km。
 
     方位角由倾角与纬度决定：`sin A = cos i / cos φ`。倾角小于纬度时轨道到
     不了该纬度，退化成等纬度圆轨道（速度正东），这也是物理上的极值点。
 
     Args:
         lat_deg: 星下点纬度（度）。
-        alt_km: 圆轨道高度（公里）。
+        alt_km: 高度（公里）。圆轨道是轨道高度；椭圆轨道是**近地点**高度。
         incl_deg: 轨道倾角（度，0–180，>90 为逆行）。
+        ecc: 偏心率，0 为圆轨道。
+        apo_alt_km: 远地点高度（公里），给了它时反算偏心率。
 
     Returns:
         (velN, velE, velD)，单位 m/s。
     """
     radius = EARTH_RADIUS_M + alt_km * 1000.0
-    speed = math.sqrt(EARTH_MU / radius)
+    # 近地点速度由活力公式给出：v² = μ(2/r - 1/a)，圆轨道退化成 sqrt(μ/r)
+    if apo_alt_km:
+        apo_radius = EARTH_RADIUS_M + apo_alt_km * 1000.0
+        semi_major = 0.5 * (radius + apo_radius)
+        speed = math.sqrt(EARTH_MU * (2.0 / radius - 1.0 / semi_major))
+    elif ecc > 0.0:
+        speed = math.sqrt(EARTH_MU * (1.0 + ecc) / radius)
+    else:
+        speed = math.sqrt(EARTH_MU / radius)
     phi = math.radians(lat_deg)
     cos_phi = math.cos(phi)
     if abs(cos_phi) < 1e-6:
@@ -667,8 +684,22 @@ def type_name(platform: PlatformSpec) -> str:
         scope += f"_{model.key.upper()}"
     name = f"{scope}_{_equipment_key(platform)}"
     if platform.domain == "space":
-        # 卫星不挂装备，装备码恒为 B，光看名字分不清角色，用角色名补足可读性
-        return f"{scope}_{(platform.role or 'satellite').upper()}"
+        # 卫星不挂装备，装备码恒为 B，光看名字分不清角色，用角色名补足可读性；
+        # 轨道参数（高度/倾角/椭圆/变轨）决定类型体内容，也必须进名字，
+        # 否则两颗同角色不同轨道的卫星会共用一份 mover 与变轨脚本
+        suffix = "TLE" + _tle_number(platform.orbit_tle) if platform.orbit_tle else (
+            f"{platform.orbit_alt_km:g}K{platform.orbit_incl_deg:g}I"
+        )
+        if platform.orbit_apo_alt_km:
+            suffix += f"A{platform.orbit_apo_alt_km:g}"
+        elif platform.orbit_ecc:
+            suffix += f"E{platform.orbit_ecc:g}"
+        if platform.orbit_burn_sec is not None and platform.orbit_burn_dv_mps:
+            suffix += f"B{platform.orbit_burn_sec:g}_{platform.orbit_burn_dv_mps:g}"
+        return (
+            f"{scope}_{(platform.role or 'satellite').upper()}_"
+            f"{suffix}".replace(".", "p")
+        )
     if "mortar" in platform.equipment:
         # 迫击炮与榴弹炮/火箭炮各有一套射表，射表 key 与距离都进类型名
         table = mortar_table(platform.weapon_range_km)
@@ -1594,21 +1625,29 @@ def _model_signatures(laydown: Laydown) -> list[str]:
     return lines
 
 
-def _space_sensor_block() -> list[str]:
+def _space_sensor_block(alt_km: float) -> list[str]:
     """卫星对地几何传感器。
 
     用 `WSF_GEOMETRIC_SENSOR` 而不是雷达：它只做几何可见性判定（视场 + 距离 +
     遮挡），正好对应“卫星能不能看到这块地面”。`on` 必须显式写——关着的话
     一条探测事件都不会产生（实测）。
 
+    最大距离随轨道高度放大：固定 2000 km 时 35786 km 的同步卫星永远看不见
+    地面，星下点就在正下方也不会产生一次探测。
+
+    Args:
+        alt_km: 轨道高度（公里），用于推算到地面的斜距上限。
+
     Returns:
         渲染出的 sensor 块行。
     """
+    # 星下点斜距就是高度本身，再加 2500 km 覆盖视场边缘的地面点
+    reach_km = max(alt_km + 2500.0, 2000.0)
     return [
         "   sensor geo WSF_GEOMETRIC_SENSOR",
         "      tilt -90 deg",
         "      frame_time 10 s",
-        "      maximum_range 2000 km",
+        f"      maximum_range {reach_km:g} km",
         "      field_of_view circular",
         "         half_angle 60 deg",
         "      end_field_of_view",
@@ -1619,25 +1658,125 @@ def _space_sensor_block() -> list[str]:
     ]
 
 
-def _space_type_block(platform: PlatformSpec) -> list[str]:
-    """卫星平台类型：space 域 + 轨道 mover（历元固定）+ 对地传感器。
+def _space_telemetry_block() -> list[str]:
+    """卫星遥测：每 60 s 打印一行星下点与高度。
 
-    卫星没有航路，`initial_state_lla` 写在实例上（每颗星一套轨道），类型层
-    只放历元与传感器，同一角色的多颗星共用一个 `platform_type`。
+    验收要判“星下点 / 轨道高度 / 倾角”，而 evt 里只有探测事件的接收机位置
+    ——卫星飞越无目标海域时一个样本都取不到。这行遥测是唯一稳定的取样通道，
+    解析在 `afsim/evt.py:parse_orbit_states`。
+
+    `WsfGeoPoint.Latitude()/Longitude()` 返回的就是度，再乘 `RAD_PER_DEG`
+    会把它变成弧度（实测 110E 打成 1.92），这里直接原样输出。
+
+    Returns:
+        渲染出的 processor 块行。
+    """
+    return [
+        "   processor orbit_telemetry WSF_SCRIPT_PROCESSOR",
+        "      update_interval 60 s",
+        "      on_update",
+        "         WsfGeoPoint point = PLATFORM.Location();",
+        '         writeln("ORBIT_STATE ", PLATFORM.Name(), " ", TIME_NOW,',
+        '            " ", point.Latitude(), " ", point.Longitude(),',
+        '            " ", point.Altitude()/1000.0);',
+        "      end_on_update",
+        "   end_processor",
+    ]
+
+
+def _space_burn_block(burn_sec: float, dv_mps: float) -> list[str]:
+    """单次切向变轨：到点后沿速度方向加一次 Δv。
+
+    用 `WSF_SCRIPT_PROCESSOR` 的 1 s 轮询而不是 `mission_sequence`：后者要
+    先配 `<type> <name>` 的机动模型，需求只给“某秒某增量”时那层配置全是
+    常量噪声。切向机动不改轨道面，变轨后近地点不动、远地点抬高。
+
+    探针 `workspace/experiments/s33_probe/` 实测：500 km 圆轨道 +200 m/s
+    后 3000 s 高度从 501 km 升到 1289 km，与远地点 7643 km 的解析解一致。
 
     Args:
-        platform: 平台声明（只用 role/domain，其余在实例层）。
+        burn_sec: 点火时刻（秒）。
+        dv_mps: 速度增量（米/秒）。
+
+    Returns:
+        渲染出的 processor 块行。
+    """
+    return [
+        "   processor orbit_burn WSF_SCRIPT_PROCESSOR",
+        "      update_interval 1 s",
+        "      script_variables",
+        "         bool mBurned = false;",
+        "      end_script_variables",
+        "      on_update",
+        f"         if (!mBurned && TIME_NOW >= {burn_sec:g})",
+        "         {",
+        "            mBurned = true;",
+        "            WsfSpaceMover mover = (WsfSpaceMover)PLATFORM.Mover();",
+        "            WsfTangentManeuver burn =",
+        "               WsfTangentManeuver.Construct(",
+        "                  WsfOrbitalEventCondition.NONE(), "
+        f"{dv_mps:g});",
+        "            mover.ExecuteManeuver(burn);",
+        '            writeln("ORBIT_BURN ", PLATFORM.Name(), " ", TIME_NOW,',
+        f'               " dv={dv_mps:g}");',
+        "         }",
+        "      end_on_update",
+        "   end_processor",
+    ]
+
+
+def _tle_number(lines: list[str]) -> str:
+    """从两行根数第一行里取卫星编号（第 3–7 列），用作类型名后缀。
+
+    Args:
+        lines: 两行根数原文。
+
+    Returns:
+        卫星编号；取不到时返回 `TLE`。
+    """
+    if lines:
+        parts = lines[0].split()
+        if len(parts) >= 2:
+            return parts[1]
+    return "TLE"
+
+
+def _space_type_block(platform: PlatformSpec) -> list[str]:
+    """卫星平台类型：space 域 + 轨道 mover + 对地传感器 + 遥测。
+
+    两种轨道来源：
+
+    - 需求给星下点：`WSF_SPACE_MOVER` + 实例上的 `initial_state_lla`，历元固定；
+    - 需求给两行根数：`WSF_NORAD_SPACE_MOVER` + `orbit` 块，星下点由根数决定。
+
+    变轨脚本挂在类型里，因为同名类型的轨道参数已经完全一致（`type_name()`
+    把高度/倾角/偏心率都编进了名字）。
+
+    Args:
+        platform: 平台声明（取轨道参数与变轨参数）。
 
     Returns:
         平台类型体内除 `platform_type` 首行以外的所有行。
     """
-    return [
-        "   spatial_domain space",
-        "   mover WSF_SPACE_MOVER",
-        f"      epoch_date_time {SPACE_EPOCH}",
-        "   end_mover",
-        "",
-    ] + _space_sensor_block()
+    lines = ["   spatial_domain space"]
+    if platform.orbit_tle:
+        lines += ["   mover WSF_NORAD_SPACE_MOVER", "      orbit"]
+        lines += [f"      {line.strip()}" for line in platform.orbit_tle[:2]]
+        lines += ["      end_orbit", "   end_mover", ""]
+    else:
+        lines += [
+            "   mover WSF_SPACE_MOVER",
+            f"      epoch_date_time {SPACE_EPOCH}",
+            "   end_mover",
+            "",
+        ]
+    lines += _space_sensor_block(platform.orbit_alt_km)
+    lines += _space_telemetry_block()
+    if platform.orbit_burn_sec is not None and platform.orbit_burn_dv_mps:
+        lines += _space_burn_block(
+            platform.orbit_burn_sec, platform.orbit_burn_dv_mps
+        )
+    return lines
 
 
 def _space_instance_block(
@@ -1646,13 +1785,14 @@ def _space_instance_block(
     point: Waypoint,
     creation_sec: float,
 ) -> list[str]:
-    """卫星实例：星下点 + 圆轨道初速，用 `initial_state_lla` 一次写完。
+    """卫星实例：星下点 + 轨道初速，用 `initial_state_lla` 一次写完。
 
     轨道根数写法的星下点由历元与升交点经度共同决定（升交点经度 = 格林尼治
     恒星时），锁不住“在 34N/119E 上空”这种需求；`initial_state_lla` 可以。
+    TLE 卫星是例外：它本来就由根数决定星下点，实例只声明阵营。
 
     Args:
-        platform: 平台声明（取轨道高度/倾角）。
+        platform: 平台声明（取轨道高度/倾角/偏心率）。
         name: 实例名。
         point: 星下点（取 lat/lon，高度由 `orbit_alt_km` 决定）。
         creation_sec: 入场时刻；卫星一般从 0 开始。
@@ -1660,20 +1800,25 @@ def _space_instance_block(
     Returns:
         渲染出的 platform 块行。
     """
-    vel_n, vel_e, vel_d = orbit_velocity(
-        point.lat, platform.orbit_alt_km, platform.orbit_incl_deg
-    )
     lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
     if creation_sec > 0:
         lines.append(f"   creation_time {creation_sec:g} sec")
-    lines += [
-        "   mover",
-        f"      initial_state_lla {_lat_text(point.lat)} {_lon_text(point.lon)} "
-        f"{platform.orbit_alt_km:g} km "
-        f"{vel_n:.1f} m/s {vel_e:.1f} m/s {vel_d:.1f} m/s",
-        "   end_mover",
-        "end_platform",
-    ]
+    if not platform.orbit_tle:
+        vel_n, vel_e, vel_d = orbit_velocity(
+            point.lat,
+            platform.orbit_alt_km,
+            platform.orbit_incl_deg,
+            platform.orbit_ecc,
+            platform.orbit_apo_alt_km,
+        )
+        lines += [
+            "   mover",
+            f"      initial_state_lla {_lat_text(point.lat)} {_lon_text(point.lon)} "
+            f"{platform.orbit_alt_km:g} km "
+            f"{vel_n:.1f} m/s {vel_e:.1f} m/s {vel_d:.1f} m/s",
+            "   end_mover",
+        ]
+    lines.append("end_platform")
     return lines
 
 

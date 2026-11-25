@@ -178,6 +178,14 @@ CASES = [
         "metrics": {"jammings_min": 1},
     },
     {
+        # S33 卫星轨道：同步轨道要求定点不漂——一小时里星下点必须留在
+        # 110E，探测窗口也要覆盖全程（GEO 的传感器能看见正下方地面）
+        "name": "laydown-orbit",
+        "route": "laydown",
+        "requirement": "红方 1 颗地球同步通信卫星定点在 110 度东上空，蓝方 1 个指挥所在 1 度北 110 度东，仿真 1800 秒",
+        "metrics": {"detect_attempts_min": 1},
+    },
+    {
         # 三层链路用例：与上一条同需求，用作新老装配的对照；两者的事件证据
         # 应当一致（2026-11-22 用 8 条真实场景做过逐项比对）
         "name": "blueprint-model",

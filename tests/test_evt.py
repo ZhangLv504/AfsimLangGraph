@@ -120,3 +120,28 @@ def test_space_detection_window_and_receiver_lla():
     assert abs(lla["lat"] - 34.0) < 1e-6
     assert abs(lla["lon"] - 119.0) < 1e-6
     assert lla["alt_m"] == 561000.0
+
+
+def test_parse_orbit_states_reads_telemetry_lines():
+    """卫星遥测按平台分组、按时间排序，并且能被抽稀到上限以内。"""
+    from afsim_lg.afsim.evt import MAX_ORBIT_SAMPLES, parse_orbit_states
+
+    text = (
+        "Something else\n"
+        "ORBIT_STATE red_sat 60 30.5 120.25 501.2\n"
+        "ORBIT_STATE red_sat 0 30 120 500\n"
+        "ORBIT_STATE blue_sat 0 -0.5 -110.25 35786.7\n"
+    )
+    states = parse_orbit_states(text)
+    assert set(states) == {"red_sat", "blue_sat"}
+    assert [sample["time"] for sample in states["red_sat"]] == [0.0, 60.0]
+    assert states["red_sat"][0]["alt_km"] == 500.0
+    assert states["blue_sat"][0]["lon"] == -110.25
+
+    many = "".join(
+        f"ORBIT_STATE sat {index} 1 1 500\n" for index in range(MAX_ORBIT_SAMPLES * 2)
+    )
+    thinned = parse_orbit_states(many)["sat"]
+    assert len(thinned) == MAX_ORBIT_SAMPLES
+    assert thinned[0]["time"] == 0.0
+    assert thinned[-1]["time"] == float(MAX_ORBIT_SAMPLES * 2 - 1)

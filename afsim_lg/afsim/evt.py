@@ -331,6 +331,52 @@ def parse_evt(path: Path) -> EvtSummary:
     return summary
 
 
+ORBIT_STATE_RE = re.compile(
+    r"ORBIT_STATE\s+(\S+)\s+(-?[\d.]+(?:[eE][-+]?\d+)?)\s+"
+    r"(-?[\d.]+(?:[eE][-+]?\d+)?)\s+(-?[\d.]+(?:[eE][-+]?\d+)?)\s+"
+    r"(-?[\d.]+(?:[eE][-+]?\d+)?)"
+)
+# 每颗星的遥测样本上限：3600 s 场景按 60 s 取样是 60 条，够判周期与高度极值，
+# 再长的场景按等间隔抽稀，避免长航时把 manifest 撑大
+MAX_ORBIT_SAMPLES = 240
+
+
+def parse_orbit_states(text: str) -> dict[str, list[dict]]:
+    """从 mission 标准输出里取卫星遥测（星下点 + 高度）。
+
+    卫星平台类型自带 `orbit_telemetry` 处理器，每 60 s 打印一行
+    `ORBIT_STATE <平台> <时刻> <纬度> <经度> <高度km>`。evt 里只有探测事件
+    的接收机坐标，卫星飞越无目标海域时拿不到样本，这行是唯一稳定的取样
+    通道——星下点、轨道高度、倾角三项检查都建立在它之上。
+
+    Args:
+        text: mission 进程的标准输出。
+
+    Returns:
+        平台名到样本列表的映射，样本按时间升序。
+    """
+    samples: dict[str, list[dict]] = {}
+    for match in ORBIT_STATE_RE.finditer(text):
+        name = match.group(1)
+        samples.setdefault(name, []).append(
+            {
+                "time": round(float(match.group(2)), 1),
+                "lat": round(float(match.group(3)), 5),
+                "lon": round(float(match.group(4)), 5),
+                "alt_km": round(float(match.group(5)), 1),
+            }
+        )
+    for name, items in samples.items():
+        items.sort(key=lambda item: item["time"])
+        if len(items) > MAX_ORBIT_SAMPLES:
+            # 等间隔抽稀，保留首尾：极值与首点都在，样本量可控
+            step = len(items) / MAX_ORBIT_SAMPLES
+            thinned = [items[int(index * step)] for index in range(MAX_ORBIT_SAMPLES)]
+            thinned[-1] = items[-1]
+            samples[name] = thinned
+    return samples
+
+
 def find_evt(run_dir: Path) -> Path | None:
     """在运行目录的 output 下取最新的非空 evt。
 

@@ -41,21 +41,17 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "当前仅支持 radar/eoir/esm/jammer/comm/aam/sam/arm",
     ),
     (
-        # 卫星已支持（space 域 + 圆轨道）；剩下的是“比卫星更宽或更专”的对象
+        # 空间站/航天器比卫星更宽：轨道、姿态、交会都不在模型里
         re.compile(r"(空间站|空间实验室|轨道站|航天器)"),
         "space",
         "空间站/航天器不在当前目录（当前只支持卫星）",
     ),
     (
-        # 两行根数/六根数属于轨道模型级输入，v1 只做“高度 + 倾角”的圆轨道
-        re.compile(r"(两行根数|两行元素|TLE|轨道根数|六根数|开普勒根数)", re.IGNORECASE),
+        # 交会对接/在轨服务需要相对轨道控制，超出“单星轨道 + 一次切向变轨”；
+        # “编队飞行”不能算——那是飞机队形，不是卫星构型
+        re.compile(r"(交会对接|在轨服务|在轨编队|伴飞)"),
         "space_orbit",
-        "TLE/六根数轨道未支持，当前只支持圆轨道 + 高度 + 倾角",
-    ),
-    (
-        re.compile(r"(同步轨道|地球静止|GEO|椭圆轨道|变轨|轨道机动)", re.IGNORECASE),
-        "space_orbit",
-        "同步/椭圆轨道与变轨未支持，当前只生成圆轨道",
+        "交会对接/在轨编队不在当前目录，当前只支持单星轨道与一次切向变轨",
     ),
 )
 
@@ -364,6 +360,69 @@ def _vehicle_range_items(requirement: str) -> list["CapabilityItem"]:
     return items
 
 
+# 卫星轨道的三类条件项：TLE 要原文，椭圆与变轨要参数
+_TLE_WORDS = re.compile(
+    r"(两行根数|两行元素|TLE|轨道根数|六根数|开普勒根数)", re.IGNORECASE
+)
+_TLE_LINE = re.compile(r"^\s*1 [0-9]{5}[A-Z].{20,}\s*$", re.MULTILINE)
+_ELLIPSE_WORDS = re.compile(r"(椭圆轨道|大椭圆)")
+_ELLIPSE_PARAMS = re.compile(r"(近地点|远地点|偏心率)")
+_BURN_WORDS = re.compile(r"(变轨|轨道机动|机动转移)")
+_BURN_PARAMS = re.compile(r"(速度增量|Δv|delta[-_ ]?v)", re.IGNORECASE)
+
+
+def _orbit_items(requirement: str) -> list[CapabilityItem]:
+    """卫星轨道的条件型边界：同一句话，给了参数就支持，没给就只能近似。
+
+    - TLE/六根数：必须粘两行根数原文，只写名称无法推算轨道 → 硬拦；
+    - 椭圆轨道：没给近/远地点或偏心率时只能生成圆轨道 → 近似；
+    - 变轨：没给时刻与速度增量时不生成机动段 → 近似。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        命中的能力边界项。
+    """
+    items: list[CapabilityItem] = []
+    tle = _TLE_WORDS.search(requirement)
+    if tle and not _TLE_LINE.search(requirement):
+        items.append(
+            CapabilityItem(
+                "unsupported",
+                "space_orbit",
+                tle.group(0),
+                "TLE/六根数需要给出两行根数原文（两行各 69 字符），只写名称无法推算轨道",
+                tle.span(),
+            )
+        )
+    ellipse = _ELLIPSE_WORDS.search(requirement)
+    if ellipse and not _ELLIPSE_PARAMS.search(requirement):
+        items.append(
+            CapabilityItem(
+                "approximated",
+                "orbit_ellipse",
+                ellipse.group(0),
+                "未给近地点/远地点或偏心率，按圆轨道生成",
+                ellipse.span(),
+                "none",
+            )
+        )
+    burn = _BURN_WORDS.search(requirement)
+    if burn and not _BURN_PARAMS.search(requirement):
+        items.append(
+            CapabilityItem(
+                "approximated",
+                "orbit_burn",
+                burn.group(0),
+                "未给时刻与速度增量，不生成机动段",
+                burn.span(),
+                "none",
+            )
+        )
+    return items
+
+
 def scan(requirement: str) -> CapabilityReport:
     """扫描需求里的能力边界项。
 
@@ -391,6 +450,7 @@ def scan(requirement: str) -> CapabilityReport:
     items.extend(_rocket_range_items(requirement))
     items.extend(_vehicle_range_items(requirement))
     items.extend(_tbm_range_items(requirement))
+    items.extend(_orbit_items(requirement))
     for pattern, category, reason in _APPROXIMATED_RULES:
         for match in pattern.finditer(requirement):
             items.append(
