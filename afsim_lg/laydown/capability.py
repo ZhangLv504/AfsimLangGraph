@@ -11,26 +11,11 @@
 import re
 from dataclasses import dataclass
 
+from afsim_lg.laydown.organization import plan_organizations
 from afsim_lg.laydown.render import ARTILLERY_TABLES, MORTAR_TABLES, ROCKET_TABLES
 
 # (正则, 类别, 原因)
 _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (
-        re.compile(
-            r"(合成营|合成旅|装甲营|炮兵营|火炮营|导弹营|防空营|工兵营|通信营|"
-            r"保障营|保障分队|指挥所群)"
-        ),
-        "organization",
-        "编制层级/聚合单元不在当前 Laydown 模型",
-    ),
-    (
-        re.compile(
-            r"(?:\d+|[一二三四五六七八九十])\s*(?:个|支)?\s*"
-            r"(?:旅|团|营|连|排|群|分队)"
-        ),
-        "organization",
-        "编制层级/聚合单元不在当前 Laydown 模型",
-    ),
     (
         re.compile(
             r"(洲际弹道导弹|ICBM|中程弹道导弹|IRBM|潜射弹道导弹|SLBM|分导|多弹头|"
@@ -423,6 +408,55 @@ def _orbit_items(requirement: str) -> list[CapabilityItem]:
     return items
 
 
+# 编制：只有“营/连 + 每连 K 辆”这一族写法能确定性展开，其余仍软拦
+_ORG_LEVEL_WORDS = re.compile(
+    r"(合成营|合成旅|装甲营|炮兵营|火炮营|导弹营|防空营|工兵营|通信营|"
+    r"保障营|保障分队|指挥所群)"
+)
+_ORG_UNIT_COUNT = re.compile(
+    r"(?:\d+|[一二三四五六七八九十])\s*(?:个|支)?\s*(?:[\u4e00-\u9fa5]{0,3})?"
+    r"(?:旅|团|营|连|排|群|分队)"
+)
+
+
+def _organization_items(requirement: str) -> list[CapabilityItem]:
+    """编制条目：能展开成“营×连×每连数量”时放行，其余写法继续软拦。
+
+    软拦的语义不变——编制是聚合单元，展开成若干平台后仍能当近似态势看，
+    所以只记 unsupported 不直接失败。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        命中的能力边界项；可解析时为空。
+    """
+    # 只关心“能不能解析”，阵营归属对判定无影响，用常量阵营即可
+    if plan_organizations(requirement, lambda _text, _pos: "any"):
+        return []
+    items: list[CapabilityItem] = []
+    covered: list[tuple[int, int]] = []
+    for pattern in (_ORG_UNIT_COUNT, _ORG_LEVEL_WORDS):
+        for match in pattern.finditer(requirement):
+            start, end = match.span()
+            # “1 个合成营”会被两条规则各命中一次（含数量 / 纯兵种写法），
+            # 只保留外层那次，否则同一条编制会被报成两项
+            if any(outer[0] <= start and end <= outer[1] for outer in covered):
+                continue
+            covered.append((start, end))
+            items.append(
+                CapabilityItem(
+                    "unsupported",
+                    "organization",
+                    match.group(0),
+                    "编制层级/聚合单元不在当前 Laydown 模型（只支持营—连—每连数量）",
+                    match.span(),
+                    "soft",
+                )
+            )
+    return items
+
+
 def scan(requirement: str) -> CapabilityReport:
     """扫描需求里的能力边界项。
 
@@ -451,6 +485,7 @@ def scan(requirement: str) -> CapabilityReport:
     items.extend(_vehicle_range_items(requirement))
     items.extend(_tbm_range_items(requirement))
     items.extend(_orbit_items(requirement))
+    items.extend(_organization_items(requirement))
     for pattern, category, reason in _APPROXIMATED_RULES:
         for match in pattern.finditer(requirement):
             items.append(

@@ -122,6 +122,13 @@ class PlatformSpec(BaseModel):
     reload_increment: int | None = Field(default=None, ge=1, le=24)
     # 相对参照平台部署；给了它就用算出来的首点覆盖 route[0] 的位置
     relative: RelativePlacement | None = None
+    # 编制：需求写“N 个营下辖 M 个连、每连 K 辆”时由解析层填。本字段只描述
+    # 内部结构，不改变总数（总数在 count），渲染层据此生成 command_chain
+    org_unit: str | None = None
+    # 每个营下辖的连数；无营级编制时为 0
+    org_companies: int = Field(default=0, ge=0, le=64)
+    # 每个连的实例数；>0 时生成指挥链（0 表示不分连）
+    org_per_unit: int = Field(default=0, ge=0, le=MAX_PLATFORM_COUNT)
     # 同型多平台的展开间隔，0 表示完全重合（会被验收判为编队缺失）
     spacing_km: float = Field(default=1.0, ge=0, le=200)
     spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)

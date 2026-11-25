@@ -341,7 +341,7 @@ def compose(
                 (index % instances_per_wave(platform)) * platform.spacing_km,
             )
             main += _platform_instance(
-                platform, name, placed, instance_creation_sec(platform, index)
+                platform, name, placed, instance_creation_sec(platform, index), index=index
             )
             main.append("")
 

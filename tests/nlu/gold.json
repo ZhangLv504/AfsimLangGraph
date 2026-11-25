@@ -2152,6 +2152,80 @@
       ],
       "duration_sec": 120,
       "note": "加油机：平台层 + 机型（RCS/包线）；空中加油本身不在模型里（2.9 无 WSF_TANKED_FUEL）"
+    },
+    {
+      "id": "g79-armor-battalion",
+      "requirement": "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，在 34 度北 119 度东；蓝方 1 个机步连，每连 4 辆步战车，在正东 40 公里外，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "tank",
+          "count": 9
+        },
+        {
+          "side": "blue",
+          "role": "ifv",
+          "count": 4
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "tank",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 300,
+      "note": "编制：营×连×每连数量展开成 9 辆，营长车为链根、连长车居中，指挥链 1 根 3 层；蓝方连级 4 辆 1 根 2 层"
+    },
+    {
+      "id": "g80-tank-companies",
+      "requirement": "红方 2 个坦克连，每连 3 辆坦克，在 34 度北 119 度东；蓝方 1 个指挥所在正东 30 公里外，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "tank",
+          "count": 6
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "tank",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 300,
+      "note": "只有连级编制时每连自治：2 个连各有自己的链根，指挥链 2 根 2 层"
+    },
+    {
+      "id": "g81-brigade-still-soft",
+      "requirement": "红方 1 个合成旅下辖 3 个合成营，每连 3 辆，在 34 度北 119 度东，仿真 300 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "合成旅"
+      ],
+      "duration_sec": 300,
+      "note": "旅/团不在编制展开范围：仍走软拦，生成降级工程但结论不是 passed"
     }
   ]
 }

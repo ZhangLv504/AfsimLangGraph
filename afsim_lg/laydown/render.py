@@ -1958,11 +1958,54 @@ def _platform_type_block(
     return lines
 
 
+def command_chain_target(platform: PlatformSpec, index: int) -> str:
+    """第 index 个实例的上级平台名；空串表示它是链根（报自己）。
+
+    编成只有营—连两级、每连固定数量，因此上级完全由下标算出：
+
+    - 每个营的第一个实例（营长车）是链根，`command_chain ARMY SELF`；
+    - 每个连的第一个实例（连长车）报营长车；
+    - 其余车辆报本连连长车。
+
+    “营长车同时是 1 连连长车”是刻意的近似：装甲营的营长本来就随 1 连行动，
+    为它单独造一台车会凭空多出一个平台，直接违反需求里的数量。
+
+    Args:
+        platform: 平台声明（取编成参数）。
+        index: 实例下标（0 起）。
+
+    Returns:
+        上级平台名；链根返回空串。
+    """
+    per = platform.org_per_unit
+    if per <= 0:
+        return ""
+    total = total_instances(platform)
+    if total <= 1:
+        return ""
+    if platform.org_companies <= 0:
+        # 只有连级编制（没有营）：每个连自治，连长车报自己，其余报本连连长车
+        if index % per == 0:
+            return ""
+        return f"{platform.name}_{index - index % per + 1}"
+    companies = platform.org_companies
+    group = max(1, per * companies)
+    root = (index // group) * group
+    if index == root:
+        return ""
+    if index % per == 0:
+        # 连长车：上级是本营营长车
+        return "" if root == index else f"{platform.name}_{root + 1}"
+    # 其余车辆：上级是本连连长车
+    return f"{platform.name}_{index - index % per + 1}"
+
+
 def _platform_instance(
     platform: PlatformSpec,
     name: str,
     route: list[Waypoint],
     creation_sec: float = 0.0,
+    index: int = 0,
 ) -> list[str]:
     """渲染一个平台实例：阵营 + 入场时刻 + 航路或定点。
 
@@ -1973,6 +2016,7 @@ def _platform_instance(
         name: 实例名。
         route: 该实例的航路。
         creation_sec: 入场时刻（秒），0 表示仿真开始即存在。
+        index: 实例下标（0 起），编成指挥链按它算上级。
 
     Returns:
         渲染出的 platform 块行。
@@ -1982,6 +2026,10 @@ def _platform_instance(
         point = route[0] if route else Waypoint(lat=30.0, lon=120.0)
         return _space_instance_block(platform, name, point, creation_sec)
     lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
+    # 编成：链根报自己（`SELF`），其余报上级；没有编成时整行不输出
+    if platform.org_per_unit > 0 and total_instances(platform) > 1:
+        target = command_chain_target(platform, index)
+        lines.append(f"   command_chain ARMY {target or 'SELF'}")
     # 静止平台没有航路，朝向只能靠 heading 命令表达；有航路时首段方向
     # 已经决定了朝向，这里再写一次也不会冲突（引擎按最后一条命令生效）。
     if platform.heading_deg is not None:
@@ -2129,7 +2177,7 @@ def render(laydown: Laydown) -> dict[str, str]:
                 (index % instances_per_wave(platform)) * platform.spacing_km,
             )
             lines += _platform_instance(
-                platform, name, placed, instance_creation_sec(platform, index)
+                platform, name, placed, instance_creation_sec(platform, index), index=index
             )
             lines.append("")
 

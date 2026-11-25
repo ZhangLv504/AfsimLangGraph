@@ -229,3 +229,24 @@ def test_scan_ground_vehicle_fire_supported_bands():
     ):
         report = scan(requirement)
         assert [item.category for item in report.hard] == [category], requirement
+
+
+def test_scan_organization_is_conditional():
+    """编制：营—连—每连数量可解析时放行，其余写法仍软拦。"""
+    assert scan(
+        "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，仿真 300 秒"
+    ).items == ()
+    assert scan("红方 2 个坦克连，每连 3 辆坦克，仿真 300 秒").items == ()
+    # 旅/团、没有“每连数量”、按排展开都展开不了，仍走软拦
+    for requirement in (
+        "红方 1 个合成旅下辖 3 个合成营，每连 3 辆，仿真 300 秒",
+        "红方 1 个坦克营在 34 度北 119 度东，仿真 300 秒",
+        "红方 2 个坦克连各 3 辆坦克，仿真 300 秒",
+    ):
+        report = scan(requirement)
+        # 一条需求里可能同时出现“合成旅”和“合成营”，条目数不重要，
+        # 重要的是全部归编制软拦、没有硬拦
+        assert report.soft and all(
+            item.category == "organization" for item in report.soft
+        ), requirement
+        assert report.hard == ()

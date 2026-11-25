@@ -2837,3 +2837,79 @@ def test_apply_orbits_reads_geostationary_ellipse_and_burn():
     )
     platform = burn.platforms[0]
     assert (platform.orbit_burn_sec, platform.orbit_burn_dv_mps) == (600.0, 200.0)
+
+
+def test_organization_plan_binds_per_company_locally():
+    """一条需求里两方“每连”数量不同时，各自就近绑定，不能取全局第一个。"""
+    from afsim_lg.laydown.organization import plan_organizations
+
+    requirement = (
+        "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克；"
+        "蓝方 1 个机步连，每连 4 辆步战车，仿真 300 秒"
+    )
+    plans = {
+        (plan.side, plan.role_key): plan
+        for plan in plan_organizations(requirement, build._side_before)
+    }
+    assert plans[("red", "tank")].total == 9
+    assert plans[("red", "tank")].companies == 3
+    assert plans[("blue", "ifv")].total == 4
+    # 只写营/连但没给“每连几辆”时无法展开，交给能力边界拦住
+    assert not plan_organizations(
+        "红方 1 个装甲营下辖 3 个坦克连，仿真 300 秒", build._side_before
+    )
+    assert not plan_organizations(
+        "红方 1 个合成旅下辖 3 个合成营，每连 3 辆，仿真 300 秒", build._side_before
+    )
+
+
+def test_apply_organization_overrides_count_and_renders_chain():
+    """编成把模型给的 3 辆改写成 9 辆，并生成 营→连→车 三层指挥链。"""
+    from afsim_lg.laydown.render import command_chain_target
+
+    requirement = (
+        "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，在 34 度北 119 度东；"
+        "蓝方 1 个指挥所在正东 30 公里外，仿真 300 秒"
+    )
+    laydown = Laydown(
+        scenario="编制",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_tank", side="red", role="tank", domain="ground", count=3,
+              route=[W(lat=34.0, lon=119.0)]),
+            P(name="blue_cmd", side="blue", role="command_post", domain="ground", count=1,
+              route=[W(lat=34.0, lon=119.4)]),
+        ],
+    )
+    build._apply_organization(laydown, requirement)
+    tank = laydown.platforms[0]
+    assert tank.count == 9
+    assert (tank.org_companies, tank.org_per_unit) == (3, 3)
+    # 营长车（第 1 辆）是根；连长车报营长车；其余车辆报本连连长车
+    assert [command_chain_target(tank, index) for index in range(4)] == [
+        "",
+        "red_tank_1",
+        "red_tank_1",
+        "red_tank_1",
+    ]
+    assert command_chain_target(tank, 4) == "red_tank_4"
+    text = render(laydown)["main.txt"]
+    assert text.count("command_chain ARMY ") == 9
+    assert "   command_chain ARMY SELF" in text
+    assert "command_chain ARMY red_tank_4" in text
+
+
+def test_command_chain_company_only_has_one_root_per_company():
+    """只有连级编制时每连自治：2 个连各有自己的根，不强行并到一个营。"""
+    from afsim_lg.laydown.render import command_chain_target
+
+    laydown = Laydown(
+        scenario="连",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_tank", side="red", role="tank", domain="ground", count=6,
+              org_unit="坦克", org_per_unit=3, route=[W(lat=34.0, lon=119.0)]),
+        ],
+    )
+    targets = [command_chain_target(laydown.platforms[0], index) for index in range(6)]
+    assert targets == ["", "red_tank_1", "red_tank_1", "", "red_tank_4", "red_tank_4"]

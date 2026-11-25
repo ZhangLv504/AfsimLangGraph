@@ -69,6 +69,9 @@
 | `route` | `list[Waypoint]` | 可为空 | `[]` | 航路点序列（见 1.3）。长度 ≥2 走 `route` 块，长度 1 走单点 `position` |
 | `equipment` | `list[枚举]` | 自动去重、保持声明顺序 | `[]` | 装备清单（见 1.4）。决定挂哪些组件块；`space` 域会被清空（卫星传感器固定在类型里） |
 | `commander` | `bool` | — | `false` | 是否作指挥节点。为真时**等价于带 `comm`**：加数据链、加入本方网络、航迹对外上报 |
+| `org_unit` | `str \| None` | — | `None` | 编制单元名（装甲/坦克/机步/炮兵/火箭炮），由解析层按需求填，模型不用写 |
+| `org_companies` | `int` | `0 ≤ 值 ≤ 64` | `0` | 每个营下辖的连数；0 表示只有连级编制（每连自治） |
+| `org_per_unit` | `int` | `0 ≤ 值 ≤ 200` | `0` | 每个连的实例数；>0 时渲染 `command_chain ARMY` |
 | `relative` | `RelativePlacement \| None` | `anchor` 必须在它之前声明 | `None` | 相对参照平台部署（见下）。给了它就用算出的首点覆盖 `route[0]` 的位置，`route` 里的高度与速度仍然生效 |
 | `spacing_km` | `float` | `0 ≤ 值 ≤ 200` | `1.0` | 同型多平台的展开间隔。0 表示完全重合，会被「编队间距」判失败 |
 | `spacing_bearing_deg` | `float` | `0 ≤ 值 < 360` | `90.0` | 展开方向；0 为正北，90 为正东 |

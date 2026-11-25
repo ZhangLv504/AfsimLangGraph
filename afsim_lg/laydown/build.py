@@ -48,6 +48,7 @@ from afsim_lg.laydown.render import (
     MORTAR_TABLES,
     ROCKET_TABLES,
     artillery_table,
+    command_chain_target,
     mortar_table,
     rocket_table,
     EARTH_RADIUS_KM,
@@ -60,6 +61,7 @@ from afsim_lg.laydown.render import (
     type_name,
     wave_gaps,
 )
+from afsim_lg.laydown.organization import OrgPlan, plan_organizations
 from afsim_lg.laydown.roles import (
     REQUIRED_ROLE_WORDS,
     ROLES,
@@ -116,6 +118,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
 - 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
 - 需求写明“朝北/朝南/朝向 45 度/航向 090”这类绝对朝向时，给对应平台填 heading_deg（正北 0，顺时针 0-360）；只写“向东飞行/巡逻”时用 route 表达，不要填 heading_deg。
+- 需求写编制（“1 个装甲营下辖 3 个坦克连，每连 3 辆坦克”“2 个机步连，每连 4 辆步战车”）时，按**兵种**各输出一个平台对象即可（坦克→tank、机步/装步→ifv、炮兵→spg、火箭炮→mlrs），count 写需求里最后一个数字也行、写 1 也行——营/连/每连数量由系统按编制展开，不要自己乘出总数，也不要为每个连各写一个对象。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
 - 卫星（role 为 satellite / recon_satellite）：domain 填 space，route 只写**一个**星下点（lat/lon，不写 speed_kts、不写多点航路）。orbit_alt_km 是**轨道高度公里数**（如 550），不是纬度，别把“34 度北”填进来；orbit_incl_deg 是倾角度数。需求没写就不要填，系统会用默认值。
 - 卫星的椭圆轨道把**远地点**高度填进 orbit_apo_alt_km（orbit_alt_km 此时是近地点），偏心率填 orbit_ecc（0-0.9）；需求粘了两行根数就原样抄进 orbit_tle（两行各 69 字符，不要加序号和引号）。同步/静止卫星不用填高度与倾角，系统按 35786 km、倾角 0 处理。需求写了“某秒变轨 + 速度增量”就填 orbit_burn_sec 与 orbit_burn_dv_mps。
@@ -380,6 +383,9 @@ def _platform_count_hint(requirement: str) -> int:
     # 这类需求由 capability 扫描判 unsupported，数量提示直接放弃。
     if scan(requirement).has_org_or_vehicle:
         return 0
+    # 可解析的编成同样放弃：营/连数字是单元数，不是平台数
+    if _organization_plans(requirement):
+        return 0
     total = 0
     for match in COUNT_RE.finditer(requirement):
         # “3 个目标”“两批次”不是在数平台
@@ -461,6 +467,10 @@ def _declared_role_counts(requirement: str) -> dict[tuple[str, str], int]:
             continue
         key = (side, role_key)
         counts[key] = counts.get(key, 0) + value
+    # 编制写法里“3 个坦克连”不是 3 辆坦克：编成计划给出的是营×连×每连数量，
+    # 必须以它为准，否则 9 辆会被按 3 辆核对直接判失败
+    for plan in _organization_plans(requirement):
+        counts[(plan.side, plan.role_key)] = plan.total
     return counts
 
 
@@ -499,6 +509,101 @@ def _role_count_checks(requirement: str, laydown: Laydown) -> list[dict]:
     if problems:
         return [_check("需求数量（分方）", False, "；".join(problems))]
     return [_check("需求数量（分方）", True, f"比对 {len(declared)} 项，一致")]
+
+
+def _chain_depth(platform: PlatformSpec, total: int) -> int:
+    """沿指挥链走到根，返回最长路径的层数（实例数超过 1 时至少为 2）。
+
+    Args:
+        platform: 平台声明（取编成参数）。
+        total: 实例总数。
+
+    Returns:
+        层级数；链上有环时返回 0（调用方据此判失败，而不是死循环）。
+    """
+    depth = 1
+    for index in range(total):
+        current = index
+        steps = 0
+        while True:
+            target = command_chain_target(platform, current)
+            if not target:
+                break
+            steps += 1
+            if steps > total:
+                return 0
+            try:
+                current = int(target.rsplit("_", 1)[1]) - 1
+            except (IndexError, ValueError):
+                return 0
+        depth = max(depth, steps + 1)
+    return depth
+
+
+def _organization_checks(requirement: str, laydown: Laydown) -> list[dict]:
+    """编制检查：编成数量、指挥链完整性与层级深度。
+
+    编制是聚合语义里唯一能用结构证伪的部分：数量由“营×连×每连”唯一确定，
+    指挥链必须是一棵以营长车为根的树。这里同时核两件事——部署数量与编成
+    是否一致、链上每个上级是否真的存在。
+
+    Args:
+        requirement: 用户原始需求。
+        laydown: 部署结构。
+
+    Returns:
+        一条检查项；需求里没有可识别编成时返回空列表。
+    """
+    plans = _organization_plans(requirement)
+    if not plans:
+        return []
+    problems: list[str] = []
+    details: list[str] = []
+    for plan in plans:
+        role = role_by_key(plan.role_key)
+        if role is None:
+            continue
+        matches = [
+            platform
+            for platform in laydown.platforms
+            if platform.side == plan.side
+            and (role_by_key(platform.role) or role_by_name(platform.name)) is role
+        ]
+        if not matches:
+            problems.append(f"{SIDE_WORDS.get(plan.side, plan.side)}{plan.branch} 编制没有平台")
+            continue
+        platform = matches[0]
+        total = total_instances(platform)
+        if total != plan.total:
+            problems.append(
+                f"{SIDE_WORDS.get(plan.side, plan.side)}{plan.branch} 编制 "
+                f"{plan.total} 辆，部署 {total} 辆"
+            )
+            continue
+        names = set(instance_names(platform))
+        roots = 0
+        for index in range(total):
+            target = command_chain_target(platform, index)
+            if not target:
+                roots += 1
+            elif target not in names:
+                problems.append(f"上级 {target} 不存在")
+        depth = _chain_depth(platform, total)
+        if depth == 0:
+            problems.append("指挥链有环")
+        # 营级编制每营一个根（营长车）；只有连级时每连各是一个根
+        if platform.org_companies > 0:
+            wanted_roots = max(1, total // (platform.org_per_unit * platform.org_companies))
+        else:
+            wanted_roots = max(1, total // max(1, platform.org_per_unit))
+        if roots != wanted_roots:
+            problems.append(f"指挥链应有 {wanted_roots} 个根，实际 {roots} 个")
+        if platform.org_per_unit <= 0:
+            problems.append("编成缺少每连数量")
+        details.append(f"{plan.detail()}，{roots} 个根、{depth} 层")
+    if problems:
+        return [_check("编制", False, "；".join(problems))]
+    return [_check("编制", True, "；".join(details))]
 
 
 def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
@@ -590,6 +695,7 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
 
     # 总量检查只查少给；逐（阵营, 角色）比对才能抓住“2 架写成 4 架”
     checks += _role_count_checks(requirement, laydown)
+    checks += _organization_checks(requirement, laydown)
 
     range_match = RADAR_RANGE_RE.search(requirement)
     if range_match:
@@ -1856,6 +1962,84 @@ def _apply_models(laydown: Laydown, requirement: str) -> None:
                 point.speed_kts = clamped_speed
 
 
+def _organization_plans(requirement: str) -> list[OrgPlan]:
+    """需求里的编成计划（阵营 + 兵种 + 营/连/每连数量）。
+
+    独立成函数是为了让数量核对、能力边界与归一化三处用同一份口径——三处
+    各写一套正则，迟早出现“边界放行但数量按错的基数核对”的分裂。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        编成计划列表；没有可识别编成时为空。
+    """
+    return plan_organizations(requirement, _side_before)
+
+
+def _apply_organization(laydown: Laydown, requirement: str) -> None:
+    """按需求里的编成覆写平台数量，并记下“每连几辆”。
+
+    “1 个装甲营下辖 3 个坦克连，每连 3 辆”一共 9 辆，而模型通常只写
+    `count: 3`（把连数当车数）。这里用确定性解析的结果覆盖总数，同时记下
+    连级结构，供渲染层生成 `command_chain`。
+
+    同一（阵营, 兵种）出现多个平台声明时逐个吸收到第一个：编成已经把总数
+    定死，多出来的声明只会让数量对不上。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    plans = _organization_plans(requirement)
+    if not plans:
+        return
+    for plan in plans:
+        role = role_by_key(plan.role_key)
+        if role is None:
+            continue
+        matches = [
+            platform
+            for platform in laydown.platforms
+            if platform.side == plan.side
+            and platform.domain != "space"
+            and (role_by_key(platform.role) or role_by_name(platform.name)) is role
+        ]
+        if matches:
+            target = matches[0]
+            for extra in matches[1:]:
+                laydown.auto_notes.append(
+                    f"{extra.name} 与 {target.name} 同属{plan.branch}编制，合并计入 {plan.total} 辆"
+                )
+                laydown.platforms.remove(extra)
+        else:
+            # 需求明确写了几营几连，模型一个平台都没给时按编成补一个
+            target = PlatformSpec(
+                name=f"{plan.side}_{plan.role_key}",
+                side=plan.side,
+                role=plan.role_key,
+                domain=role.domain,
+                count=plan.total,
+            )
+            laydown.platforms.append(target)
+            laydown.auto_notes.append(
+                f"模型未声明{plan.branch}编制，按需求补出 {plan.total} 辆"
+            )
+        if target.count != plan.total:
+            laydown.auto_notes.append(
+                f"{target.name} 按编制取 {plan.total} 辆（{plan.detail()}，模型给 {target.count}）"
+            )
+            target.count = plan.total
+        if target.role != plan.role_key:
+            laydown.auto_notes.append(
+                f"{target.name} 角色按编制取 {plan.role_key}（模型给 {target.role or '空'}）"
+            )
+            target.role = plan.role_key
+        target.org_unit = plan.branch
+        target.org_companies = plan.companies if plan.battalions else 0
+        target.org_per_unit = plan.per_company
+
+
 def _apply_roles(laydown: Laydown) -> None:
     """按角色补齐域、必备装备与高度速度，并把纠偏写进 `auto_notes`。
 
@@ -2929,6 +3113,8 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
         requirement: 用户原始需求。
     """
     _apply_models(laydown, requirement)
+    # 编成要在角色补齐之前落：营/连/每连数量决定平台总数，补齐装备时才能一次到位
+    _apply_organization(laydown, requirement)
     _apply_roles(laydown)
     # 需求只给一个区域坐标时，先给缺位置的平台补上；卫星由 _apply_orbits 处理
     _fill_missing_positions(laydown, requirement)
