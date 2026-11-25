@@ -61,18 +61,36 @@ EQUIP_CODE = {
     "gun": "G",
     "artillery": "A",
     "rocket": "K",
+    "mortar": "P",
+    "spaa": "F",
+    "atgm": "V",
     "arm": "H",
     "tbm": "T",
 }
 
 # 火力装备名到武器名，武器名同时用作 platform_type 内的 weapon 实例名
-MISSILE_WEAPON = {"aam": "AAM", "sam": "SAM", "gun": "GUN", "arm": "ARM", "tbm": "TBM"}
+MISSILE_WEAPON = {
+    "aam": "AAM",
+    "sam": "SAM",
+    "gun": "GUN",
+    "spaa": "SPAA",
+    "atgm": "ATGM",
+    "arm": "ARM",
+    "tbm": "TBM",
+}
 
-# 会挂武器块的装备；弹量/射程/装填参数参与类型命名，四者共用一套后缀规则
-FIRE_ITEMS = ("aam", "sam", "gun", "arm", "tbm")
+# 会挂武器块的装备；弹量/射程/装填参数参与类型命名，共用一套后缀规则
+FIRE_ITEMS = ("aam", "sam", "gun", "spaa", "atgm", "arm", "tbm")
 
 # 直瞄火炮的默认交战距离（km）：坦克主炮的有效直瞄距离就是这个量级
 DEFAULT_GUN_RANGE_KM = 3.0
+# 自行高炮默认交战距离（km）：按斜距算。3 km 高度、4 km 水平的飞机斜距
+# 已到 5 km，套坦克炮的 3 km 会在飞机飞到头顶前一直不开火，所以留到 6 km。
+DEFAULT_SPAA_RANGE_KM = 6.0
+# 反坦克导弹默认交战距离（km）：模板在 3 km 实测命中，4 km 留一点余量
+DEFAULT_ATGM_RANGE_KM = 4.0
+# 迫击炮默认交战距离（km）：落在 60mm 射表带中部
+DEFAULT_MORTAR_RANGE_KM = 3.0
 # 反辐射导弹的默认交战距离（km）：模板能量在 40 km 量级可稳定命中
 DEFAULT_ARM_RANGE_KM = 40.0
 # 弹道导弹默认射程（km）：模板按 300 km 级装订，更远交给需求门限
@@ -259,6 +277,52 @@ ROCKET_TABLES: tuple[FireTable, ...] = (
     ),
 )
 
+# 迫击炮射表：官方 `demos/fires/types` 的 60mm/120mm 两表，射程带接成
+# 1.6–5.15 km。与管式炮同用 maximum_ordinate 三列语法，但战斗部用分级杀伤，
+# 所以单独成族，避免和榴弹炮互相抢表。
+MORTAR_TABLES: tuple[FireTable, ...] = (
+    FireTable(
+        "MORTAR_60",
+        "60mm 迫击炮",
+        1.596,
+        3.68,
+        "maximum_ordinate",
+        (
+            2581.65, 2581.3, 2548.23, 2510.96, 2468.58, 2419.26,
+            2364.94, 2300.47, 2226.98, 2129.38, 2038.33,
+        ),
+        (
+            1596.07, 1868.87, 2063.09, 2272.4, 2458.37, 2675.11,
+            2850.41, 3075.58, 3277.17, 3359.59, 3680.16,
+        ),
+        (
+            46.21, 46.21, 45.56, 45.56, 44.66, 44.66,
+            43.51, 43.51, 42.76, 40.81, 40.81,
+        ),
+        family="mortar",
+    ),
+    FireTable(
+        "MORTAR_120",
+        "120mm 迫击炮",
+        2.915,
+        5.154,
+        "maximum_ordinate",
+        (
+            164.536, 190.664, 237.88, 281.871, 323.634, 389.047,
+            445.595, 521.39, 605.958, 711.545,
+        ),
+        (
+            2915.58, 2938.3, 3411, 3658.46, 3679.66, 4153.6,
+            4402.54, 4652.57, 4900.83, 5153.65,
+        ),
+        (
+            11.71, 11.71, 14.06, 15.31, 15.31, 18.01,
+            19.21, 20.71, 22.36, 24.16,
+        ),
+        family="mortar",
+    ),
+)
+
 # 间瞄火炮的默认交战距离：落在 152mm 表中间，够不到时由需求或实际距离改写
 DEFAULT_ARTILLERY_RANGE_KM = 20.0
 # 间瞄的发射间隔：一发弹道要飞 30–85 s，3 s 一发会在命中前把弹打光
@@ -319,6 +383,31 @@ def rocket_table(range_km: float | None) -> FireTable:
             abs(range_km - item.min_km), abs(range_km - item.max_km)
         ),
     )
+
+def mortar_table(range_km: float | None) -> FireTable:
+    """按交战距离挑迫击炮射表：覆盖该距离的表里取上限最小的一张。
+
+    60mm 与 120mm 表在 2.9–3.68 km 重叠；取上限最小等于优先用弹道更短的
+    60mm。带外由 `capability` 的 `mortar_range` 规则在解析前判掉。
+
+    Args:
+        range_km: 需求或实际交战距离（公里）；None 用默认距离。
+
+    Returns:
+        选中的射表。
+    """
+    if range_km is None:
+        range_km = DEFAULT_MORTAR_RANGE_KM
+    for table in MORTAR_TABLES:
+        if table.min_km <= range_km <= table.max_km:
+            return table
+    return min(
+        MORTAR_TABLES,
+        key=lambda item: min(
+            abs(range_km - item.min_km), abs(range_km - item.max_km)
+        ),
+    )
+
 
 # 每种空间域对应的 mover 与是否必须显式声明 spatial_domain
 DOMAIN_MOVER = {
@@ -580,6 +669,13 @@ def type_name(platform: PlatformSpec) -> str:
     if platform.domain == "space":
         # 卫星不挂装备，装备码恒为 B，光看名字分不清角色，用角色名补足可读性
         return f"{scope}_{(platform.role or 'satellite').upper()}"
+    if "mortar" in platform.equipment:
+        # 迫击炮与榴弹炮/火箭炮各有一套射表，射表 key 与距离都进类型名
+        table = mortar_table(platform.weapon_range_km)
+        name += f"_{table.key}"
+        if platform.weapon_range_km:
+            name += f"_r{platform.weapon_range_km:g}".replace(".", "p")
+        return name
     if "rocket" in platform.equipment:
         # 火箭炮的射表与交战距离都进类型名：同名类型只能有一份火力块与脚本
         table = rocket_table(platform.weapon_range_km)
@@ -895,6 +991,97 @@ def _gun_globals() -> list[str]:
     ]
 
 
+def _spaa_globals() -> list[str]:
+    """自行高炮的武器定义：弹丸与战斗部复用 `GUN_SHELL`。
+
+    探针 `workspace/experiments/s31_probe/probe_spaa.txt` 实测：同一条直线弹道
+    对迎面接近的飞机 3 km 命中（飞行 3.47 s）。高炮与坦克炮的差别只在交战
+    节奏——发射间隔由 `_shooter_block` 的 `fire_gap_sec` 压到 1 s，这里不重复
+    定义一份完全相同的弹丸类型，避免同名类型出现两份全局块。
+
+    Returns:
+        全局定义行；调用方需同时输出 `_gun_globals()`。
+    """
+    return [
+        "weapon SPAA WSF_EXPLICIT_WEAPON",
+        "   launched_platform_type GUN_SHELL",
+        "   weapon_effects GUN_EFFECT",
+        "   ignore_launch_platform_velocity true",
+        "end_weapon",
+        "",
+    ]
+
+
+def _atgm_globals() -> list[str]:
+    """反坦克导弹：制导 + 真值跟踪 + 近炸引信，专打机动地面目标。
+
+    探针 `workspace/experiments/s31_probe/probe_atgm.txt` 的两条硬结论写在这里：
+    `WSF_GROUND_TARGET_FUSE` 从地面车辆发射时 1 s 就判 MISS，必须换
+    `WSF_WEAPON_FUSE`；推力×时长不能超过 `fuel_mass × Isp`，否则武器初始化
+    直接失败。600 lbf / 18 s 的慢推在 3 km 实测飞行 15.63 s 命中行进坦克。
+
+    Returns:
+        全局定义行。
+    """
+    return [
+        "radar_signature ATGM_SIG",
+        "   constant 0.1 m^2",
+        "end_radar_signature",
+        "",
+        "aero ATGM_AERO WSF_AERO",
+        "   mach_and_cd    0.0 0.40",
+        "   mach_and_cd    0.5 0.40",
+        "   mach_and_cd    1.0 0.50",
+        "   reference_area 0.13635 ft2",
+        "   cl_max 10.0",
+        "   aspect_ratio 17.7",
+        "   oswalds_factor 0.9",
+        "end_aero",
+        "",
+        "weapon_effects ATGM_EFFECT WSF_GRADUATED_LETHALITY",
+        "   radius_and_pk 20.0 m 0.8",
+        "end_weapon_effects",
+        "",
+        "platform_type ATGM_MISSILE WSF_PLATFORM",
+        "   category WEAPON",
+        "   radar_signature ATGM_SIG",
+        "   mover WSF_GUIDED_MOVER",
+        "      total_mass       188.0 lbm",
+        "      fuel_mass         61.0 lbm",
+        "      specific_impulse 222.0 sec",
+        "      thrust           600.0 lbf",
+        "      thrust_duration   18.0 sec",
+        "      update_interval    0.10 s",
+        "      aero ATGM_AERO",
+        "   end_mover",
+        "   processor autopilot WSF_GUIDANCE_COMPUTER",
+        "      proportional_navigation_gain 30.0",
+        "      velocity_pursuit_gain        30.0",
+        "      g_bias                        1.0",
+        "      maximum_commanded_g          40.0 g",
+        "      update_interval               0.1 s",
+        "   end_processor",
+        "   processor tracker WSF_PERFECT_TRACKER",
+        "      update_interval 0.10 s",
+        "   end_processor",
+        "   processor fuse WSF_WEAPON_FUSE",
+        "      update_interval 0.01 sec",
+        "      fine_update_interval 0.005 sec",
+        "      gross_proximity_range 100 m",
+        "      hit_proximity_range 5 m",
+        "      use_current_target",
+        "   end_processor",
+        "end_platform_type",
+        "",
+        "weapon ATGM WSF_EXPLICIT_WEAPON",
+        "   launched_platform_type ATGM_MISSILE",
+        "   launch_delta_v 10.0 0.0 0.0 m/s",
+        "   weapon_effects ATGM_EFFECT",
+        "end_weapon",
+        "",
+    ]
+
+
 def _indirect_globals(keys: set[str]) -> list[str]:
     """间瞄火力（管式炮与火箭炮）的全局构件：射表、战斗部、隐式武器与弹丸。
 
@@ -909,7 +1096,7 @@ def _indirect_globals(keys: set[str]) -> list[str]:
         全局定义行。
     """
     lines: list[str] = []
-    for table in ARTILLERY_TABLES + ROCKET_TABLES:
+    for table in ARTILLERY_TABLES + ROCKET_TABLES + MORTAR_TABLES:
         if table.key not in keys:
             continue
         if table.table_syntax == "elevation_angle_table":
@@ -943,8 +1130,8 @@ def _indirect_globals(keys: set[str]) -> list[str]:
                 + " end_time_of_flight_values",
                 "   end_fires_table",
             ]
-        if table.family == "rocket":
-            # 火箭弹用官方分级杀伤：单发在 250 m 内只有 0.5 概率，靠齐射补
+        if table.family in ("rocket", "mortar"):
+            # 火箭弹与迫击炮弹都用官方分级杀伤：单发在 250 m 内只有 0.5 概率
             effects_lines = [
                 "   radius_and_pk 250.0 m 0.50",
                 "   radius_and_pk 65.0 m 0.90",
@@ -1112,6 +1299,7 @@ def _shooter_block(
     envelope_km: float = MISSILE_LAUNCH_ENVELOPE_KM,
     omni: bool = False,
     emitter_only: bool = False,
+    fire_gap_sec: float = DEFAULT_FIRE_GAP_SEC,
 ) -> list[str]:
     """自动交战脚本：每隔几秒找发射包线内最近的敌方平台开一炮。
 
@@ -1137,6 +1325,8 @@ def _shooter_block(
             也应该允许侧向开火，不能套飞机的机头朝向约束。
         emitter_only: 只对开着传感器的平台开火（反辐射导弹用）。传感器全关的
             目标不发射，避免把“打辐射源”退化成“打任何目标”。
+        fire_gap_sec: 相邻两次发射的间隔；高炮 1 s、反坦克导弹 5 s，
+            其余弹种沿用 3 s。
 
     Returns:
         渲染出的 processor 块行。
@@ -1151,9 +1341,9 @@ def _shooter_block(
         f"         double OFF_BORESIGHT = {FIRE_OFF_BORESIGHT_DEG:g};",
         f"         bool OMNI = {'true' if omni else 'false'};",
         f"         bool EMITTER_ONLY = {'true' if emitter_only else 'false'};",
-        f"         double FIRE_GAP = {DEFAULT_FIRE_GAP_SEC:g};",
+        f"         double FIRE_GAP = {fire_gap_sec:g};",
         f"         double RELOAD_WAIT = {DEFAULT_RELOAD_SEC:g};",
-        f"         double next_shot = {DEFAULT_FIRE_GAP_SEC:g};",
+        f"         double next_shot = {fire_gap_sec:g};",
         "      end_script_variables",
         "      update_interval 1 sec",
         "      on_update",
@@ -1534,6 +1724,11 @@ def _platform_type_block(
         (item for item in FIRE_ITEMS if item in platform.equipment),
         key=lambda item: item not in ("arm", "tbm"),
     )
+    if "mortar" in platform.equipment:
+        # 迫击炮走隐式武器 + 按坐标射击，与榴弹炮同链路但射表族不同
+        table = mortar_table(platform.weapon_range_km)
+        lines += _artillery_weapon_block(table)
+        lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     if "rocket" in platform.equipment:
         # 火箭炮与管式炮共用隐式武器链路，但表是 elevation 三列、且要齐射
         table = rocket_table(platform.weapon_range_km)
@@ -1554,6 +1749,10 @@ def _platform_type_block(
         if set(fire_items) & {"aam", "sam"}
         else DEFAULT_ARM_RANGE_KM
         if "arm" in fire_items
+        else DEFAULT_SPAA_RANGE_KM
+        if "spaa" in fire_items
+        else DEFAULT_ATGM_RANGE_KM
+        if "atgm" in fire_items
         else DEFAULT_GUN_RANGE_KM
     )
     weapon_range_m = (platform.weapon_range_km or default_range_km) * 1000.0
@@ -1566,21 +1765,37 @@ def _platform_type_block(
         )
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
     if fire_items:
-        direct = fire_items[0] == "gun"
-        anti_radiation = fire_items[0] == "arm"
-        ballistic = fire_items[0] == "tbm"
-        lines += _shooter_block(
-            fire_items[0],
-            weapon_range_m,
-            DEFAULT_GUN_RANGE_KM
-            if direct
+        primary = fire_items[0]
+        direct = primary in ("gun", "spaa")
+        anti_radiation = primary == "arm"
+        ballistic = primary == "tbm"
+        envelope_km = (
+            DEFAULT_SPAA_RANGE_KM
+            if primary == "spaa"
+            else DEFAULT_ATGM_RANGE_KM
+            if primary == "atgm"
+            else DEFAULT_GUN_RANGE_KM
+            if primary == "gun"
             else DEFAULT_ARM_RANGE_KM
             if anti_radiation
             else DEFAULT_TBM_RANGE_KM
             if ballistic
-            else MISSILE_LAUNCH_ENVELOPE_KM,
-            omni=direct,
+            else MISSILE_LAUNCH_ENVELOPE_KM
+        )
+        fire_gap_sec = (
+            1.0
+            if primary == "spaa"
+            else 5.0
+            if primary == "atgm"
+            else DEFAULT_FIRE_GAP_SEC
+        )
+        lines += _shooter_block(
+            primary,
+            weapon_range_m,
+            envelope_km,
+            omni=direct or primary == "atgm",
             emitter_only=anti_radiation,
+            fire_gap_sec=fire_gap_sec,
         )
     # 有雷达或需要共享航迹时才挂处理器，避免空处理器被引擎忽略
     if "radar" in platform.equipment or "comm" in platform.equipment:
@@ -1681,10 +1896,15 @@ def _globals(laydown: Laydown) -> list[str]:
         lines += _arm_globals()
     if "tbm" in equipment:
         lines += _tbm_globals()
-    # 直瞄弹药与导弹是两套独立构件，互不依赖
-    if "gun" in equipment:
+    # 直瞄弹药与导弹是两套独立构件，互不依赖；高炮复用坦克炮弹丸，
+    # 所以只多输出一条 SPAA 武器定义
+    if "gun" in equipment or "spaa" in equipment:
         lines += _gun_globals()
-    # 间瞄只输出真正用到的射表（155/152/火箭炮可能同时出现）
+    if "spaa" in equipment:
+        lines += _spaa_globals()
+    if "atgm" in equipment:
+        lines += _atgm_globals()
+    # 间瞄只输出真正用到的射表（榴弹炮/火箭炮/迫击炮可能同时出现）
     indirect_keys = {
         artillery_table(platform.weapon_range_km).key
         for platform in laydown.platforms
@@ -1693,6 +1913,10 @@ def _globals(laydown: Laydown) -> list[str]:
         rocket_table(platform.weapon_range_km).key
         for platform in laydown.platforms
         if "rocket" in platform.equipment
+    } | {
+        mortar_table(platform.weapon_range_km).key
+        for platform in laydown.platforms
+        if "mortar" in platform.equipment
     }
     if indirect_keys:
         lines += _indirect_globals(indirect_keys)

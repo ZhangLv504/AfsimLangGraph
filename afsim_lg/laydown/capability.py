@@ -11,7 +11,7 @@
 import re
 from dataclasses import dataclass
 
-from afsim_lg.laydown.render import ARTILLERY_TABLES, ROCKET_TABLES
+from afsim_lg.laydown.render import ARTILLERY_TABLES, MORTAR_TABLES, ROCKET_TABLES
 
 # (正则, 类别, 原因)
 _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
@@ -30,15 +30,6 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         ),
         "organization",
         "编制层级/聚合单元不在当前 Laydown 模型",
-    ),
-    (
-        # 坦克/步战车（直瞄）、管式间瞄火炮与多管火箭炮已进目录；
-        # 这里只剩要专用弹道/射表的：迫击炮、高炮与反坦克导弹
-        re.compile(
-            r"(迫击炮|自行高炮|高射炮|反坦克导弹|反坦克炮)"
-        ),
-        "ground_vehicle",
-        "迫击炮/高炮/反坦克导弹不在当前目录",
     ),
     (
         re.compile(
@@ -309,6 +300,70 @@ def _tbm_range_items(requirement: str) -> list["CapabilityItem"]:
     ]
 
 
+_MORTAR_WORDS = re.compile(r"(迫击炮|mortar)")
+_SPAA_WORDS = re.compile(r"(自行高炮|高射炮|高炮|spaa)")
+_ATGM_WORDS = re.compile(r"(反坦克导弹|反坦克炮|atgm)")
+
+
+def _vehicle_range_items(requirement: str) -> list["CapabilityItem"]:
+    """检查三类地面车辆火力的射程是否落在各自模板带内。
+
+    迫击炮有两张射表（1.6–5.15 km），高炮是 3 km 直线弹道，反坦克导弹的
+    慢推模板按 4 km 装订。射程带外硬拦，比“把需求射程直接写进模板”诚实：
+    射表查不到时引擎只会得到一发注定脱靶的弹。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        命中带外射程时的判定项；否则空列表。
+    """
+    match = _ARTILLERY_RANGE_RE.search(requirement)
+    if not match:
+        return []
+    range_km = float(match.group(1))
+    bands: tuple[tuple[re.Pattern[str], str, str, str, bool], ...] = (
+        (
+            _MORTAR_WORDS,
+            "mortar_range",
+            "迫击炮",
+            "、".join(
+                f"{table.min_km:g}–{table.max_km:g}" for table in MORTAR_TABLES
+            ),
+            any(table.min_km <= range_km <= table.max_km for table in MORTAR_TABLES),
+        ),
+        (
+            _SPAA_WORDS,
+            "spaa_range",
+            "自行高炮",
+            "0.5–6",
+            0.5 <= range_km <= 6.0,
+        ),
+        (
+            _ATGM_WORDS,
+            "atgm_range",
+            "反坦克导弹",
+            "1–6",
+            1.0 <= range_km <= 6.0,
+        ),
+    )
+    items: list[CapabilityItem] = []
+    for words, category, label, band, in_range in bands:
+        if not words.search(requirement) or in_range:
+            continue
+        items.append(
+            CapabilityItem(
+                "unsupported",
+                category,
+                match.group(0),
+                f"{label}只支持 {band} km，{range_km:g} km 超出当前弹道模板",
+                match.span(),
+                "hard",
+            )
+        )
+    return items
+
+
 def scan(requirement: str) -> CapabilityReport:
     """扫描需求里的能力边界项。
 
@@ -334,6 +389,7 @@ def scan(requirement: str) -> CapabilityReport:
             )
     items.extend(_artillery_range_items(requirement))
     items.extend(_rocket_range_items(requirement))
+    items.extend(_vehicle_range_items(requirement))
     items.extend(_tbm_range_items(requirement))
     for pattern, category, reason in _APPROXIMATED_RULES:
         for match in pattern.finditer(requirement):

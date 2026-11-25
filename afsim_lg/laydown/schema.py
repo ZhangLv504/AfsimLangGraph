@@ -16,7 +16,9 @@ Side = Literal["red", "blue", "green", "white"]
 Domain = Literal["air", "ground", "surface", "subsurface", "space"]
 # 探测/侦察/干扰/通信是态势层构件，aam/sam 是导弹火力构件，
 # gun 是直瞄火炮（坦克/步战车），artillery 是管式间瞄火炮（自行火炮/榴弹炮），
-# rocket 是多管火箭炮（齐射、elevation 射表），arm 是反辐射导弹（被动导引头）
+# rocket 是多管火箭炮，mortar 是迫击炮（maximum_ordinate 射表），
+# spaa 是自行高炮（直线弹丸 + 1 s 连射），atgm 是反坦克导弹（近炸引信），
+# arm 是反辐射导弹（被动导引头）
 Equipment = Literal[
     "radar",
     "eoir",
@@ -28,6 +30,9 @@ Equipment = Literal[
     "gun",
     "artillery",
     "rocket",
+    "mortar",
+    "spaa",
+    "atgm",
     "arm",
     "tbm",
 ]

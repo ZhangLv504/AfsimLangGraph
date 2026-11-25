@@ -2628,3 +2628,32 @@ def test_tbm_check_requires_long_flight():
     assert ok and ok[0]["ok"] is True
     bad = build._tbm_checks(laydown, {"indirect_flights": [12.0]})
     assert bad and bad[0]["ok"] is False
+
+
+def test_ground_vehicle_fire_renders_and_counts_once():
+    """地面车辆剩余火力：三种弹道各自渲染，“反坦克”只算一种角色。"""
+    counts = build._declared_role_counts(
+        "红方 1 辆反坦克导弹发射车和 1 辆自行高炮，仿真 120 秒"
+    )
+    assert counts == {("red", "atgm"): 1, ("red", "spaa"): 1}
+    laydown = Laydown(
+        duration_sec=120,
+        platforms=[
+            P(name="red_spaa", side="red", role="spaa", domain="ground",
+              equipment=["spaa"], route=[W(lat=34.0, lon=119.0)]),
+            P(name="red_mortar", side="red", role="mortar", domain="ground",
+              equipment=["mortar"], weapon_range_km=3.5,
+              route=[W(lat=34.0, lon=119.0)]),
+            P(name="red_atgm", side="red", role="atgm", domain="ground",
+              equipment=["atgm"], route=[W(lat=34.0, lon=119.0)]),
+        ],
+    )
+    text = render(laydown)["main.txt"]
+    assert "weapon SPAA WSF_EXPLICIT_WEAPON" in text
+    assert "launch_computer MORTAR_60_LC" in text
+    assert "platform_type ATGM_MISSILE WSF_PLATFORM" in text
+    assert "processor fuse WSF_WEAPON_FUSE" in text
+    assert "MORTAR_60" in type_name(laydown.platforms[1])
+    checks = build._ground_fire_checks(laydown, {"indirect_flights": [3.5, 40.8, 15.6]})
+    assert [check["name"] for check in checks] == ["高炮直瞄", "反坦克导弹"]
+    assert all(check["ok"] for check in checks)

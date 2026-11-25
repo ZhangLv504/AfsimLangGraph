@@ -24,6 +24,9 @@ from afsim_lg.config import get_settings
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
+    DEFAULT_ATGM_RANGE_KM,
+    DEFAULT_MORTAR_RANGE_KM,
+    DEFAULT_SPAA_RANGE_KM,
     DEFAULT_TBM_RANGE_KM,
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_WEAPON_RANGE_KM,
@@ -33,6 +36,7 @@ from afsim_lg.laydown.render import (
     _artillery_weapon_block,
     _space_type_block,
     artillery_table,
+    mortar_table,
     rocket_table,
     EVENT_ENABLES,
     _globals,
@@ -79,6 +83,10 @@ def _scene_weapon_range(platform: PlatformSpec) -> float:
         return DEFAULT_TBM_RANGE_KM * 1000.0
     if "arm" in platform.equipment:
         return DEFAULT_ARM_RANGE_KM * 1000.0
+    if "spaa" in platform.equipment:
+        return DEFAULT_SPAA_RANGE_KM * 1000.0
+    if "atgm" in platform.equipment:
+        return DEFAULT_ATGM_RANGE_KM * 1000.0
     direct = "gun" in platform.equipment and not ({"aam", "sam"} & set(platform.equipment))
     return (DEFAULT_GUN_RANGE_KM if direct else DEFAULT_WEAPON_RANGE_KM) * 1000.0
 
@@ -200,6 +208,11 @@ def _platform_type_block(
         lines.append("   spatial_domain air")
     lines += [f"   mover {mover_of(platform)}", "   end_mover", ""]
 
+    if "mortar" in platform.equipment:
+        # 迫击炮与榴弹炮共用隐式武器链路，差别在射表族与战斗部
+        table = mortar_table(platform.weapon_range_km)
+        lines += _artillery_weapon_block(table)
+        lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     if "rocket" in platform.equipment:
         # 火箭炮与管式炮共用隐式武器链路，差别在 elevation 表与齐射发数
         table = rocket_table(platform.weapon_range_km)

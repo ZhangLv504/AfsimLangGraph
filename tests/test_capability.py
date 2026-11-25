@@ -203,3 +203,20 @@ def test_scan_tbm_supported_band_and_limits():
     assert [item.category for item in report.hard] == ["tbm_range"]
     report = scan("红方 1 枚洲际弹道导弹，仿真 600 秒")
     assert "weapon_or_sensor" in [item.category for item in report.hard]
+
+
+def test_scan_ground_vehicle_fire_supported_bands():
+    """迫击炮/高炮/反坦克导弹不再硬拦，但射程带外仍要拦。"""
+    for requirement in (
+        "红方 1 门迫击炮在 34 度北 119 度东，射程 3.5 公里，仿真 120 秒",
+        "红方 1 辆自行高炮在 34 度北 119 度东，射程 6 公里，仿真 120 秒",
+        "红方 1 辆反坦克导弹发射车在 34 度北 119 度东，射程 4 公里，仿真 120 秒",
+    ):
+        assert scan(requirement).items == (), requirement
+    for requirement, category in (
+        ("红方 1 门迫击炮射程 20 公里，仿真 120 秒", "mortar_range"),
+        ("红方 1 辆自行高炮射程 10 公里，仿真 120 秒", "spaa_range"),
+        ("红方 1 辆反坦克导弹发射车射程 20 公里，仿真 120 秒", "atgm_range"),
+    ):
+        report = scan(requirement)
+        assert [item.category for item in report.hard] == [category], requirement

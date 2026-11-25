@@ -144,6 +144,21 @@ ROLES: tuple[Role, ...] = (
         "ground", ("rocket",), (0.0, 0.0), (0.0, 25.0),
     ),
     Role(
+        "mortar", "迫击炮",
+        ("自行迫击炮", "迫击炮", "mortar"),
+        "ground", ("mortar",), (0.0, 0.0), (0.0, 25.0),
+    ),
+    Role(
+        "spaa", "自行高炮",
+        ("自行高炮", "高射炮", "防空炮", "高炮", "spaa", "aaa"),
+        "ground", ("spaa",), (0.0, 0.0), (0.0, 30.0),
+    ),
+    Role(
+        "atgm", "反坦克导弹发射车",
+        ("反坦克导弹发射车", "反坦克导弹", "反坦克炮", "atgm"),
+        "ground", ("atgm",), (0.0, 0.0), (0.0, 30.0),
+    ),
+    Role(
         "satellite", "卫星",
         ("卫星", "航天器", "satellite"),
         # 卫星没有航路：星下点来自 route[0]，初态由 orbit_alt_km/orbit_incl_deg 决定
@@ -205,8 +220,15 @@ def role_by_name(name: str) -> Role | None:
 
 
 def role_mentioned(requirement: str, role: Role) -> bool:
-    """需求是否点名了这个角色（中英文写法都算）。"""
-    return any(alias in requirement for alias in role.aliases)
+    """需求是否点名了这个角色（中英文写法都算）。
+
+    “反坦克导弹发射车”里含“坦克”，但那不是坦克平台；做角色覆盖检查时要
+    先把“反坦克”这一类修饰剥掉，否则会被误判成“需求还点名了坦克”。
+    """
+    text = requirement
+    if role.key == "tank":
+        text = text.replace("反坦克", "")
+    return any(alias in text for alias in role.aliases)
 
 
 def catalog_text() -> str:

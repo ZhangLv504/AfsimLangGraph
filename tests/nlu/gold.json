@@ -1675,6 +1675,112 @@
       ],
       "duration_sec": 300,
       "note": "带外射程硬拦：600 km 飞行时间超出常规仿真窗口"
+    },
+    {
+      "id": "g64-spaa",
+      "requirement": "红方 1 辆自行高炮在 34 度北 119 度东，射程 6 公里；蓝方 1 架战斗机在正东 3 公里外、高度 3000 米，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "spaa",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "spaa",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "自行高炮：GUN_SHELL 直线弹道 + 1 s 连射；3 km 外 3000 m 高度的飞机要真命中，飞行时间 ≤6 s"
+    },
+    {
+      "id": "g65-mortar",
+      "requirement": "红方 1 门迫击炮在 34 度北 119 度东，射程 3.5 公里；蓝方 1 个指挥所在正东 3 公里外，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "mortar",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "mortar",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "迫击炮：60mm maximum_ordinate 射表 + 分级杀伤；弧线飞行 40 s 级，时长必须给够"
+    },
+    {
+      "id": "g66-atgm",
+      "requirement": "红方 1 辆反坦克导弹发射车在 34 度北 119 度东，射程 4 公里；蓝方 1 个指挥所在正东 3 公里外，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "atgm",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "command_post",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "atgm",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "反坦克导弹：制导 + 近炸引信；命中飞行时间要求 ≥5 s，且“反坦克”不得被当成坦克角色"
+    },
+    {
+      "id": "g67-mortar-out-of-range",
+      "requirement": "红方 1 门迫击炮在 34 度北 119 度东，射程 20 公里，仿真 120 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "迫击炮射程只支持 1.596–5.154 km，20 km 没有可用射表"
+      ],
+      "duration_sec": 300,
+      "note": "带外射程硬拦：20 km 超出两张迫击炮射表的覆盖带"
     }
   ]
 }

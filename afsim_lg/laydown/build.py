@@ -37,13 +37,18 @@ from afsim_lg.laydown.platforms import (
 )
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
+    DEFAULT_ATGM_RANGE_KM,
     DEFAULT_GUN_RANGE_KM,
+    DEFAULT_MORTAR_RANGE_KM,
+    DEFAULT_SPAA_RANGE_KM,
     DEFAULT_TBM_RANGE_KM,
     DEFAULT_RADAR_RANGE_NM,
     DEFAULT_WEAPON_RANGE_KM,
     ARTILLERY_TABLES,
+    MORTAR_TABLES,
     ROCKET_TABLES,
     artillery_table,
+    mortar_table,
     rocket_table,
     EARTH_RADIUS_KM,
     destination,
@@ -100,9 +105,9 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 需求里每提到一个阵营，就必须为该阵营单独输出至少一个平台对象。写“蓝方 1 架战斗机在对面空域”时，要输出一个 side 为 blue 的独立平台，不能并入红方。
 - 需求用“和/以及/、”并列多个平台时（如“2 架战斗机和 1 艘驱逐舰”），每个平台单独输出一个对象；水面舰艇、潜艇、地面雷达站同样是平台，不能因为它在句子里像背景描述就省略，也不要把两个不同角色合并成一个对象。
 - domain 只能是 air / ground / surface / subsurface（卫星用 space）。
-- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）、arm（反辐射导弹）。
+- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）、mortar（迫击炮）、spaa（自行高炮）、atgm（反坦克导弹）、arm（反辐射导弹）、tbm（弹道导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
-- 火箭炮挂 rocket，自行火炮/榴弹炮挂 artillery，坦克/步战车挂 gun；这三类由角色自动补齐，不用手写。火箭炮与管式炮的射程都填 weapon_range_km。
+- 火箭炮挂 rocket，自行火炮/榴弹炮挂 artillery，坦克/步战车挂 gun，迫击炮挂 mortar，自行高炮挂 spaa，反坦克导弹发射车挂 atgm；这些由角色自动补齐，不用手写。迫击炮/火箭炮/管式炮的射程填 weapon_range_km。
 - 弹道导弹挂 tbm（只挂地面发射车），需求写“弹道导弹/战术弹道导弹”时才挂，射程 50–300 公里。
 - 反辐射导弹挂 arm（只挂空中平台），需求写“反辐射/压制防空/SEAD”时才挂；挂 arm 后不要再加 aam/sam。它只打雷达/传感器开机的目标，雷达关机的目标不会发射。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
@@ -119,7 +124,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 同型多平台要写 spacing_km：需求给了“间距/间隔 N 公里”就写 N，否则写 1-3；spacing_bearing_deg 默认 90，不要留 0，否则几架飞机会叠在一个点上。
 - 需求写了“探测/发现/作用距离 N 公里”时填 radar_range_km；没写就不要填。
 - 预警机 / 侦察机 / 反潜机这类平台要带 radar（必要时加 esm 或 eoir）。
-- 火力与电子战装备（aam / sam / gun / artillery / rocket / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。坦克与步战车的 gun、自行火炮的 artillery、火箭炮的 rocket 由角色自动补齐，不用手写。
+- 火力与电子战装备（aam / sam / gun / artillery / rocket / mortar / spaa / atgm / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。坦克与步战车的 gun、自行火炮的 artillery、火箭炮的 rocket、迫击炮的 mortar、自行高炮的 spaa、反坦克导弹发射车的 atgm 由角色自动补齐，不用手写。
 - 不要虚构需求里没有的平台；潜艇不挂 radar、aam 与任何火炮，地面/水面平台不挂 aam，空中平台不挂 sam、gun、artillery 与 rocket。
 - 航母用 role carrier（surface 域，必备 radar/comm）；需求点名舰载机时按普通战斗机平台输出，甲板起降不建模，系统会把“舰载机/起降”标为近似。
 """
@@ -156,9 +161,12 @@ EQUIPMENT_WORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("侦察",), ("esm", "eoir")),
     (("干扰", "压制"), ("jammer",)),
     (("数据链", "通信", "组网", "共享"), ("comm",)),
-    (("导弹", "火力", "打击", "交战", "发射"), ("aam", "sam", "arm", "tbm")),
+    (("导弹", "火力", "打击", "交战", "发射"), ("aam", "sam", "atgm", "arm", "tbm")),
     (("反辐射", "反辐射导弹", "压制防空", "SEAD"), ("arm",)),
     (("弹道导弹", "战术弹道导弹", "TBM"), ("tbm",)),
+    (("迫击炮",), ("mortar",)),
+    (("自行高炮", "高射炮", "高炮", "防空炮"), ("spaa",)),
+    (("反坦克导弹", "反坦克炮"), ("atgm",)),
 )
 
 # 量词只收“平台个数”用的那几种；枚是弹药数，混进来会把平台数算错
@@ -240,6 +248,9 @@ DOMAIN_FORBIDDEN = {
         "gun": "潜艇不挂直瞄火炮",
         "artillery": "潜艇不挂间瞄火炮",
         "rocket": "潜艇不挂火箭炮",
+        "mortar": "潜艇不挂迫击炮",
+        "spaa": "潜艇不挂高炮",
+        "atgm": "潜艇不挂反坦克导弹",
         "arm": "潜艇不挂反辐射导弹",
         "tbm": "潜艇不挂弹道导弹",
     },
@@ -248,12 +259,17 @@ DOMAIN_FORBIDDEN = {
         "aam": "水面平台不挂空空导弹",
         "arm": "水面平台不挂反辐射导弹",
         "tbm": "水面平台不挂弹道导弹",
+        "mortar": "水面平台不挂迫击炮",
+        "atgm": "水面平台不挂反坦克导弹",
     },
     "air": {
         "sam": "空中平台不挂地空导弹",
         "gun": "空中平台不挂直瞄火炮",
         "artillery": "空中平台不挂间瞄火炮",
         "rocket": "空中平台不挂火箭炮",
+        "mortar": "空中平台不挂迫击炮",
+        "spaa": "空中平台不挂高炮",
+        "atgm": "空中平台不挂反坦克导弹",
         "tbm": "空中平台不挂弹道导弹",
     },
 }
@@ -266,11 +282,16 @@ EQUIPMENT_TERMS = {
     "rocket": ("火箭炮", "火箭弹", "齐射"),
     "arm": ("反辐射", "反辐射导弹", "压制防空", "雷达压制", "SEAD"),
     "tbm": ("弹道导弹", "战术弹道导弹", "TBM"),
+    "mortar": ("迫击炮",),
+    "spaa": ("自行高炮", "高炮", "高射炮", "防空炮"),
+    "atgm": ("反坦克导弹", "反坦克炮", "反坦克"),
 }
 
 # 会真的开火的装备。直瞄火炮与导弹共用交战判定，但默认射程不同——
 # 坦克主炮 3 km，导弹 12 km，混用会让“超出射程只验挂载”判错。
-FIRE_EQUIPMENT = ("aam", "sam", "gun", "artillery", "rocket", "arm", "tbm")
+FIRE_EQUIPMENT = (
+    "aam", "sam", "gun", "artillery", "rocket", "mortar", "spaa", "atgm", "arm", "tbm"
+)
 
 
 def _fire_range_km(platform: PlatformSpec) -> float:
@@ -282,6 +303,17 @@ def _fire_range_km(platform: PlatformSpec) -> float:
     if "arm" in platform.equipment:
         return min(
             platform.weapon_range_km or DEFAULT_ARM_RANGE_KM, DEFAULT_ARM_RANGE_KM
+        )
+    if "mortar" in platform.equipment:
+        table = mortar_table(platform.weapon_range_km)
+        return min(platform.weapon_range_km or DEFAULT_MORTAR_RANGE_KM, table.max_km)
+    if "spaa" in platform.equipment:
+        return min(
+            platform.weapon_range_km or DEFAULT_SPAA_RANGE_KM, DEFAULT_SPAA_RANGE_KM
+        )
+    if "atgm" in platform.equipment:
+        return min(
+            platform.weapon_range_km or DEFAULT_ATGM_RANGE_KM, DEFAULT_ATGM_RANGE_KM
         )
     if "rocket" in platform.equipment:
         table = rocket_table(platform.weapon_range_km)
@@ -396,7 +428,7 @@ def _declared_role_counts(requirement: str) -> dict[tuple[str, str], int]:
     Returns:
         (阵营, 角色 key) → 数量；没有可确定项时为空字典。
     """
-    counts: dict[tuple[str, str], int] = {}
+    matches: list[tuple[str, str, int, int, str, int]] = []
     for role_key, pattern in _ROLE_COUNT_PATTERNS:
         for match in pattern.finditer(requirement):
             lead = requirement[max(0, match.start() - 3) : match.start()]
@@ -409,8 +441,24 @@ def _declared_role_counts(requirement: str) -> dict[tuple[str, str], int]:
             value = int(raw) if raw.isdigit() else CN_NUMBERS.get(raw)
             if not value:
                 continue
-            key = (side, role_key)
-            counts[key] = counts.get(key, 0) + value
+            matches.append((side, role_key, match.start(), match.end(), raw, value))
+
+    counts: dict[tuple[str, str], int] = {}
+    # “反坦克导弹发射车”里的“反坦克导弹”会被同一角色的两条别名各命中一次，
+    # 不去重就会把“1 辆”读成 2 辆。短别名完全落在长别名里时只保留长的。
+    for side, role_key, start, end, raw, value in matches:
+        covered = any(
+            other_side == side
+            and other_role == role_key
+            and other_start <= start
+            and other_end >= end
+            and (other_start < start or other_end > end)
+            for other_side, other_role, other_start, other_end, _, _ in matches
+        )
+        if covered:
+            continue
+        key = (side, role_key)
+        counts[key] = counts.get(key, 0) + value
     return counts
 
 
@@ -555,12 +603,12 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
             )
         )
 
-    # 这里只核导弹：“N 枚”说的是导弹数量，坦克的“N 发”不是同一口径，
-    # 把 gun 算进来会让导弹场景因坦克默认 2 发判失败
+    # 这里核“按枚计”的弹种：坦克/高炮的“N 发”不是同一口径，把它们算进来
+    # 会让导弹场景因默认弹量判失败；反坦克导弹按枚计，所以要包含 atgm。
     fire = [
         platform
         for platform in laydown.platforms
-        if {"aam", "sam", "arm", "tbm"} & set(platform.equipment)
+        if {"aam", "sam", "atgm", "arm", "tbm"} & set(platform.equipment)
     ]
     quantity = _missile_quantity(requirement)
     demands = _side_quantities(requirement)
@@ -1081,6 +1129,12 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
             if platform.role == "mlrs"
             else "artillery"
             if platform.role == "spg"
+            else "mortar"
+            if platform.role == "mortar"
+            else "spaa"
+            if platform.role == "spaa"
+            else "atgm"
+            if platform.role == "atgm"
             else "gun"
             if platform.role in ("tank", "ifv")
             else "aam"
@@ -1107,12 +1161,12 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
-    # 弹药参数同样只落导弹：直瞄的弹量与射程由角色默认值决定，
+    # 弹药参数只落导弹/反坦克导弹：直瞄的弹量与射程由角色默认值决定，
     # 拿“射程 80 公里”去改坦克主炮只会造出一个不真实的高射程炮
     fire = [
         platform
         for platform in laydown.platforms
-        if {"aam", "sam", "arm", "tbm"} & set(platform.equipment)
+        if {"aam", "sam", "atgm", "arm", "tbm"} & set(platform.equipment)
     ]
     if not fire:
         return
@@ -1159,6 +1213,7 @@ def _apply_indirect_range(laydown: Laydown, range_km: float | None) -> None:
     families = (
         ("rocket", rocket_table, "火箭炮"),
         ("artillery", artillery_table, "间瞄"),
+        ("mortar", mortar_table, "迫击炮"),
     )
     platforms = [
         (platform, picker, label)
@@ -3449,7 +3504,7 @@ def _indirect_checks(laydown: Laydown, evidence: dict) -> list[dict]:
         检查项列表（0–1 项）。
     """
     if not any(
-        {"artillery", "rocket"} & set(platform.equipment)
+        {"artillery", "rocket", "mortar"} & set(platform.equipment)
         for platform in laydown.platforms
     ):
         return []
@@ -3490,6 +3545,46 @@ def _tbm_checks(laydown: Laydown, evidence: dict) -> list[dict]:
             f"命中飞行时间 {min(flights):g}–{max(flights):g} s（弹道要求 ≥60 s）",
         )
     ]
+
+
+def _ground_fire_checks(laydown: Laydown, evidence: dict) -> list[dict]:
+    """高炮/反坦克导弹弹道检查：用飞行时间区分“直瞄”与“制导”。
+
+    两种弹的射程都是几公里，光看命中无法证明用的是对应构件：高炮若误用
+    慢速制导弹会飞十几秒，反坦克导弹若退化成直瞄弹则一秒就到。探针实测
+    高炮 3.47 s、反坦克导弹 15.63 s，这里留一倍余量做门限。只有真的命中
+    才判，没命中时「火力交战」已经判失败。
+
+    Args:
+        laydown: 部署结构。
+        evidence: `parse_evt` 汇总出的证据。
+
+    Returns:
+        检查项列表（0–2 项）。
+    """
+    flights = evidence.get("indirect_flights") or []
+    if not flights:
+        return []
+    checks: list[dict] = []
+    if any("spaa" in platform.equipment for platform in laydown.platforms):
+        checks.append(
+            _check(
+                "高炮直瞄",
+                min(flights) <= 6.0,
+                f"命中飞行时间 {min(flights):g}–{max(flights):g} s"
+                "（直线弹道要求 ≤6 s）",
+            )
+        )
+    if any("atgm" in platform.equipment for platform in laydown.platforms):
+        checks.append(
+            _check(
+                "反坦克导弹",
+                max(flights) >= 5.0,
+                f"命中飞行时间 {min(flights):g}–{max(flights):g} s"
+                "（制导弹道要求 ≥5 s）",
+            )
+        )
+    return checks
 
 
 def _space_checks(
@@ -3639,6 +3734,7 @@ def _function_checks(
         )
     checks += _indirect_checks(laydown, evidence)
     checks += _tbm_checks(laydown, evidence)
+    checks += _ground_fire_checks(laydown, evidence)
     space_platforms = [
         platform for platform in laydown.platforms if platform.domain == "space"
     ]
@@ -3771,7 +3867,9 @@ def _resolve_tbm_mix(laydown: Laydown) -> None:
     Args:
         laydown: 部署结构，就地修改。
     """
-    other_fire = ("aam", "sam", "arm", "gun", "artillery", "rocket")
+    other_fire = (
+        "aam", "sam", "arm", "gun", "spaa", "atgm", "artillery", "rocket", "mortar"
+    )
     for platform in laydown.platforms:
         if "tbm" not in platform.equipment:
             continue
@@ -3799,7 +3897,9 @@ def _arm_only_without_emitter(
     Returns:
         是否属于“反辐射弹对无辐射源目标”的情形。
     """
-    other_fire = {"aam", "sam", "gun", "artillery", "rocket", "tbm"}
+    other_fire = {
+        "aam", "sam", "gun", "spaa", "atgm", "artillery", "rocket", "mortar", "tbm"
+    }
     arm_platforms = [
         platform for platform in fire_platforms if "arm" in platform.equipment
     ]

@@ -17,9 +17,12 @@ from dataclasses import dataclass
 
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
+    DEFAULT_ATGM_RANGE_KM,
+    DEFAULT_FIRE_GAP_SEC,
     DEFAULT_TBM_RANGE_KM,
     DEFAULT_GUN_RANGE_KM,
     DEFAULT_RADAR_RANGE_NM,
+    DEFAULT_SPAA_RANGE_KM,
     FIRE_ITEMS,
     MISSILE_LAUNCH_ENVELOPE_KM,
     _comm_block,
@@ -141,28 +144,44 @@ def jammer(frequency_mhz: float) -> Component:
 def shooter(item: str, range_m: float) -> Component:
     """自动交战脚本预设：弹种与射程进名字，不同射程各自一份。
 
-    直瞄（`gun`）的包线与离轴规则和导弹不同：包线 3 km、炮塔全向，必须把
-    这两个参数一并传下去，否则蓝图链路会退化成“导弹式”的 40 km/45°。
+    直瞄（`gun`/`spaa`）与反坦克导弹的包线、离轴和发射节奏和空空导弹不同：
+    炮塔全向、高炮 1 s 连射、反坦克导弹 5 s 一发，必须把这些参数一并传下去，
+    否则蓝图链路会退化成“导弹式”的 40 km/45°/3 s。
     """
     key = f"SHOOTER_{item.upper()}_{round(range_m)}M"
-    direct = item == "gun"
+    direct = item in ("gun", "spaa")
     anti_radiation = item == "arm"
     ballistic = item == "tbm"
+    envelope_km = (
+        DEFAULT_SPAA_RANGE_KM
+        if item == "spaa"
+        else DEFAULT_ATGM_RANGE_KM
+        if item == "atgm"
+        else DEFAULT_GUN_RANGE_KM
+        if item == "gun"
+        else DEFAULT_ARM_RANGE_KM
+        if anti_radiation
+        else DEFAULT_TBM_RANGE_KM
+        if ballistic
+        else MISSILE_LAUNCH_ENVELOPE_KM
+    )
+    fire_gap_sec = (
+        1.0
+        if item == "spaa"
+        else 5.0
+        if item == "atgm"
+        else DEFAULT_FIRE_GAP_SEC
+    )
     return Component(
         key=key,
         text=_rehead(
             _shooter_block(
                 item,
                 range_m,
-                DEFAULT_GUN_RANGE_KM
-                if direct
-                else DEFAULT_ARM_RANGE_KM
-                if anti_radiation
-                else DEFAULT_TBM_RANGE_KM
-                if ballistic
-                else MISSILE_LAUNCH_ENVELOPE_KM,
-                omni=direct,
+                envelope_km,
+                omni=direct or item == "atgm",
                 emitter_only=anti_radiation,
+                fire_gap_sec=fire_gap_sec,
             ),
             "processor shooter WSF_SCRIPT_PROCESSOR",
             f"processor {key} WSF_SCRIPT_PROCESSOR",
