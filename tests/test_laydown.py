@@ -151,6 +151,9 @@ def test_function_checks_report_equipment_activity():
             "jammings": 0,
             "messages": 8,
             "comm_delivery_ratio": 1.0,
+            # 通信链路按同一方核对，证据要能看出是哪台平台在探测/发消息
+            "detections_by_actor": {"red_fighter_1": 3},
+            "messages_by_actor": {"red_fighter_1": 8},
         },
     )
     by_name = {check["name"]: check for check in checks}
@@ -169,7 +172,8 @@ def test_function_checks_count_comm_instances():
                 side="red",
                 domain="air",
                 count=2,
-                equipment=["comm"],
+                # 有雷达才有航迹可上报；只有 comm 时“0 条消息”是合理的
+                equipment=["radar", "comm"],
                 route=[W(lat=30.0, lon=120.0)],
             )
         ]
@@ -177,7 +181,15 @@ def test_function_checks_count_comm_instances():
     by_name = {
         check["name"]: check
         for check in _function_checks(
-            laydown, {"messages": 0, "comm_delivery_ratio": 0.0, "detections": 2}
+            laydown,
+            {
+                "messages": 0,
+                "comm_delivery_ratio": 0.0,
+                "detections": 2,
+                "detections_by_actor": {"red_pair_1": 2},
+                "messages_by_actor": {},
+            },
+            requirement="红方 2 架战斗机数据链组网，发现目标后上报",
         )
     }
     assert by_name["通信链路"]["ok"] is False
@@ -2914,12 +2926,19 @@ def test_break_anchor_cycles_uses_requirement_coordinate():
 
 def test_orbit_velocity_vis_viva_for_ellipse():
     """椭圆轨道近地点速度按活力公式：必须高于同高度的圆速度。"""
-    from afsim_lg.laydown.render import EARTH_MU, EARTH_RADIUS_M, orbit_velocity
+    from afsim_lg.laydown.render import (
+        EARTH_MU,
+        EARTH_RADIUS_M,
+        geocentric_radius_km,
+        orbit_velocity,
+    )
 
     peri_km, apo_km = 500.0, 2000.0
     vn_c, ve_c, _ = orbit_velocity(0.0, peri_km, 0.0)
     vn_e, ve_e, _ = orbit_velocity(0.0, peri_km, 0.0, 0.0, apo_km)
-    radius = EARTH_RADIUS_M + peri_km * 1000.0
+    # 近地点半径按 WGS-84 换算：`initial_state_lla` 落在椭球上，用球半径
+    # 算速度会得到微椭圆（飞久了高度漂 ±20 km）
+    radius = geocentric_radius_km(0.0, peri_km) * 1000.0
     semi_major = 0.5 * (radius + EARTH_RADIUS_M + apo_km * 1000.0)
     want = math.sqrt(EARTH_MU * (2.0 / radius - 1.0 / semi_major))
     # 赤道顺行：地固系东向分量 = 惯性速度 - 自转线速度
@@ -2945,8 +2964,20 @@ def test_space_ellipse_and_tle_render_different_movers():
         ],
     )
     text = render(laydown)["main.txt"]
-    # 椭圆：初速大于圆速度（地面 500 km 圆轨道约 7115 m/s，椭圆约 7481 m/s）
-    assert "initial_state_lla 0n 119e 500 km 0.0 m/s 7481.5 m/s" in text
+    # 椭圆：初速大于圆速度（地面 500 km 圆轨道约 7610 m/s，椭圆约 7977 m/s）。
+    # 具体数值按 WGS-84 半径重算：`initial_state_lla` 落在椭球上，速度必须
+    # 用同一半径，否则轨道变成微椭圆、飞一小时高度会漂 ±20 km。
+    from afsim_lg.laydown.render import (
+        EARTH_MU,
+        EARTH_RADIUS_M,
+        geocentric_radius_km,
+    )
+
+    radius = geocentric_radius_km(0.0, 500.0) * 1000.0
+    semi_major = 0.5 * (radius + EARTH_RADIUS_M + 2000.0 * 1000.0)
+    inertial = math.sqrt(EARTH_MU * (2.0 / radius - 1.0 / semi_major))
+    # 渲染写的是地固系速度：赤道顺行处要减掉地球自转线速度
+    assert f"0.0 m/s {inertial - 7.2921159e-5 * radius:.1f} m/s" in text
     assert "mover WSF_NORAD_SPACE_MOVER" in text
     assert "      orbit\n" in text
     assert tle_lines[1] in text
@@ -3310,3 +3341,275 @@ def test_helicopter_ground_attack_gets_atgm():
     equipment = laydown.platforms[0].equipment
     assert "atgm" in equipment
     assert "aam" not in equipment
+
+
+def test_submarine_depth_below_hundred_meters_is_valid():
+    """"水下 120 米"是正常需求：深度不该把整份结构判非法。"""
+    platform = P(
+        name="blue_submarine",
+        side="blue",
+        role="submarine",
+        domain="subsurface",
+        route=[W(lat=30.0, lon=122.0, alt_m=-120.0)],
+    )
+    assert platform.route[0].alt_m == -120.0
+
+
+def test_apply_declared_sides_moves_role_named_once():
+    """“红方…另派 1 艘护卫舰”里的护卫舰只能属于红方，模型挂错也要改回来。"""
+    laydown = Laydown(
+        scenario="阵营",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=4,
+              route=[W(lat=30.0, lon=120.0)]),
+            P(name="blue_frigate", side="blue", role="frigate",
+              route=[W(lat=30.0, lon=122.0)]),
+        ],
+    )
+    build._apply_declared_sides(
+        laydown,
+        "红方 4 架战斗机分 2 批进入，每批间隔 40 秒，另派 1 艘护卫舰在 30 度北 122 度东海域",
+    )
+    frigate = laydown.platforms[1]
+    assert frigate.side == "red"
+    # 名字带阵营前缀时一起改，避免报告里出现“红方的 blue_xxx”
+    assert frigate.name == "red_frigate"
+    assert any("改判为 red" in note for note in laydown.auto_notes)
+
+
+def test_apply_declared_sides_keeps_both_sides_when_role_repeats():
+    """两方都有战斗机时，“只出现一次”不成立（实际出现两次），不能乱改。"""
+    laydown = Laydown(
+        scenario="双方",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter",
+              route=[W(lat=30.0, lon=120.0)]),
+            P(name="blue_fighter", side="blue", role="fighter",
+              route=[W(lat=30.2, lon=120.4)]),
+        ],
+    )
+    build._apply_declared_sides(laydown, "红方 1 架战斗机和蓝方 1 架战斗机接近")
+    assert [p.side for p in laydown.platforms] == ["red", "blue"]
+
+
+def test_apply_declared_positions_uses_each_clause():
+    """三处坐标各归各的平台，不能把第一处复制给所有平台。"""
+    laydown = Laydown(
+        scenario="多坐标",
+        duration_sec=600.0,
+        platforms=[
+            P(name="red_satellite", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=34.0, lon=119.0, alt_m=0.0)]),
+            P(name="red_radar_station", side="red", role="radar_site", domain="ground",
+              route=[W(lat=34.0, lon=119.0)]),
+            P(name="blue_destroyer", side="blue", role="destroyer", domain="surface",
+              route=[W(lat=34.0, lon=119.0)]),
+        ],
+    )
+    build._apply_declared_positions(
+        laydown,
+        "红方 1 颗侦察卫星在 34 度北 119 度东上空运行，另有 1 个地面雷达站在 "
+        "34 度北 119 度东；蓝方 1 艘驱逐舰在 30 度北 123 度东，仿真 600 秒",
+    )
+    points = {p.name: (p.route[0].lat, p.route[0].lon) for p in laydown.platforms}
+    assert points["red_radar_station"] == (34.0, 119.0)
+    assert points["blue_destroyer"] == (30.0, 123.0)
+    # 卫星星下点由 _apply_orbits 负责，这条规则不得改写
+    assert points["red_satellite"] == (34.0, 119.0)
+
+
+def test_apply_declared_positions_shifts_whole_route():
+    """落位要整条航路平移，只改首点会把航向和巡逻闭环拉歪。"""
+    laydown = Laydown(
+        scenario="平移",
+        duration_sec=180.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2,
+              route=[W(lat=31.0, lon=121.0, speed_kts=400.0),
+                     W(lat=31.5, lon=121.5, speed_kts=400.0)]),
+        ],
+    )
+    build._apply_declared_positions(
+        laydown, "红方 2 架战斗机在 30 度北 120 度东空域向东飞行，仿真 180 秒"
+    )
+    route = laydown.platforms[0].route
+    assert (round(route[0].lat, 6), round(route[0].lon, 6)) == (30.0, 120.0)
+    assert (round(route[1].lat, 6), round(route[1].lon, 6)) == (30.5, 120.5)
+
+
+def test_anchor_instance_index_is_fixed_by_schema():
+    """锚点带实例序号时由模型校验器归一（这里守的是 schema 那一层）。"""
+    laydown = Laydown(
+        scenario="锚点",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_destroyer", side="red", role="destroyer", count=2,
+              route=[W(lat=30.0, lon=122.0)]),
+            P(name="blue_submarine", side="blue", role="submarine",
+              route=[W(lat=29.5, lon=122.0)],
+              relative=RelativePlacement(anchor="red_destroyer_1", bearing_deg=180.0,
+                                         distance_km=60.0)),
+        ],
+    )
+    assert laydown.platforms[1].relative.anchor == "red_destroyer"
+
+
+def test_normalize_anchors_rebinds_by_role_when_name_unknown():
+    """锚点名对不上任何平台、但按角色只有一台候选时重绑；多台则不猜。"""
+    laydown = Laydown(
+        scenario="锚点",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_ship_a", side="red", role="destroyer", count=2,
+              route=[W(lat=30.0, lon=122.0)]),
+            P(name="blue_submarine", side="blue", role="submarine",
+              route=[W(lat=29.5, lon=122.0)],
+              relative=RelativePlacement(anchor="red_destroyer_1", bearing_deg=180.0,
+                                         distance_km=60.0)),
+        ],
+    )
+    build._normalize_anchors(laydown)
+    assert laydown.platforms[1].relative.anchor == "red_ship_a"
+    assert any("重绑到唯一候选" in note for note in laydown.auto_notes)
+
+
+def test_normalize_anchors_keeps_unknown_anchor():
+    """真不存在的锚点不猜：留给语义检查报错，重试才有意义。"""
+    laydown = Laydown(
+        scenario="锚点",
+        duration_sec=240.0,
+        platforms=[
+            P(name="blue_submarine", side="blue", role="submarine",
+              route=[W(lat=29.5, lon=122.0)],
+              relative=RelativePlacement(anchor="red_ghost_7", bearing_deg=180.0,
+                                         distance_km=60.0)),
+        ],
+    )
+    build._normalize_anchors(laydown)
+    assert laydown.platforms[0].relative.anchor == "red_ghost_7"
+
+
+def _chain_laydown() -> Laydown:
+    """红方一个带数据链的雷达站，蓝方一架 30 km 外的战斗机。"""
+    return Laydown(
+        scenario="链路",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_radar_station", side="red", role="radar_site",
+              equipment=["radar", "comm"],
+              route=[W(lat=34.0, lon=119.0)]),
+            P(name="blue_fighter", side="blue", role="fighter",
+              route=[W(lat=34.0, lon=119.32)]),
+        ],
+    )
+
+
+def test_chain_checks_closed_when_sensor_reports_and_fires():
+    """探测→上报→交战三段都有事件时，链路判闭合。"""
+    laydown = _chain_laydown()
+    laydown.platforms[0].equipment = ["radar", "comm", "sam"]
+    routes = {p.name: p.route for p in laydown.platforms}
+    evidence = {
+        "detections_by_actor": {"red_radar_station": 6},
+        "messages_by_actor": {"red_radar_station": 4},
+        "fires_by_actor": {"red_radar_station": 2},
+        "comm_delivery_ratio": 1.0,
+    }
+    checks = build._chain_checks(
+        laydown, evidence, routes, "红方雷达站组网上报，指挥所共享航迹并发射导弹"
+    )
+    assert len(checks) == 1
+    assert checks[0]["ok"] is True
+    assert "探测 6 次" in checks[0]["detail"]
+
+
+def test_chain_checks_names_missing_report_link():
+    """有航迹却一条消息都没发：必须指名“上报”断掉，而不是整条链含糊通过。"""
+    laydown = _chain_laydown()
+    routes = {p.name: p.route for p in laydown.platforms}
+    evidence = {
+        "detections_by_actor": {"red_radar_station": 6},
+        "messages_by_actor": {},
+        "fires_by_actor": {},
+        "comm_delivery_ratio": 0.0,
+    }
+    # 上报要验“发得出去、有对端收”：补一个同方指挥所构成两个节点
+    laydown.platforms.append(
+        P(name="red_command_post", side="red", role="command_post",
+          equipment=["comm"], commander=True, route=[W(lat=34.0, lon=119.01)])
+    )
+    routes = {p.name: p.route for p in laydown.platforms}
+    checks = build._chain_checks(
+        laydown, evidence, routes, "红方雷达站探测后组网上报给指挥所"
+    )
+    assert len(checks) == 1
+    assert checks[0]["ok"] is False
+    assert "上报 0 条" in checks[0]["detail"]
+
+
+def test_chain_checks_skipped_without_c2_request():
+    """需求没提组网/指挥时不验链：纯火力场景由「火力交战」负责。"""
+    laydown = _chain_laydown()
+    routes = {p.name: p.route for p in laydown.platforms}
+    evidence = {"detections_by_actor": {"red_radar_station": 1}}
+    assert build._chain_checks(laydown, evidence, routes, "红方雷达站警戒，仿真 240 秒") == []
+
+
+def test_chain_checks_skipped_when_enemy_out_of_range():
+    """对端在探测范围外时探测为 0 是几何结果，不能判链路断。"""
+    laydown = _chain_laydown()
+    laydown.platforms[1].route = [W(lat=34.0, lon=124.0)]
+    routes = {p.name: p.route for p in laydown.platforms}
+    evidence = {"detections_by_actor": {}, "messages_by_actor": {}}
+    assert build._chain_checks(laydown, evidence, routes, "红方雷达站组网") == []
+
+
+def test_speed_events_parse_units_and_mach():
+    """“第 180 秒加速到 900 公里/小时”与“0.9 马赫”都要能换回节。"""
+    kmh = build._speed_events("第 180 秒加速到 900 公里/小时")
+    assert kmh and kmh[0][0] == 180.0
+    assert abs(kmh[0][1] - 900 / 1.852) < 0.2
+    mach = build._speed_events("第 2 分钟后减速到 0.9 马赫")
+    assert mach and mach[0][0] == 120.0
+    assert abs(mach[0][1] - 0.9 * build.MACH_TO_KTS) < 0.2
+
+
+def test_apply_speed_events_inserts_point_at_time():
+    """按“起始速度 × 时刻”算出插入点：180 s × 432 kt ≈ 40 km。"""
+    laydown = Laydown(
+        scenario="变速",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2,
+              route=[W(lat=30.0, lon=120.0, speed_kts=432.0),
+                     W(lat=30.0, lon=121.0, speed_kts=432.0)]),
+        ],
+    )
+    build._apply_speed_events(laydown, "红方 2 架战斗机第 180 秒加速到 900 公里/小时")
+    route = laydown.platforms[0].route
+    assert len(route) == 3
+    assert abs(route[0].speed_kts - 432.0) < 0.1
+    assert abs(route[1].speed_kts - 486.0) < 0.1
+    # 后续点沿用新速度，否则下一段又退回旧值
+    assert abs(route[2].speed_kts - 486.0) < 0.1
+    assert 0.40 < route[1].lon - 120.0 < 0.43
+
+
+def test_speed_event_checks_flags_missing_change():
+    """航路里根本没有新速度时要判失败，而不是静默通过。"""
+    laydown = Laydown(
+        scenario="变速",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter",
+              route=[W(lat=30.0, lon=120.0, speed_kts=432.0),
+                     W(lat=30.0, lon=121.0, speed_kts=432.0)]),
+        ],
+    )
+    checks = build._speed_event_checks(
+        "红方 1 架战斗机第 180 秒加速到 900 公里/小时", laydown
+    )
+    assert checks and checks[0]["ok"] is False
+    assert "没有 486" in checks[0]["detail"]

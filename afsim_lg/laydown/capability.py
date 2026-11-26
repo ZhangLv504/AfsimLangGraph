@@ -11,7 +11,7 @@
 import re
 from dataclasses import dataclass
 
-from afsim_lg.laydown.organization import plan_organizations
+from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
 from afsim_lg.laydown.render import ARTILLERY_TABLES, MORTAR_TABLES, ROCKET_TABLES
 
 # (正则, 类别, 原因)
@@ -436,11 +436,28 @@ def _organization_items(requirement: str) -> list[CapabilityItem]:
     Returns:
         命中的能力边界项；可解析时为空。
     """
-    # 只关心“能不能解析”，阵营归属对判定无影响，用常量阵营即可
-    if plan_organizations(requirement, lambda _text, _pos: "any"):
-        return []
+    # 混编营要先挡：`plan_organizations` 会把“2 个坦克连和 1 个机步连”拆成
+    # 两条独立的连级计划，数量看着都对，但营级聚合与跨兵种指挥链没有——
+    # 这种“看起来能展开”的写法最危险，不能因为解析出了计划就放行
     items: list[CapabilityItem] = []
     covered: list[tuple[int, int]] = []
+    mixed = mixed_battalion_span(requirement)
+    if mixed:
+        start, end, text = mixed
+        covered.append((start, end))
+        items.append(
+            CapabilityItem(
+                "unsupported",
+                "organization",
+                text.strip(),
+                "混编营/合成单位不在当前 Laydown 模型"
+                "（一个营下辖两种兵种连需要跨平台指挥链）",
+                (start, end),
+                "soft",
+            )
+        )
+    elif plan_organizations(requirement, lambda _text, _pos: "any"):
+        return []
     for pattern in (_ORG_UNIT_COUNT, _ORG_LEVEL_WORDS):
         for match in pattern.finditer(requirement):
             start, end = match.span()

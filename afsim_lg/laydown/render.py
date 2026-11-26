@@ -427,6 +427,32 @@ SPACE_EPOCH = f"{SPACE_START_DATE} {SPACE_START_TIME}.00"
 EARTH_MU = 3.986004418e14
 EARTH_RADIUS_M = 6371000.0
 EARTH_OMEGA = 7.2921159e-5
+# WGS-84 椭球参数：`initial_state_lla` 按椭球定位，速度必须按同一半径算，
+# 否则圆轨道会被算成微椭圆
+WGS84_A_KM = 6378.137
+WGS84_E2 = 0.00669437999014
+
+
+def geocentric_radius_km(lat_deg: float, alt_km: float) -> float:
+    """WGS-84 大地坐标 → 地心半径（公里）。
+
+    引子：卫星的“高度 550 公里”是椭球高度，而圆轨道速度要用**地心半径**
+    算。用球半径（6371 km）代替，速度会偏小千分之一量级，轨道变成 e≈0.002
+    的微椭圆——600 秒内看不出来，飞满一小时高度就能漂 ±20 km。
+
+    Args:
+        lat_deg: 大地纬度（度）。
+        alt_km: 椭球高度（公里）。
+
+    Returns:
+        地心半径（公里）。
+    """
+    phi = math.radians(lat_deg)
+    sin_phi = math.sin(phi)
+    prime_vertical = WGS84_A_KM / math.sqrt(1.0 - WGS84_E2 * sin_phi**2)
+    x = (prime_vertical + alt_km) * math.cos(phi)
+    z = ((1.0 - WGS84_E2) * prime_vertical + alt_km) * sin_phi
+    return math.hypot(x, z)
 
 
 def orbit_velocity(
@@ -458,7 +484,7 @@ def orbit_velocity(
     Returns:
         (velN, velE, velD)，单位 m/s。
     """
-    radius = EARTH_RADIUS_M + alt_km * 1000.0
+    radius = geocentric_radius_km(lat_deg, alt_km) * 1000.0
     # 近地点速度由活力公式给出：v² = μ(2/r - 1/a)，圆轨道退化成 sqrt(μ/r)
     if apo_alt_km:
         apo_radius = EARTH_RADIUS_M + apo_alt_km * 1000.0

@@ -96,8 +96,8 @@ statics → mission.exe -es → events.evt
 运行时：
   Ollama qwen2.5-coder-7b / bge-m3
 质量：
-  gold 84 条（64 supported / 6 approx / 14 unsupported）
-  pytest 17 文件 / 267 项
+  gold 123 条（99 supported / 8 approx / 16 unsupported）
+  pytest 17 文件 / 282 项
   部署态回归 22/22（laydown 20 + behavior 1 + blueprint 1）
 产物：
   workspace/runs/<run_id>/
@@ -118,12 +118,13 @@ statics → mission.exe -es → events.evt
   营—连—车 / 旅—营—连—车编制（command_chain ARMY，≤4 级）
   加油机 / 直升机 / 电子侦察船机型
   需求—模型裁决：数量 / 相对方位 / 同位声明 / 否定 / 指代
+  坐标按子句落位 / 阵营按小句重判 / L2 链路闭合 / 中途变速
 当前边界外（目标覆盖内按 slice 推进）：
   空中加油（2.9 无 WSF_TANKED_FUEL）
-  混编营 / 合成单位（一营多兵种，需跨平台指挥链）
+  混编营 / 合成单位（一营多兵种，需跨平台指挥链；已前置软拦）
   空间站 / 交会对接 / 姿态 / 星间链路
   舰载机起降/甲板作业（近似）
-  多事件时序 / 中途变速 / 波次首批缺时刻
+  多事件时序（到达某点后转向）/ 波次首批缺时刻 / 编队展开避让目标
   phases / L3
   L2 链闭合
   声呐 / 鱼雷 / 光学 / 通信路由

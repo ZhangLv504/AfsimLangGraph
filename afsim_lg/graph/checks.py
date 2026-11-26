@@ -1,6 +1,7 @@
 """把契约与运行结果对照成可复现的检查项。"""
 
 import re
+from collections import Counter
 
 from afsim_lg.afsim.evt import EvtSummary
 from afsim_lg.contract import Expectation, ScenarioContract
@@ -416,6 +417,23 @@ def evaluate(
         # 真正探测到的次数与窗口：卫星过顶覆盖只能靠这三个值验证
         "detected_attempts": evt.detected_attempts if evt else 0,
         "attempts_by_actor": dict(evt.attempts_by_actor) if evt else {},
+        # 按平台归属的明细：链闭合要判“是哪一方的链路在哪个环节断掉”，
+        # 只有总数时只能判“全场景有没有”，分不清阵营
+        "detections_by_actor": (
+            dict(Counter(row["actor"] for row in evt.detections)) if evt else {}
+        ),
+        "fires_by_actor": (
+            dict(Counter(row["actor"] for row in evt.fires)) if evt else {}
+        ),
+        "messages_by_actor": (
+            dict(
+                Counter(
+                    row["actor"] for row in evt.messages if row["direction"] == "tx"
+                )
+            )
+            if evt
+            else {}
+        ),
         "first_detected_sec": evt.first_detected_sec if evt else None,
         "last_detected_sec": evt.last_detected_sec if evt else None,
         "receiver_lla": evt.receiver_lla if evt else None,

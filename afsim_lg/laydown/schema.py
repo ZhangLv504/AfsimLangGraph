@@ -52,7 +52,9 @@ class Waypoint(BaseModel):
 
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
-    alt_m: float = Field(default=0.0, ge=-100, le=40000)
+    # 下限放到 -1000 m：潜艇的“水下 120 米”是正常需求，原来的 -100 会把
+    # 整份结构判非法（解析 0 次尝试就失败），而不是当成一个深度值
+    alt_m: float = Field(default=0.0, ge=-1000, le=40000)
     # 只有首点必须给速度，后续点留空表示沿用上一段
     speed_kts: float | None = Field(default=None, ge=0, le=3000)
 

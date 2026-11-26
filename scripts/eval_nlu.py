@@ -116,6 +116,9 @@ def _evaluate_case(case: dict, run_id: str) -> dict:
         "parse_error": "",
         "mission_ok": False,
         "run_dir": "",
+        # 单例抛异常时结果会提前返回，报告里仍要有覆盖率字段，
+        # 否则一条异常会让整份报告写不出来（历史上踩过）
+        "coverage": 0.0,
     }
     try:
         report = deploy(case["requirement"], run_id=run_id)
@@ -516,12 +519,14 @@ def _write_report(out_dir: Path, gold_path: Path, results: list[dict], summary: 
             for check in result["checks"]
             if not check["ok"]
         ]
+        if result.get("error"):
+            failed.insert(0, f"异常: {result['error'][:120]}")
         lines.append(
             f"| {result['id']} | {result['expected_status']} | "
             f"{result.get('passes', 0)}/{result.get('repeat', 1)} | "
             f"{result['status']} | "
             f"{'ok' if result['mission_ok'] else 'fail'} | "
-            f"{result['coverage']:.0%} | {'<br>'.join(failed) or '—'} |"
+            f"{result.get('coverage', 0.0):.0%} | {'<br>'.join(failed) or '—'} |"
         )
 
     flaky = [r for r in results if r.get("flaky")]

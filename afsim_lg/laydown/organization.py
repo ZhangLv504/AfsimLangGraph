@@ -275,3 +275,39 @@ def plan_organizations(requirement: str, side_before) -> list[OrgPlan]:
             )
         )
     return plans
+
+
+# 一个营下面可能挂多个“N 个 X 连”，跨度给到 30 字：够覆盖“下辖 2 个坦克连
+# 和 1 个机步连”，又不至于跨句把下一段的连算进来
+# “合成/混成/联合营”本身就意味着多兵种，不写出兵种连也要挡
+MIXED_BATTALION_WORDS = ("合成", "混成", "联合")
+MIXED_BATTALION_RE = re.compile(
+    rf"(?P<count>{_NUM})\s*个?\s*(?P<branch>{_BRANCH}|{'|'.join(MIXED_BATTALION_WORDS)})"
+    rf"营(?P<tail>[^。；;\n]{{0,30}})"
+)
+
+
+def mixed_battalion_span(requirement: str) -> tuple[int, int, str] | None:
+    """找出“一个营下辖两种兵种连”的写法。
+
+    `plan_organizations` 会把它拆成两条独立连级计划（“2 个坦克连”和
+    “1 个机步连”），数量看着都对，但营级聚合与跨兵种指挥链根本没有——
+    合成营/混编营必须由能力边界挡住，不能让“两条连级计划”冒充可展开。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        (起点, 终点, 原文片断)；不是混编营时返回 None。
+    """
+    for match in MIXED_BATTALION_RE.finditer(requirement):
+        branch = match.group("branch")
+        branches = {
+            item.group("branch")
+            for item in COMPANY_RE.finditer(match.group("tail"))
+        }
+        if branch in MIXED_BATTALION_WORDS or len(branches) >= 2:
+            # 跨度只覆盖“N 个X营”本身：后面的“下辖 M 个连”是另一条独立
+            # 判定项，两个都要报，不能互相吞掉
+            return match.start(), match.start("tail"), match.group(0)
+    return None

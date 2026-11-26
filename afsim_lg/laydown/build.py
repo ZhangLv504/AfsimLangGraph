@@ -53,6 +53,7 @@ from afsim_lg.laydown.render import (
     rocket_table,
     EARTH_RADIUS_KM,
     destination,
+    geocentric_radius_km,
     instance_names,
     instances_per_wave,
     render,
@@ -65,6 +66,7 @@ from afsim_lg.laydown.organization import OrgPlan, plan_organizations
 from afsim_lg.laydown.roles import (
     REQUIRED_ROLE_WORDS,
     ROLES,
+    Role,
     catalog_text,
     role_by_key,
     role_by_name,
@@ -1613,13 +1615,22 @@ def _equipment_checks(requirement: str, laydown: Laydown) -> list[dict]:
 
     # 否定语义的验收：用户说“不携带 X”时，工程里就不能出现 X。
     # 角色补齐与火力补齐都会把装备加回来，只有这里能证明裁剪真的生效了。
-    negated = _negated_items(requirement)
-    if negated:
+    # 口径与 `_apply_negations` 一致：否定按阵营生效，别把对方的装备也判掉
+    rules = _negation_rules(requirement)
+    if rules:
+        all_negated = set().union(*(rule[1] for rule in rules))
         leftovers = [
             f"{platform.name} 仍带 {item}"
             for platform in laydown.platforms
             for item in platform.equipment
-            if item in negated
+            if item
+            in set().union(
+                *(
+                    rule[1]
+                    for rule in rules
+                    if rule[0] is None or rule[0] == platform.side
+                )
+            )
         ]
         checks.append(
             _check(
@@ -1627,7 +1638,7 @@ def _equipment_checks(requirement: str, laydown: Laydown) -> list[dict]:
                 not leftovers,
                 "；".join(leftovers)
                 if leftovers
-                else f"需求否定的 {'、'.join(sorted(negated))} 均已移除",
+                else f"需求否定的 {'、'.join(sorted(all_negated))} 均已移除",
             )
         )
     return checks
@@ -1734,6 +1745,85 @@ def _break_anchor_cycles(laydown: Laydown, requirement: str) -> None:
         laydown.auto_notes.append(
             f"{platform.name} 与 {other.name} 互为相对锚点，"
             f"{platform.name} 按需求坐标 {lat:g}N/{lon:g}E 定位"
+        )
+
+
+def _upgrade_declared_roles(laydown: Laydown, requirement: str) -> None:
+    """需求点名具体角色时，把只写了上位角色的平台升级过去。
+
+    “侦察卫星”是“卫星”的具体化（`satellite.covers` 里就有 `recon_satellite`）。
+    模型常只写 `role: satellite`，随后被语义检查判“需求提到侦察卫星但没有
+    对应 role”——它每轮都这么写，重试三轮也过不去。需求既然点名了具体角色，
+    就按需求升级，前提是该角色还没有平台认领、且上位角色只有一台候选。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    declared = {
+        role.key
+        for platform in laydown.platforms
+        if (role := role_by_key(platform.role) or role_by_name(platform.name))
+    }
+    for role in ROLES:
+        if role.key in declared or not role_mentioned(requirement, role):
+            continue
+        # 上位角色：它的 covers 里含这个具体角色（“卫星”被“侦察卫星”覆盖）
+        parents = [
+            other for other in ROLES if other.key in declared and role.key in other.covers
+        ]
+        if len(parents) != 1:
+            continue
+        candidates = [
+            platform
+            for platform in laydown.platforms
+            if (role_by_key(platform.role) or role_by_name(platform.name))
+            is parents[0]
+        ]
+        if len(candidates) != 1:
+            continue
+        candidates[0].role = role.key
+        declared.discard(parents[0].key)
+        declared.add(role.key)
+        laydown.auto_notes.append(
+            f"{candidates[0].name} 需求点名{role.label}，角色由 {parents[0].label} 升级"
+        )
+
+
+def _normalize_anchors(laydown: Laydown) -> None:
+    """锚点名对不上任何平台时，按角色在唯一候选里重绑。
+
+    `Laydown` 的模型校验器只处理“锚点带实例序号”（`red_destroyer_1` →
+    `red_destroyer`）。但模型也会凭空造锚点名：`red_destroyer_1` 而声明的
+    平台叫 `red_ship_a`，去序号后依然对不上，语义检查判“锚点不存在”，重试
+    三轮都从同一个错名字开始，永远改不对。
+
+    这里只做一件保守的事：锚点名能认出兵种/角色、而该角色在全场景只有一台
+    平台时，认定它就是锚点。多于一台就不猜，留给重试。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    names = {platform.name for platform in laydown.platforms}
+    for platform in laydown.platforms:
+        relative = platform.relative
+        if not relative or relative.anchor in names:
+            continue
+        role = role_by_name(relative.anchor)
+        if role is None:
+            continue
+        candidates = [
+            other
+            for other in laydown.platforms
+            if other is not platform
+            and (role_by_key(other.role) or role_by_name(other.name)) is role
+        ]
+        if len(candidates) != 1:
+            continue
+        relative.anchor = candidates[0].name
+        laydown.auto_notes.append(
+            f"{platform.name} 的 relative.anchor「{role.label}」重绑到唯一候选 "
+            f"{candidates[0].name}"
         )
 
 
@@ -2248,6 +2338,10 @@ SPACE_INCL_RE = re.compile(r"倾角\s*(\d+(?:\.\d+)?)\s*(?:度|°)")
 # 星下点：只认“34 度北 119 度东”与“北纬 34 度 东经 119 度”两种写法
 SPACE_POINT_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*度\s*北\s*[，,、\s]*(\d+(?:\.\d+)?)\s*度\s*东"
+)
+# 绝对坐标子句：含南北/东西四个方向，供按子句给普通平台落位
+DECLARED_POINT_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*度\s*([南北])\s*[，,、\s]*(\d+(?:\.\d+)?)\s*度\s*([东西])"
 )
 SPACE_POINT_CJK_RE = re.compile(
     r"北纬\s*(\d+(?:\.\d+)?)\s*度\s*[，,、\s]*东经\s*(\d+(?:\.\d+)?)\s*度"
@@ -2946,6 +3040,125 @@ def _apply_commander_hint(laydown: Laydown, requirement: str) -> None:
         laydown.auto_notes.append(f"{target.name} 需求写明负责指挥，标为指挥节点")
 
 
+def _apply_declared_sides(laydown: Laydown, requirement: str) -> None:
+    """角色在需求里只出现一次时，按那一处的阵营词重判平台归属。
+
+    7B 判断阵营靠“离我最近的阵营词”，而不是句子主语：实测“红方 4 架战斗机
+    分 2 批进入，每批间隔 40 秒，另派 1 艘护卫舰在 30 度北 122 度东海域”会把
+    护卫舰挂到后面才出现的蓝方名下——数量、位置都对，只有阵营错，验收表现
+    为“红方护卫舰未找到”。角色只出现一次时阵营没有歧义，按需求改比重试稳。
+
+    角色在两方都存在时跳过：那种写法下“只出现一次”不代表单方所有。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    for role in ROLES:
+        positions = {
+            match.start()
+            for alias in role.aliases
+            if not alias.isascii()
+            for match in re.finditer(re.escape(alias), requirement)
+        }
+        if len(positions) != 1:
+            continue
+        anchor = next(iter(positions))
+        side = _side_before(requirement, anchor)
+        if not side:
+            continue
+        members = [
+            platform
+            for platform in laydown.platforms
+            if (role_by_key(platform.role) or role_by_name(platform.name)) is role
+        ]
+        owner_sides = {platform.side for platform in members}
+        if len(owner_sides) != 1 or side in owner_sides:
+            continue
+        wrong = next(iter(owner_sides))
+        for platform in members:
+            old = platform.name
+            platform.side = side
+            # 平台名带阵营前缀时跟着改，`relative.anchor` 也一起重指，
+            # 否则改名会把相对部署的锚点指向一个不存在的平台
+            if old.startswith(f"{wrong}_"):
+                new = side + old[len(wrong) :]
+                platform.name = new
+                for other in laydown.platforms:
+                    if other.relative and other.relative.anchor == old:
+                        other.relative.anchor = new
+            laydown.auto_notes.append(
+                f"{platform.name} 需求只在一处提到该角色（{role.label}），"
+                f"按该处阵营词从 {wrong} 改判为 {side}"
+            )
+
+
+def _apply_declared_positions(laydown: Laydown, requirement: str) -> None:
+    """需求写了绝对坐标时，按子句把对应平台落到需求坐标。
+
+    需求里有多个“X 度北 Y 度东”时，模型经常把第一处坐标复制给所有平台
+    （实测“卫星 34N/119E、雷达站 34N/119E、蓝方驱逐舰 30N/123E”被写成三处
+    同坐标），随后的海陆纠偏再整体平移一次，全场景的位置都错。坐标子句前面
+    点名了角色的，就按子句落位——与“相距 N 公里”同一条原则：需求是事实。
+
+    卫星不在这里动：星下点由 `_apply_orbits` 负责，两者混着改会互相覆盖。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    for match in DECLARED_POINT_RE.finditer(requirement):
+        lat = float(match.group(1)) * (1.0 if match.group(2) == "北" else -1.0)
+        lon = float(match.group(3)) * (1.0 if match.group(4) == "东" else -1.0)
+        # 只看坐标前面 30 字：角色的修饰语（“1 个地面雷达站在”）都在这里
+        window = requirement[max(0, match.start() - 30) : match.start()]
+        role = _last_role_in(window)
+        if role is None or role.domain == "space":
+            continue
+        side = _side_before(requirement, match.start())
+        targets = [
+            platform
+            for platform in laydown.platforms
+            if (role_by_key(platform.role) or role_by_name(platform.name)) is role
+            and (side is None or platform.side == side)
+        ]
+        for platform in targets:
+            # 相对部署由 relative 决定，绝对坐标在这类平台上只是模型自造
+            if platform.relative:
+                continue
+            if not platform.route:
+                platform.route = [Waypoint(lat=lat, lon=lon)]
+                laydown.auto_notes.append(
+                    f"{platform.name} 未给位置，按需求坐标 {lat:g}N/{lon:g}E 落位"
+                )
+                continue
+            shift_lat = lat - platform.route[0].lat
+            shift_lon = lon - platform.route[0].lon
+            if abs(shift_lat) < 1e-6 and abs(shift_lon) < 1e-6:
+                continue
+            for point in platform.route:
+                point.lat += shift_lat
+                point.lon += shift_lon
+            laydown.auto_notes.append(
+                f"{platform.name} 按需求坐标 {lat:g}N/{lon:g}E 落位"
+            )
+
+
+def _last_role_in(window: str) -> Role | None:
+    """窗口里离末尾最近的角色；用于把坐标子句绑到紧邻的角色上。"""
+    best: tuple[int, Role] | None = None
+    for role in ROLES:
+        for alias in role.aliases:
+            if alias.isascii():
+                continue
+            end = window.rfind(alias)
+            if end < 0:
+                continue
+            if best is None or end > best[0]:
+                best = (end, role)
+    return best[1] if best else None
+
+
 def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
     """需求写明“相距/某方向 N 公里”时，把敌对平台按该距离摆到位。
 
@@ -3519,6 +3732,175 @@ def _apply_speed(requirement: str, laydown: Laydown) -> None:
         )
 
 
+# 中途变速：“第 180 秒加速到 0.9 马赫”“120 秒后减速到 500 公里/小时”。
+# 只认带时刻的写法；不带时刻的“以 900 公里/小时飞行”由 `_apply_speed` 处理。
+SPEED_EVENT_RE = re.compile(
+    r"(?:第|在)?\s*(\d+(?:\.\d+)?)\s*(秒|分钟|分)\s*(?:时|后|时刻)?\s*"
+    r"(?:加速|减速|提速|降速|加速到|减速到|"
+    r"速度(?:变|改|调整)?(?:为|到))\s*(?:到|至|为)?\s*"
+    r"(\d+(?:\.\d+)?)\s*(马赫|Mach|公里/小时|公里每小时|千米/小时|km/h|节|kts?)",
+    re.IGNORECASE,
+)
+# 1 马赫按 11 km 标准大气折算（573 kt）；用海平面 661 kt 会把巡航段算快 15%
+MACH_TO_KTS = 573.0
+
+
+def _speed_events(requirement: str) -> list[tuple[float, float, str, int]]:
+    """抽出需求里的中途变速事件。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        (时刻秒, 目标速度节, 原文, 起始下标) 列表，按出现顺序。
+    """
+    events: list[tuple[float, float, str, int]] = []
+    for match in SPEED_EVENT_RE.finditer(requirement):
+        seconds = _to_seconds(float(match.group(1)), match.group(2))
+        value = float(match.group(3))
+        unit = match.group(4).lower()
+        if unit.startswith(("马赫", "mach")):
+            knots = value * MACH_TO_KTS
+        elif unit.startswith(("节", "kt")):
+            knots = value
+        else:
+            knots = value / 1.852
+        events.append((seconds, round(knots, 1), match.group(0), match.start()))
+    return events
+
+
+def _apply_speed_events(laydown: Laydown, requirement: str) -> None:
+    """把“第 N 秒变速到 M”落到航路上。
+
+    AFSIM 的航路点按位置触发，没有“定时改速度”的写法。这里按当前速度算出
+    事件时刻对应的航程，在该处插一个航路点并换速度——几何上等价，检查项再
+    按“累计航程 ÷ 起始速度”反算时刻，能证明落到位了。
+
+    只在该航段足够长时插入：事件时刻已经超出航路长度时不动，避免在末端
+    造出一堆重复点。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    for seconds, want, text, position in _speed_events(requirement):
+        side = _side_before(requirement, position)
+        for platform in laydown.platforms:
+            if side and platform.side != side:
+                continue
+            route = platform.route
+            if len(route) < 2:
+                continue
+            start = route[0].speed_kts or 0.0
+            if start <= 0:
+                continue
+            # 事件时刻对应的航程（km）
+            target_km = start * 1.852 / 3600.0 * seconds
+            travelled = 0.0
+            placed = False
+            for index in range(len(route) - 1):
+                head, tail = route[index], route[index + 1]
+                segment = _point_distance(
+                    head.lat, head.lon, tail.lat, tail.lon
+                )
+                if travelled + segment < target_km:
+                    travelled += segment
+                    continue
+                fraction = (
+                    (target_km - travelled) / segment if segment > 0 else 0.0
+                )
+                if fraction <= 1e-3:
+                    # 事件点正好落在既有航路点上：直接改这个点的速度
+                    tail.speed_kts = want
+                    for point in route[index + 1 :]:
+                        point.speed_kts = want
+                else:
+                    route.insert(
+                        index + 1,
+                        Waypoint(
+                            lat=head.lat + (tail.lat - head.lat) * fraction,
+                            lon=head.lon + (tail.lon - head.lon) * fraction,
+                            alt_m=head.alt_m + (tail.alt_m - head.alt_m) * fraction,
+                            speed_kts=want,
+                        ),
+                    )
+                    for point in route[index + 2 :]:
+                        point.speed_kts = want
+                # 事件之前一律是起始速度：模型常在航路上自己写一条 432→486→540
+                # 的爬升曲线，留着会让“变速时刻”落在它编的那个点上
+                for point in route[: index + 1]:
+                    point.speed_kts = start
+                placed = True
+                break
+            if placed:
+                laydown.auto_notes.append(
+                    f"{platform.name} 按需求“{text}”在 {seconds:g} s 处改为 {want:g} kt"
+                )
+
+
+def _speed_event_checks(requirement: str, laydown: Laydown) -> list[dict]:
+    """验收中途变速：目标速度要在需求时刻附近出现。
+
+    只看“航路上有这个速度值”还不够——把全场速度都改成新值也能通过。这里
+    按“累计航程 ÷ 起始速度”反算出现时刻，跟需求时刻比，误差 20% 以内才算
+    落对位置。
+
+    Args:
+        requirement: 用户原始需求。
+        laydown: 部署结构。
+
+    Returns:
+        每个变速事件一条检查项。
+    """
+    checks: list[dict] = []
+    for seconds, want, text, position in _speed_events(requirement):
+        side = _side_before(requirement, position)
+        members = [
+            platform
+            for platform in laydown.platforms
+            if (not side or platform.side == side) and len(platform.route) >= 2
+        ]
+        if not members:
+            continue
+        problems: list[str] = []
+        for platform in members:
+            route = platform.route
+            start = route[0].speed_kts or 0.0
+            if start <= 0:
+                problems.append(f"{platform.name} 没有起始速度，无法定变速时刻")
+                continue
+            travelled = 0.0
+            reached: float | None = None
+            for index in range(len(route) - 1):
+                travelled += _point_distance(
+                    route[index].lat,
+                    route[index].lon,
+                    route[index + 1].lat,
+                    route[index + 1].lon,
+                )
+                speed = route[index + 1].speed_kts
+                if speed is not None and abs(speed - want) <= max(1.0, want * 0.02):
+                    reached = travelled
+                    break
+            if reached is None:
+                problems.append(f"{platform.name} 航路里没有 {want:g} kt")
+                continue
+            actual = reached / (start * 1.852 / 3600.0)
+            if abs(actual - seconds) > max(5.0, seconds * 0.2):
+                problems.append(
+                    f"{platform.name} 变速在 {actual:.0f} s，需求 {seconds:g} s"
+                )
+        checks.append(
+            _check(
+                "变速时序",
+                not problems,
+                "；".join(problems)
+                or f"“{text}”已落在 {seconds:g} s（{want:g} kt）",
+            )
+        )
+    return checks
+
+
 def _normalize(laydown: Laydown, requirement: str) -> None:
     """把模型给的结构按事实纠正一遍，顺序不能随意调换。
 
@@ -3536,6 +3918,8 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     # 编成之后才覆写数量：需求里的“N 架”是事实，编成已经定死的不能再改
     _apply_declared_counts(laydown, requirement)
     _apply_roles(laydown)
+    # 角色定下来才能按“这个角色在需求里只出现一次”重判阵营
+    _apply_declared_sides(laydown, requirement)
     # 指挥节点要靠需求原文里的“负责指挥”落位：漏了不会失败，但会少一条数据链
     _apply_commander_hint(laydown, requirement)
     # 需求只给一个区域坐标时，先给缺位置的平台补上；卫星由 _apply_orbits 处理
@@ -3543,6 +3927,9 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     # 卫星的星下点/高度/倾角要早于几何修正：后面的摆位与海陆纠偏都假设
     # 平台在地面，卫星只保留一个星下点
     _apply_orbits(laydown, requirement)
+    # 需求写了几处绝对坐标就落几处：模型常把第一处复制给所有平台，
+    # 之后的海陆纠偏会拿着错的坐标整场景平移
+    _apply_declared_positions(laydown, requirement)
     _prune_heading(laydown, requirement)
     _prune_equipment(laydown, requirement)
     _resolve_indirect_mix(laydown)
@@ -3572,6 +3959,9 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
 
     # 速度放在几何之后：巡逻闭环长度由前面的速度推算，这里只订正数值
     _apply_speed(requirement, laydown)
+    # 变速事件要在基准速度与最终航路都定下来之后落：它按“起始速度 × 时刻”
+    # 反算插入点，早于巡逻闭环会把插入点算到另一条航路上
+    _apply_speed_events(laydown, requirement)
 
     # 需求总数与部署总数不一致时留痕：少给由解析阶段的重试拦截，
     # 多给目前不判失败（需求没逐个点名时多出来的通常是隐含部署），
@@ -3985,6 +4375,12 @@ def parse_laydown(requirement: str) -> tuple[Laydown, str]:
             _merge_sibling_declarations(laydown)
             # 先把互相引用解开，再按依赖重排；两者都是书写顺序问题，不是语义
             _break_anchor_cycles(laydown, requirement)
+            # 锚点写成实例名（red_destroyer_1）时先归一：count>1 的声明在结构里
+            # 只叫 red_destroyer，照抄实例名会让整份结构判“锚点不存在”
+            _normalize_anchors(laydown)
+            # 需求点名具体角色（侦察卫星）而平台只写了上位角色（卫星）时升级，
+            # 否则语义检查每轮都判“没有对应 role”，重试永远过不去
+            _upgrade_declared_roles(laydown, requirement)
             problem = _order_by_anchors(laydown)
             if problem:
                 error = problem
@@ -4354,7 +4750,9 @@ def _attempt(
     checks, evidence = evaluate(contract, _files_text(files), summary)
     # 卫星的星下点/高度/倾角只能从平台遥测里取：evt 里没有周期性的位置事件
     evidence["orbit_samples"] = parse_orbit_states(mission_output)
-    checks += _function_checks(laydown, evidence, routes)
+    checks += _function_checks(laydown, evidence, routes, requirement)
+    # 逐段检查都通过、链路却可能是断的：这里按同一阵营把四段串起来验收
+    checks += _chain_checks(laydown, evidence, routes, requirement)
     # 契约是部署态反推出来的，这里再用需求原文卡一遍，避免自证
     checks += _requirement_checks(requirement, laydown)
     checks += _equipment_checks(requirement, laydown)
@@ -4362,6 +4760,8 @@ def _attempt(
     checks += _geometry_checks(requirement, laydown, routes)
     checks += _effect_checks(requirement, laydown, evidence)
     checks += _sequence_checks(requirement, summary, laydown)
+    # 中途变速：目标速度要出现在需求时刻附近，不能只是“航路上有这个值”
+    checks += _speed_event_checks(requirement, laydown)
     # 链接告警不阻塞引擎，但会让传感/通信静默失效，必须当成验收项
     link_warnings = mission.get("link_warnings") or []
     checks.append(
@@ -4817,15 +5217,30 @@ def _space_checks(
                 )
             )
         else:
-            d_alt = max(
-                abs(alt - platform.orbit_alt_km) / platform.orbit_alt_km
-                for alt in alts
+            # 圆轨道判“地心半径”，不判椭球高度：极轨上椭球高度随纬度必然
+            # 起伏 ±20 km（几何关系，不是漂移），拿它判 550 km 会把正确轨道
+            # 判成失败——飞得越久覆盖纬度越多，误判越稳定。地心半径是
+            # 圆轨道的不变量，偏心一眼就能看出来。
+            radii = [
+                geocentric_radius_km(sample["lat"], sample["alt_km"])
+                for sample in track
+            ]
+            anchor_lat = (
+                first["lat"]
+                if platform.orbit_tle
+                else (routes.get(platform.name) or platform.route or [first])[0].lat
             )
+            target_radius = geocentric_radius_km(
+                anchor_lat, platform.orbit_alt_km
+            )
+            drift = max(abs(value - target_radius) for value in radii)
             checks.append(
                 _check(
                     "卫星轨道",
-                    d_alt <= 0.03,
-                    f"高度 {min(alts):.0f}–{max(alts):.0f} km；"
+                    drift / target_radius <= 0.01,
+                    f"地心半径偏差 {drift:.0f} km、起伏 "
+                    f"{max(radii) - min(radii):.0f} km（目标 {target_radius:.0f} km）；"
+                    f"椭球高度 {min(alts):.0f}–{max(alts):.0f} km；"
                     f"需求 {platform.orbit_alt_km:g} km",
                 )
             )
@@ -4866,7 +5281,10 @@ def _space_checks(
 
 
 def _function_checks(
-    laydown: Laydown, evidence: dict, routes: dict | None = None
+    laydown: Laydown,
+    evidence: dict,
+    routes: dict | None = None,
+    requirement: str = "",
 ) -> list[dict]:
     """检查各装备是否真的在运行。
 
@@ -5013,35 +5431,225 @@ def _function_checks(
                 }
             )
 
-    # 同方只有一个通信节点时没有对端，发不出消息是正常的。
-    # 按实例数统计：count>1 的一条声明在工程里是多个节点
-    comm_nodes = 0
+    # 同方只有一个通信节点时没有对端，发不出消息是正常的。这里必须按**同一方**
+    # 算“有没有航迹”：全局口径会要求“探测方只有 1 个节点、另一方有 2 个节点
+    # 却没航迹”的场景发消息，实际无从发出（实测 g100/g68 被这样误判）
+    det_by_actor = evidence.get("detections_by_actor") or {}
+    msg_by_actor = evidence.get("messages_by_actor") or {}
+    # 只有需求明确要求组网/共享时才判“必须发出消息”；没要求组网时，
+    # 有消息就验送达率，没消息也不算失败——航迹是否上报不属于该场景的要求
+    c2_sides = _c2_sides(requirement) if requirement else set()
     for side in sides:
-        members = [
-            item
-            for item in laydown.of_side(side)
-            if "comm" in item.equipment or item.commander
+        members = laydown.of_side(side)
+        nodes = [
+            item for item in members if "comm" in item.equipment or item.commander
         ]
-        comm_nodes = max(comm_nodes, sum(item.count for item in members))
-    # 没有航迹就没有可共享的内容：只有探测尝试、没形成航迹时，
-    # “0 条消息”是合理的，拿它判失败只会误杀正常场景
-    has_tracks = (evidence.get("detections") or 0) > 0
-    if comm_nodes >= 2 and has_tracks:
-        messages = evidence.get("messages") or 0
+        if sum(item.count for item in nodes) < 2:
+            continue
+        track_names = {
+            name
+            for platform in members
+            if SENSOR_ITEMS & set(platform.equipment)
+            for name in instance_names(platform)
+        }
+        tracks = sum(det_by_actor.get(name, 0) for name in track_names)
+        # 本方没有航迹就没有可共享的内容，0 条消息是合理的
+        if tracks == 0:
+            continue
+        sent = sum(
+            msg_by_actor.get(name, 0)
+            for platform in nodes
+            for name in instance_names(platform)
+        )
+        delivery = evidence.get("comm_delivery_ratio", 0.0)
+        if side in c2_sides:
+            checks.append(
+                {
+                    "name": "通信链路",
+                    "ok": sent > 0,
+                    "detail": f"{side} 消息 {sent} 条（需求要求组网），送达率 "
+                    f"{delivery:g}",
+                }
+            )
+        elif sent:
+            checks.append(
+                {
+                    "name": "通信链路",
+                    "ok": delivery >= 0.9,
+                    "detail": f"{side} 消息 {sent} 条，送达率 {delivery:g}",
+                }
+            )
+    return checks
+
+
+# L2 链闭合：需求写了组网/通信才按“链”验收，纯火力场景交给「火力交战」。
+# 刻意不收“指挥”：它和平台角色“指挥所/指挥车”同形，“蓝方 1 个指挥所在
+# 20 公里外”是目标而不是组网要求，混进来会把一批火力用例判成链路失败。
+CHAIN_REPORT_WORDS = ("通信", "数据链", "组网", "上报", "共享", "协同", "联通")
+SENSOR_ITEMS = frozenset({"radar", "eoir", "esm"})
+WEAPON_ITEMS = frozenset(
+    {"aam", "sam", "gun", "artillery", "rocket", "mortar", "spaa", "atgm", "arm", "tbm"}
+)
+
+
+def _c2_sides(requirement: str) -> set[str]:
+    """需求里点名要求组网/通信的那几方。
+
+    “指挥所/指挥车”是平台角色而不是组网要求，所以判据只看
+    `CHAIN_REPORT_WORDS`；取该词所在小句的阵营。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        需要验链的阵营集合；需求没提组网时为空。
+    """
+    sides: set[str] = set()
+    for word in CHAIN_REPORT_WORDS:
+        start = 0
+        while (index := requirement.find(word, start)) >= 0:
+            side = _side_before(requirement, index)
+            if side:
+                sides.add(side)
+            start = index + len(word)
+    return sides
+
+
+def _nearest_enemy_km(
+    laydown: Laydown, side: str, routes: dict
+) -> float | None:
+    """该方到最近敌方平台的直线距离；没有对端时返回 None。
+
+    卫星不计入：星下点在地面，拿它算“最近敌方”会把 500 km 外的目标
+    算成 0 km。
+
+    Args:
+        laydown: 部署结构。
+        side: 阵营。
+        routes: 绝对航路表。
+
+    Returns:
+        最近距离（公里）或 None。
+    """
+    mine = [p for p in laydown.of_side(side) if p.domain != "space"]
+    others = [
+        p for p in laydown.platforms if p.side != side and p.domain != "space"
+    ]
+    best: float | None = None
+    for platform in mine:
+        first = (routes.get(platform.name) or platform.route or [None])[0]
+        if first is None:
+            continue
+        for other in others:
+            point = (routes.get(other.name) or other.route or [None])[0]
+            if point is None:
+                continue
+            distance = _point_distance(
+                first.lat, first.lon, point.lat, point.lon
+            )
+            if best is None or distance < best:
+                best = distance
+    return best
+
+
+def _chain_checks(
+    laydown: Laydown, evidence: dict, routes: dict, requirement: str
+) -> list[dict]:
+    """L2 功能就绪：按同一阵营核对“传感→跟踪→上报→交战”是否闭合。
+
+    既有检查各看一段：「雷达探测」只问有没有探测尝试、「通信链路」只问全场景
+    有没有消息、「行为开火」只问有没有发射。三段各自通过而链路其实是断的——
+    最典型的是雷达站形成航迹却没组网：探测通过、通信因另一方发消息而通过，
+    报告里看不出这台雷达的航迹从来没上报过。
+
+    这里按**同一方**把四段串起来，缺哪一段就指名哪一段。只在该方请求了
+    组网（需求里有 `CHAIN_REPORT_WORDS`）时验收；纯火力场景交给「火力交战」，
+    避免同一件事报两遍。
+
+    Args:
+        laydown: 部署结构。
+        evidence: evt 汇总证据（含按平台的探测/上报/发射计数）。
+        routes: 绝对航路表。
+        requirement: 用户原始需求。
+
+    Returns:
+        每个需要验链的阵营一条检查项。
+    """
+    if not any(word in requirement for word in CHAIN_REPORT_WORDS):
+        return []
+    # 只验“需求让它组网的那一方”：另一方的航迹本来就不需要上报，
+    # 拿它判失败等于凭空加要求（实测开局把蓝方也一起判了）
+    c2_sides = _c2_sides(requirement)
+    det_by_actor = evidence.get("detections_by_actor") or {}
+    msg_by_actor = evidence.get("messages_by_actor") or {}
+    fire_by_actor = evidence.get("fires_by_actor") or {}
+    delivery = evidence.get("comm_delivery_ratio") or 0.0
+    wants_fire = any(word in requirement for word in FIRE_WORDS)
+    radar_range = laydown.radar_range_km or DEFAULT_RADAR_RANGE_NM * 1.852
+    checks: list[dict] = []
+    for side in laydown.sides:
+        if c2_sides and side not in c2_sides:
+            continue
+        members = laydown.of_side(side)
+        sensors = [p for p in members if SENSOR_ITEMS & set(p.equipment)]
+        comms = [p for p in members if "comm" in p.equipment or p.commander]
+        if not sensors or not comms:
+            continue
+        nearest = _nearest_enemy_km(laydown, side, routes)
+        # 没有对端或对端在探测范围外时，探测为 0 是几何结果，不是链路问题
+        if nearest is None or nearest > radar_range:
+            continue
+        detected = sum(
+            det_by_actor.get(name, 0)
+            for platform in sensors
+            for name in instance_names(platform)
+        )
+        sent = sum(
+            msg_by_actor.get(name, 0)
+            for platform in comms
+            for name in instance_names(platform)
+        )
+        segments = [f"探测 {detected} 次"]
+        ok = detected > 0
+        if detected == 0:
+            segments.append("未形成航迹，上报与交战无从谈起")
+        # 上报：有航迹却发不出消息，说明数据链没挂上或没进本方网络。
+        # 只有一个通信节点时没有对端，发不出消息是正常的，不判失败
+        if sum(p.count for p in comms) >= 2:
+            reported = sent > 0 and delivery >= 0.9
+            ok = ok and reported
+            segments.append(
+                f"上报 {sent} 条（送达 {delivery:.2f}）"
+                if sent
+                else "上报 0 条（有航迹但未组网/未挂数据链）"
+            )
+        else:
+            segments.append("单通信节点，不验上报")
+        shooters = [p for p in members if WEAPON_ITEMS & set(p.equipment)]
+        if wants_fire and shooters:
+            reach = max(
+                (p.weapon_range_km or DEFAULT_WEAPON_RANGE_KM for p in shooters)
+            )
+            if nearest <= reach:
+                fired = sum(
+                    fire_by_actor.get(name, 0)
+                    for platform in shooters
+                    for name in instance_names(platform)
+                )
+                ok = ok and fired > 0
+                segments.append(f"交战 {fired} 次（最近敌 {nearest:.0f} km）")
         checks.append(
-            {
-                "name": "通信链路",
-                "ok": messages > 0,
-                "detail": f"消息 {messages} 条，送达率 "
-                f"{evidence.get('comm_delivery_ratio', 0.0):g}",
-            }
+            _check(
+                "链路闭合",
+                ok,
+                f"{side}：{' / '.join(segments)}",
+            )
         )
     return checks
 
 
 # 事件时序：需求里这些词出现的先后，就是要求的事件顺序
-SEQUENCE_ACTIONS = (
-    ("radar", ("发现", "探测", "搜索", "侦察", "识别")),
+SEQUENCE_ACTIONS = (    ("radar", ("发现", "探测", "搜索", "侦察", "识别")),
     ("jam", ("干扰", "压制")),
     ("fire", ("发射", "开火", "打击", "攻击", "拦截")),
     ("kill", ("摧毁", "击落", "命中")),
