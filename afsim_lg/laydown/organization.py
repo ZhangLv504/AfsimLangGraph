@@ -1,16 +1,17 @@
-"""编制解析：把“N 个营下辖 M 个连、每连 K 辆”变成可渲染的编成参数。
+"""编制解析：把“N 个旅下辖 M 个营、K 个连、每连 J 辆”变成可渲染的编成参数。
 
-这一层只做一件确定性的事：从需求原文里认出**营—连—车**三级编成，算出
+这一层只做一件确定性的事：从需求原文里认出**旅/团—营—连**三级编成，算出
 每个单元有多少实例，供 `build.py` 覆写平台数量、供 `render.py` 生成
 `command_chain`。
 
-刻意只支持一种语法骨架（其余仍走能力边界软拦）：
+刻意只支持这一族语法骨架（其余仍走能力边界软拦）：
 
+    [N 个]<兵种>旅/团 [下辖 M 个<兵种>营]，[每营 P 个<兵种>连]，每连 K 辆
     [N 个]<兵种>营 [下辖 M 个<兵种>连]，每连 K 辆
     [N 个]<兵种>连，每连 K 辆
 
-不支持旅/团/排/班、混编营（一个营下辖两种兵种）、按排展开——这些要么需要
-更深的层级模型，要么是聚合单元而非平台集合，硬做只会把数量算错。
+不支持混编营（一个营下辖两种兵种）、合成旅/营（兵种由装备决定）、排/班展开
+——这些要么需要跨平台指挥链，要么要先按装备拆兵种，硬做只会把数量算错。
 """
 
 import re
@@ -54,6 +55,17 @@ BATTALION_RE = re.compile(
     rf"(?P<middle>[^。；;\n]{{0,8}}?)(?:下辖|编有|辖|含)\s*"
     rf"(?P<subs>{_NUM})\s*个?\s*(?P<subbranch>{_BRANCH})连"
 )
+# 旅/团级：数量 + 兵种 + “旅/团”，后面下辖 M 个营
+BRIGADE_RE = re.compile(
+    rf"(?P<count>{_NUM})\s*个?\s*(?P<branch>{_BRANCH})(?:旅|团)"
+    rf"(?P<middle>[^。；;\n]{{0,12}}?)(?:下辖|编有|辖|含)\s*"
+    rf"(?P<subs>{_NUM})\s*个?\s*(?P<subbranch>{_BRANCH})营"
+)
+# 每营多少连：“每营 3 个连”；没写时用 DEFAULT_COMPANIES_PER_BATTALION
+PER_BATTALION_RE = re.compile(
+    rf"每(?:个)?营\s*(?:下辖|编有|辖|含|装备|配属)?\s*(?P<n>{_NUM})\s*个?\s*"
+    rf"(?:{_BRANCH})?连"
+)
 # 连级：数量 + 兵种 + “连”
 COMPANY_RE = re.compile(rf"(?P<count>{_NUM})\s*个?\s*(?P<branch>{_BRANCH})连")
 # 每连多少辆/门/台/部
@@ -86,7 +98,7 @@ def _number(text: str) -> int:
 
 @dataclass(frozen=True)
 class OrgPlan:
-    """一条编成计划：某方若干营/连，每连若干辆。"""
+    """一条编成计划：某方若干旅/营/连，每连若干辆。"""
 
     side: str
     role_key: str
@@ -94,8 +106,10 @@ class OrgPlan:
     battalions: int
     companies: int
     per_company: int
+    # 旅/团数；0 表示需求只写到营或连
+    brigades: int = 0
     # 需求原文里的区间，供能力边界与报告引用
-    span: tuple[int, int]
+    span: tuple[int, int] = (0, 0)
 
     @property
     def total(self) -> int:
@@ -107,8 +121,18 @@ class OrgPlan:
         """连级单元数（营数 × 每营连数）。"""
         return max(self.battalions, 1) * self.companies
 
+    @property
+    def battalions_per_brigade(self) -> int:
+        """每个旅/团下辖的营数；没有旅级编制时为 0。"""
+        return self.battalions // self.brigades if self.brigades else 0
+
     def detail(self) -> str:
         """写进自动修正说明的一句话。"""
+        if self.brigades:
+            return (
+                f"{self.branch}旅 {self.brigades} 个 × {self.battalions_per_brigade} 营 × "
+                f"{self.companies} 连 × 每连 {self.per_company} 辆 = {self.total} 辆"
+            )
         if self.battalions:
             return (
                 f"{self.branch}营 {self.battalions} 个 × {self.companies} 连 × "
@@ -121,10 +145,11 @@ class OrgPlan:
 
 
 def plan_organizations(requirement: str, side_before) -> list[OrgPlan]:
-    """从需求里抽出编成计划。
+    """从需求里抽出编成计划（旅/团、营、连三级）。
 
-    只认“营/连 + 每连 K 辆”这一族写法；同一段文本里一个（阵营, 兵种）只取
-    第一次出现的计划，避免“3 个坦克连”既被当成营的下辖连又被当成独立连。
+    只认“旅/团 + 下辖 M 个营”“营 + 下辖 M 个连”“每连 K 辆”这一族写法；
+    同一段文本里一个（阵营, 兵种）只取第一次出现的计划，避免“3 个坦克连”
+    既被当成营的下辖连又被当成独立连。
 
     “每连 K 辆”按**就近**原则绑定：一条需求里可以同时有“红方 3 辆/连”和
     “蓝方 4 辆/连”，取全局第一个会把蓝方的数量写错。
@@ -137,48 +162,86 @@ def plan_organizations(requirement: str, side_before) -> list[OrgPlan]:
     Returns:
         编成计划列表；没有可识别编成时为空。
     """
-    # 先收集“营级”与“连级”候选，再统一按出现顺序绑定“每连 K 辆”
-    candidates: list[tuple[int, int, str, str, int, int]] = []
-    battalion_spans: list[tuple[int, int]] = []
-    for match in BATTALION_RE.finditer(requirement):
+    per_matches = list(PER_UNIT_RE.finditer(requirement))
+    fallback = _number(per_matches[0].group("n")) if per_matches else 0
+    # 旅级写法常常省略“每营几个连”，按编制常识补 3 个连
+    per_battalion = PER_BATTALION_RE.search(requirement)
+    companies_per_battalion = (
+        _number(per_battalion.group("n"))
+        if per_battalion
+        else DEFAULT_COMPANIES_PER_BATTALION
+    )
+
+    # 候选：(start, end, branch, role_key, brigades, battalions, companies)
+    candidates: list[tuple[int, int, str, str, int, int, int]] = []
+    covered: list[tuple[int, int]] = []
+
+    for match in BRIGADE_RE.finditer(requirement):
         role_key = BRANCH_ROLE.get(match.group("branch")) or BRANCH_ROLE.get(
             match.group("subbranch")
         )
         if not role_key:
             continue
-        battalion_spans.append(match.span())
+        brigades = _number(match.group("count")) or 1
+        per_brigade = max(1, _number(match.group("subs")))
+        covered.append(match.span())
         candidates.append(
             (
                 match.start(),
                 match.end(),
                 match.group("branch"),
                 role_key,
+                brigades,
+                brigades * per_brigade,
+                max(1, companies_per_battalion),
+            )
+        )
+
+    for match in BATTALION_RE.finditer(requirement):
+        if any(start <= match.start() < end for start, end in covered):
+            continue
+        role_key = BRANCH_ROLE.get(match.group("branch")) or BRANCH_ROLE.get(
+            match.group("subbranch")
+        )
+        if not role_key:
+            continue
+        covered.append(match.span())
+        candidates.append(
+            (
+                match.start(),
+                match.end(),
+                match.group("branch"),
+                role_key,
+                0,
                 _number(match.group("count")) or 1,
                 max(1, _number(match.group("subs"))),
             )
         )
+
     for match in COMPANY_RE.finditer(requirement):
-        if any(start <= match.start() < end for start, end in battalion_spans):
+        if any(start <= match.start() < end for start, end in covered):
             continue
         role_key = BRANCH_ROLE.get(match.group("branch"))
         if not role_key:
             continue
+        covered.append(match.span())
         candidates.append(
             (
                 match.start(),
                 match.end(),
                 match.group("branch"),
                 role_key,
-                _number(match.group("count")) or 1,
                 0,
+                0,
+                _number(match.group("count")) or 1,
             )
         )
     candidates.sort()
-    per_matches = list(PER_UNIT_RE.finditer(requirement))
-    fallback = _number(per_matches[0].group("n")) if per_matches else 0
     plans: list[OrgPlan] = []
-    seen: set[tuple[str, str, int, int]] = set()
-    for position, (start, end, branch, role_key, big, small) in enumerate(candidates):
+    seen: set[tuple[str, str, int, int, int]] = set()
+    for position, (start, end, branch, role_key, brigades, battalions, companies) in enumerate(
+        candidates
+    ):
         side = side_before(requirement, start)
         if not side:
             continue
@@ -195,7 +258,7 @@ def plan_organizations(requirement: str, side_before) -> list[OrgPlan]:
         per_company = per_company or fallback
         if not per_company:
             continue
-        key = (side, role_key, big, small)
+        key = (side, role_key, brigades, battalions, companies)
         if key in seen:
             continue
         seen.add(key)
@@ -204,9 +267,10 @@ def plan_organizations(requirement: str, side_before) -> list[OrgPlan]:
                 side=side,
                 role_key=role_key,
                 branch=branch,
-                battalions=big if small else 0,
-                companies=small if small else big,
+                battalions=battalions,
+                companies=companies,
                 per_company=per_company,
+                brigades=brigades,
                 span=(start, end),
             )
         )

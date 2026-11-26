@@ -82,18 +82,24 @@ def test_scan_plain_formation_is_supported():
 
 
 def test_scan_negation_is_approximated():
-    """“不携带雷达”这类否定句当前按肯定处理，必须标近似。"""
+    """雷达/导弹/干扰机的否定已能确定性裁剪，不再标近似。
+
+    目录外装备（声呐）的否定仍然只能“不生成”，继续按近似报告。
+    """
     report = scan("红方 2 架战斗机只携带空空导弹、不携带雷达，在 30 度北 120 度东空域巡逻，仿真 180 秒")
-    assert [item.category for item in report.approximated] == ["negation"]
+    assert report.approximated == ()
     assert report.unsupported == ()
+
+    report = scan("红方 1 艘驱逐舰不携带声呐，仿真 180 秒")
+    assert [item.category for item in report.approximated] == ["negation"]
 
 
 def test_scan_anaphora_is_approximated():
-    """“其中一架”“前者/后者”无法绑定到已有平台，必须标近似。"""
-    report = scan("红方 2 架战斗机和 1 架预警机巡逻，其中一架预警机负责指挥")
+    """真子集行为绑定不建模，仍标近似；“前者/后者”已由顺序指代解掉。"""
+    report = scan("红方 3 架战斗机巡逻，其中 2 架负责干扰")
     assert any(item.category == "anaphora" for item in report.approximated)
     report = scan("红方 1 架预警机和 1 架战斗机，前者在后方警戒，后者前出巡逻")
-    assert any(item.category == "anaphora" for item in report.approximated)
+    assert report.approximated == ()
 
 
 def test_scan_plain_negation_words_not_misjudged():

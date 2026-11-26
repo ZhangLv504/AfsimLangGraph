@@ -2080,11 +2080,11 @@ def test_merge_sibling_declarations_expands_static_vehicles():
     build._merge_sibling_declarations(laydown)
     assert [item.name for item in laydown.platforms] == ["red_tank"]
     assert laydown.platforms[0].count == 4
-    assert any("同坐标单实例声明" in note for note in laydown.auto_notes)
+    assert any("同位置单实例声明" in note for note in laydown.auto_notes)
 
 
-def test_merge_sibling_declarations_skips_routes_and_org():
-    """多点航路与编制车辆不能合并：前者方向不同，后者指挥链按车建。"""
+def test_merge_sibling_declarations_merges_same_route_but_skips_org():
+    """同一条航路上的重复声明要合并；编制车辆不能合并，指挥链按车建。"""
     from afsim_lg.laydown.schema import Waypoint
 
     patrol = [
@@ -2092,7 +2092,7 @@ def test_merge_sibling_declarations_skips_routes_and_org():
         Waypoint(lat=30.2, lon=120.2, alt_m=8000.0),
     ]
     laydown = Laydown(
-        scenario="不合并",
+        scenario="同名航路",
         duration_sec=300.0,
         platforms=[
             PlatformSpec(
@@ -2116,7 +2116,10 @@ def test_merge_sibling_declarations_skips_routes_and_org():
         ],
     )
     build._merge_sibling_declarations(laydown)
-    assert len(laydown.platforms) == 4
+    names = [item.name for item in laydown.platforms]
+    # 同一条航路的两次声明合并成 count=2，编制车辆各自保留
+    assert names == ["red_fighter", "red_tank_1", "red_tank_2"]
+    assert laydown.platforms[0].count == 2
 
 
 def test_mover_of_prefers_role_override():
@@ -2193,8 +2196,8 @@ def test_role_count_check_sums_split_declarations():
     assert by_name["需求数量（分方）"]["ok"] is True
 
 
-def test_normalize_notes_declared_count_mismatch():
-    """需求写 2 个平台、部署 4 个时要留痕，不能静默多给。"""
+def test_normalize_overwrites_declared_count():
+    """需求写 2 个、部署 4 个时按需求覆写并留痕，不能静默多给。"""
     laydown = Laydown(
         scenario="多给",
         duration_sec=180.0,
@@ -2208,7 +2211,8 @@ def test_normalize_notes_declared_count_mismatch():
         ],
     )
     build._normalize(laydown, "红方 2 架战斗机巡逻，仿真 180 秒")
-    assert any("需求数到 2" in note for note in laydown.auto_notes)
+    assert laydown.platforms[0].count == 2
+    assert any("数量按需求从 4 改为 2" in note for note in laydown.auto_notes)
 
 
 def test_apply_formation_spacing_from_requirement():
@@ -3086,3 +3090,223 @@ def test_command_chain_company_only_has_one_root_per_company():
     )
     targets = [command_chain_target(laydown.platforms[0], index) for index in range(6)]
     assert targets == ["", "red_tank_1", "red_tank_1", "", "red_tank_4", "red_tank_4"]
+
+
+def test_apply_declared_counts_overwrites_overstatement():
+    """需求写 2 架、模型给 4 架时按需求覆写，而不是靠重试三轮。"""
+    laydown = Laydown(
+        scenario="多给",
+        duration_sec=180.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=4,
+              route=[W(lat=30.0, lon=120.0)]),
+        ],
+    )
+    build._apply_declared_counts(laydown, "红方 2 架战斗机巡逻")
+    assert laydown.platforms[0].count == 2
+
+
+def test_apply_declared_counts_splits_across_declarations():
+    """同一个（阵营, 角色）有多条声明时按比例分配，相加正好等于需求数。"""
+    laydown = Laydown(
+        scenario="拆分",
+        duration_sec=180.0,
+        platforms=[
+            P(name="red_fighter_a", side="red", role="fighter", count=1,
+              route=[W(lat=30.0, lon=120.0)]),
+            P(name="red_fighter_b", side="red", role="fighter", count=1,
+              route=[W(lat=30.2, lon=120.2)]),
+        ],
+    )
+    build._apply_declared_counts(laydown, "红方 4 架战斗机巡逻")
+    assert [p.count for p in laydown.platforms] == [2, 2]
+
+
+def test_apply_declared_counts_skips_organization():
+    """编制平台的数量由营×连×每连定死，不能被“N 架”再改一次。"""
+    laydown = Laydown(
+        scenario="编制",
+        duration_sec=600.0,
+        platforms=[
+            P(name="red_tank", side="red", role="tank", domain="ground", count=9,
+              org_unit="坦克", org_companies=3, org_per_unit=3,
+              route=[W(lat=34.0, lon=119.0)]),
+        ],
+    )
+    build._apply_declared_counts(laydown, "红方 3 辆坦克")
+    assert laydown.platforms[0].count == 9
+
+
+def test_drop_relative_only_where_clause_authorizes():
+    """混写需求里按小句授权：相对事实保留，绝对坐标平台的模型自造 relative 清掉。"""
+    laydown = Laydown(
+        scenario="混写",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2,
+              route=[W(lat=30.0, lon=120.0)],
+              relative=RelativePlacement(anchor="blue_awacs", bearing_deg=45.0,
+                                         distance_km=100.0)),
+            P(name="blue_awacs", side="blue", role="awacs",
+              route=[W(lat=31.0, lon=123.0)],
+              relative=RelativePlacement(anchor="red_fighter", bearing_deg=45.0,
+                                         distance_km=80.0)),
+        ],
+    )
+    requirement = (
+        "红方 2 架战斗机在 30 度北 120 度东空域巡逻，"
+        "蓝方 1 架预警机在东北方向相距 80 公里"
+    )
+    build._drop_unrequested_relative(laydown, requirement)
+    assert laydown.platforms[0].relative is None
+    assert laydown.platforms[1].relative is not None
+
+
+def test_apply_negations_removes_equipment_and_limits_fire():
+    """“不携带雷达”要真的摘掉雷达，“只携带空空导弹”要收掉其它火力。"""
+    laydown = Laydown(
+        scenario="否定",
+        duration_sec=180.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2,
+              equipment=["radar", "comm", "aam", "sam"],
+              route=[W(lat=30.0, lon=120.0)]),
+        ],
+    )
+    build._apply_negations(
+        laydown, "红方 2 架战斗机只携带空空导弹、不携带雷达，仿真 180 秒"
+    )
+    equipment = laydown.platforms[0].equipment
+    assert "radar" not in equipment
+    assert "sam" not in equipment
+    assert "aam" in equipment
+
+
+def test_apply_negations_keeps_radar_when_only_limits_mission():
+    """“只负责侦察”没有点名装备，不能把雷达一起收掉。"""
+    laydown = Laydown(
+        scenario="侦察",
+        duration_sec=180.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2,
+              equipment=["radar", "aam"],
+              route=[W(lat=30.0, lon=120.0)]),
+        ],
+    )
+    build._apply_negations(laydown, "红方 2 架战斗机只负责侦察、不携带导弹")
+    equipment = laydown.platforms[0].equipment
+    assert "radar" in equipment
+    assert "aam" not in equipment
+
+
+def test_apply_ordinal_relative_binds_former_and_latter():
+    """“前者在后方 100 公里”要绑到前一句先说的平台，锚点是后说的那个。"""
+    laydown = Laydown(
+        scenario="指代",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_awacs", side="red", role="awacs",
+              route=[W(lat=30.0, lon=120.0)]),
+            P(name="red_fighter", side="red", role="fighter",
+              route=[W(lat=30.2, lon=120.0), W(lat=30.2, lon=121.0)]),
+        ],
+    )
+    build._apply_ordinal_relative(
+        laydown, "红方 1 架预警机和 1 架战斗机，前者在后方 100 公里警戒，后者前出巡逻"
+    )
+    relative = laydown.platforms[0].relative
+    assert relative is not None
+    assert relative.anchor == "red_fighter"
+    assert relative.distance_km == 100.0
+    # 战斗机向东飞，“后方”就是正西 270°（大圆方位在等纬度上略有偏差）
+    assert abs(relative.bearing_deg - 270.0) < 2.0
+
+
+def test_apply_commander_hint_marks_named_role():
+    """“其中一架预警机负责指挥”要把该平台标成指挥节点。"""
+    laydown = Laydown(
+        scenario="指挥",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2,
+              route=[W(lat=30.0, lon=120.0)]),
+            P(name="red_awacs", side="red", role="awacs",
+              route=[W(lat=30.0, lon=120.0)]),
+        ],
+    )
+    build._apply_commander_hint(laydown, "红方 2 架战斗机和 1 架预警机巡逻，其中一架预警机负责指挥")
+    assert laydown.platforms[1].commander is True
+
+
+def test_organization_brigade_expands_to_three_levels():
+    """“1 个装甲旅下辖 3 个营、每连 3 辆”要算出 27 辆并记下旅级营数。"""
+    from afsim_lg.laydown.build import _organization_plans
+
+    plans = _organization_plans(
+        "红方 1 个装甲旅下辖 3 个坦克营，每连 3 辆，仿真 300 秒"
+    )
+    assert len(plans) == 1
+    plan = plans[0]
+    assert (plan.brigades, plan.battalions, plan.companies, plan.per_company) == (
+        1, 3, 3, 3,
+    )
+    assert plan.battalions_per_brigade == 3
+    assert plan.total == 27
+
+
+def test_command_chain_brigade_has_one_root_per_brigade():
+    """旅级编制每旅一个根，营长车报旅长车，非首营不再自立成根。"""
+    from afsim_lg.laydown.render import command_chain_target
+
+    laydown = Laydown(
+        scenario="旅",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_tank", side="red", role="tank", domain="ground", count=27,
+              org_unit="装甲", org_companies=3, org_battalions=3, org_per_unit=3,
+              route=[W(lat=34.0, lon=119.0)]),
+        ],
+    )
+    targets = [command_chain_target(laydown.platforms[0], i) for i in range(27)]
+    assert targets[0] == ""
+    assert targets.count("") == 1
+    # 第 2、3 个营的营长车（下标 9、18）都报旅长车
+    assert targets[9] == "red_tank_1"
+    assert targets[18] == "red_tank_1"
+    # 连长车报本营营长车，其余车辆报本连连长车
+    assert targets[10] == "red_tank_10"
+    assert targets[12] == "red_tank_10"
+
+
+def test_wave_absolute_first_batch_offset_is_kept():
+    """“第 1 批 30 秒、第 2 批 90 秒”要得到 30 秒偏移 + 60 秒间隔。"""
+    from afsim_lg.laydown.render import instance_creation_sec
+
+    plan = build._wave_plan(
+        "红方 4 架战斗机分两批进入，第 1 批 30 秒入场、第 2 批 90 秒入场，仿真 300 秒"
+    )
+    assert plan.count == 2
+    assert plan.start == 30.0
+    assert plan.intervals == (60.0,)
+
+    platform = P(name="red_fighter", side="red", role="fighter", count=4,
+                 wave_count=2, wave_start_sec=30.0, wave_intervals=[60.0],
+                 route=[W(lat=30.0, lon=120.0)])
+    assert instance_creation_sec(platform, 0) == 30.0
+    assert instance_creation_sec(platform, 2) == 90.0
+
+
+def test_helicopter_ground_attack_gets_atgm():
+    """武装直升机对地攻击要挂反坦克导弹，不能按空中平台兜底成 aam。"""
+    laydown = Laydown(
+        scenario="武直",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_heli", side="red", role="helicopter", count=2,
+              route=[W(lat=33.0, lon=118.0)]),
+        ],
+    )
+    build._apply_fire_equipment(laydown, "红方 2 架武装直升机对地攻击装甲目标，仿真 300 秒")
+    equipment = laydown.platforms[0].equipment
+    assert "atgm" in equipment
+    assert "aam" not in equipment

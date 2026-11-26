@@ -651,11 +651,11 @@ def instance_names(platform: PlatformSpec) -> list[str]:
 
 
 def instance_creation_sec(platform: PlatformSpec, index: int) -> float:
-    """第 index 个实例的入场时刻：按批次的间隔累加，第一批为 0。"""
+    """第 index 个实例的入场时刻：首批偏移 + 前序批次间隔累加。"""
     if platform.wave_count <= 1:
-        return 0.0
+        return platform.wave_start_sec
     wave = index // instances_per_wave(platform)
-    return sum(wave_gaps(platform)[:wave])
+    return platform.wave_start_sec + sum(wave_gaps(platform)[:wave])
 
 
 def _equipment_key(platform: PlatformSpec) -> str:
@@ -1961,10 +1961,12 @@ def _platform_type_block(
 def command_chain_target(platform: PlatformSpec, index: int) -> str:
     """第 index 个实例的上级平台名；空串表示它是链根（报自己）。
 
-    编成只有营—连两级、每连固定数量，因此上级完全由下标算出：
+    编成最多三级（旅/团—营—连，每连固定数量），上级完全由下标算出：
 
-    - 每个营的第一个实例（营长车）是链根，`command_chain ARMY SELF`；
-    - 每个连的第一个实例（连长车）报营长车；
+    - 每个旅/团、营、连的第一个实例是各自层级的根；
+    - 旅的第一个实例是链根，`command_chain ARMY SELF`；
+    - 营长车报本旅旅长车（没有旅级时它就是链根）；
+    - 连长车报本营营长车；
     - 其余车辆报本连连长车。
 
     “营长车同时是 1 连连长车”是刻意的近似：装甲营的营长本来就随 1 连行动，
@@ -1991,11 +1993,25 @@ def command_chain_target(platform: PlatformSpec, index: int) -> str:
     companies = platform.org_companies
     group = max(1, per * companies)
     root = (index // group) * group
-    if index == root:
+    if platform.org_battalions <= 0:
+        if index == root:
+            return ""
+        if index % per == 0:
+            # 连长车：上级是本营营长车
+            return "" if root == index else f"{platform.name}_{root + 1}"
+        # 其余车辆：上级是本连连长车
+        return f"{platform.name}_{index - index % per + 1}"
+    # 旅/团级：每 org_battalions 个营归一个旅长车
+    brigade_group = group * platform.org_battalions
+    brigade_root = (index // brigade_group) * brigade_group
+    if index == brigade_root:
         return ""
+    if index % group == 0:
+        # 营长车：报本旅旅长车
+        return f"{platform.name}_{brigade_root + 1}"
     if index % per == 0:
         # 连长车：上级是本营营长车
-        return "" if root == index else f"{platform.name}_{root + 1}"
+        return f"{platform.name}_{root + 1}"
     # 其余车辆：上级是本连连长车
     return f"{platform.name}_{index - index % per + 1}"
 

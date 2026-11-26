@@ -91,6 +91,8 @@ class PlatformSpec(BaseModel):
     wave_interval_sec: float = Field(default=0.0, ge=0, le=MAX_WAVE_INTERVAL_SEC)
     # 逐批间隔（相邻两批各一项，共 wave_count-1 项）；为空时用固定的 wave_interval_sec
     wave_intervals: list[float] = Field(default_factory=list, max_length=11)
+    # 首批入场时刻（“第 1 批 30 秒入场”）；0 表示仿真开始即入场
+    wave_start_sec: float = Field(default=0.0, ge=0.0, le=86400.0)
     # 航路为空时按单点部署；heading_deg 有值时会渲染 heading 命令
     route: list[Waypoint] = Field(default_factory=list)
     # 轨道参数（只对 space 域生效）：圆轨道高度与倾角。星下点取 route[0] 的经纬度；
@@ -127,6 +129,8 @@ class PlatformSpec(BaseModel):
     org_unit: str | None = None
     # 每个营下辖的连数；无营级编制时为 0
     org_companies: int = Field(default=0, ge=0, le=64)
+    # 每个旅/团下辖的营数；无旅级编制时为 0（营—连两级链）
+    org_battalions: int = Field(default=0, ge=0, le=64)
     # 每个连的实例数；>0 时生成指挥链（0 表示不分连）
     org_per_unit: int = Field(default=0, ge=0, le=MAX_PLATFORM_COUNT)
     # 同型多平台的展开间隔，0 表示完全重合（会被验收判为编队缺失）

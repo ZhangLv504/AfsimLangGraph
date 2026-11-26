@@ -274,7 +274,8 @@ DOMAIN_FORBIDDEN = {
         "rocket": "空中平台不挂火箭炮",
         "mortar": "空中平台不挂迫击炮",
         "spaa": "空中平台不挂高炮",
-        "atgm": "空中平台不挂反坦克导弹",
+        # atgm 不在这里：武装直升机对地攻击挂的就是反坦克导弹，
+        # 由 `_apply_fire_equipment` 只在“对地攻击”语义下补，其余情况会被需求裁剪
         "tbm": "空中平台不挂弹道导弹",
     },
 }
@@ -289,7 +290,7 @@ EQUIPMENT_TERMS = {
     "tbm": ("弹道导弹", "战术弹道导弹", "TBM"),
     "mortar": ("迫击炮",),
     "spaa": ("自行高炮", "高炮", "高射炮", "防空炮"),
-    "atgm": ("反坦克导弹", "反坦克炮", "反坦克"),
+    "atgm": ("反坦克导弹", "反坦克炮", "反坦克", "对地攻击", "对地打击", "反装甲", "打坦克"),
 }
 
 # 会真的开火的装备。直瞄火炮与导弹共用交战判定，但默认射程不同——
@@ -394,8 +395,9 @@ def _platform_count_hint(requirement: str) -> int:
             continue
         # “每批 2 架”“每次 2 架”是单批兵力，总数已经由“6 架”给过一遍，
         # 再数一次会把需求平台数算多（实测 6+2+2 被算成 10，判定“少给”而失败）
+        # “其中一架”“其中 2 架”是已有平台的真子集，不是新增平台
         lead = requirement[max(0, match.start() - 3) : match.start()]
-        if any(word in lead for word in ("每批", "每波", "每次")):
+        if any(word in lead for word in ("每批", "每波", "每次", "其中", "前者", "后者")):
             continue
         raw = match.group(1)
         total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
@@ -591,9 +593,11 @@ def _organization_checks(requirement: str, laydown: Laydown) -> list[dict]:
         depth = _chain_depth(platform, total)
         if depth == 0:
             problems.append("指挥链有环")
-        # 营级编制每营一个根（营长车）；只有连级时每连各是一个根
+        # 营级编制每营一个根（营长车）；有旅级时每旅一个根；只有连级时每连各是一个根
         if platform.org_companies > 0:
-            wanted_roots = max(1, total // (platform.org_per_unit * platform.org_companies))
+            per_battalion = platform.org_per_unit * platform.org_companies
+            per_brigade = per_battalion * max(1, platform.org_battalions)
+            wanted_roots = max(1, total // per_brigade)
         else:
             wanted_roots = max(1, total // max(1, platform.org_per_unit))
         if roots != wanted_roots:
@@ -638,8 +642,12 @@ def _requirement_checks(requirement: str, laydown: Laydown) -> list[dict]:
 
     missing_equipment: list[str] = []
     asked = False
+    # 用户明确说“不携带 X”时，需求里出现 X 不等于要求挂 X
+    negated = _negated_items(requirement)
     for words, items in EQUIPMENT_WORDS:
         if not any(word in requirement for word in words):
+            continue
+        if set(items) <= negated:
             continue
         asked = True
         # 卫星的“侦察”由固定几何传感器承担，不需要 esm/eoir 组件
@@ -935,7 +943,9 @@ def _weapon_range(requirement: str) -> float | None:
     return float(match.group(1) or match.group(2))
 
 
-FIRE_WORDS = ("导弹", "火力", "打击", "交战", "发射", "开火")
+FIRE_WORDS = ("导弹", "火力", "打击", "攻击", "交战", "发射", "开火")
+# 对地攻击语义：武直/攻击机要挂反坦克导弹，而不是空空导弹
+GROUND_ATTACK_RE = re.compile(r"对地|地面目标|反装甲|装甲目标|打坦克|攻击装甲|压制地面")
 
 
 # 时间单位统一换算成秒：需求里的“2 分钟”“1 小时”与“120 秒”等价。
@@ -992,6 +1002,8 @@ class WavePlan(NamedTuple):
     interval: float | None = None
     intervals: tuple[float, ...] = ()
     per_wave: int | None = None
+    # 首批入场时刻：需求写“第 1 批 30 秒入场”时不为 0
+    start: float = 0.0
 
 
 def _wave_interval_list(requirement: str) -> list[float]:
@@ -1014,18 +1026,18 @@ def _per_wave(requirement: str) -> int | None:
     return int(raw) if raw.isdigit() else CN_NUMBERS.get(raw)
 
 
-def _wave_absolute_gaps(requirement: str) -> list[float]:
-    """需求写“第 N 批 X 秒入场”时，把绝对时刻换算成相邻批的间隔。
+def _wave_absolute_times(requirement: str) -> tuple[float, list[float]]:
+    """需求写“第 N 批 X 秒入场”时，把绝对时刻换成「首批偏移 + 相邻间隔」。
 
-    绝对时刻比“间隔 N 秒”更直观（“第 1 批 0 秒、第 2 批 30 秒、第 3 批 90 秒”），
-    但引擎只认每批的 `creation_time`，所以这里先换成间隔再落地——两种写法
-    在结构里是同一种东西。
+    绝对时刻比“间隔 N 秒”更直观（“第 1 批 30 秒、第 2 批 90 秒、第 3 批
+    150 秒”），但引擎只认每批的 `creation_time`。首批可以晚于仿真开始，
+    所以首批时刻要单独保留——早先把它当 0 处理，30/90 会被读成 90/150。
 
     Args:
         requirement: 用户原始需求。
 
     Returns:
-        相邻批间隔列表；少于两批或时刻不递增时为空列表。
+        (首批偏移秒, 相邻批间隔列表)；少于两批或时刻不递增时退回 (0, [])。
     """
     pairs: list[tuple[int, float]] = []
     for match in WAVE_TIME_RE.finditer(requirement):
@@ -1035,26 +1047,26 @@ def _wave_absolute_gaps(requirement: str) -> list[float]:
             pairs.append(
                 (index, _to_seconds(float(match.group(2)), match.group(3)))
             )
+    if not pairs:
+        return 0.0, []
+    pairs.sort()
     if len(pairs) == 1:
-        # 只写了“第二批 45 秒入场”：第一批按 0 秒算，间隔就是 45
         index, time = pairs[0]
-        return [time] if index == 2 and time >= 0 else []
-    if len(pairs) < 2:
-        return []
-    # 按批号排序后只取时刻；批号断档时仍然按给出的时刻铺开
-    times = [time for _, time in sorted(pairs)]
-    if times[0] > 0 and sorted(pairs)[0][0] == 1:
-        # 第 1 批写了“X 秒入场”也是相对仿真开始，统一从现在起算
-        times = [0.0] + times[1:]
+        if index == 1:
+            return time, []
+        # 只写了“第二批 90 秒入场”：第一批按 0 秒算，间隔就是 90
+        return (0.0, [time]) if index == 2 else (0.0, [])
+    start = pairs[0][1] if pairs[0][0] == 1 else 0.0
+    times = [time for _, time in pairs]
     gaps = [later - earlier for earlier, later in zip(times, times[1:])]
     if any(gap < 0 for gap in gaps):
-        return []
-    return gaps
+        return 0.0, []
+    return start, gaps
 
 
 def _wave_plan(requirement: str) -> WavePlan:
-    """从需求里取出批数、批间隔（固定/逐批/绝对时刻）与每批架数。"""
-    absolute = _wave_absolute_gaps(requirement)
+    """从需求里取出批数、首批时刻、批间隔（固定/逐批/绝对时刻）与每批架数。"""
+    start, absolute = _wave_absolute_times(requirement)
     match = WAVE_RE.search(requirement)
     if match:
         raw = next((group for group in match.groups() if group), None)
@@ -1067,17 +1079,21 @@ def _wave_plan(requirement: str) -> WavePlan:
     if count < 2:
         return WavePlan()
     if absolute:
-        return WavePlan(count, absolute[0], tuple(absolute), _per_wave(requirement))
+        return WavePlan(
+            count, absolute[0], tuple(absolute), _per_wave(requirement), start
+        )
     intervals = _wave_interval_list(requirement)
     if intervals:
-        return WavePlan(count, intervals[0], tuple(intervals), _per_wave(requirement))
+        return WavePlan(
+            count, intervals[0], tuple(intervals), _per_wave(requirement), start
+        )
     interval_match = WAVE_INTERVAL_RE.search(requirement)
     interval = (
         _to_seconds(float(interval_match.group(1)), interval_match.group(2))
         if interval_match
         else None
     )
-    return WavePlan(count, interval, (), _per_wave(requirement))
+    return WavePlan(count, interval, (), _per_wave(requirement), start)
 
 
 def _pad_gaps(intervals: tuple[float, ...], waves: int) -> list[float]:
@@ -1111,6 +1127,8 @@ def _apply_waves(laydown: Laydown, requirement: str) -> None:
         if side and platform.side != side:
             continue
         platform.wave_count = plan.count
+        # 首批入场时刻：需求写“第 1 批 30 秒入场”时，整批都要后移
+        platform.wave_start_sec = plan.start
         if plan.per_wave:
             wanted = plan.per_wave * plan.count
             platform.count = min(wanted, MAX_PLATFORM_COUNT)
@@ -1220,12 +1238,27 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
     """
     if not any(word in requirement for word in FIRE_WORDS):
         return
-    if any(set(FIRE_EQUIPMENT) & set(platform.equipment) for platform in laydown.platforms):
-        return
     positions = [requirement.find(word) for word in FIRE_WORDS if word in requirement]
     side = _side_before(requirement, min(positions))
     for platform in laydown.platforms:
         if side and platform.side != side:
+            continue
+        # 已经挂火力的平台不再补：按平台判断而不是看全场景，
+        # 否则对面坦克挂了一门炮就会让本方的直升机一架武器都补不上
+        if set(FIRE_EQUIPMENT) & set(platform.equipment):
+            continue
+        # 直升机的对地攻击挂反坦克导弹：按域兜底会给成 aam（空空），打不到地面目标
+        role = role_by_key(platform.role) or role_by_name(platform.name)
+        if (
+            role is not None
+            and role.key == "helicopter"
+            and GROUND_ATTACK_RE.search(requirement)
+        ):
+            if "atgm" not in platform.equipment:
+                platform.equipment.append("atgm")
+                laydown.auto_notes.append(
+                    f"{platform.name} 是直升机且需求要求对地攻击，补齐 atgm"
+                )
             continue
         # 角色已经说明该挂什么炮时优先按角色补：火箭炮补成 sam 会打错弹种
         item = (
@@ -1577,6 +1610,26 @@ def _equipment_checks(requirement: str, laydown: Laydown) -> list[dict]:
     ]
     if invented:
         checks.append(_check("装备超出需求", False, "；".join(invented)))
+
+    # 否定语义的验收：用户说“不携带 X”时，工程里就不能出现 X。
+    # 角色补齐与火力补齐都会把装备加回来，只有这里能证明裁剪真的生效了。
+    negated = _negated_items(requirement)
+    if negated:
+        leftovers = [
+            f"{platform.name} 仍带 {item}"
+            for platform in laydown.platforms
+            for item in platform.equipment
+            if item in negated
+        ]
+        checks.append(
+            _check(
+                "否定装备",
+                not leftovers,
+                "；".join(leftovers)
+                if leftovers
+                else f"需求否定的 {'、'.join(sorted(negated))} 均已移除",
+            )
+        )
     return checks
 
 
@@ -2037,7 +2090,100 @@ def _apply_organization(laydown: Laydown, requirement: str) -> None:
             target.role = plan.role_key
         target.org_unit = plan.branch
         target.org_companies = plan.companies if plan.battalions else 0
+        target.org_battalions = plan.battalions_per_brigade
         target.org_per_unit = plan.per_company
+
+
+def _allocate_declared(total: int, weights: list[int]) -> list[int]:
+    """把总数按现有声明比例分到多条同型声明上，保证相加正好等于总数。
+
+    按比例取整后会有零头，用最大余数法补齐/回收；每项至少 1，否则会出现
+    `count=0` 的非法平台。
+
+    Args:
+        total: 需求给的总数。
+        weights: 各条声明当前的 count。
+
+    Returns:
+        与 `weights` 等长的分配结果。
+    """
+    if not weights:
+        return []
+    base = sum(weights) or len(weights)
+    raw = [total * weight / base for weight in weights]
+    shares = [max(1, int(value)) for value in raw]
+    while sum(shares) < total:
+        index = max(range(len(raw)), key=lambda k: raw[k] - shares[k])
+        shares[index] += 1
+    while sum(shares) > total:
+        candidates = [k for k in range(len(shares)) if shares[k] > 1]
+        if not candidates:
+            break
+        index = max(candidates, key=lambda k: shares[k])
+        shares[index] -= 1
+    return shares
+
+
+def _apply_declared_counts(laydown: Laydown, requirement: str) -> None:
+    """需求明确写出“N 架/艘/辆 + 角色”时，按需求覆写该（阵营, 角色）的数量。
+
+    模型对数量的偏差有两个方向：把“2 架”写成 4 架（凭空多给），把“4 架”写成
+    2 架（漏给）。两种都不该靠“校验失败→重试三轮”解决——需求里的数字是事实，
+    直接覆写并留痕，比让 7B 再猜一次可靠。重试只留给“平台根本没解析出来”。
+
+    编成平台（`org_per_unit > 0`）不参与：营×连×每连已经由 `_apply_organization`
+    定死，再按“N 架”覆写会把 9 辆改成 3 辆。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    declared = _declared_role_counts(requirement)
+    if not declared:
+        return
+    for (side, role_key), want in sorted(declared.items()):
+        role = role_by_key(role_key)
+        if role is None or want <= 0:
+            continue
+        items = [
+            platform
+            for platform in laydown.platforms
+            if platform.side == side
+            and platform.domain != "space"
+            and platform.org_per_unit == 0
+            and (role_by_key(platform.role) or role_by_name(platform.name)) is role
+        ]
+        if not items:
+            continue
+        actual = sum(platform.count for platform in items)
+        if actual == want:
+            continue
+        label = f"{SIDE_WORDS.get(side, side)}{role.label}"
+        if len(items) == 1:
+            capped = min(want, MAX_PLATFORM_COUNT)
+            laydown.auto_notes.append(
+                f"{items[0].name} 数量按需求从 {items[0].count} 改为 {capped}"
+                f"（{label} {want} 个）"
+            )
+            items[0].count = capped
+            continue
+        if want < len(items):
+            # 声明条数已经超过需求总数：只留第一条，其余并入并留痕，避免凭空多出平台
+            keeper = items[0]
+            for extra in items[1:]:
+                laydown.platforms.remove(extra)
+                laydown.auto_notes.append(
+                    f"{extra.name} 与 {keeper.name} 重复声明，按{label} {want} 个合并"
+                )
+            keeper.count = want
+            continue
+        shares = _allocate_declared(want, [platform.count for platform in items])
+        for platform, share in zip(items, shares):
+            if platform.count != share:
+                laydown.auto_notes.append(
+                    f"{platform.name} 数量按{label} {want} 个从 {platform.count} 改为 {share}"
+                )
+                platform.count = share
 
 
 def _apply_roles(laydown: Laydown) -> None:
@@ -2374,6 +2520,126 @@ def _prune_equipment(laydown: Laydown, requirement: str) -> None:
                 )
 
 
+# 否定与限定：装备词之前出现这些说法时，语义是“不要”或“只要”
+NEGATION_WORDS = ("不携带", "不带", "不挂", "不装", "不配", "不具备", "没有", "不含")
+ONLY_WORDS = ("只携带", "只挂", "只装", "仅有", "只有")
+# 否定/限定判定用的装备说法。比 EQUIPMENT_TERMS 细：传感器也要能被否定，
+# 否则“不携带雷达”会被角色补齐逻辑原样加回来。
+NEGATABLE_TERMS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("radar", ("雷达",)),
+    ("eoir", ("光电", "红外")),
+    ("esm", ("电子侦察", "侦察设备", "ESM")),
+    ("comm", ("数据链", "通信", "电台")),
+    ("jammer", ("干扰机", "干扰吊舱", "干扰设备", "电子战吊舱")),
+    ("aam", ("空空导弹",)),
+    ("sam", ("地空导弹", "防空导弹")),
+    ("atgm", ("反坦克导弹",)),
+    ("arm", ("反辐射导弹", "反辐射")),
+    ("tbm", ("弹道导弹", "战术弹道导弹")),
+    ("rocket", ("火箭炮", "火箭弹")),
+    ("mortar", ("迫击炮",)),
+    ("spaa", ("高炮", "高射炮")),
+    ("gun", ("主炮", "航炮", "机关炮")),
+    # 泛指“导弹”：同句没点名具体弹种时按整个导弹族处理
+    ("missile", ("导弹",)),
+)
+MISSILE_FAMILY = frozenset({"aam", "sam", "atgm", "arm", "tbm"})
+
+
+def _negatable_in(window: str) -> set[str]:
+    """一段文字里提到的装备 key；泛指“导弹”时展开成整个导弹族。"""
+    found: set[str] = set()
+    generic = False
+    for item, terms in NEGATABLE_TERMS:
+        if not any(term in window for term in terms):
+            continue
+        if item == "missile":
+            generic = True
+        else:
+            found.add(item)
+    # “空空导弹”同时命中“导弹”：具体弹种更精确，不再展开整个导弹族
+    if generic and not (found & MISSILE_FAMILY):
+        found |= MISSILE_FAMILY
+    return found
+
+
+def _negation_rules(
+    requirement: str,
+) -> list[tuple[str | None, frozenset[str], frozenset[str]]]:
+    """抽出需求里的否定与限定规则，按小句归因到阵营。
+
+    只认“否定词 + 14 字内出现装备词”这一种写法，宁可漏检也不要误伤：
+    “不具备反舰能力”没有装备词，不会被当成“不要反舰导弹”。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        (阵营或 None, 被否定的装备集合, 只保留的装备集合) 列表。
+    """
+    rules: list[tuple[str | None, frozenset[str], frozenset[str]]] = []
+    for start, end in _clause_spans(requirement):
+        clause = requirement[start:end]
+        negated: set[str] = set()
+        only: set[str] = set()
+        for markers, bucket in ((NEGATION_WORDS, negated), (ONLY_WORDS, only)):
+            for marker in markers:
+                pos = clause.find(marker)
+                while pos >= 0:
+                    window_start = pos + len(marker)
+                    bucket |= _negatable_in(clause[window_start : window_start + 14])
+                    pos = clause.find(marker, pos + 1)
+        if not negated and not only:
+            continue
+        rules.append((_side_before(requirement, end), frozenset(negated), frozenset(only)))
+    return rules
+
+
+def _negated_items(requirement: str) -> set[str]:
+    """整份需求里被明确否定的装备（不区分阵营），供需求侧检查跳过它们。"""
+    result: set[str] = set()
+    for _, negated, _ in _negation_rules(requirement):
+        result |= set(negated)
+    return result
+
+
+def _apply_negations(laydown: Laydown, requirement: str) -> None:
+    """按需求里的“不携带 X”“只携带 X”裁剪装备。
+
+    角色补齐是“按角色给满”，否定语义是“用户明确不要”，两者冲突时以用户为准。
+    这一步必须放在所有补装备的逻辑之后，否则补回来的装备会把用户的话覆盖掉。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    rules = _negation_rules(requirement)
+    if not rules:
+        return
+    for platform in laydown.platforms:
+        applicable = [rule for rule in rules if rule[0] is None or rule[0] == platform.side]
+        if not applicable:
+            continue
+        negated = set().union(*(rule[1] for rule in applicable))
+        only = set().union(*(rule[2] for rule in applicable))
+        for item in list(platform.equipment):
+            if item in negated:
+                platform.equipment.remove(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 需求写明不携带 {item}，已从装备中移除"
+                )
+        if not only:
+            continue
+        # “只携带 X”只约束火力：传感器与通信是平台能飞能看的基础，不在携带范畴
+        for item in list(platform.equipment):
+            if item in FIRE_EQUIPMENT and item not in only:
+                platform.equipment.remove(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 需求限定只携带 {'、'.join(sorted(only))}，"
+                    f"已移除 {item}"
+                )
+
+
 def _enemy_bearing(
     laydown: Laydown, platform, start: Waypoint, resolved: dict
 ) -> float:
@@ -2526,6 +2792,158 @@ def _normalize_headings(laydown: Laydown, requirement: str) -> None:
         laydown.auto_notes.append(
             f"{platform.name} 按“{word}”设定航向 {heading:.0f}°"
         )
+
+
+# “前者/后者”是顺序指代：指代对象由前一小句的并列顺序决定，不由模型猜
+ORDINAL_WORDS = ("前者", "后者")
+# 前后方位换算：相对锚点（另一平台）的航向
+ORDINAL_BEARING = {"前方": 0.0, "前出": 0.0, "后方": 180.0, "背后": 180.0, "侧翼": 90.0}
+
+
+def _ordered_entities(clause: str) -> list[str]:
+    """按出现顺序列出一个小句里点名的角色 key，重复相邻项只留一个。
+
+    “1 架预警机和 1 架战斗机” → ["awacs", "fighter"]，供“前者/后者”按位置取用。
+
+    Args:
+        clause: 小句原文。
+
+    Returns:
+        角色 key 列表；没有可识别角色时为空。
+    """
+    hits: list[tuple[int, str]] = []
+    for role in ROLES:
+        for alias in role.aliases:
+            if alias.isascii():
+                continue
+            pos = clause.find(alias)
+            while pos >= 0:
+                hits.append((pos, role.key))
+                pos = clause.find(alias, pos + 1)
+    hits.sort()
+    ordered: list[str] = []
+    for _, key in hits:
+        if not ordered or ordered[-1] != key:
+            ordered.append(key)
+    return ordered
+
+
+def _apply_ordinal_relative(laydown: Laydown, requirement: str) -> None:
+    """把“前者/后者”绑到前一小句并列的平台，并按“前后 N 公里”设相对位置。
+
+    模型拿到“前者在后方 100 公里警戒”只能猜：要么随便挑一个平台当参照，
+    要么干脆忽略。指代对象是确定事实——就是前一句里先说的那个——所以由代码
+    解出来，再换算成 `relative`，比让 7B 猜可靠。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    if not any(word in requirement for word in ORDINAL_WORDS):
+        return
+    spans = _clause_spans(requirement)
+    for index, (start, end) in enumerate(spans):
+        clause = requirement[start:end]
+        word = next((item for item in ORDINAL_WORDS if item in clause), None)
+        if not word or index == 0:
+            continue
+        entities = _ordered_entities(requirement[spans[index - 1][0] : spans[index - 1][1]])
+        position = 0 if word == "前者" else 1
+        if position >= len(entities):
+            continue
+        target_role = role_by_key(entities[position])
+        other_role = role_by_key(entities[1 - position]) if len(entities) > 1 else None
+        if target_role is None:
+            continue
+        target = next(
+            (
+                platform
+                for platform in laydown.platforms
+                if (role_by_key(platform.role) or role_by_name(platform.name)) is target_role
+            ),
+            None,
+        )
+        anchor = (
+            next(
+                (
+                    platform
+                    for platform in laydown.platforms
+                    if (role_by_key(platform.role) or role_by_name(platform.name)) is other_role
+                ),
+                None,
+            )
+            if other_role
+            else None
+        )
+        distance = DISTANCE_RE.search(clause)
+        direction = next((item for item in ORDINAL_BEARING if item in clause), None)
+        if not target or not anchor or not distance or direction is None:
+            continue
+        heading = _platform_heading(anchor)
+        bearing = (heading + ORDINAL_BEARING[direction]) % 360.0
+        target.relative = RelativePlacement(
+            anchor=anchor.name,
+            bearing_deg=bearing,
+            distance_km=float(distance.group(1)),
+        )
+        laydown.auto_notes.append(
+            f"{target.name} 按“{word}”绑定到 {anchor.name} 的 "
+            f"{bearing:.0f}° / {distance.group(1)} km"
+        )
+
+
+def _platform_heading(platform: PlatformSpec) -> float:
+    """平台初始航向：航路首段优先，其次 `heading_deg`，都没有时按正东。"""
+    if len(platform.route) >= 2:
+        first, second = platform.route[0], platform.route[1]
+        return _point_bearing(first.lat, first.lon, second.lat, second.lon)
+    if platform.heading_deg is not None:
+        return platform.heading_deg
+    return 90.0
+
+
+def _apply_commander_hint(laydown: Laydown, requirement: str) -> None:
+    """需求点名“负责指挥”时把该平台标成指挥节点。
+
+    指挥节点决定是否输出数据链块，靠模型自己填 `commander` 时经常整方缺失，
+    这一项又不会让验收失败，于是静默地少一条链。需求写了就确定性落位。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    if "指挥" not in requirement:
+        return
+    for match in re.finditer(r"指挥", requirement):
+        side = _side_before(requirement, match.start())
+        window = requirement[max(0, match.start() - 12) : match.start()]
+        role = next(
+            (
+                item
+                for item in ROLES
+                for alias in item.aliases
+                if not alias.isascii() and alias in window
+            ),
+            None,
+        )
+        candidates = [
+            platform
+            for platform in laydown.platforms
+            if side is None or platform.side == side
+        ]
+        if role is not None:
+            candidates = [
+                platform
+                for platform in candidates
+                if (role_by_key(platform.role) or role_by_name(platform.name)) is role
+            ]
+        if not candidates:
+            continue
+        target = candidates[0]
+        if target.commander:
+            continue
+        target.commander = True
+        laydown.auto_notes.append(f"{target.name} 需求写明负责指挥，标为指挥节点")
 
 
 def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
@@ -3115,7 +3533,11 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _apply_models(laydown, requirement)
     # 编成要在角色补齐之前落：营/连/每连数量决定平台总数，补齐装备时才能一次到位
     _apply_organization(laydown, requirement)
+    # 编成之后才覆写数量：需求里的“N 架”是事实，编成已经定死的不能再改
+    _apply_declared_counts(laydown, requirement)
     _apply_roles(laydown)
+    # 指挥节点要靠需求原文里的“负责指挥”落位：漏了不会失败，但会少一条数据链
+    _apply_commander_hint(laydown, requirement)
     # 需求只给一个区域坐标时，先给缺位置的平台补上；卫星由 _apply_orbits 处理
     _fill_missing_positions(laydown, requirement)
     # 卫星的星下点/高度/倾角要早于几何修正：后面的摆位与海陆纠偏都假设
@@ -3127,12 +3549,16 @@ def _normalize(laydown: Laydown, requirement: str) -> None:
     _resolve_arm_mix(laydown)
     _resolve_tbm_mix(laydown)
     _apply_fire_equipment(laydown, requirement)
+    # 否定与限定放在所有补装备之后：用户说“不带干扰机”时，角色与火力补齐都不能把它加回来
+    _apply_negations(laydown, requirement)
     _apply_waves(laydown, requirement)
     _apply_weapon_params(laydown, requirement)
     _apply_formation_spacing(laydown, requirement)
     _clean_routes(laydown)
     _separate_coincident(laydown, requirement)
     _apply_requirement_geometry(laydown, requirement)
+    # “前者/后者”要在几何摆位之后解：指代对象是位置语义，不能先于基线位置
+    _apply_ordinal_relative(laydown, requirement)
     # 间瞄射程要在位置定下来之后算：没写射程时按实际交战距离选射表
     _apply_indirect_range(laydown, _weapon_range(requirement))
     _shift_scenario_to_water(laydown)
@@ -3233,79 +3659,205 @@ def _sanitize_payload(data: dict) -> dict:
     return data
 
 
+# 需求里表达“相对部署”的词。距离之外还要有方位词，否则“飞行 100 公里”也会被当成相对关系
+RELATIVE_WORDS = (
+    "相距", "距离", "间隔", "方向", "方位",
+    "后方", "前方", "侧翼", "外侧", "内侧", "前出", "背后",
+    "东北", "东南", "西北", "西南", "正东", "正西", "正南", "正北",
+)
+# 小句分隔：逗号也切，才能把“红方巡逻，蓝方在东北 100 公里警戒”分开归因
+CLAUSE_SPLIT_RE = re.compile(r"[。；;，,、\n]")
+
+
+def _clause_spans(requirement: str) -> list[tuple[int, int]]:
+    """按中文标点切小句，返回每句的 `[start, end)` 区间。
+
+    保留区间而不是只保留文本：阵营归属要靠 `_side_before` 按原文位置回溯，
+    切完再拼回去会丢失位置信息。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        小句区间列表，按出现顺序。
+    """
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for match in CLAUSE_SPLIT_RE.finditer(requirement):
+        if match.start() > start:
+            spans.append((start, match.start()))
+        start = match.end()
+    if start < len(requirement):
+        spans.append((start, len(requirement)))
+    return spans
+
+
+def _clause_authorizes_relative(clause: str) -> bool:
+    """这个小句是否在讲相对部署（有距离，且距离不是传感器指标）。"""
+    if not DISTANCE_RE.search(clause):
+        return False
+    if not any(word in clause for word in RELATIVE_WORDS):
+        return False
+    # “探测 80 公里”“射程 100 公里”是装备指标，不是平台之间的部署距离
+    if any(word in clause for word in RANGE_VERBS):
+        return False
+    if any(word in clause for word in RANGE_PHRASES):
+        return False
+    return True
+
+
+def _relative_grants(requirement: str) -> list[tuple[str | None, str | None]]:
+    """需求里被“距离 + 方位”授权的相对部署对象，按（阵营, 角色）给出。
+
+    整份需求一刀切会误伤：一条需求里既有“蓝方预警机在东北 100 公里处”，
+    又有只写了绝对坐标的红方机群，前者该保留 relative、后者该丢掉模型自造的
+    relative。授权必须落到小句粒度。
+
+    Args:
+        requirement: 用户原始需求。
+
+    Returns:
+        (阵营或 None, 角色 key 或 None) 列表；小句没点名角色时角色为 None，
+        表示该阵营任意平台都可用相对关系。
+    """
+    grants: list[tuple[str | None, str | None]] = []
+    for start, end in _clause_spans(requirement):
+        clause = requirement[start:end]
+        if not _clause_authorizes_relative(clause):
+            continue
+        # 用句末位置回溯：阵营词通常写在小句开头（“蓝方 1 架预警机…”）
+        side = _side_before(requirement, end)
+        roles = [
+            role.key
+            for role in ROLES
+            if any(alias in clause for alias in role.aliases if not alias.isascii())
+        ]
+        if not roles:
+            grants.append((side, None))
+            continue
+        grants.extend((side, role_key) for role_key in roles)
+    return grants
+
+
+def _relative_granted(
+    platform: PlatformSpec, grants: list[tuple[str | None, str | None]]
+) -> bool:
+    """该平台的 relative 是否被需求授权。"""
+    role = role_by_key(platform.role) or role_by_name(platform.name)
+    for side, role_key in grants:
+        if side is not None and platform.side != side:
+            continue
+        if role_key is not None and (role is None or role.key != role_key):
+            continue
+        return True
+    return False
+
+
 def _drop_unrequested_relative(laydown: Laydown, requirement: str) -> None:
-    """需求只写绝对坐标时，丢掉模型自造的相对关系。
+    """丢掉需求没授权的相对关系，让绝对坐标说话。
 
     7B 在多群需求里会给已经带绝对坐标的平台再补一个 `relative`（实测三个蓝方
     平台全部锚到同一架战斗机、统一 45°/100 km），而 `resolve_routes` 以相对
-    关系优先，需求给的坐标被整体覆盖成另一处位置。需求里没有“相距/某方向
-    N 公里”这类相对语义时，相对关系不是需求事实，删掉才能让部署回到需求坐标。
+    关系优先，需求给的坐标被整体覆盖成另一处位置。
+
+    授权按小句判定，不按整份需求判定：混写需求里“蓝方在东北 100 公里”是相对
+    事实，红方那几条绝对坐标不是，一刀切会同时错两头。
 
     Args:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
-    # 需求本身写了间距/方位时，相对关系是需求事实，保留
-    if _separation_targets(requirement):
-        return
+    grants = _relative_grants(requirement)
     for platform in laydown.platforms:
         # 没有航路时 relative 是唯一的位置来源，不能删
-        if platform.relative and platform.route:
-            platform.relative = None
-            laydown.auto_notes.append(
-                f"{platform.name} 需求未写相对方位，忽略模型自填的 relative，"
-                "按绝对坐标部署"
-            )
+        if not (platform.relative and platform.route):
+            continue
+        if _relative_granted(platform, grants):
+            continue
+        platform.relative = None
+        laydown.auto_notes.append(
+            f"{platform.name} 所在语句没有相对方位，忽略模型自填的 relative，"
+            "按绝对坐标部署"
+        )
 
 
 def _merge_sibling_declarations(laydown: Laydown) -> None:
-    """把同方、同角色、同坐标的单点声明合并成一条多实例声明。
+    """把“位置完全相同”的单实例声明合并成一条多实例声明。
 
     7B 表达“4 辆主战坦克”有两种写法：一条 `count: 4`，或 `red_tank_1..4`
     各 `count: 1`。后者实例数对得上，但四条声明停在同一坐标，渲染出的四辆车
     完全重叠；合并成一条 `count: 4` 才会走 `spacing_km` 编队展开。
 
-    只处理单点航路（静态平台）：多点航路承载飞行方向，合并会丢掉其中一条。
-    编制展开的车辆也不能合并——指挥链是按车建的（`org_per_unit > 0`）。
+    三种同位写法都要收：单点重合、同名航路重合、相对关系完全重合。判据是
+    **位置与航路形状都一致**——只重合起点但航路不同的平台会自己飞开，合并
+    反而丢掉其中一条航路。
+
+    编制展开的车辆不能合并：指挥链是按车建的（`org_per_unit > 0`）。
 
     Args:
         laydown: 部署结构，就地修改。
     """
-    groups: dict[tuple, list[PlatformSpec]] = {}
-    order: list[tuple] = []
+
+    def merge(groups: dict[tuple, list[PlatformSpec]], order: list[tuple]) -> None:
+        """按分组结果合并，保留第一条声明作为载体。"""
+        for key in order:
+            items = groups[key]
+            if len(items) < 2:
+                continue
+            keeper = items[0]
+            for extra in items[1:]:
+                if extra not in laydown.platforms:
+                    continue
+                laydown.platforms.remove(extra)
+            keeper.count = len(items)
+            base = re.sub(r"_\d+$", "", keeper.name)
+            if all(re.sub(r"_\d+$", "", item.name) == base for item in items):
+                keeper.name = base
+            laydown.auto_notes.append(
+                f"{keeper.name} 同位置单实例声明 {len(items)} 次，"
+                f"合并为一条 count={len(items)}，按编队间隔展开"
+            )
+
+    # 第一类：绝对坐标相同（航路形状也相同）
+    route_groups: dict[tuple, list[PlatformSpec]] = {}
+    route_order: list[tuple] = []
     for platform in laydown.platforms:
         if platform.count != 1 or platform.org_per_unit or platform.relative:
             continue
-        if len(platform.route) != 1 or not platform.role:
+        if not platform.route or not platform.role:
             continue
-        point = platform.route[0]
+        shape = tuple(
+            (round(point.lat, 3), round(point.lon, 3), round(point.alt_m, 1))
+            for point in platform.route
+        )
+        key = (platform.side, platform.role, shape)
+        if key not in route_groups:
+            route_groups[key] = []
+            route_order.append(key)
+        route_groups[key].append(platform)
+    merge(route_groups, route_order)
+
+    # 第二类：相对关系相同（锚点、方位、距离一致）
+    rel_groups: dict[tuple, list[PlatformSpec]] = {}
+    rel_order: list[tuple] = []
+    for platform in laydown.platforms:
+        if platform.count != 1 or platform.org_per_unit or not platform.relative:
+            continue
+        if not platform.role:
+            continue
+        relative = platform.relative
         key = (
             platform.side,
             platform.role,
-            round(point.lat, 3),
-            round(point.lon, 3),
-            round(point.alt_m, 1),
+            relative.anchor,
+            round(relative.bearing_deg, 1),
+            round(relative.distance_km, 2),
         )
-        if key not in groups:
-            groups[key] = []
-            order.append(key)
-        groups[key].append(platform)
-
-    for key in order:
-        items = groups[key]
-        if len(items) < 2:
-            continue
-        keeper = items[0]
-        for extra in items[1:]:
-            laydown.platforms.remove(extra)
-        keeper.count = len(items)
-        base = re.sub(r"_\d+$", "", keeper.name)
-        if all(re.sub(r"_\d+$", "", item.name) == base for item in items):
-            keeper.name = base
-        laydown.auto_notes.append(
-            f"{keeper.name} 同坐标单实例声明 {len(items)} 次，"
-            f"合并为一条 count={len(items)}，按编队间隔展开"
-        )
+        if key not in rel_groups:
+            rel_groups[key] = []
+            rel_order.append(key)
+        rel_groups[key].append(platform)
+    merge(rel_groups, rel_order)
 
 
 def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
@@ -4133,7 +4685,13 @@ def _ground_fire_checks(laydown: Laydown, evidence: dict) -> list[dict]:
                 "（直线弹道要求 ≤6 s）",
             )
         )
-    if any("atgm" in platform.equipment for platform in laydown.platforms):
+    # 飞行时间门限来自地面发射探针（3 km / 15.63 s）。空中平台带初速、
+    # 交战距离又短（武直打 2 km 内目标实测 0.77–1.37 s），拿同一个门限会误判，
+    # 所以只对地面/水面发射的 atgm 生效；空中发射改由「火力交战」的命中数把关。
+    if any(
+        "atgm" in platform.equipment and platform.domain != "air"
+        for platform in laydown.platforms
+    ):
         checks.append(
             _check(
                 "反坦克导弹",

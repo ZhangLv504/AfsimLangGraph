@@ -185,6 +185,22 @@ def _evaluate_case(case: dict, run_id: str) -> dict:
             )
         )
 
+    for expected in case.get("absent_equipment", []):
+        platform = _match(laydown, expected)
+        label = f"{expected['side']}/{expected.get('role')}"
+        present = [
+            item
+            for item in expected["items"]
+            if platform is not None and _has_item(platform, item)
+        ]
+        checks.append(
+            _check(
+                "absent_equipment",
+                not present,
+                f"{label} 不应携带 {present}" if present else f"{label} 未携带 {expected['items']}",
+            )
+        )
+
     routes = resolve_routes(laydown)
     for expected in case.get("positions", []):
         platform = _match(laydown, expected)
@@ -230,12 +246,15 @@ def _evaluate_case(case: dict, run_id: str) -> dict:
             not expected.get("interval_sec")
             or any(abs(gap - expected["interval_sec"]) <= 1.0 for gap in gaps)
         )
+        if expected.get("start_sec") is not None:
+            ok = ok and abs(platform.wave_start_sec - expected["start_sec"]) <= 1.0
         checks.append(
             _check(
                 "wave",
                 ok,
-                f"{label} 需求 {expected['count']} 批/间隔 {expected.get('interval_sec')}s，"
-                f"实际 {platform.wave_count} 批/{gaps}",
+                f"{label} 需求 {expected['count']} 批/间隔 {expected.get('interval_sec')}s"
+                f"/首批 {expected.get('start_sec')}s，"
+                f"实际 {platform.wave_count} 批/{gaps}/首批 {platform.wave_start_sec:g}s",
             )
         )
 

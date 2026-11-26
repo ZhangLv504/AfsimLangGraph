@@ -712,7 +712,7 @@
     {
       "id": "g25-no-radar",
       "requirement": "红方 2 架战斗机只携带空空导弹、不携带雷达，在 30 度北 120 度东空域巡逻，仿真 180 秒",
-      "expected_status": "approximated",
+      "expected_status": "supported",
       "sides": [
         "red"
       ],
@@ -724,15 +724,21 @@
         }
       ],
       "duration_sec": 180,
-      "unsupported_items": [
-        "否定句：不携带雷达"
-      ],
-      "note": "预期暴露否定语义缺口：fighter 角色会把 radar 补回来"
+      "note": "否定语义已确定性裁剪：fighter 的 radar 被移除，只保留火力",
+      "absent_equipment": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "items": [
+            "radar"
+          ]
+        }
+      ]
     },
     {
       "id": "g26-no-weapon",
       "requirement": "红方 2 架战斗机只负责侦察、不携带导弹，仿真 180 秒",
-      "expected_status": "approximated",
+      "expected_status": "supported",
       "sides": [
         "red"
       ],
@@ -744,15 +750,21 @@
         }
       ],
       "duration_sec": 180,
-      "unsupported_items": [
-        "否定句：不携带导弹"
-      ],
-      "note": "预期暴露否定语义缺口：导弹词表可能仍然要求火力"
+      "note": "否定语义已确定性裁剪：不携带导弹时火力补齐不再生效",
+      "absent_equipment": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "items": [
+            "aam"
+          ]
+        }
+      ]
     },
     {
       "id": "g27-anaphora",
       "requirement": "红方 2 架战斗机和 1 架预警机在 30 度北 120 度东空域巡逻，其中一架预警机负责指挥，仿真 240 秒",
-      "expected_status": "approximated",
+      "expected_status": "supported",
       "sides": [
         "red"
       ],
@@ -769,15 +781,18 @@
         }
       ],
       "duration_sec": 240,
-      "unsupported_items": [
-        "跨句指代：其中一架"
-      ],
-      "note": "预期暴露指代缺口：可能多建一个预警机平台"
+      "note": "“其中一架<角色>”按数量作用域核对，预警机数量锁为 1；负责指挥落为指挥节点",
+      "commander": [
+        {
+          "side": "red",
+          "role": "awacs"
+        }
+      ]
     },
     {
       "id": "g28-former-latter",
       "requirement": "红方 1 架预警机和 1 架战斗机，前者在后方 100 公里警戒，后者前出巡逻，仿真 240 秒",
-      "expected_status": "approximated",
+      "expected_status": "supported",
       "sides": [
         "red"
       ],
@@ -794,10 +809,7 @@
         }
       ],
       "duration_sec": 240,
-      "unsupported_items": [
-        "指代：前者/后者"
-      ],
-      "note": "预期暴露指代缺口：相对位置无法绑定到具体平台"
+      "note": "前者/后者按前一句并列顺序绑定，前者获得相对后者的方位与距离"
     },
     {
       "id": "g29-naval-group",
@@ -1283,7 +1295,7 @@
     {
       "id": "g46-no-jammer",
       "requirement": "红方 1 架电子战飞机不携带干扰机，在 30 度北 120 度东空域飞行，仿真 180 秒",
-      "expected_status": "approximated",
+      "expected_status": "supported",
       "sides": [
         "red"
       ],
@@ -1295,8 +1307,15 @@
         }
       ],
       "duration_sec": 180,
-      "unsupported_items": [
-        "否定句：不携带干扰机"
+      "note": "否定语义已确定性裁剪：电子战飞机不挂干扰机",
+      "absent_equipment": [
+        {
+          "side": "red",
+          "role": "ew_aircraft",
+          "items": [
+            "jammer"
+          ]
+        }
       ]
     },
     {
@@ -2226,6 +2245,81 @@
       ],
       "duration_sec": 300,
       "note": "旅/团不在编制展开范围：仍走软拦，生成降级工程但结论不是 passed"
+    },
+    {
+      "id": "g82-armor-brigade",
+      "requirement": "红方 1 个装甲旅下辖 3 个坦克营，每连 3 辆，在 34 度北 119 度东集结，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "tank",
+          "count": 27
+        }
+      ],
+      "duration_sec": 300,
+      "note": "旅—营—连三级编制：1×3 营×3 连×每连 3 辆 = 27 辆，每旅一个指挥链根"
+    },
+    {
+      "id": "g83-attack-helicopter",
+      "requirement": "红方 2 架武装直升机对地攻击蓝方 4 辆坦克，在 33 度北 118 度东，双方相距 2 公里，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "helicopter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "tank",
+          "count": 4
+        }
+      ],
+      "equipment": [
+        {
+          "side": "red",
+          "role": "helicopter",
+          "items": [
+            "atgm"
+          ]
+        }
+      ],
+      "duration_sec": 120,
+      "note": "武直对地攻击挂反坦克导弹；空中发射带初速，飞行时间不作制导判据，命中数由火力交战把关"
+    },
+    {
+      "id": "g84-wave-absolute-start",
+      "requirement": "红方 4 架战斗机分两批进入，第 1 批 30 秒入场、第 2 批 90 秒入场，在 30 度北 120 度东空域巡逻，仿真 300 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 4
+        }
+      ],
+      "waves": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2,
+          "interval_sec": 60,
+          "start_sec": 30
+        }
+      ],
+      "duration_sec": 300,
+      "note": "绝对时刻按“首批偏移 + 相邻间隔”落地：30 秒入场、间隔 60 秒"
     }
   ]
 }
