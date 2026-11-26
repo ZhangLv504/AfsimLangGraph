@@ -122,16 +122,17 @@
     }
   </style>
 
-  <div class="eyebrow">AfsimLangGraph · 当前工作区（2026-11-23）</div>
+  <div class="eyebrow">AfsimLangGraph · 当前工作区（2026-11-26，S36）</div>
   <h1>当前项目完整框架图</h1>
   <p class="sub">自然语言需求 → 部署结构 Laydown → AFSIM 工程 → mission.exe → 多层验收 → 留痕 / 修复</p>
   <div class="chips">
-    <span class="chip"><b>4</b> 平台域</span>
-    <span class="chip"><b>20</b> 角色</span>
-    <span class="chip"><b>10</b> 机型</span>
-    <span class="chip"><b>8</b> 装备</span>
-    <span class="chip"><b>51</b> 条 gold（35 supported / 10 approximated / 11 unsupported）</span>
-    <span class="chip"><b>17</b> 测试文件 / <b>210</b> 项测试</span>
+    <span class="chip"><b>5</b> 平台域</span>
+    <span class="chip"><b>33</b> 角色</span>
+    <span class="chip"><b>19</b> 机型</span>
+    <span class="chip"><b>15</b> 装备</span>
+    <span class="chip"><b>84</b> 条 gold（64 supported / 6 approximated / 14 unsupported）</span>
+    <span class="chip"><b>17</b> 测试文件 / <b>267</b> 项测试</span>
+    <span class="chip">部署态回归 <b>22/22</b></span>
   </div>
   <div class="legend">
     <span><i class="dot blue"></i>部署态主线</span>
@@ -159,15 +160,16 @@
       <div class="chain__head"><b>部署态主线</b><code>build / laydown</code></div>
       <div class="steps">
         <div class="step"><b>parse_laydown</b><small>模型只输出部署结构 JSON；最多 3 次</small></div>
-        <div class="step"><b>_normalize</b><small>机型→角色→装备→火力→波次→几何→海陆→航向→巡逻→绕飞</small></div>
+        <div class="step"><b>_normalize</b><small>编制 → 角色 → 几何 → 装备 → 火力 → 否定 → 波次 → 海陆 → 航向 → 巡逻 → 绕飞</small></div>
+        <div class="step"><b>裁决层</b><small>数量覆写 / relative 按小句授权 / 同位合并 / 否定裁剪 / 指代绑定；结果写 auto_notes</small></div>
         <div class="step"><b>render</b><small>单文件确定性渲染；同组合复用 platform_type</small></div>
         <div class="step"><b>statics</b><small>平台/组件/内置类型/实例组件静态检查</small></div>
         <div class="step"><b>mission.exe -es</b><small>真实加载运行；events.evt 为验收事实源</small></div>
-        <div class="step"><b>evaluate</b><small>契约 / 需求 / 装备 / 几何 / 海陆 / 火力 / 时序 / 行为</small></div>
+        <div class="step"><b>evaluate</b><small>契约 / 需求 / 装备 / 几何 / 编制 / 海陆 / 火力 / 时序 / 行为</small></div>
         <div class="step"><b>repair</b><small>首次失败后最多 2 轮；块级补丁优先，整份重写兜底</small></div>
         <div class="step"><b>manifest + 留痕</b><small>laydown.json / main.txt / events.evt / attempts</small></div>
       </div>
-      <div class="note"><b>特点：</b>模型不接触工程正文，错误面收缩到槽位取值；模板之外的结构无法表达。</div>
+      <div class="note"><b>特点：</b>模型不接触工程正文，错误面收缩到槽位取值；需求与模型冲突时由裁决层按需求覆写，不靠重试碰运气。</div>
     </div>
 
     <div class="chain blueprint">
@@ -217,11 +219,12 @@
       <h3>验收与修复 <span>build.py / checks.py / capability.py</span></h3>
       <div class="checks">
         <span class="check">契约结构</span><span class="check">需求原文</span><span class="check">阵营 / 数量</span>
-        <span class="check">装备适配</span><span class="check">几何 / 编队</span><span class="check">海陆位置</span>
+        <span class="check">装备适配</span><span class="check">否定装备</span><span class="check">几何 / 编队</span>
+        <span class="check">编制 / 指挥链</span><span class="check">海陆位置</span>
         <span class="check">探测 / 干扰</span><span class="check">通信 / 火力</span><span class="check">时序 / 行为</span>
         <span class="check">J/S ≥ 10 dB</span><span class="check">能力边界</span><span class="check">manifest.checks</span>
       </div>
-      <p class="note" style="margin-top:10px"><b>失败处理：</b>解析 ≤3 次；验收失败 ≤2 轮修复；行为片段 ≤3 次；渲染错误按代码 bug 处理，不回灌模型。</p>
+      <p class="note" style="margin-top:10px"><b>失败处理：</b>解析 ≤3 次；验收失败 ≤2 轮修复；行为片段 ≤3 次；渲染错误按代码 bug 处理，不回灌模型。<b>数量与相对方位</b>已改由裁决层确定性覆写，对应检查项降级为事后验证。</p>
     </div>
   </div>
 
@@ -230,10 +233,11 @@
     <div class="panel">
       <h3>目录与模板</h3>
       <ul>
-        <li><b>schema.py</b>：5 域 / 12 装备</li>
-        <li><b>roles.py</b>：26 角色 + 角色 mover</li>
-        <li><b>platforms.py</b>：10 机型（RCS/雷达/包线）</li>
-        <li><b>render.py</b>：mover + 传感器 + 武器块</li>
+        <li><b>schema.py</b>：5 域 / 15 装备</li>
+        <li><b>roles.py</b>：33 角色 + 角色 mover</li>
+        <li><b>platforms.py</b>：19 机型（RCS/雷达/包线）</li>
+        <li><b>organization.py</b>：营/旅两级编制展开</li>
+        <li><b>render.py</b>：mover + 传感器 + 武器 + 指挥链</li>
         <li><b>blueprint/catalog.py</b>：具名组件</li>
       </ul>
     </div>
@@ -260,10 +264,10 @@
     <div class="panel">
       <h3>质量 / 回归</h3>
       <ul>
-        <li><b>pytest</b>：18 文件 / 231 项</li>
-        <li><b>gold.json</b>：63 条（41/11/11）</li>
+        <li><b>pytest</b>：17 文件 / 267 项</li>
+        <li><b>gold.json</b>：84 条（64/6/14）</li>
         <li><b>scripts/eval_nlu.py</b>：覆盖率 / pass@N</li>
-        <li><b>regression.py</b>：部署态 13/13</li>
+        <li><b>regression.py</b>：部署态 22/22</li>
         <li><b>missile_probe.py</b>：PCA / 命中 / 毁伤</li>
       </ul>
     </div>
@@ -284,26 +288,32 @@
     <div class="panel">
       <h3>已覆盖（边界内）</h3>
       <div class="tags">
-        <span class="tag ok">5 域</span><span class="tag ok">26 角色</span><span class="tag ok">10 机型</span><span class="tag ok">12 装备</span>
+        <span class="tag ok">5 域</span><span class="tag ok">33 角色</span><span class="tag ok">19 机型</span><span class="tag ok">15 装备</span>
         <span class="tag ok">位置 / 航路</span><span class="tag ok">波次 / 编队</span><span class="tag ok">朝向 / 时长</span><span class="tag ok">探测距离</span>
-        <span class="tag ok">坦克 / 步战车直瞄</span><span class="tag ok">管式火炮 / 火箭炮 / 航母 / ARM / TBM</span><span class="tag ok">L0 可加载</span><span class="tag ok">L1 部分</span><span class="tag ok">L2 少量</span>
+        <span class="tag ok">坦克 / 步战车 / 高炮直瞄</span><span class="tag ok">火炮 / 火箭炮 / 迫击炮 / ARM / TBM</span>
+        <span class="tag ok">航母 / 加油机 / 直升机</span><span class="tag ok">卫星圆/同步/椭圆/TLE/变轨</span>
+        <span class="tag ok">营—连—车编制</span><span class="tag ok">旅—营—连—车编制</span><span class="tag ok">武直对地（atgm）</span>
+        <span class="tag ok">数量 / relative / 否定 / 指代 裁决</span>
+        <span class="tag ok">L0 可加载</span><span class="tag ok">L1 部分</span><span class="tag ok">L2 少量</span>
       </div>
-      <p class="note" style="margin-top:10px">对外声明：supported 范围内“声称成功精确率 100% + 静默错误 0”；这只是 gold 覆盖的子集，不是完整覆盖矩阵。</p>
+      <p class="note" style="margin-top:10px">对外声明：supported 范围内“声称成功精确率 100% + 静默错误 0”；这只是 gold（84 条：64 支持 / 6 近似 / 14 不支持）覆盖的子集，不是完整覆盖矩阵。</p>
     </div>
     <div class="panel out">
       <h3>当前边界外（含目标覆盖）</h3>
       <div class="tags">
-        <span class="tag out">space 卫星 v1 已接入；TLE 仍硬拦</span><span class="tag out">舰载机起降/甲板作业（近似）</span><span class="tag out">地面车辆剩余：spaa / 迫击炮 / 反坦克导弹</span>
-        <span class="tag out">spg / spaa（目标覆盖）</span><span class="tag out">编制 / units[]</span><span class="tag out">phases / L3</span>
-        <span class="tag out">L2 链闭合</span><span class="tag out">声呐 / 鱼雷 / 光学 / 路由</span>
+        <span class="tag out">空中加油（2.9 无 WSF_TANKED_FUEL）</span><span class="tag out">混编营 / 合成单位（一营多兵种）</span>
+        <span class="tag out">空间站 / 交会对接 / 姿态 / 星间链路</span><span class="tag out">舰载机起降/甲板作业（近似）</span>
+        <span class="tag out">多事件时序 / 中途变速</span><span class="tag out">波次首批缺时刻</span>
+        <span class="tag out">phases / L3</span><span class="tag out">L2 链闭合</span><span class="tag out">声呐 / 鱼雷 / 光学 / 路由</span>
+        <span class="tag out">“其中 N 架”真子集行为</span>
       </div>
-      <p class="note" style="margin-top:10px"><b>拦截策略：</b>编制软拦（继续生成、整体判 unsupported）；space / 非 aam-sam-gun 武器 / 间瞄车辆硬拦（解析前失败）；区域尺寸、队形形状、否定、指代记为 approximated。</p>
+      <p class="note" style="margin-top:10px"><b>拦截策略：</b>编制能展开就放行（营/旅两族骨架），展不开软拦；space / 非目录武器 / 射表带外的地面车辆火力硬拦（解析前失败）；区域尺寸、队形形状、目录外装备的否定、“其中 N 架”记为 approximated。</p>
     </div>
   </div>
 
   <div class="foot">
-    <span>依据：afsim_lg/ 当前代码、Doc/当前能力边界.md、架构.md、tests/nlu/gold.json</span>
-    <span>注：工作区有未提交改动；数字以当前代码与 gold 为准。</span>
+    <span>依据：afsim_lg/ 当前代码、Doc/当前能力边界.md、架构.md、tests/nlu/gold.json（2026-11-26 核对）</span>
+    <span>三份框架图（.md / .txt / .html）内容一致，数字同源</span>
   </div>
 </div>
 </body>
