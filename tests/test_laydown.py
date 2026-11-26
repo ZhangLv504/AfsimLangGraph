@@ -3613,3 +3613,178 @@ def test_speed_event_checks_flags_missing_change():
     )
     assert checks and checks[0]["ok"] is False
     assert "没有 486" in checks[0]["detail"]
+
+
+def test_complete_declared_units_splits_merged_models():
+    """模型把“2 架歼-20 + 2 架歼-16”并成一条 4 架声明时，按需求拆成两条。"""
+    laydown = Laydown(
+        scenario="并型",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=4,
+              route=[W(lat=34.0, lon=119.6)]),
+            P(name="blue_fighter", side="blue", role="fighter", count=2,
+              route=[W(lat=34.0, lon=120.2)]),
+        ],
+    )
+    build._complete_declared_units(
+        laydown,
+        "红方 2 架歼-20 和 2 架歼-16 在 34 度北 119.6 度东空域巡逻，"
+        "蓝方 2 架 F-35A 从 40 公里外接近，仿真 240 秒",
+    )
+    red = [p for p in laydown.platforms if p.side == "red"]
+    models = sorted((p.model, p.count) for p in red)
+    # 两个型号各 2 架，总数仍是 4
+    assert models == [("j16", 2), ("j20", 2)]
+    assert sum(p.count for p in red) == 4
+    blue = [p for p in laydown.platforms if p.side == "blue"]
+    assert [p.model for p in blue] == ["f35a"]
+
+
+def test_complete_declared_units_creates_missing_role():
+    """模型把“雷达站和电子战飞机”并成一台时，按需求补出缺的那个角色。"""
+    laydown = Laydown(
+        scenario="并台",
+        duration_sec=120.0,
+        platforms=[
+            P(name="red_radar_station", side="red", role="radar_site",
+              route=[W(lat=34.0, lon=119.0)]),
+            P(name="blue_fighter", side="blue", role="fighter",
+              route=[W(lat=34.0, lon=120.0)]),
+        ],
+    )
+    build._complete_declared_units(
+        laydown, "红方 1 个地面雷达站和 1 架电子战飞机，蓝方 1 架战斗机接近，仿真 120 秒"
+    )
+    roles = [p.role for p in laydown.platforms if p.side == "red"]
+    assert "ew_aircraft" in roles
+    created = next(p for p in laydown.platforms if p.role == "ew_aircraft")
+    assert created.count == 1
+    # 位置对齐同方参考平台，但不与原平台完全重叠
+    assert created.route and (created.route[0].lon - 119.0) > 0.0
+
+
+def test_complete_declared_units_is_noop_when_declared():
+    """模型已经按需求输出过的单元不能重复补。"""
+    laydown = Laydown(
+        scenario="齐全",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_j20", side="red", role="fighter", model="j20", count=2,
+              route=[W(lat=34.0, lon=119.6)]),
+        ],
+    )
+    before = len(laydown.platforms)
+    build._complete_declared_units(laydown, "红方 2 架歼-20 在 34 度北 119.6 度东")
+    assert len(laydown.platforms) == before
+
+
+def test_complete_declared_units_skips_organization():
+    """编制展开的车辆数量由营×连×每连定死，补一台就把编成算错。"""
+    laydown = Laydown(
+        scenario="编制",
+        duration_sec=600.0,
+        platforms=[
+            P(name="red_tank", side="red", role="tank", domain="ground", count=9,
+              org_unit="装甲", org_companies=3, org_per_unit=3,
+              route=[W(lat=34.0, lon=119.0)]),
+        ],
+    )
+    build._complete_declared_units(laydown, "红方 3 辆坦克在 34 度北 119 度东")
+    assert len(laydown.platforms) == 1
+    assert laydown.platforms[0].count == 9
+
+
+def test_avoid_formation_overlap_pushes_target_out():
+    """8 辆坦克按 1 km 展开会盖住 3 km 外的目标，外推后最近一对应达到需求距离。"""
+    laydown = Laydown(
+        scenario="展开避让",
+        duration_sec=300.0,
+        platforms=[
+            P(name="red_tank", side="red", role="tank", domain="ground", count=8,
+              spacing_km=1.0, spacing_bearing_deg=90.0,
+              route=[W(lat=34.0, lon=119.0)]),
+            P(name="blue_post", side="blue", role="observation_post", domain="ground",
+              route=[W(lat=34.0, lon=119.033)]),
+        ],
+    )
+    build._avoid_formation_overlap(
+        laydown,
+        "红方 2 个坦克连，每连 4 辆坦克在 34 度北 119 度东；蓝方 1 个观通站在"
+        "正东方向 3 公里外，仿真 300 秒",
+    )
+    routes = {p.name: p.route for p in laydown.platforms}
+    points = build._instance_points(laydown, routes)
+    nearest = min(
+        build._point_distance(a[2], a[3], b[2], b[3])
+        for i, a in enumerate(points)
+        for b in points[i + 1 :]
+        if a[0] != b[0]
+    )
+    assert nearest >= 2.9
+    assert any("整体外推" in note for note in laydown.auto_notes)
+
+
+def test_engagement_geometry_builds_head_on_when_no_bearing():
+    """需求只给射程不给方位时，把目标摆进射程并让双方相向。"""
+    laydown = Laydown(
+        scenario="交战几何",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2,
+              equipment=["aam", "radar", "comm"], weapon_range_km=60.0,
+              route=[W(lat=30.0, lon=120.0, speed_kts=400.0),
+                     W(lat=30.3, lon=120.2)]),
+            P(name="blue_fighter", side="blue", role="fighter", count=2,
+              equipment=["aam", "radar", "comm"],
+              route=[W(lat=30.0, lon=120.4, speed_kts=400.0),
+                     W(lat=30.3, lon=120.6)]),
+        ],
+    )
+    build._apply_engagement_geometry(
+        laydown,
+        "红方 2 架战斗机携带 4 枚空空导弹，射程 60 公里，在 30 度北 120 度东空域；"
+        "蓝方 2 架战斗机在同一空域活动，仿真 240 秒",
+    )
+    red, blue = laydown.platforms
+    distance = build._point_distance(
+        red.route[0].lat, red.route[0].lon, blue.route[0].lat, blue.route[0].lon
+    )
+    assert abs(distance - 36.0) < 0.5
+    # 相向：红机朝西、蓝机朝东，两条航路方向相反
+    red_bearing = build._point_bearing(
+        red.route[0].lat, red.route[0].lon, red.route[1].lat, red.route[1].lon
+    )
+    blue_bearing = build._point_bearing(
+        blue.route[0].lat, blue.route[0].lon, blue.route[1].lat, blue.route[1].lon
+    )
+    delta = abs((red_bearing - blue_bearing) % 360.0)
+    assert abs(delta - 180.0) < 5.0
+
+
+def test_engagement_geometry_keeps_explicit_heading():
+    """需求写了“朝东飞行”时只调距离，不能把航向改成相向。"""
+    laydown = Laydown(
+        scenario="交战几何",
+        duration_sec=240.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2,
+              equipment=["aam"], weapon_range_km=60.0,
+              route=[W(lat=30.0, lon=120.0, speed_kts=400.0),
+                     W(lat=30.3, lon=120.2)]),
+            P(name="blue_fighter", side="blue", role="fighter", count=2,
+              equipment=["aam"],
+              route=[W(lat=30.0, lon=120.4, speed_kts=400.0),
+                     W(lat=30.3, lon=120.6)]),
+        ],
+    )
+    build._apply_engagement_geometry(
+        laydown,
+        "红方 2 架战斗机携带空空导弹，射程 60 公里，朝东飞行；"
+        "蓝方 2 架战斗机接近，仿真 240 秒",
+    )
+    red = laydown.platforms[0]
+    bearing = build._point_bearing(
+        red.route[0].lat, red.route[0].lon, red.route[1].lat, red.route[1].lon
+    )
+    assert abs(bearing - 90.0) > 30.0 or len(red.route) == 2

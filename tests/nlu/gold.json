@@ -3186,7 +3186,7 @@
     },
     {
       "id": "g110-tank-companies-atgm",
-      "requirement": "红方 2 个坦克连，每连 4 辆坦克在 34 度北 119 度东；蓝方 1 个观通站在正东方向 30 公里外，仿真 300 秒",
+      "requirement": "红方 2 个坦克连，每连 4 辆坦克在 34 度北 119 度东；蓝方 1 辆反坦克导弹发射车在正东方向 3 公里外，仿真 300 秒",
       "expected_status": "supported",
       "sides": [
         "red",
@@ -3200,7 +3200,7 @@
         },
         {
           "side": "blue",
-          "role": "observation_post",
+          "role": "atgm",
           "count": 1
         }
       ],
@@ -3214,7 +3214,7 @@
         }
       ],
       "duration_sec": 300,
-      "note": "连级编制 2×4=8 辆；目标放 30 km 是避开编队展开——8 辆按 1 km 间距展开约盖住 4 km，3 km 外的目标会与队尾重合（见已知边界：编队展开不避让目标）"
+      "note": "连级编制 2×4=8 辆（编队展开约盖住 4 km）+ 3 km 外反坦克导弹：初始间距按实例位置外推到需求距离，同时保住 90° 方位"
     },
     {
       "id": "g111-spaa-fighter",
@@ -3545,6 +3545,46 @@
       ],
       "duration_sec": 240,
       "note": "L2 链闭合：雷达站形成航迹→数据链上报→指挥所接收；链路闭合检查必须判红方闭合"
+    },
+    {
+      "id": "g124-engage-no-geometry",
+      "requirement": "红方 2 架战斗机携带 4 枚空空导弹，射程 60 公里，在 30 度北 120 度东空域；蓝方 2 架战斗机在同一空域活动，仿真 240 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "weapon": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "quantity": 4,
+          "range_km": 60
+        }
+      ],
+      "duration_sec": 240,
+      "note": "需求只给射程不给方位：摆到射程 0.6 倍（36 km）并构造成迎面，否则两层同向平飞、发射 0 次"
     }
   ]
 }
