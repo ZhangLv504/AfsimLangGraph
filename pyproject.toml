@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "afsim-lg"
+version = "0.1.0"
+description = "自然语言想定 → AFSIM 2.9 工程（部署态模板主线）"
+requires-python = ">=3.12"
+# 只列真正被导入的第三方库：httpx 走 Ollama 与 HTTP，pydantic 做结构校验。
+# 检索（chromadb）是可选能力，放在 rag 组，领域单测不必安装。
+dependencies = [
+    "httpx>=0.27",
+    "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+rag = ["chromadb>=0.5"]
+dev = ["pytest>=8", "import-linter>=2.0"]
+
+[project.scripts]
+afsim-lg = "afsim_lg.cli:main"
+
+[tool.setuptools.packages.find]
+# 显式限定：工作区里还有发行包、语料、参考项目，不能被当成源码包收进来
+include = ["afsim_lg*"]
+
+[tool.importlinter]
+root_packages = ["afsim_lg"]
+
+[[tool.importlinter.contracts]]
+name = "检索层不得依赖生成链路"
+type = "forbidden"
+source_modules = ["afsim_lg.rag"]
+forbidden_modules = ["afsim_lg.laydown", "afsim_lg.blueprint"]
+
+# 目标契约（阶段44 S4 完成后启用）：
+# 领域规则与验收层不得导入基础设施，届时把下面这段取消注释并让 CI 跑 lint-imports。
+#
+# [[tool.importlinter.contracts]]
+# name = "领域层不得依赖基础设施"
+# type = "forbidden"
+# source_modules = ["afsim_lg.laydown.rules", "afsim_lg.acceptance"]
+# forbidden_modules = ["afsim_lg.afsim", "afsim_lg.rag", "afsim_lg.blueprint"]

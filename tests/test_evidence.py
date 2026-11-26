@@ -8,7 +8,7 @@ from afsim_lg.afsim.evt import find_evt, parse_evt
 from afsim_lg.afsim.runner import run_mission
 from afsim_lg.config import get_settings
 from afsim_lg.contract import ScenarioContract
-from afsim_lg.graph.checks import evaluate
+from afsim_lg.acceptance.checks import evaluate
 
 SCENARIO = """platform_type BLUE_AIR WSF_PLATFORM
    side blue

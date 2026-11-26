@@ -1,4 +1,4 @@
-"""命令行入口：环境检查、建库、检索、单次校验、部署态渲染、自动路由、流程图导出、回归集与导弹探针。"""
+"""命令行入口：环境检查、建库、检索、单次校验、部署态渲染、自动路由、回归集与导弹探针。"""
 
 import argparse
 import json
@@ -9,7 +9,6 @@ from pathlib import Path
 from afsim_lg.afsim.runner import check_env, run_mission
 from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
-from afsim_lg.graph.build import build_graph, run as run_graph
 from afsim_lg.laydown.build import deploy
 from afsim_lg.missile_probe import run_probe
 from afsim_lg.rag.index import build_index, search
@@ -55,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         argv: 参数列表；None 时使用 sys.argv。
 
     Returns:
-        进程退出码；run/validate 未通过时返回 1。
+        进程退出码；validate 或部署态验收未通过时返回 1。
     """
     parser = argparse.ArgumentParser(prog="afsim-lg")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -75,16 +74,10 @@ def main(argv: list[str] | None = None) -> int:
     find.add_argument("-k", type=int, default=8)
     find.add_argument("--skill", choices=["afsim-skill", "afsim-projectskill"])
 
-    run_parser = sub.add_parser("run", help="自然语言需求 → 生成并校验 AFSIM 工程")
-    run_parser.add_argument("requirement")
-    run_parser.add_argument("--max-attempts", type=int, default=2)
-    run_parser.add_argument("--run-id")
-
-    graph_parser = sub.add_parser("export-graph", help="导出 Mermaid 流程图到 Markdown")
-    graph_parser.add_argument("output", nargs="?", default="graph.md", help="输出路径，相对路径按项目根解析")
-
     regress = sub.add_parser("regress", help="跑固定需求的端到端回归集")
-    regress.add_argument("--attempts", type=int, default=3, help="每个用例的最大生成轮数")
+    regress.add_argument(
+        "--attempts", type=int, default=3, help="兼容旧脚本保留，主线固定单轮生成"
+    )
     regress.add_argument("--case", action="append", dest="case_names", help="只跑指定用例，可重复")
     regress.add_argument("--report-dir", help="报告目录，相对路径按项目根解析")
 
@@ -140,42 +133,6 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(hit["document"][:300].replace("\n", " "))
             print()
-        return 0
-    if args.command == "run":
-        state = run_graph(args.requirement, args.max_attempts, args.run_id)
-        summary = {
-            "run_id": state["run_id"],
-            "status": state.get("status"),
-            "generations": state.get("generation", 1),
-            "generation_mode": state.get("generation_mode", ""),
-            "run_dir": str(get_settings().runs_dir / state["run_id"]),
-            "files": sorted(state.get("files", {})),
-            "contract": state.get("contract", {}),
-            "contract_error": state.get("contract_error", ""),
-            "mission": state.get("mission", {}),
-            "checks": state.get("checks", []),
-            "evidence": state.get("evidence", {}),
-            "assessment": state.get("assessment", {}),
-            "manifest": str(get_settings().runs_dir / state["run_id"] / "manifest.json"),
-        }
-        print(json.dumps(summary, indent=2, ensure_ascii=False))
-        return 0 if summary["status"] == "passed" else 1
-    if args.command == "export-graph":
-        source = build_graph().get_graph().draw_mermaid()
-        if source.startswith("---"):
-            # 去掉 Mermaid 的 YAML 前端配置，部分 Markdown 预览器不识别。
-            source = source.split("---", 2)[2].lstrip()
-        out = Path(args.output)
-        if not out.is_absolute():
-            out = get_settings().project_root / out
-        out.write_text(
-            "# 当前 LangGraph 流程图\n\n"
-            "由 `build_graph().get_graph().draw_mermaid()` 生成，"
-            "实线为固定边，虚线为条件边。\n\n"
-            f"```mermaid\n{source.rstrip()}\n```\n",
-            encoding="utf-8",
-        )
-        print(out)
         return 0
     if args.command == "regress":
         known = {case["name"] for case in CASES}

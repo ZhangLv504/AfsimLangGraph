@@ -21,7 +21,7 @@ from afsim_lg.afsim.statics import (
 )
 from afsim_lg.config import get_settings
 from afsim_lg.contract import Expectation, PlatformSpec as ContractPlatform, ScenarioContract
-from afsim_lg.graph.checks import evaluate
+from afsim_lg.acceptance.checks import evaluate
 from afsim_lg.laydown.behavior import EDIT_PLATFORM_RE
 from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
@@ -337,7 +337,7 @@ def _fire_range_km(platform: PlatformSpec) -> float:
 
 
 def _check(name: str, ok: bool, detail: str) -> dict:
-    """构造统一结构的检查项，与 `graph.checks` 保持同样的三键格式。"""
+    """构造统一结构的检查项，与 `acceptance.checks` 保持同样的三键格式。"""
     return {"name": name, "ok": ok, "detail": detail}
 
 

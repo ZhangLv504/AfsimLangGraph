@@ -2,7 +2,7 @@
 
 from afsim_lg.afsim.evt import EvtSummary
 from afsim_lg.contract import ScenarioContract
-from afsim_lg.graph.checks import evaluate, filter_judge_missing
+from afsim_lg.acceptance.checks import evaluate
 
 
 def make_contract(duration=60.0):
@@ -103,31 +103,6 @@ def test_equipment_outside_glossary_skipped():
     contract.platforms[0].sensors = ["神秘装备"]
     checks, _ = evaluate(contract, FILES, make_evt())
     assert all(c["name"] != "装备:传感器" for c in checks)
-
-
-def test_filter_judge_missing_drops_fabricated_items():
-    """需求没写的交战、平台应被过滤，真实缺失保留。"""
-    contract = ScenarioContract.model_validate(
-        {"platforms": [{"side": "blue", "domain": "air", "count": 1, "main_entity": "飞机"}]}
-    )
-    kept, dropped = filter_judge_missing(
-        ["缺少交战事件", "缺少航母", "缺少 end_time"],
-        "蓝方一架飞机平飞 90 秒",
-        contract,
-    )
-    assert "缺少交战事件" in dropped
-    assert "缺少航母" in dropped
-    assert kept == ["缺少 end_time"]
-
-
-def test_filter_judge_missing_keeps_declared_equipment():
-    """需求与契约里出现过的装备缺失项应保留。"""
-    contract = ScenarioContract.model_validate(
-        {"platforms": [{"side": "red", "domain": "ground", "count": 1, "sensors": ["雷达"]}]}
-    )
-    kept, dropped = filter_judge_missing(["缺少雷达"], "红方雷达探测蓝方飞机", contract)
-    assert kept == ["缺少雷达"]
-    assert dropped == []
 
 
 def test_jam_and_comm_expectations_are_counted():

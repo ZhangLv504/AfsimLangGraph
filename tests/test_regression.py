@@ -4,33 +4,45 @@ from types import SimpleNamespace
 
 from afsim_lg import regression
 
-
-def make_state(passed: bool) -> dict:
-    """构造一个最小运行状态。"""
-    return {
-        "status": "passed" if passed else "failed",
-        "generation": 2,
-        "assessment": {"missing": [] if passed else ["事件:detect: 0"]},
-        "checks": [{"name": "仿真时长", "ok": passed, "detail": "x"}],
-    }
+REPORT = {
+    "status": "passed",
+    "mission": {"ok": True},
+    "checks": [{"name": "需求阵营", "ok": True, "detail": "阵营齐全"}],
+    "evidence": {"evt_present": True, "fires": 1},
+}
 
 
-def test_run_all_writes_reports(tmp_path, monkeypatch):
-    """报告应统计通过率并写出 JSON 与 Markdown。"""
+def _patch_settings(monkeypatch, tmp_path):
+    """把项目根与产物目录指到临时目录，避免污染真实 workspace。"""
     monkeypatch.setattr(
         regression,
         "get_settings",
         lambda: SimpleNamespace(project_root=tmp_path, runs_dir=tmp_path / "runs"),
     )
-    states = iter([make_state(True), make_state(False)])
-    monkeypatch.setattr(regression, "run_graph", lambda *args, **kwargs: next(states))
+
+
+def test_run_all_writes_reports(tmp_path, monkeypatch):
+    """报告应统计通过率并写出 JSON 与 Markdown。"""
+    _patch_settings(monkeypatch, tmp_path)
+    statuses = iter(["passed", "failed"])
+
+    def fake_deploy(requirement, run_id, with_behavior=False):
+        """交替返回通过与失败的部署态报告。"""
+        status = next(statuses)
+        return {
+            "status": status,
+            "mission": {"ok": status == "passed"},
+            "checks": [{"name": "需求阵营", "ok": status == "passed", "detail": "x"}],
+            "evidence": {"evt_present": True},
+        }
+
+    monkeypatch.setattr(regression, "deploy", fake_deploy)
 
     report = regression.run_all(
         [
             {"name": "a", "requirement": "r1"},
             {"name": "b", "requirement": "r2"},
         ],
-        max_attempts=2,
         report_dir="reports",
     )
     assert report["summary"] == {
@@ -38,32 +50,27 @@ def test_run_all_writes_reports(tmp_path, monkeypatch):
         "passed": 1,
         "failed": 1,
         "pass_rate": 0.5,
-        "generations": 4,
-        "avg_generations": 2.0,
+        "generations": 2,
+        "avg_generations": 1.0,
         "elapsed_sec": report["summary"]["elapsed_sec"],
-        "by_route": {"graph": {"total": 2, "passed": 1}},
+        "by_route": {"laydown": {"total": 2, "passed": 1}},
     }
     root = tmp_path / "reports"
     assert (root / "report.json").is_file()
     markdown = (root / "report.md").read_text(encoding="utf-8")
-    assert "| a | graph | PASS" in markdown
-    assert "| b | graph | FAIL" in markdown
-    assert "事件:detect: 0" in markdown
+    assert "| a | laydown | PASS" in markdown
+    assert "| b | laydown | FAIL" in markdown
 
 
 def test_run_case_records_exception(tmp_path, monkeypatch):
     """单个用例异常应被记录而不是中断回归集。"""
-    monkeypatch.setattr(
-        regression,
-        "get_settings",
-        lambda: SimpleNamespace(project_root=tmp_path, runs_dir=tmp_path / "runs"),
-    )
+    _patch_settings(monkeypatch, tmp_path)
 
     def boom(*args, **kwargs):
         """模拟运行崩溃。"""
         raise RuntimeError("model down")
 
-    monkeypatch.setattr(regression, "run_graph", boom)
+    monkeypatch.setattr(regression, "deploy", boom)
     result = regression.run_case({"name": "x", "requirement": "r"}, 1)
     assert result["passed"] is False
     assert result["status"] == "error"
@@ -71,35 +78,25 @@ def test_run_case_records_exception(tmp_path, monkeypatch):
 
 
 def test_run_case_dispatches_by_route(tmp_path, monkeypatch):
-    """route=laydown 走 deploy 并固定记 1 轮；行为用例要带上 with_behavior。"""
-    monkeypatch.setattr(
-        regression,
-        "get_settings",
-        lambda: SimpleNamespace(project_root=tmp_path, runs_dir=tmp_path / "runs"),
-    )
-
-    def boom(*args, **kwargs):
-        """graph 链路不该被调用。"""
-        raise AssertionError("laydown 用例不应走 graph")
-
+    """默认走 laydown 并固定记 1 轮；route=blueprint 才走蓝图装配。"""
+    _patch_settings(monkeypatch, tmp_path)
     seen = {}
 
     def fake_deploy(requirement, run_id, with_behavior=False):
-        """记录调用参数并返回一个已通过的部署态报告。"""
+        """记录行为开关并返回已通过的部署态报告。"""
         seen["with_behavior"] = with_behavior
-        return {
-            "status": "passed",
-            "mission": {"ok": True},
-            "checks": [{"name": "需求阵营", "ok": True, "detail": "阵营齐全"}],
-            "evidence": {"evt_present": True, "fires": 1},
-        }
+        seen["deploy"] = seen.get("deploy", 0) + 1
+        return dict(REPORT)
 
-    monkeypatch.setattr(regression, "run_graph", boom)
+    def fake_blueprint(requirement, run_id):
+        """记录蓝图被调度。"""
+        seen["blueprint"] = True
+        return dict(REPORT)
+
     monkeypatch.setattr(regression, "deploy", fake_deploy)
+    monkeypatch.setattr(regression, "deploy_blueprint", fake_blueprint)
 
-    plain = regression.run_case(
-        {"name": "l1", "requirement": "r", "route": "laydown"}, 3
-    )
+    plain = regression.run_case({"name": "l1", "requirement": "r"})
     assert plain["passed"] is True
     assert plain["route"] == "laydown"
     assert plain["generations"] == 1
@@ -112,13 +109,18 @@ def test_run_case_dispatches_by_route(tmp_path, monkeypatch):
             "requirement": "r",
             "route": "laydown+behavior",
             "metrics": {"fires_min": 2},
-        },
-        3,
+        }
     )
     assert seen["with_behavior"] is True
     assert behavioral["status"] == "passed"
     assert behavioral["passed"] is False
     assert behavioral["metric_failures"] == ["fires_min：实际 1 < 要求 2"]
+
+    blueprint = regression.run_case(
+        {"name": "b1", "requirement": "r", "route": "blueprint"}
+    )
+    assert blueprint["route"] == "blueprint"
+    assert seen.get("blueprint") is True
 
 
 def test_metric_failures_compare_against_thresholds():

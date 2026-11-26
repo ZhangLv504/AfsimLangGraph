@@ -10,7 +10,7 @@
 | 解析与流程编排 | `afsim_lg/laydown/build.py`（`parse_laydown` / `_contract_of` / `deploy` / `_function_checks` / `_requirement_checks` / `_effect_checks` / `_behavior_checks`） |
 | 模板渲染 | `afsim_lg/laydown/render.py`（`render` / `type_name` / `to_dms`） |
 | 契约定义 | `afsim_lg/contract.py`（`ScenarioContract` / `PlatformSpec` / `Expectation`） |
-| 检查与证据 | `afsim_lg/graph/checks.py`（`evaluate`）、`afsim_lg/laydown/build.py`（需求与行为检查） |
+| 检查与证据 | `afsim_lg/acceptance/checks.py`（`evaluate`）、`afsim_lg/laydown/build.py`（需求与行为检查） |
 | 命令行 | `afsim_lg/cli.py`（`laydown` / `build` 子命令） |
 
 ---

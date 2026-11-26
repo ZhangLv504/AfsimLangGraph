@@ -69,19 +69,6 @@ WEAPON_DEF_RE = re.compile(
     r"(?mi)^\s*(?:add\s+|edit\s+)?weapon\s+\S+\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
 
-# 验收模型虚构缺失项时用来判断“需求/契约里根本没提”
-EVENT_TERMS = {
-    "detect": ("探测", "发现", "跟踪"),
-    "fire": ("发射", "开火"),
-    "hit": ("命中", "击中"),
-    "kill": ("摧毁", "击毁", "击杀"),
-}
-ENTITY_TERMS = (
-    "航母", "战斗机", "轰炸机", "运输机", "预警机", "直升机", "无人机",
-    "坦克", "装甲车", "军舰", "舰艇", "潜艇", "卫星", "雷达车",
-    "雷达", "传感器", "导弹", "火炮", "炸弹", "鱼雷",
-)
-
 
 def _check(name: str, ok: bool, detail: str) -> dict:
     """构造统一结构的检查项，便于汇总和留痕。"""
@@ -229,41 +216,6 @@ def _required_equipment(
             if term in description:
                 required[term] = markers
     return required
-
-
-def filter_judge_missing(
-    missing: list[str], requirement: str, contract: ScenarioContract
-) -> tuple[list[str], list[str]]:
-    """丢弃验收模型虚构的平台/装备/事件缺失项。
-
-    只处理词表内能识别的对象；词表外或需求原文能对应的缺失项保留。
-    返回（保留项，被丢弃项），后者写入留痕便于回溯。
-    """
-    parts = [requirement, contract.summary, contract.notes]
-    for platform in contract.platforms:
-        parts.extend([platform.main_entity, *platform.sensors, *platform.weapons])
-    allowed_text = " ".join(parts)
-    allowed_events = {expectation.kind for expectation in contract.expectations}
-
-    kept: list[str] = []
-    dropped: list[str] = []
-    for item in missing:
-        fabricated = False
-        for kind, terms in EVENT_TERMS.items():
-            if kind in allowed_events:
-                continue
-            if any(term in item and term not in requirement for term in terms):
-                fabricated = True
-                break
-        # 契约没有事件要求时，“缺少交战”这类泛化结论也不应采纳
-        if not fabricated and not allowed_events and "交战" in item and "交战" not in requirement:
-            fabricated = True
-        if not fabricated:
-            fabricated = any(
-                term in item and term not in allowed_text for term in ENTITY_TERMS
-            )
-        (dropped if fabricated else kept).append(item)
-    return kept, dropped
 
 
 def evaluate(

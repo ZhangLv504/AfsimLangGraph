@@ -29,8 +29,6 @@ class Settings:
     chroma_dir: Path
     corpus_collection: str
     runs_dir: Path
-    # 检查点库与 run_id 一一对应，便于回放单次运行
-    checkpoints_db: Path
 
 
 @lru_cache(maxsize=1)
@@ -55,7 +53,4 @@ def get_settings() -> Settings:
         chroma_dir=Path(os.getenv("AFSIM_CHROMA_DIR", PROJECT_ROOT / "data" / "chroma")),
         corpus_collection="afsim_corpus",
         runs_dir=Path(os.getenv("AFSIM_RUNS_DIR", PROJECT_ROOT / "workspace" / "runs")),
-        checkpoints_db=Path(
-            os.getenv("AFSIM_CHECKPOINTS_DB", PROJECT_ROOT / "data" / "checkpoints.sqlite")
-        ),
     )

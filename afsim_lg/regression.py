@@ -1,8 +1,8 @@
 """固定需求的端到端回归集。
 
-用例按生成路径分组：`graph` 是老的自由生成链路，`laydown` 与
-`laydown+behavior` 是模板渲染主线。两条路都要留基线，否则改渲染器时
-看不出退化发生在哪条路上。
+用例全部走部署态主线：`laydown`（模板渲染）与 `laydown+behavior`（追加行为
+片段），`blueprint` 走三层蓝图。三条链路共用同一套验收，任何一条退化都能在
+报告里按 `route` 分组看出。
 """
 
 import json
@@ -12,39 +12,9 @@ from pathlib import Path
 
 from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
-from afsim_lg.graph.build import run as run_graph
 from afsim_lg.laydown.build import deploy
 
 CASES = [
-    {
-        "name": "simple-flight",
-        "route": "graph",
-        "requirement": "生成一个最简单的 AFSIM 场景：蓝方一架飞机在 12000 米高度平飞 90 秒，不需要探测或交战",
-    },
-    {
-        "name": "radar-detect",
-        "route": "graph",
-        "requirement": "红方一部地面雷达探测蓝方一架飞机，仿真 90 秒",
-    },
-    {
-        "name": "engagement-fire",
-        "route": "graph",
-        "requirement": "红方战斗机向蓝方飞机发射一枚导弹，仿真 120 秒",
-    },
-    {
-        # 指标型用例：不只看“有没有干扰事件”，还要 J/S 达到压制量级
-        "name": "ew-jamming",
-        "route": "graph",
-        "requirement": "红方一部地面雷达探测蓝方一架飞机，蓝方另有一架干扰机对该雷达实施噪声干扰，仿真 60 秒",
-        "metrics": {"jammings_min": 5, "max_jammer_js_db_min": 10},
-    },
-    {
-        # 指标型用例：验收通信送达率，而不是“是否出现 MESSAGE 事件”
-        "name": "comm-share",
-        "route": "graph",
-        "requirement": "蓝方两架飞机组成数据链网络共享航迹，其中一架用机载雷达探测红方一架飞机，仿真 60 秒",
-        "metrics": {"comm_delivery_ratio_min": 0.5},
-    },
     {
         # 主线结构用例：多平台、多阵营、带航路与数据链
         "name": "laydown-patrol",
@@ -240,48 +210,11 @@ def _metric_failures(metrics: dict, evidence: dict) -> list[str]:
     return failures
 
 
-def _manifest_attempts(run_dir: Path) -> list[dict]:
-    """从 manifest 提取每轮的模式与结果，便于报告展示。"""
-    path = run_dir / "manifest.json"
-    if not path.is_file():
-        return []
-    try:
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return []
-    attempts = []
-    for item in manifest.get("attempts", []):
-        mission = item.get("mission", {})
-        assessment = item.get("assessment", {})
-        attempts.append(
-            {
-                "attempt": item.get("attempt"),
-                "generation_mode": item.get("generation_mode", ""),
-                "mission_ok": bool(mission.get("ok")),
-                "passed": bool(assessment.get("passed")),
-            }
-        )
-    return attempts
-
-
-def _run_graph_case(case: dict, max_attempts: int, run_dir: Path) -> dict:
-    """走老的自由生成链路，产出与部署态一致的结果字段。"""
-    state = run_graph(case["requirement"], max_attempts, run_dir.name)
-    return {
-        "status": state.get("status", "error"),
-        "generations": state.get("generation", 0),
-        "evidence": state.get("evidence", {}),
-        "checks": state.get("checks", []),
-        "missing": list(state.get("assessment", {}).get("missing", [])),
-        "attempts": _manifest_attempts(run_dir),
-    }
-
-
 def _run_laydown_case(case: dict, with_behavior: bool, run_dir: Path) -> dict:
     """走部署态模板链路。
 
     模板只渲染一次、没有修复轮，所以生成轮数固定记 1；失败项直接取
-    checks 里未通过的那几条，和 graph 链路的 `missing` 语义保持一致。
+    checks 里未通过的那几条，与报告里的 `missing` 字段保持一致。
     """
     report = deploy(case["requirement"], run_dir.name, with_behavior=with_behavior)
     checks = report.get("checks", [])
@@ -333,21 +266,19 @@ def run_case(case: dict, max_attempts: int = 3) -> dict:
     单例抛异常时记录错误，不中断整个回归集。
 
     Args:
-        case: 用例字典，`route` 决定走哪条链路（默认 `graph`）。
-        max_attempts: 仅对 `graph` 链路生效的最大生成轮数。
+        case: 用例字典，`route` 决定走哪条链路（默认 `laydown`）。
+        max_attempts: 兼容旧脚本保留，主线模板链路固定单轮生成，不再生效。
 
     Returns:
         含状态、轮数、检查项与失败项的单例结果。
     """
     settings = get_settings()
-    route = case.get("route", "graph")
+    route = case.get("route", "laydown")
     run_id = f"regress-{datetime.now():%Y%m%d-%H%M%S}-{case['name']}"
     run_dir = settings.runs_dir / run_id
     started = time.monotonic()
     try:
-        if route == "graph":
-            outcome = _run_graph_case(case, max_attempts, run_dir)
-        elif route == "blueprint":
+        if route == "blueprint":
             outcome = _run_blueprint_case(case, run_dir)
         else:
             outcome = _run_laydown_case(case, route == "laydown+behavior", run_dir)
@@ -450,7 +381,7 @@ def run_all(
 
     Args:
         cases: 用例列表；None 时使用内置的三类需求。
-        max_attempts: 每个用例的最大生成轮数。
+        max_attempts: 兼容旧脚本保留，写入报告；不再影响生成轮数。
         report_dir: 报告目录；相对路径按项目根解析。
 
     Returns:
