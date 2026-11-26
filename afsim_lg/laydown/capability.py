@@ -23,7 +23,8 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
             r"炸弹|航炮|鱼雷|深水炸弹|声呐|声纳)"
         ),
         "weapon_or_sensor",
-        "当前仅支持 radar/eoir/esm/jammer/comm/aam/sam/arm",
+        "装备目录只有 radar/eoir/esm/jammer/comm 与 10 类火力（aam/sam/gun/"
+        "artillery/rocket/mortar/spaa/atgm/arm/tbm），该装备不在目录内",
     ),
     (
         # 空间站/航天器比卫星更宽：轨道、姿态、交会都不在模型里
