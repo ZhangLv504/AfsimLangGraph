@@ -1,5 +1,5 @@
 AfsimLangGraph 当前项目框架图
-核对时间：2026-11-26（S36）
+核对时间：2026-11-27（阶段 44，HEAD f0db15b3）
 说明：手机/纯文本版；与 Doc/当前框架图.md、Doc/当前框架图.html 内容一致。
 数字口径：pytest 收集数、tests/nlu/gold.json 条数、roles.py / platforms.py 目录规模，
           均按当前代码实测，不改写、不外推。
@@ -8,50 +8,58 @@ AfsimLangGraph 当前项目框架图
 自然语言需求 -> 部署结构 Laydown -> AFSIM 工程 -> mission.exe -> 多层验收 -> 留痕/修复。
 
 ======================================================================
+当前施工阶段
+======================================================================
+
+阶段 44 v2 已完成 S0′（可选依赖门禁）与 S1′（删除自由生成 LangGraph 链路）；
+S2 快照层是下一步，S3–S10 尚未实施。
+项目名保留 LangGraph，但当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。
+
+======================================================================
 完整框架
 ======================================================================
 
 [入口]
 用户需求
   ↓
-CLI（11 个子命令）
+CLI（9 个子命令）
+  ├─ build ──→ router.detect_mode
+  │              ├─ laydown
+  │              └─ laydown+behavior
+  ├─ laydown（强制部署态）
+  └─ blueprint（独立命令，不经过 router）
   ↓
-router.detect_mode
-  ├─ laydown / laydown+behavior
-  ├─ blueprint
-  └─ run
-  ↓
-capability.scan
-（hard / soft / approximated）
+capability.scan（hard / soft / approximated）
 
 [链路 1：部署态主线 build / laydown]
-parse_laydown
-  → _normalize
-  → render
+parse_laydown（≤3 次）
+  → _normalize（固定顺序）
+  → render（单文件 main.txt）
+  → 可选行为片段
   → statics
-  → mission.exe
+  → mission.exe -es
   → evaluate
   → repair（≤2 轮）
   → manifest + 留痕
 
-[裁决层（S36）：需求是事实，模型不能抢解释权]
-在 _normalize 内、按固定顺序插入：
+[链路 2：三层蓝图 blueprint]
+catalog（具名组件 + 参数指纹）
+  → compose（globals / components / main）
+  → customer（整体替换 / 派生覆盖）
+  → statics
+  → mission.exe -es
+  → evaluate（复用部署态验收）
+  → manifest + 留痕
+
+[裁决层：需求是事实，模型不能抢解释权]
+在 _normalize 内按固定顺序插入：
   数量      _apply_declared_counts（N 架+角色 → 按最大余数分配）
   相对方位  _drop_unrequested_relative（按小句授权，排除探测/射程）
   同位声明  _merge_sibling_declarations（同坐标/同航路/同 relative）
-  否定      _apply_negations（在补装备之后，“不携带/只携带”）
+  否定      _apply_negations（目录内装备“不携带/只携带”）
   指代      _apply_commander_hint / _apply_ordinal_relative
   顺序约束  编制 → 角色 → 几何 → 装备 → 火力 → 否定 → 波次
   结果      全部写 auto_notes；相关检查项降级为事后验证
-
-[链路 2：三层蓝图 blueprint]
-catalog（具名组件）
-  → compose（globals/components/main）
-  → customer（替换/派生覆盖）
-  → statics
-  → mission.exe
-  → evaluate（复用 deploy）
-  → manifest + 留痕
 
 [引擎层]
 statics → mission.exe -es → events.evt
@@ -80,41 +88,46 @@ statics → mission.exe -es → events.evt
   organization.py（营/旅两级编制解析）
   render.py（mover/传感器/武器/指挥链）
   blueprint/catalog.py（具名组件）
-知识检索：
-  afsim-tools → Chroma → rag/errors
-  部署态主线不检索
+知识检索（可选）：
+  afsim-tools → Chroma → 行为片段语法参考 Top-3
+  检索失败返回空串，不阻塞主线；部署态结构解析不检索
 运行时：
-  Ollama qwen2.5-coder-7b / bge-m3
+  Ollama qwen2.5-coder-7b
+  bge-m3 仅用于可选检索
 质量：
-  gold 124 条（100 supported / 8 approx / 16 unsupported）
-  pytest 17 文件 / 289 项
+  gold 124 条（100 supported / 8 approximated / 16 unsupported）
+  pytest 17 文件 / 265 项
   部署态回归 22/22（laydown 20 + behavior 1 + blueprint 1）
 产物：
   workspace/runs/<run_id>/
   workspace/regressions/
   workspace/nlu/
+  workspace/archive/（历史 graph/checkpoint 证据）
 
-[当前边界]
+======================================================================
+当前能力边界
+======================================================================
+
 已覆盖：
   5 域 / 33 角色 / 19 机型 / 15 装备
   位置 / 航路 / 波次 / 编队
   朝向 / 时长 / 探测距离
-  坦克 / 步战车直瞄 / 自行高炮直瞄
-  管式间瞄火炮 / 多管火箭炮 / 迫击炮 / 航空母舰
+  坦克 / 步战车 / 自行高炮直瞄
+  管式间瞄火炮 / 多管火箭炮 / 迫击炮
   反坦克导弹 / 反辐射导弹 / 弹道导弹
   武装直升机对地（atgm）
   通信枢纽 / 电子对抗站 / 观通站 / 电子侦察船
-  卫星圆轨道 / 同步 / 椭圆 / TLE / 单次变轨
+  航母平台 / 加油机与直升机机型
+  卫星圆轨道 / 同步 / 椭圆 / TLE 原文 / 单次变轨
   营—连—车 / 旅—营—连—车编制（command_chain ARMY，≤4 级）
-  加油机 / 直升机 / 电子侦察船机型
-  需求—模型裁决：数量 / 相对方位 / 同位声明 / 否定 / 指代
-  坐标按子句落位 / 阵营按小句重判 / L2 链路闭合 / 中途变速
-当前边界外（目标覆盖内按 slice 推进）：
-  空中加油（2.9 无 WSF_TANKED_FUEL）
-  混编营 / 合成单位（一营多兵种，需跨平台指挥链；已前置软拦）
+  需求—模型裁决：数量 / 相对方位 / 同位声明 / 目录内否定 / 指代
+  坐标按子句落位 / 阵营按小句重判 / 中途变速
+当前边界外：
+  空中加油
+  混编营 / 合成单位
   空间站 / 交会对接 / 姿态 / 星间链路
-  舰载机起降/甲板作业（近似）
-  多事件时序（到达某点后转向）/ 波次首批缺时刻 / 编队展开避让目标
+  舰载机起降 / 甲板作业
+  多事件时序 / 编队展开避让
   phases / L3
   L2 链闭合
   声呐 / 鱼雷 / 光学 / 通信路由
@@ -123,6 +136,7 @@ statics → mission.exe -es → events.evt
   编制 = 能展开就放行（营/旅两族骨架），展不开软拦
   space（空间站/交会对接/不带原文的 TLE）/ 非目录武器 / 射表带外的地面车辆火力 = 硬拦
   区域尺寸 / 队形形状 / 目录外装备的否定 / “其中 N 架” = approximated
+能力边界以 Doc/当前能力边界.md 为准。
 
 ======================================================================
 关键文件索引
@@ -134,7 +148,9 @@ statics → mission.exe -es → events.evt
 能力边界：afsim_lg/laydown/capability.py
 蓝图：afsim_lg/blueprint/catalog.py、compose.py、customer.py
 引擎：afsim_lg/afsim/runner.py、statics.py、evt.py、builtin_types.py
-验收：scripts/eval_nlu.py、tests/nlu/gold.json、afsim_lg/regression.py
-产物：workspace/runs/、workspace/regressions/、workspace/nlu/
+验收：afsim_lg/acceptance/checks.py、scripts/eval_nlu.py、tests/nlu/gold.json
+回归：afsim_lg/regression.py
+产物：workspace/runs/、workspace/regressions/、workspace/nlu/、workspace/archive/
 边界说明：Doc/当前能力边界.md
 架构说明：架构.md
+施工方案：Doc/阶段44-轻量化最终方案.md

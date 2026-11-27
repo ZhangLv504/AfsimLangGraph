@@ -23,8 +23,6 @@
       --blue-soft: #e8f0ff;
       --green: #0f8a5f;
       --green-soft: #e6f7f0;
-      --violet: #6d4aff;
-      --violet-soft: #f0ecff;
       --orange: #c2410c;
       --orange-soft: #fff1e8;
       --slate-soft: #eef2f7;
@@ -51,7 +49,6 @@
     .afw .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
     .afw .dot.blue { background: var(--blue); }
     .afw .dot.green { background: var(--green); }
-    .afw .dot.violet { background: var(--violet); }
     .afw .dot.orange { background: var(--orange); }
     .afw .dot.gray { background: #94a3b8; }
 
@@ -70,7 +67,6 @@
     .afw .chains { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
     .afw .chain { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; border-top: 4px solid var(--blue); }
     .afw .chain.blueprint { border-top-color: var(--green); }
-    .afw .chain.graph { border-top-color: var(--violet); }
     .afw .chain__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
     .afw .chain__head b { font-size: 15px; }
     .afw .chain__head code { font-size: 11px; color: var(--muted); background: var(--slate-soft); padding: 2px 6px; border-radius: 6px; }
@@ -78,7 +74,6 @@
     .afw .step { position: relative; padding: 4px 0 8px; }
     .afw .step::before { content: ""; position: absolute; left: -20px; top: 10px; width: 9px; height: 9px; border-radius: 50%; background: var(--blue); box-shadow: 0 0 0 3px #e8f0ff; }
     .afw .chain.blueprint .step::before { background: var(--green); box-shadow: 0 0 0 3px #e6f7f0; }
-    .afw .chain.graph .step::before { background: var(--violet); box-shadow: 0 0 0 3px #f0ecff; }
     .afw .step b { font-size: 13px; }
     .afw .step small { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; }
     .afw .note { margin-top: 4px; background: var(--slate-soft); border: 1px dashed #cbd5e1; border-radius: 10px; padding: 8px 10px; font-size: 11px; color: #475569; }
@@ -122,7 +117,7 @@
     }
   </style>
 
-  <div class="eyebrow">AfsimLangGraph · 当前工作区（2026-11-26，S36）</div>
+  <div class="eyebrow">AfsimLangGraph · 当前工作区（2026-11-27，阶段 44）</div>
   <h1>当前项目完整框架图</h1>
   <p class="sub">自然语言需求 → 部署结构 Laydown → AFSIM 工程 → mission.exe → 多层验收 → 留痕 / 修复</p>
   <div class="chips">
@@ -131,13 +126,13 @@
     <span class="chip"><b>19</b> 机型</span>
     <span class="chip"><b>15</b> 装备</span>
     <span class="chip"><b>124</b> 条 gold（100 supported / 8 approximated / 16 unsupported）</span>
-    <span class="chip"><b>17</b> 测试文件 / <b>289</b> 项测试</span>
+    <span class="chip"><b>17</b> 测试文件 / <b>265</b> 项测试</span>
     <span class="chip">部署态回归 <b>22/22</b></span>
   </div>
+  <p class="note" style="margin-top:10px"><b>阶段 44：</b>S0′ 可选依赖门禁与 S1′ 删除自由生成链路已完成；S2 快照层是下一步，S3–S10 尚未实施。项目名保留 LangGraph，当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。</p>
   <div class="legend">
     <span><i class="dot blue"></i>部署态主线</span>
-    <span><i class="dot green"></i>三层蓝图（并行）</span>
-    <span><i class="dot violet"></i>自由生成（对照）</span>
+    <span><i class="dot green"></i>三层蓝图（独立命令）</span>
     <span><i class="dot orange"></i>能力边界 / 验收</span>
     <span><i class="dot gray"></i>支撑与产物</span>
   </div>
@@ -146,28 +141,29 @@
   <div class="flow">
     <div class="node input"><b>用户需求</b><small>自然语言想定</small></div>
     <div class="arrow">→</div>
-    <div class="node"><b>CLI</b><small>11 个子命令</small></div>
+    <div class="node"><b>CLI</b><small>9 个子命令</small></div>
     <div class="arrow">→</div>
-    <div class="node"><b>router.detect_mode</b><small>laydown / laydown+behavior / blueprint / run</small></div>
+    <div class="node"><b>build → router.detect_mode</b><small>laydown / laydown+behavior</small></div>
     <div class="arrow">→</div>
     <div class="node gate"><b>capability.scan</b><small>hard / soft / approximated</small></div>
   </div>
+  <p class="note" style="margin-top:10px"><b>独立入口：</b><code>laydown</code> 强制部署态；<code>blueprint</code> 直接走三层蓝图，不经过 router。</p>
   <div class="down">↓</div>
 
-  <h2>三条生成链路</h2>
+  <h2>两条生成链路</h2>
   <div class="chains">
     <div class="chain">
       <div class="chain__head"><b>部署态主线</b><code>build / laydown</code></div>
       <div class="steps">
         <div class="step"><b>parse_laydown</b><small>模型只输出部署结构 JSON；最多 3 次</small></div>
-        <div class="step"><b>_normalize</b><small>编制 → 角色 → 几何 → 装备 → 火力 → 否定 → 波次 → 海陆 → 航向 → 巡逻 → 绕飞</small></div>
+        <div class="step"><b>_normalize</b><small>编制 → 角色 → 几何 → 装备 → 火力 → 否定 → 波次</small></div>
         <div class="step"><b>裁决层</b><small>数量覆写 / relative 按小句授权 / 同位合并 / 否定裁剪 / 指代绑定；结果写 auto_notes</small></div>
         <div class="step"><b>render</b><small>单文件确定性渲染；同组合复用 platform_type</small></div>
         <div class="step"><b>statics</b><small>平台/组件/内置类型/实例组件静态检查</small></div>
         <div class="step"><b>mission.exe -es</b><small>真实加载运行；events.evt 为验收事实源</small></div>
         <div class="step"><b>evaluate</b><small>契约 / 需求 / 装备 / 几何 / 编制 / 海陆 / 火力 / 时序 / 行为</small></div>
         <div class="step"><b>repair</b><small>首次失败后最多 2 轮；块级补丁优先，整份重写兜底</small></div>
-        <div class="step"><b>manifest + 留痕</b><small>laydown.json / main.txt / events.evt / attempts</small></div>
+        <div class="step"><b>manifest + 留痕</b><small>laydown.json / main.txt / events.evt / manifest.json</small></div>
       </div>
       <div class="note"><b>特点：</b>模型不接触工程正文，错误面收缩到槽位取值；需求与模型冲突时由裁决层按需求覆写，不靠重试碰运气。</div>
     </div>
@@ -183,22 +179,7 @@
         <div class="step"><b>evaluate</b><small>复用 laydown.deploy；可挂 check_patch 降级客户项</small></div>
         <div class="step"><b>manifest + 留痕</b><small>main / globals / components / customer / events</small></div>
       </div>
-      <div class="note"><b>特点：</b>组件可替换、可派生；8 条场景事件与单文件链路逐项一致。</div>
-    </div>
-
-    <div class="chain graph">
-      <div class="chain__head"><b>自由生成</b><code>run（对照）</code></div>
-      <div class="steps">
-        <div class="step"><b>parse_requirement</b><small>契约 JSON；Pydantic 校验，失败降级</small></div>
-        <div class="step"><b>retrieve</b><small>RAG 检索技能语料 Top-8</small></div>
-        <div class="step"><b>generate</b><small>首轮整份生成；修复轮只改文件</small></div>
-        <div class="step"><b>write</b><small>文件校验、output 预建、逐轮留痕</small></div>
-        <div class="step"><b>validate</b><small>静态检查 + mission.exe</small></div>
-        <div class="step"><b>assess</b><small>确定性检查 + 验收模型补充</small></div>
-        <div class="step"><b>fix</b><small>错误关键词 → ref/lesson + 技能语料</small></div>
-        <div class="step"><b>finalize</b><small>汇总 manifest；LangGraph checkpoint</small></div>
-      </div>
-      <div class="note"><b>特点：</b>StateGraph + SQLite checkpoint；当前 graph 通过率低，保留用于对照与开放场景实验。</div>
+      <div class="note"><b>特点：</b>组件可替换、可派生；与单文件链路共用部署结构、引擎与验收。</div>
     </div>
   </div>
 
@@ -246,9 +227,9 @@
       <ul>
         <li><b>afsim-tools/</b>：两套技能语料</li>
         <li><b>rag/chunker</b> → <b>embed</b>（bge-m3）</li>
-        <li><b>data/chroma</b>：afsim_corpus</li>
-        <li><b>rag/errors</b>：报错关键词 / ref / lesson</li>
-        <li>部署态主线不检索；服务行为片段与 graph</li>
+        <li><b>data/chroma</b>：afsim_corpus（可选）</li>
+        <li>仅为行为片段检索 Top-3 语法参考</li>
+        <li>检索失败返回空串，不阻塞主线</li>
       </ul>
     </div>
     <div class="panel">
@@ -257,14 +238,14 @@
         <li><b>afsim2.9en/</b>：mission.exe + demo</li>
         <li><b>llm.py</b>：Ollama /api/chat</li>
         <li><b>config.py</b>：冻结 Settings</li>
-        <li><b>data/checkpoints.sqlite</b>：graph 状态</li>
         <li>模型：qwen2.5-coder-7b / bge-m3</li>
+        <li>无 LangGraph / checkpoint 运行时依赖</li>
       </ul>
     </div>
     <div class="panel">
       <h3>质量 / 回归</h3>
       <ul>
-        <li><b>pytest</b>：17 文件 / 289 项</li>
+        <li><b>pytest</b>：17 文件 / 265 项</li>
         <li><b>gold.json</b>：124 条（100/8/16）</li>
         <li><b>scripts/eval_nlu.py</b>：覆盖率 / pass@N</li>
         <li><b>regression.py</b>：部署态 22/22</li>
@@ -278,7 +259,8 @@
         <li>manifest / laydown / main / events</li>
         <li><b>workspace/regressions/</b></li>
         <li><b>workspace/nlu/</b> / <b>experiments/</b></li>
-        <li><b>data/chroma/</b> / <b>checkpoints.sqlite</b></li>
+        <li><b>workspace/archive/</b>：历史 graph 证据</li>
+        <li><b>data/chroma/</b>：可选检索索引</li>
       </ul>
     </div>
   </div>
@@ -290,21 +272,20 @@
       <div class="tags">
         <span class="tag ok">5 域</span><span class="tag ok">33 角色</span><span class="tag ok">19 机型</span><span class="tag ok">15 装备</span>
         <span class="tag ok">位置 / 航路</span><span class="tag ok">波次 / 编队</span><span class="tag ok">朝向 / 时长</span><span class="tag ok">探测距离</span>
-        <span class="tag ok">坦克 / 步战车 / 高炮直瞄</span><span class="tag ok">火炮 / 火箭炮 / 迫击炮 / ARM / TBM</span>
-        <span class="tag ok">航母 / 加油机 / 直升机</span><span class="tag ok">卫星圆/同步/椭圆/TLE/变轨</span>
+        <span class="tag ok">坦克 / 步战车 / 高炮直瞄</span><span class="tag ok">火炮 / 火箭炮 / 迫击炮 / ATGM / ARM / TBM</span>
+        <span class="tag ok">航母 / 加油机 / 直升机</span><span class="tag ok">卫星圆/同步/椭圆/TLE/单次变轨</span>
         <span class="tag ok">营—连—车编制</span><span class="tag ok">旅—营—连—车编制</span><span class="tag ok">武直对地（atgm）</span>
-        <span class="tag ok">数量 / relative / 否定 / 指代 裁决</span>
+        <span class="tag ok">数量 / relative / 目录内否定 / 指代 裁决</span>
         <span class="tag ok">L0 可加载</span><span class="tag ok">L1 部分</span><span class="tag ok">L2 少量</span>
       </div>
-      <p class="note" style="margin-top:10px">对外声明：supported 范围内“声称成功精确率 100% + 静默错误 0”；这只是 gold（84 条：64 支持 / 6 近似 / 14 不支持）覆盖的子集，不是完整覆盖矩阵。</p>
+      <p class="note" style="margin-top:10px">当前 gold 为 124 条（100 supported / 8 approximated / 16 unsupported）；2026-11-27 全量复跑 124/124，supported 首轮全项通过 100/100、pass@1 100/100、项覆盖 1.0，approximated 未报告 0、unsupported 静默通过 0。报告：<code>workspace/nlu/20261127-101554/report.md</code>。数字只对 gold 覆盖的写法成立。</p>
     </div>
     <div class="panel out">
       <h3>当前边界外（含目标覆盖）</h3>
       <div class="tags">
         <span class="tag out">空中加油（2.9 无 WSF_TANKED_FUEL）</span><span class="tag out">混编营 / 合成单位（一营多兵种）</span>
         <span class="tag out">空间站 / 交会对接 / 姿态 / 星间链路</span><span class="tag out">舰载机起降/甲板作业（近似）</span>
-        <span class="tag out">多事件时序 / 中途变速</span><span class="tag out">波次首批缺时刻</span>
-        <span class="tag out">phases / L3</span><span class="tag out">L2 链闭合</span><span class="tag out">声呐 / 鱼雷 / 光学 / 路由</span>
+        <span class="tag out">多事件时序 / 编队展开避让</span><span class="tag out">phases / L3</span><span class="tag out">L2 链闭合</span><span class="tag out">声呐 / 鱼雷 / 光学 / 路由</span>
         <span class="tag out">“其中 N 架”真子集行为</span>
       </div>
       <p class="note" style="margin-top:10px"><b>拦截策略：</b>编制能展开就放行（营/旅两族骨架），展不开软拦；space / 非目录武器 / 射表带外的地面车辆火力硬拦（解析前失败）；区域尺寸、队形形状、目录外装备的否定、“其中 N 架”记为 approximated。</p>
@@ -312,7 +293,7 @@
   </div>
 
   <div class="foot">
-    <span>依据：afsim_lg/ 当前代码、Doc/当前能力边界.md、架构.md、tests/nlu/gold.json（2026-11-26 核对）</span>
+    <span>依据：afsim_lg/ 当前代码、Doc/当前能力边界.md、架构.md、tests/nlu/gold.json（2026-11-27 核对）</span>
     <span>三份框架图（.md / .txt / .html）内容一致，数字同源</span>
   </div>
 </div>
