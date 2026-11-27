@@ -126,10 +126,10 @@
     <span class="chip"><b>19</b> 机型</span>
     <span class="chip"><b>15</b> 装备</span>
     <span class="chip"><b>124</b> 条 gold（100 supported / 8 approximated / 16 unsupported）</span>
-    <span class="chip"><b>21</b> 测试文件 / <b>369</b> 项测试</span>
-    <span class="chip">部署态回归 <b>22/22</b></span>
+    <span class="chip"><b>22</b> 测试文件 / <b>378</b> 项测试</span>
+    <span class="chip">部署态回归 <b>24/24</b></span>
   </div>
-  <p class="note" style="margin-top:10px"><b>阶段 44：</b>S0′ 可选依赖门禁、S1′ 删除自由生成链路、S2 固定输入快照、S3 模型端口/原生 JSON Schema、S4 影子 RequirementSpec、S5 规则分层、S6 显式 Pass 与 decisions、S7 稳定错误码与修复分流、S8 schema 版本与契约只读派生均已完成；下一片是可选 S9（RAG 轻量）。项目名保留 LangGraph，当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。</p>
+  <p class="note" style="margin-top:10px"><b>阶段 44：</b>S0′ 可选依赖门禁、S1′ 删除自由生成链路、S2 固定输入快照、S3 模型端口/原生 JSON Schema、S4 影子 RequirementSpec、S5 规则分层、S6 显式 Pass 与 decisions、S7 稳定错误码与修复分流、S8 schema 版本与契约只读派生、S9 FTS5+NumPy 轻量 RAG 均已完成；下一片是可选 S10（工作区收敛）。项目名保留 LangGraph，当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。</p>
   <div class="legend">
     <span><i class="dot blue"></i>部署态主线</span>
     <span><i class="dot green"></i>三层蓝图（独立命令）</span>
@@ -227,7 +227,8 @@
       <ul>
         <li><b>afsim-tools/</b>：两套技能语料</li>
         <li><b>rag/chunker</b> → <b>embed</b>（bge-m3）</li>
-        <li><b>data/chroma</b>：afsim_corpus（可选）</li>
+        <li><b>rag/provider</b> → FTS5 + NumPy（默认）</li>
+        <li><b>data/rag</b>：轻量索引；Chroma 可显式回退</li>
         <li>仅为行为片段检索 Top-3 语法参考</li>
         <li>检索失败返回空串，不阻塞主线</li>
       </ul>
@@ -248,13 +249,13 @@
     <div class="panel">
       <h3>质量 / 回归</h3>
       <ul>
-        <li><b>pytest</b>：21 文件 / 369 项（L1 341 / L2 24 / engine 4）</li>
+        <li><b>pytest</b>：22 文件 / 378 项（L1 350 / L2 24 / engine 4）</li>
         <li><b>L2 固定快照</b>：22 份输入 / 24 项测试</li>
         <li><b>gold.json</b>：124 条（100/8/16）</li>
         <li><b>scripts/eval_nlu.py</b>：覆盖率 / pass@N</li>
         <li><b>compare_model_port.py</b>：端口回放 A/B</li>
         <li><b>compare_spec.py</b>：影子 spec / gold 对比</li>
-        <li><b>regression.py</b>：部署态 22/22</li>
+        <li><b>regression.py</b>：部署态 24/24</li>
         <li><b>missile_probe.py</b>：PCA / 命中 / 毁伤</li>
       </ul>
     </div>
@@ -267,7 +268,7 @@
         <li><b>workspace/regressions/</b></li>
         <li><b>workspace/nlu/</b> / <b>experiments/</b></li>
         <li><b>workspace/archive/</b>：历史 graph 证据</li>
-        <li><b>data/chroma/</b>：可选检索索引</li>
+        <li><b>data/rag/</b>：默认 FTS5 + NumPy 索引；<b>data/chroma/</b> 为回退对照</li>
       </ul>
     </div>
   </div>

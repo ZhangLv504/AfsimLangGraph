@@ -7,7 +7,7 @@ from afsim_lg.rag.errors import (
     search_error_refs,
     search_error_skill,
 )
-from afsim_lg.rag.index import get_collection
+from afsim_lg.rag.provider import backend_name
 
 
 def test_extracts_known_patterns():
@@ -50,11 +50,18 @@ def test_empty_errors_return_empty():
 def require_index():
     """未建库时跳过依赖真实语料的测试。"""
     try:
-        collection = get_collection(create=False)
+        if backend_name() == "fts":
+            from afsim_lg.rag.light import _db_path
+
+            if not _db_path().is_file():
+                pytest.skip("fts index not built")
+        else:
+            from afsim_lg.rag.index import get_collection
+
+            if get_collection(create=False).count() == 0:
+                pytest.skip("corpus index is empty")
     except Exception:
         pytest.skip("corpus index not built")
-    if collection.count() == 0:
-        pytest.skip("corpus index is empty")
 
 
 def test_search_returns_ref_or_lesson(require_index):

@@ -1,6 +1,5 @@
 """Chroma 索引的建库、写入与检索。"""
 
-import hashlib
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +8,7 @@ import chromadb
 
 from afsim_lg.config import get_settings
 from afsim_lg.rag.chunker import Chunk, chunk_skills
+from afsim_lg.rag.common import chunk_id, metadata
 from afsim_lg.rag.embed import embed_query, embed_texts
 
 # 分批写入：一次性提交全部向量与正文会让内存峰值和请求耗时都不可控
@@ -24,24 +24,6 @@ class IndexStats:
     seconds: float
     collection: str
     path: str
-
-
-def _chunk_id(chunk: Chunk) -> str:
-    """用“技能:路径:序号”生成稳定 ID，重复建库时覆盖同一块而不是追加。"""
-    key = f"{chunk.skill}:{chunk.path}:{chunk.chunk_index}"
-    return hashlib.sha1(key.encode("utf-8")).hexdigest()
-
-
-def _metadata(chunk: Chunk) -> dict:
-    # 元数据保持扁平：Chroma 只接受标量值，检索结果展示与 where 过滤都靠它
-    return {
-        "skill": chunk.skill,
-        "path": chunk.path,
-        "kind": chunk.kind,
-        "heading": chunk.heading,
-        "block": chunk.block,
-        "chunk_index": chunk.chunk_index,
-    }
 
 
 def get_collection(create: bool = True):
@@ -95,9 +77,9 @@ def build_index(base: Path, rebuild: bool = False) -> IndexStats:
     for start in range(0, len(chunks), WRITE_BATCH):
         batch = chunks[start : start + WRITE_BATCH]
         collection.add(
-            ids=[_chunk_id(c) for c in batch],
+            ids=[chunk_id(c) for c in batch],
             documents=[c.text for c in batch],
-            metadatas=[_metadata(c) for c in batch],
+            metadatas=[metadata(c) for c in batch],
             embeddings=embed_texts([c.embedding_text() for c in batch]),
         )
     elapsed = time.monotonic() - started

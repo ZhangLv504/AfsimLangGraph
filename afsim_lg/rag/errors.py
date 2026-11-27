@@ -7,17 +7,12 @@
 import re
 from typing import Callable
 
-from afsim_lg.rag.index import get_collection, search
+from afsim_lg.rag.provider import search, search_error_refs as search_error_refs
 
-ERROR_KINDS = ["ref", "lesson"]
 # 重检索只取语法/模板类块；命令文档与参考也可能有用，但排在后面
 SKILL_KINDS = ["block", "template", "reference", "command"]
 KIND_PRIORITY = {"block": 0, "template": 0, "reference": 1, "command": 2}
 MAX_KEYWORDS = 8
-MAX_REFS = 4
-# 每个关键词在每个类别下最多取几条，让 ref 与 lesson 都有机会进入结果
-PER_KEYWORD_KIND = 2
-ERROR_REF_CHARS = 800
 
 # 每条规则返回候选关键词，按优先级排列；第一个是完整报错短语
 _RULES: list[tuple[re.Pattern, Callable[[re.Match], list[str]]]] = [
@@ -128,46 +123,3 @@ def search_error_skill(
     hits = search(query, k=k * 2, where={"kind": {"$in": SKILL_KINDS}})
     hits.sort(key=lambda hit: (KIND_PRIORITY.get(hit["metadata"]["kind"], 9), hit["distance"]))
     return hits[:k]
-
-
-def search_error_refs(keywords: list[str], k: int = MAX_REFS) -> list[dict]:
-    """按关键词检索 ref/lesson 块。
-
-    Args:
-        keywords: `extract_error_keywords` 的结果。
-        k: 返回的最大条数。
-
-    Returns:
-        命中列表，含正文、元数据与命中的关键词。
-    """
-    if not keywords:
-        return []
-    collection = get_collection(create=False)
-    hits: list[dict] = []
-    seen: set[tuple[str, int]] = set()
-
-    for keyword in keywords:
-        for kind in ERROR_KINDS:
-            result = collection.get(
-                where={"kind": kind},
-                where_document={"$contains": keyword},
-                include=["documents", "metadatas"],
-                limit=PER_KEYWORD_KIND,
-            )
-            documents = result.get("documents") or []
-            metadatas = result.get("metadatas") or []
-            for document, metadata in zip(documents, metadatas):
-                key = (metadata["path"], metadata.get("chunk_index", 0))
-                if key in seen:
-                    continue
-                seen.add(key)
-                hits.append(
-                    {
-                        "document": document[:ERROR_REF_CHARS],
-                        "metadata": metadata,
-                        "keyword": keyword,
-                    }
-                )
-                if len(hits) >= k:
-                    return hits
-    return hits

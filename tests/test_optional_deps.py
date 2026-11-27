@@ -37,7 +37,20 @@ def test_entries_import_without_chromadb():
 def test_behavior_reference_degrades_without_chromadb():
     """检索不可用时行为参考退化为空串，而不是让生成失败。"""
     result = _run(
-        "import sys; sys.modules['chromadb'] = None; "
+        "import os, sys; os.environ['AFSIM_RAG_BACKEND'] = 'chroma'; "
+        "sys.modules['chromadb'] = None; "
+        "from afsim_lg.laydown.behavior import _reference_hits; "
+        "print(repr(_reference_hits('红方雷达开机')))"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "''"
+
+
+def test_behavior_reference_degrades_without_rag_dependencies():
+    """FTS5 后端缺少 NumPy 时也不能阻断行为生成入口。"""
+    result = _run(
+        "import os, sys; os.environ['AFSIM_RAG_BACKEND'] = 'fts'; "
+        "sys.modules['numpy'] = None; "
         "from afsim_lg.laydown.behavior import _reference_hits; "
         "print(repr(_reference_hits('红方雷达开机')))"
     )

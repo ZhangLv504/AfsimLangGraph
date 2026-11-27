@@ -37,6 +37,20 @@ CASES = [
         "metrics": {"fires_min": 1},
     },
     {
+        # S9 行为 A/B：近距单发，检查行为片段在目标进入包线后完成发射
+        "name": "laydown-behavior-close-fire",
+        "route": "laydown+behavior",
+        "requirement": "红方 1 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在 20 公里外接近；红方雷达发现目标后发射一枚导弹，仿真 120 秒",
+        "metrics": {"fires_min": 1},
+    },
+    {
+        # S9 行为 A/B：多实例行为，检查片段能分别编辑两架已展开的战斗机
+        "name": "laydown-behavior-pair-fire",
+        "route": "laydown+behavior",
+        "requirement": "红方 2 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近；每架红方战斗机发现目标后各发射一枚导弹，仿真 120 秒",
+        "metrics": {"fires_min": 1},
+    },
+    {
         # 几何用例：相对方位与距离必须落到坐标上
         "name": "laydown-geometry",
         "route": "laydown",

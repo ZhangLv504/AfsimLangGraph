@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "semantic_k": 8,
+  "error_k": 4,
+  "queries": [
+    {
+      "id": "err-unknown-radar-signature",
+      "category": "error",
+      "keywords": ["Unknown command: radar_signature"],
+      "expected_tokens": ["E002"]
+    },
+    {
+      "id": "err-mover-not-closed",
+      "category": "error",
+      "keywords": ["Mover not closed"],
+      "expected_tokens": ["E003", "L001"]
+    },
+    {
+      "id": "err-sensor-not-closed",
+      "category": "error",
+      "keywords": ["Sensor not closed"],
+      "expected_tokens": ["E003"]
+    },
+    {
+      "id": "err-block-nesting",
+      "category": "error",
+      "keywords": ["end_platform_type"],
+      "expected_tokens": ["E004"]
+    },
+    {
+      "id": "err-invalid-position",
+      "category": "error",
+      "keywords": ["Invalid position format"],
+      "expected_tokens": ["E005", "L005"]
+    },
+    {
+      "id": "err-speed-unit",
+      "category": "error",
+      "keywords": ["speed"],
+      "expected_tokens": ["E006", "L006"]
+    },
+    {
+      "id": "err-sensor-not-found",
+      "category": "error",
+      "keywords": ["Sensor not found"],
+      "expected_tokens": ["E009"]
+    },
+    {
+      "id": "err-weapon-not-found",
+      "category": "error",
+      "keywords": ["Weapon not found"],
+      "expected_tokens": ["E010"]
+    },
+    {
+      "id": "err-route-missing",
+      "category": "error",
+      "keywords": ["route"],
+      "expected_tokens": ["E011"]
+    },
+    {
+      "id": "err-side-mismatch",
+      "category": "error",
+      "keywords": ["side"],
+      "expected_tokens": ["E013"]
+    },
+    {
+      "id": "err-processor-api",
+      "category": "error",
+      "keywords": ["API"],
+      "expected_tokens": ["E015"]
+    },
+    {
+      "id": "err-unknown-weapon",
+      "category": "error",
+      "keywords": ["Unknown weapon"],
+      "expected_tokens": ["E017"]
+    },
+    {
+      "id": "err-launched-platform-type",
+      "category": "error",
+      "keywords": ["launched_platform_type"],
+      "expected_tokens": ["E018", "L014"]
+    },
+    {
+      "id": "err-weapon-in-platform-instance",
+      "category": "error",
+      "keywords": ["platform 实例"],
+      "expected_tokens": ["E019", "L014"]
+    },
+    {
+      "id": "err-output-path",
+      "category": "error",
+      "keywords": ["Unable to open event_output"],
+      "expected_tokens": ["E020", "L015"]
+    },
+    {
+      "id": "sem-fighter-radar",
+      "category": "semantic",
+      "query": "战斗机平台类型如何挂载雷达传感器和天线方向图",
+      "expected_paths": ["blocks/platform_fighter_interceptor.txt", "blocks/radar_tracker.txt"]
+    },
+    {
+      "id": "sem-ground-target",
+      "category": "semantic",
+      "query": "地面目标平台类型和固定站点怎么定义",
+      "expected_paths": ["blocks/platform_ground_target.txt", "templates/platforms/building.txt"]
+    },
+    {
+      "id": "sem-naval-sam",
+      "category": "semantic",
+      "query": "舰船平台如何使用舰空导弹和火控处理器",
+      "expected_paths": ["blocks/tactics_naval_sam.txt", "blocks/platform_naval_ship.txt"]
+    },
+    {
+      "id": "sem-aam-guidance",
+      "category": "semantic",
+      "query": "空空导弹多阶段制导 mover 和制导计算机",
+      "expected_paths": ["blocks/weapon_aam.txt", "references/wsf_guidance_computer.txt"]
+    },
+    {
+      "id": "sem-aam-ir",
+      "category": "semantic",
+      "query": "红外制导空空导弹的空气动力和弹体定义",
+      "expected_paths": ["blocks/weapon_aam_ir.txt"]
+    },
+    {
+      "id": "sem-sam-missile",
+      "category": "semantic",
+      "query": "地对空导弹平台类型和武器效果定义",
+      "expected_paths": ["blocks/missile_sam.txt", "blocks/launcher_sam.txt"]
+    },
+    {
+      "id": "sem-ballistic-missile",
+      "category": "semantic",
+      "query": "弹道导弹的弹道 mover 和发射计算机",
+      "expected_paths": ["blocks/missile_ballistic.txt", "references/wsf_launch_computer.txt"]
+    },
+    {
+      "id": "sem-tbm-launcher",
+      "category": "semantic",
+      "query": "战术弹道导弹发射车平台类型",
+      "expected_paths": ["blocks/launcher_tbm.txt", "blocks/missile_tbm.txt"]
+    },
+    {
+      "id": "sem-radar-sensor",
+      "category": "semantic",
+      "query": "雷达传感器探测距离和扫描模式参数",
+      "expected_paths": ["references/wsf_radar_sensor.txt", "templates/sensors/radar_sensor.txt"]
+    },
+    {
+      "id": "sem-eoir-sensor",
+      "category": "semantic",
+      "query": "光电红外 EOIR 传感器扫描平台",
+      "expected_paths": ["blocks/sensor_eoir.txt"]
+    },
+    {
+      "id": "sem-esm-localization",
+      "category": "semantic",
+      "query": "ESM 被动侦察和 TDOA 定位处理器",
+      "expected_paths": ["blocks/sensor_esm.txt"]
+    },
+    {
+      "id": "sem-rf-jammer",
+      "category": "semantic",
+      "query": "射频干扰机电子攻击和噪声干扰",
+      "expected_paths": ["blocks/ew_rf_jammer.txt", "blocks/sensor_jamming.txt"]
+    },
+    {
+      "id": "sem-comm-network",
+      "category": "semantic",
+      "query": "通信网络组网和航迹共享处理器",
+      "expected_paths": ["blocks/comm_network_track.txt", "blocks/multires_comm.txt"]
+    },
+    {
+      "id": "sem-multires-processor",
+      "category": "semantic",
+      "query": "多分辨率任务处理器和内部链路",
+      "expected_paths": ["blocks/multires_processor.txt"]
+    },
+    {
+      "id": "sem-script-processor",
+      "category": "semantic",
+      "query": "WSF_SCRIPT_PROCESSOR 脚本处理器命令参考",
+      "expected_paths": ["references/wsf_script_processor.txt", "blocks/processor_definitions.txt"]
+    }
+  ]
+}

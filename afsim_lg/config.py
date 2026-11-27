@@ -28,6 +28,8 @@ class Settings:
     # 集合名固定：建库端与检索端必须同名，换集合名等于换库
     chroma_dir: Path
     corpus_collection: str
+    rag_dir: Path
+    rag_backend: str
     runs_dir: Path
     model_backend: str
     native_json_schema: bool
@@ -55,6 +57,8 @@ def get_settings() -> Settings:
         embed_model=os.getenv("AFSIM_EMBED_MODEL", "bge-m3"),
         chroma_dir=Path(os.getenv("AFSIM_CHROMA_DIR", PROJECT_ROOT / "data" / "chroma")),
         corpus_collection="afsim_corpus",
+        rag_dir=Path(os.getenv("AFSIM_RAG_DIR", PROJECT_ROOT / "data" / "rag")),
+        rag_backend=os.getenv("AFSIM_RAG_BACKEND", "fts"),
         runs_dir=Path(os.getenv("AFSIM_RUNS_DIR", PROJECT_ROOT / "workspace" / "runs")),
         model_backend=os.getenv("AFSIM_MODEL", "ollama"),
         # 本机 7B 的原生 Schema 会稳定省略 route；普通 JSON 为默认，设 1 可显式恢复。

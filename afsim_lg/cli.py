@@ -68,13 +68,15 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--input", default="main.txt")
     validate.add_argument("--timeout", type=float, default=600)
 
-    index = sub.add_parser("index", help="切块两套技能语料并写入 Chroma")
+    index = sub.add_parser("index", help="切块两套技能语料并写入选定检索后端")
     index.add_argument("--rebuild", action="store_true")
+    index.add_argument("--backend", choices=["fts", "chroma"])
 
-    find = sub.add_parser("search", help="用 bge-m3 检索技能语料")
+    find = sub.add_parser("search", help="检索技能语料")
     find.add_argument("query")
     find.add_argument("-k", type=int, default=8)
     find.add_argument("--skill", choices=["afsim-skill", "afsim-projectskill"])
+    find.add_argument("--backend", choices=["fts", "chroma"])
 
     regress = sub.add_parser("regress", help="跑固定需求的端到端回归集")
     regress.add_argument(
@@ -124,17 +126,21 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(_mission_dict(result), indent=2, ensure_ascii=False))
         return 0 if result.ok else 1
     if args.command == "index":
-        # 检索栈（chromadb）是可选依赖：延迟到分支内导入，只装 core 时其余入口照常可用
-        from afsim_lg.rag.index import build_index
+        from afsim_lg.rag.provider import build_index
 
-        stats = build_index(get_settings().project_root / "afsim-tools", rebuild=args.rebuild)
+        stats = build_index(
+            get_settings().project_root / "afsim-tools",
+            rebuild=args.rebuild,
+            backend=args.backend,
+        )
         print(json.dumps(asdict(stats), indent=2, ensure_ascii=False))
         return 0
     if args.command == "search":
-        from afsim_lg.rag.index import search
+        from afsim_lg.rag.provider import is_lexical_query, lexical_search, search
 
         where = {"skill": args.skill} if args.skill else None
-        hits = search(args.query, k=args.k, where=where)
+        retrieve = lexical_search if is_lexical_query(args.query, args.backend) else search
+        hits = retrieve(args.query, k=args.k, where=where, backend=args.backend)
         for i, hit in enumerate(hits, 1):
             meta = hit["metadata"]
             print(
