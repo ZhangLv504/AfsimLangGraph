@@ -1,0 +1,96 @@
+{
+ "scenario": "红方 1 颗地球同步通信卫星定点在 110 度东上空，蓝方 1 个指挥所在 1 度北 110 度东，仿真 1800 秒",
+ "duration_sec": 1800.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_satellite",
+   "side": "red",
+   "role": "satellite",
+   "model": null,
+   "domain": "space",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 0.0,
+     "lon": 110.0,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 35786.0,
+   "orbit_incl_deg": 0.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [],
+   "commander": false,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_command_post",
+   "side": "blue",
+   "role": "command_post",
+   "model": null,
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "comm",
+    "radar"
+   ],
+   "commander": true,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": {
+    "anchor": "red_satellite",
+    "bearing_deg": 0.0,
+    "distance_km": 1.0
+   },
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "blue_command_post 角色为指挥所，补齐 comm",
+  "blue_command_post 角色为指挥所，补齐 radar",
+  "red_satellite 按地球同步轨道部署，定点 110E",
+  "red_satellite 是卫星，传感器固定为对地几何传感器，已移除 （无）"
+ ]
+}

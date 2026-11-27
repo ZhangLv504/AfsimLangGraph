@@ -1,0 +1,21 @@
+edit platform red_fighter
+   add processor mission_mgr WSF_SCRIPT_PROCESSOR
+      script_variables
+         bool fired = false;
+      end_script_variables
+      update_interval 1 sec
+      on_update
+         if (fired == false && PLATFORM.MasterTrackList().TrackCount() > 0)
+         {
+            WsfTrack trk = PLATFORM.MasterTrackList().TrackEntry(0);
+            WsfWeapon wpn = PLATFORM.Weapon("aam");
+            if (wpn.IsValid())
+            {
+               wpn.CueToTarget(trk);
+               wpn.Fire(trk);
+               fired = true;
+            }
+         }
+      end_on_update
+   end_processor
+end_platform

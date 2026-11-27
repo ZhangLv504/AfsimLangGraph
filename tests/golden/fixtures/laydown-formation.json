@@ -1,0 +1,115 @@
+{
+ "scenario": "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机迎面接近",
+ "duration_sec": 180.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_fighter",
+   "side": "red",
+   "role": "fighter",
+   "model": null,
+   "domain": "air",
+   "count": 4,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.0,
+     "lon": 120.0,
+     "alt_m": 8000.0,
+     "speed_kts": 420.0
+    },
+    {
+     "lat": 29.99898128582376,
+     "lon": 120.51922001801336,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": true,
+   "weapon_quantity": 4,
+   "weapon_range_km": 80.0,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 5.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_fighter",
+   "side": "blue",
+   "role": "fighter",
+   "model": null,
+   "domain": "air",
+   "count": 2,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 29.99934802051785,
+     "lon": 120.4153770377311,
+     "alt_m": 8000.0,
+     "speed_kts": 420.0
+    },
+    {
+     "lat": 29.99832933311206,
+     "lon": 119.89616043063495,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "weapon_quantity": 4,
+   "weapon_range_km": 80.0,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 5.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "red_fighter 指向歼-20，但需求未点名型号，按类别处理",
+  "blue_fighter 指向歼-20，但需求未点名型号，按类别处理",
+  "blue_fighter 与 red_fighter 初始重合，已按 40 km 默认间隔分开",
+  "red_fighter 按“迎面”设定航向 90°",
+  "blue_fighter 按“迎面”设定航向 270°"
+ ]
+}

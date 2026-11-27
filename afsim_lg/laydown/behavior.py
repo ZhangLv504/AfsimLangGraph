@@ -9,6 +9,7 @@ import json
 import re
 
 from afsim_lg.afsim.statics import check_builtin_types
+from afsim_lg.adapters.models import get_gateway
 from afsim_lg.laydown.script_api import (
     ALL_METHODS,
     BASE_METHODS,
@@ -17,7 +18,7 @@ from afsim_lg.laydown.script_api import (
 )
 from afsim_lg.laydown.render import instance_names
 from afsim_lg.laydown.schema import Laydown
-from afsim_lg.llm import chat
+from afsim_lg.ports.model import ModelGateway
 
 BEHAVIOR_SYSTEM = """你在已有 AFSIM 工程上追加行为逻辑。平台和装备都已定义好，只缺交互逻辑。
 
@@ -185,18 +186,22 @@ def check_fragment(text: str, laydown: Laydown) -> str:
     return ""
 
 
-def generate_behavior(requirement: str, laydown: Laydown) -> tuple[str, str]:
+def generate_behavior(
+    requirement: str, laydown: Laydown, *, gateway: ModelGateway | None = None
+) -> tuple[str, str]:
     """生成行为片段，校验失败时带着原因重试。
 
     Args:
         requirement: 用户原始需求。
         laydown: 已确定的部署结构。
+        gateway: 可选模型网关；默认按配置选择。
 
     Returns:
         片段文本与错误信息；成功时错误为空字符串。
     """
     catalog = _platform_catalog(laydown)
     references = _reference_hits(requirement)
+    model = gateway or get_gateway()
     prompt = (
         f"【可用平台】\n{catalog}\n\n"
         f"【用户需求】\n{requirement}\n\n"
@@ -206,7 +211,7 @@ def generate_behavior(requirement: str, laydown: Laydown) -> tuple[str, str]:
     error = ""
     for _ in range(3):
         try:
-            text = chat(
+            text = model.text(
                 BEHAVIOR_SYSTEM + (f"\n上一次校验失败：{error}" if error else ""),
                 prompt,
             )

@@ -1,0 +1,10 @@
+{
+  "g50-bomb": {
+    "category": "现有规则漏",
+    "reason": "原文明确写“蓝方 1 个地面雷达站”，spec 正确抽取 radar_site=1；_declared_units 因“个”不在平台量词表中漏检。"
+  },
+  "g117-laser-bomb": {
+    "category": "现有规则漏",
+    "reason": "原文明确写“蓝方 1 个地面雷达站”，spec 正确抽取 radar_site=1；_declared_units 因“个”不在平台量词表中漏检。"
+  }
+}

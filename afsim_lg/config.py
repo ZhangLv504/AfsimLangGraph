@@ -29,6 +29,9 @@ class Settings:
     chroma_dir: Path
     corpus_collection: str
     runs_dir: Path
+    model_backend: str
+    native_json_schema: bool
+    requirement_spec_mode: str
 
 
 @lru_cache(maxsize=1)
@@ -53,4 +56,9 @@ def get_settings() -> Settings:
         chroma_dir=Path(os.getenv("AFSIM_CHROMA_DIR", PROJECT_ROOT / "data" / "chroma")),
         corpus_collection="afsim_corpus",
         runs_dir=Path(os.getenv("AFSIM_RUNS_DIR", PROJECT_ROOT / "workspace" / "runs")),
+        model_backend=os.getenv("AFSIM_MODEL", "ollama"),
+        # 本机 7B 的原生 Schema 会稳定省略 route；普通 JSON 为默认，设 1 可显式恢复。
+        native_json_schema=os.getenv("AFSIM_NATIVE_JSON_SCHEMA", "0").lower()
+        not in {"0", "false", "no"},
+        requirement_spec_mode=os.getenv("AFSIM_REQUIREMENT_SPEC", "off"),
     )

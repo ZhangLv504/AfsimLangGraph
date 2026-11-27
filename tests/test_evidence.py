@@ -53,6 +53,7 @@ end_time 120 sec
 """
 
 
+@pytest.mark.engine
 @pytest.mark.skipif(
     not get_settings().mission_exe.is_file(), reason="mission.exe not installed"
 )

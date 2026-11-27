@@ -1,0 +1,98 @@
+{
+ "scenario": "红方 1 艘电子侦察船在 30 度北 122 度东，蓝方 1 艘驱逐舰在 30 度北 123 度东，仿真 120 秒",
+ "duration_sec": 120.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_recon_ship",
+   "side": "red",
+   "role": "recon_ship",
+   "model": "",
+   "domain": "surface",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.0,
+     "lon": 122.0,
+     "alt_m": 0.0,
+     "speed_kts": 0.0
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "esm",
+    "eoir",
+    "comm"
+   ],
+   "commander": true,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_destroyer",
+   "side": "blue",
+   "role": "destroyer",
+   "model": "",
+   "domain": "surface",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.0,
+     "lon": 123.0,
+     "alt_m": 0.0,
+     "speed_kts": 0.0
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": []
+}

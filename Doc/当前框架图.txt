@@ -1,5 +1,5 @@
 AfsimLangGraph 当前项目框架图
-核对时间：2026-11-27（阶段 44，HEAD f0db15b3）
+核对时间：2026-11-27（阶段 44，HEAD 5e76dde7 + S4 工作树）
 说明：手机/纯文本版；与 Doc/当前框架图.md、Doc/当前框架图.html 内容一致。
 数字口径：pytest 收集数、tests/nlu/gold.json 条数、roles.py / platforms.py 目录规模，
           均按当前代码实测，不改写、不外推。
@@ -11,8 +11,10 @@ AfsimLangGraph 当前项目框架图
 当前施工阶段
 ======================================================================
 
-阶段 44 v2 已完成 S0′（可选依赖门禁）与 S1′（删除自由生成 LangGraph 链路）；
-S2 快照层是下一步，S3–S10 尚未实施。
+阶段 44 v2 已完成 S0′（可选依赖门禁）、S1′（删除自由生成 LangGraph 链路）、S2
+（22 份固定输入的渲染/确定性检查快照）、S3（模型端口、原生 JSON Schema、离线回放）
+与 S4（影子 RequirementSpec，gold 数量一致率 106/110）；S5 规则分层是下一步，
+S6–S10 尚未实施。
 项目名保留 LangGraph，但当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。
 
 ======================================================================
@@ -88,18 +90,22 @@ statics → mission.exe -es → events.evt
   organization.py（营/旅两级编制解析）
   render.py（mover/传感器/武器/指挥链）
   blueprint/catalog.py（具名组件）
+  domain/requirement.py（影子需求事实，默认不参与决策）
 知识检索（可选）：
   afsim-tools → Chroma → 行为片段语法参考 Top-3
   检索失败返回空串，不阻塞主线；部署态结构解析不检索
 运行时：
   Ollama qwen2.5-coder-7b
+  ModelGateway 隔离结构化/文本调用
   bge-m3 仅用于可选检索
 质量：
   gold 124 条（100 supported / 8 approximated / 16 unsupported）
-  pytest 17 文件 / 265 项
+  pytest 20 文件 / 335 项（L1 307 / L2 24 / engine 4）
+  L2 固定快照 22 份输入 / 24 项测试
   部署态回归 22/22（laydown 20 + behavior 1 + blueprint 1）
 产物：
   workspace/runs/<run_id>/
+    requirement_spec.json（仅 shadow 开关）
   workspace/regressions/
   workspace/nlu/
   workspace/archive/（历史 graph/checkpoint 证据）
@@ -146,6 +152,8 @@ statics → mission.exe -es → events.evt
 主线：afsim_lg/laydown/build.py、render.py、roles.py、platforms.py、schema.py
 编制：afsim_lg/laydown/organization.py
 能力边界：afsim_lg/laydown/capability.py
+模型端口：afsim_lg/ports/model.py、afsim_lg/adapters/models/、scripts/compare_model_port.py
+影子需求事实：afsim_lg/domain/requirement.py、scripts/compare_spec.py
 蓝图：afsim_lg/blueprint/catalog.py、compose.py、customer.py
 引擎：afsim_lg/afsim/runner.py、statics.py、evt.py、builtin_types.py
 验收：afsim_lg/acceptance/checks.py、scripts/eval_nlu.py、tests/nlu/gold.json

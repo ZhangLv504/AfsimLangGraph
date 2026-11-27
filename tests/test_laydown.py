@@ -1,12 +1,15 @@
 """部署态渲染与契约推导的单元测试。"""
 
+import json
 import math
 from dataclasses import replace
 from types import SimpleNamespace
 
 from afsim_lg.config import get_settings
+from afsim_lg.issues import Issue
 from afsim_lg.laydown import Laydown, PlatformSpec, render
 from afsim_lg.laydown import build
+from afsim_lg.laydown.pipeline import PIPELINE, PASSES, validate_pipeline, SEED_FIELDS
 from afsim_lg.laydown.build import (
     _behavior_checks,
     _contract_of,
@@ -963,7 +966,7 @@ def test_repair_worthy_skips_behavior_only_failure():
     ) is False
     assert _repair_worthy(
         {"mission": {"ok": False, "errors": ["ERROR: boom"]}, "checks": []}
-    ) is True
+    ) is False
     assert _repair_worthy(
         {
             "mission": {"ok": True},
@@ -1019,7 +1022,7 @@ def test_deploy_retries_once_after_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "_attempt", fake_attempt)
     monkeypatch.setattr(build, "parse_laydown", lambda requirement: (base, ""))
     monkeypatch.setattr(
-        build, "_repair_laydown", lambda requirement, laydown, brief: (laydown, "", [])
+        build, "_repair_laydown", lambda requirement, laydown, brief, issues=None: (laydown, "", [])
     )
 
     report = build.deploy("红方战斗机巡逻", run_id="repair-ok")
@@ -1031,6 +1034,50 @@ def test_deploy_retries_once_after_failure(tmp_path, monkeypatch):
     run_dir = settings.runs_dir / "repair-ok"
     assert (run_dir / "laydown.attempt1.json").exists()
     assert (run_dir / "main.attempt1.txt").exists()
+
+
+def test_deploy_aborts_render_failure_without_model_repair(tmp_path, monkeypatch):
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    base = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+            )
+        ]
+    )
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (base, ""))
+    monkeypatch.setattr(
+        build,
+        "_attempt",
+        lambda laydown, requirement, run_dir, with_behavior, *args, **kwargs: {
+            "files": {"main.txt": "x"},
+            "behavior": {},
+            "mission": {"ok": False, "errors": ["Unknown command"]},
+            "checks": [],
+            "evidence": {},
+            "contract": build._contract_of(laydown),
+            "passed": False,
+        },
+    )
+    called = False
+
+    def fake_repair(requirement, laydown, brief, issues=None):
+        nonlocal called
+        called = True
+        return laydown, "", []
+
+    monkeypatch.setattr(build, "_repair_laydown", fake_repair)
+
+    report = build.deploy("红方战斗机巡逻", run_id="render-abort")
+
+    assert called is False
+    assert report["attempts"] == 1
+    assert report["issues"][0]["code"] == "RENDER_MISSION"
+    assert report["repairs"][0]["status"] == "skipped"
 
 
 def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
@@ -1056,7 +1103,7 @@ def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
             "files": {"main.txt": "platform red_fighter RED_AIR_R\n"},
             "behavior": {},
             "mission": {"ok": False, "errors": ["ERROR: boom"]},
-            "checks": [],
+            "checks": [{"name": "雷达探测", "ok": False, "detail": "0 次"}],
             "evidence": {},
             "contract": build._contract_of(laydown),
             "passed": False,
@@ -1065,7 +1112,7 @@ def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
     monkeypatch.setattr(
         build,
         "_repair_laydown",
-        lambda requirement, laydown, brief: (None, "修正结果不是合法部署结构", []),
+        lambda requirement, laydown, brief, issues=None: (None, "修正结果不是合法部署结构", []),
     )
 
     report = build.deploy("红方战斗机巡逻", run_id="repair-skip")
@@ -1752,7 +1799,7 @@ def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
     )
     monkeypatch.setattr(build, "parse_laydown", lambda requirement: (laydown, ""))
     monkeypatch.setattr(
-        build, "_repair_laydown", lambda requirement, current, brief: (current, "", [])
+        build, "_repair_laydown", lambda requirement, current, brief, issues=None: (current, "", [])
     )
     calls: list[int] = []
 
@@ -1835,6 +1882,39 @@ def test_patch_repair_changes_only_targeted_fields():
     assert _apply_patch(laydown, {"ops": [{"platform": "nobody", "set": {"count": 2}}]})[1]
     assert _apply_patch(laydown, {"ops": [{"platform": "red_fighter", "set": {"bogus": 1}}]})[1]
     assert _apply_patch(laydown, {"ops": [{"platform": "red_fighter", "set": {"count": 999}}]})[1]
+
+
+def test_repair_prompt_uses_issue_code_and_targeted_fields(monkeypatch):
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=4,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            )
+        ]
+    )
+    prompts: list[str] = []
+
+    def fake_chat(system, user, json_mode=False):
+        prompts.append(user)
+        return '{"ops": [{"platform": "red_fighter", "set": {"count": 2}}]}'
+
+    monkeypatch.setattr(build, "chat", fake_chat)
+    issues = [Issue("REQUIREMENT_COUNT", "platforms[*].count", "需求数量", "需求 2，部署 4")]
+
+    fixed, error, patch = _repair_laydown(
+        "红方 2 架战斗机巡逻", laydown, "数量不符", issues=issues
+    )
+
+    assert error == ""
+    assert fixed.platforms[0].count == 2
+    assert patch
+    assert "REQUIREMENT_COUNT @ platforms[*].count" in prompts[0]
+    assert "【相关字段】" in prompts[0]
+    assert '"route"' not in prompts[0]
 
 
 def test_repair_laydown_prefers_patch(monkeypatch):
@@ -2225,6 +2305,72 @@ def test_normalize_overwrites_declared_count():
     build._normalize(laydown, "红方 2 架战斗机巡逻，仿真 180 秒")
     assert laydown.platforms[0].count == 2
     assert any("数量按需求从 4 改为 2" in note for note in laydown.auto_notes)
+
+
+def test_pipeline_contract_and_decision_log():
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                count=4,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            )
+        ]
+    )
+
+    log = build._normalize(laydown, "红方 2 架战斗机巡逻，仿真 180 秒")
+
+    assert validate_pipeline(PASSES, SEED_FIELDS) == []
+    assert len(PIPELINE) == 35
+    assert [entry.name for entry in log.entries[:35]] == list(PIPELINE)
+    assert PASSES[PIPELINE[0]].kind == "IDENTITY"
+    assert laydown._decision_log is log
+    assert any(entry.changed_paths for entry in log.entries)
+
+
+def test_normalize_is_idempotent():
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                count=2,
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            ),
+            PlatformSpec(
+                name="blue_fighter",
+                side="blue",
+                route=[W(lat=31.0, lon=121.0, alt_m=8000, speed_kts=400)],
+            ),
+        ]
+    )
+    requirement = "红方 2 架战斗机在 30 度北 120 度东，蓝方 1 架战斗机在东 100 公里"
+
+    build._normalize(laydown, requirement)
+    first = laydown.model_dump()
+    build._normalize(laydown, requirement)
+
+    assert laydown.model_dump() == first
+
+
+def test_write_decisions_json(tmp_path):
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            )
+        ]
+    )
+    build._normalize(laydown, "红方 1 架战斗机巡逻")
+
+    build._write_decisions(tmp_path, laydown)
+    payload = json.loads((tmp_path / "decisions.json").read_text(encoding="utf-8"))
+
+    assert payload["version"] == 1
+    assert [entry["name"] for entry in payload["passes"][:35]] == list(PIPELINE)
 
 
 def test_apply_formation_spacing_from_requirement():
@@ -3713,7 +3859,9 @@ def test_avoid_formation_overlap_pushes_target_out():
         "红方 2 个坦克连，每连 4 辆坦克在 34 度北 119 度东；蓝方 1 个观通站在"
         "正东方向 3 公里外，仿真 300 秒",
     )
-    routes = {p.name: p.route for p in laydown.platforms}
+    from afsim_lg.laydown.render import resolve_routes
+
+    routes = resolve_routes(laydown)
     points = build._instance_points(laydown, routes)
     nearest = min(
         build._point_distance(a[2], a[3], b[2], b[3])

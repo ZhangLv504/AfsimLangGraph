@@ -126,10 +126,10 @@
     <span class="chip"><b>19</b> 机型</span>
     <span class="chip"><b>15</b> 装备</span>
     <span class="chip"><b>124</b> 条 gold（100 supported / 8 approximated / 16 unsupported）</span>
-    <span class="chip"><b>17</b> 测试文件 / <b>265</b> 项测试</span>
+    <span class="chip"><b>20</b> 测试文件 / <b>335</b> 项测试</span>
     <span class="chip">部署态回归 <b>22/22</b></span>
   </div>
-  <p class="note" style="margin-top:10px"><b>阶段 44：</b>S0′ 可选依赖门禁与 S1′ 删除自由生成链路已完成；S2 快照层是下一步，S3–S10 尚未实施。项目名保留 LangGraph，当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。</p>
+  <p class="note" style="margin-top:10px"><b>阶段 44：</b>S0′ 可选依赖门禁、S1′ 删除自由生成链路、S2 固定输入快照、S3 模型端口/原生 JSON Schema 与 S4 影子 RequirementSpec 已完成；S4 的 gold 数量一致率为 106/110（96.36%）。S5 规则分层是下一步，S6–S10 尚未实施。项目名保留 LangGraph，当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。</p>
   <div class="legend">
     <span><i class="dot blue"></i>部署态主线</span>
     <span><i class="dot green"></i>三层蓝图（独立命令）</span>
@@ -237,6 +237,9 @@
       <ul>
         <li><b>afsim2.9en/</b>：mission.exe + demo</li>
         <li><b>llm.py</b>：Ollama /api/chat</li>
+        <li><b>ports/model.py</b>：ModelGateway / ModelProfile</li>
+        <li><b>domain/requirement.py</b>：影子需求事实（默认 off）</li>
+        <li><b>adapters/models/</b>：Ollama / legacy / Fake</li>
         <li><b>config.py</b>：冻结 Settings</li>
         <li>模型：qwen2.5-coder-7b / bge-m3</li>
         <li>无 LangGraph / checkpoint 运行时依赖</li>
@@ -245,9 +248,12 @@
     <div class="panel">
       <h3>质量 / 回归</h3>
       <ul>
-        <li><b>pytest</b>：17 文件 / 265 项</li>
+        <li><b>pytest</b>：20 文件 / 335 项（L1 307 / L2 24 / engine 4）</li>
+        <li><b>L2 固定快照</b>：22 份输入 / 24 项测试</li>
         <li><b>gold.json</b>：124 条（100/8/16）</li>
         <li><b>scripts/eval_nlu.py</b>：覆盖率 / pass@N</li>
+        <li><b>compare_model_port.py</b>：端口回放 A/B</li>
+        <li><b>compare_spec.py</b>：影子 spec / gold 对比</li>
         <li><b>regression.py</b>：部署态 22/22</li>
         <li><b>missile_probe.py</b>：PCA / 命中 / 毁伤</li>
       </ul>
@@ -257,6 +263,7 @@
       <ul>
         <li><b>workspace/runs/&lt;run_id&gt;/</b></li>
         <li>manifest / laydown / main / events</li>
+        <li>requirement_spec.json（仅 shadow 开关）</li>
         <li><b>workspace/regressions/</b></li>
         <li><b>workspace/nlu/</b> / <b>experiments/</b></li>
         <li><b>workspace/archive/</b>：历史 graph 证据</li>

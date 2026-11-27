@@ -1,0 +1,101 @@
+{
+ "scenario": "红方反坦克导弹发射车在 34 度北 119 度东，蓝方指挥所在正东 3 公里外，仿真 120 秒",
+ "duration_sec": 120.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_atgm",
+   "side": "red",
+   "role": "atgm",
+   "model": "",
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.0,
+     "alt_m": 0.0,
+     "speed_kts": 0.0
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm",
+    "atgm"
+   ],
+   "commander": false,
+   "weapon_quantity": 4,
+   "weapon_range_km": 4.0,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_command_post",
+   "side": "blue",
+   "role": "command_post",
+   "model": "",
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 33.9999957154289,
+     "lon": 119.03254333478174,
+     "alt_m": 0.0,
+     "speed_kts": 0.0
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": true,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "red_atgm 角色为反坦克导弹发射车，补齐 atgm",
+  "blue_command_post 按需求摆到 red_atgm 的 90° / 3 km"
+ ]
+}

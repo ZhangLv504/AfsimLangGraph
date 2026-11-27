@@ -1,0 +1,178 @@
+[
+  {
+    "name": "laydown-patrol",
+    "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近，双方配数据链，仿真 120 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005722-laydown-patrol"
+  },
+  {
+    "name": "laydown-radar-jam",
+    "requirement": "红方部署 1 个地面雷达站和 1 架干扰机，蓝方 1 架飞机接近，仿真 120 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005738-laydown-radar-jam"
+  },
+  {
+    "name": "laydown-fire",
+    "requirement": "红方 1 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近；红方雷达发现目标后随后发射导弹，仿真 120 秒",
+    "route": "laydown+behavior",
+    "behavior_fixture": "laydown-fire.behavior.txt",
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005750-laydown-fire"
+  },
+  {
+    "name": "laydown-geometry",
+    "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在东北方向 100 公里处警戒，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005805-laydown-geometry"
+  },
+  {
+    "name": "laydown-formation",
+    "requirement": "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机迎面接近，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005815-laydown-formation"
+  },
+  {
+    "name": "laydown-weapon",
+    "requirement": "红方 1 架战斗机携带 4 枚空空导弹，射程 80 公里，在 30 度北 120 度东空域巡逻；蓝方 1 架战斗机从 40 公里外接近，仿真 240 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005826-laydown-weapon"
+  },
+  {
+    "name": "laydown-uav",
+    "requirement": "红方 6 架无人机在 5000 米高度巡逻，蓝方 1 艘驱逐舰在 80 公里外警戒，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005836-laydown-uav"
+  },
+  {
+    "name": "laydown-sea",
+    "requirement": "红方 1 艘驱逐舰和 1 架反潜机在 30 度北 120 度东海域巡逻，蓝方 1 艘潜艇在水下 100 米潜航，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005846-laydown-sea"
+  },
+  {
+    "name": "laydown-sequence",
+    "requirement": "红方 1 架电子战飞机在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机从 50 公里外接近；红方先探测，再实施干扰，最后发射导弹，仿真 240 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005856-laydown-sequence"
+  },
+  {
+    "name": "laydown-wave",
+    "requirement": "红方 2 架战斗机分两批次，每批间隔 30 秒，从 30 度北 120 度东空域向东飞行，蓝方 1 架预警机在 100 公里外警戒，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005906-laydown-wave"
+  },
+  {
+    "name": "laydown-wave-gap",
+    "requirement": "红方 6 架战斗机分 3 批进入，每批 2 架，两批间隔分别为 20 秒和 40 秒，从 30 度北 120 度东空域向东飞行，蓝方 1 架预警机在 120 公里外警戒，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005921-laydown-wave-gap"
+  },
+  {
+    "name": "laydown-model",
+    "requirement": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近，仿真 240 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005940-laydown-model"
+  },
+  {
+    "name": "laydown-rocket",
+    "requirement": "红方 2 辆火箭炮在 34 度北 119 度东，蓝方 1 个指挥所在 25 公里外，射程 30 公里，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-005957-laydown-rocket"
+  },
+  {
+    "name": "laydown-carrier",
+    "requirement": "红方 1 艘航空母舰在 28 度北 125 度东海域巡逻，蓝方 1 架战斗机在 100 公里外接近，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010005-laydown-carrier"
+  },
+  {
+    "name": "laydown-arm",
+    "requirement": "红方 1 架反辐射无人机携带 2 枚反辐射导弹，射程 40 公里，在 34 度北 119 度东空域巡逻；蓝方 1 个雷达站在正东 30 公里外，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010015-laydown-arm"
+  },
+  {
+    "name": "laydown-tbm",
+    "requirement": "红方 1 辆战术弹道导弹发射车在 34 度北 119 度东，射程 300 公里；蓝方 1 个指挥所在正东 280 公里外，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010023-laydown-tbm"
+  },
+  {
+    "name": "laydown-ground-fire",
+    "requirement": "红方 1 辆反坦克导弹发射车在 34 度北 119 度东，射程 4 公里；蓝方 1 个指挥所在正东 3 公里外，仿真 120 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010033-laydown-ground-fire"
+  },
+  {
+    "name": "laydown-station",
+    "requirement": "红方 1 个电子对抗站在 34 度北 119 度东，蓝方 1 架预警机在正东 40 公里外、高度 9000 米，仿真 120 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010043-laydown-station"
+  },
+  {
+    "name": "laydown-orbit",
+    "requirement": "红方 1 颗地球同步通信卫星定点在 110 度东上空，蓝方 1 个指挥所在 1 度北 110 度东，仿真 1800 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010052-laydown-orbit"
+  },
+  {
+    "name": "laydown-recon-ship",
+    "requirement": "红方 1 艘电子侦察船在 30 度北 122 度东，蓝方 1 艘驱逐舰在 30 度北 123 度东，仿真 120 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010058-laydown-recon-ship"
+  },
+  {
+    "name": "laydown-organization",
+    "requirement": "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，在 34 度北 119 度东；蓝方 1 个机步连，每连 4 辆步战车，在正东 40 公里外，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010107-laydown-organization"
+  },
+  {
+    "name": "blueprint-model",
+    "requirement": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近，仿真 240 秒",
+    "route": "blueprint",
+    "behavior_fixture": null,
+    "source_report": "workspace/regressions/20261127-005722/report.json",
+    "run_id": "regress-20261127-010118-blueprint-model"
+  }
+]

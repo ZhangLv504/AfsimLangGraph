@@ -1,0 +1,138 @@
+{
+ "scenario": "红方电子战飞机巡逻，蓝方战斗机接近，红方探测、干扰、发射导弹",
+ "duration_sec": 240.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_ew_aircraft",
+   "side": "red",
+   "role": "ew_aircraft",
+   "model": null,
+   "domain": "air",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.0,
+     "lon": 120.0,
+     "alt_m": 10000.0,
+     "speed_kts": 350.0
+    },
+    {
+     "lat": 29.902328673638014,
+     "lon": 119.90178681028067,
+     "alt_m": 10000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 29.927865986630792,
+     "lon": 119.86798963667786,
+     "alt_m": 10000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.025464377379002,
+     "lon": 119.96632458735439,
+     "alt_m": 10000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.0,
+     "lon": 120.0,
+     "alt_m": 10000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "jammer",
+    "comm",
+    "aam"
+   ],
+   "commander": true,
+   "weapon_quantity": 2,
+   "weapon_range_km": 150.0,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_fighter",
+   "side": "blue",
+   "role": "fighter",
+   "model": null,
+   "domain": "air",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 29.66065727258308,
+     "lon": 119.65991019557725,
+     "alt_m": 8000.0,
+     "speed_kts": 420.0
+    },
+    {
+     "lat": 29.999125939028847,
+     "lon": 120.00115395402167,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "weapon_quantity": 4,
+   "weapon_range_km": 80.0,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "red_ew_aircraft 指向E-2D，但需求未点名型号，按类别处理",
+  "blue_fighter 指向歼-20，但需求未点名型号，按类别处理",
+  "red_ew_aircraft 需求要求火力，按角色/域补齐 aam",
+  "red_ew_aircraft 单点航路，沿 221° 补 50 km",
+  "blue_fighter 按需求摆到 red_ew_aircraft 的 221° / 50 km",
+  "red_ew_aircraft 按“接近”设定航向 221°",
+  "blue_fighter 按“接近”设定航向 41°",
+  "red_ew_aircraft 按巡逻生成 14.4044×4.32133 km 闭环航路"
+ ]
+}

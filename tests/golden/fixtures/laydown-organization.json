@@ -1,0 +1,103 @@
+{
+ "scenario": "红方装甲营和蓝方机步连在不同位置部署，进行模拟",
+ "duration_sec": 180.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_tank",
+   "side": "red",
+   "role": "tank",
+   "model": "",
+   "domain": "ground",
+   "count": 9,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.0,
+     "alt_m": 0.0,
+     "speed_kts": 0.0
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "gun"
+   ],
+   "commander": false,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": "装甲",
+   "org_companies": 3,
+   "org_battalions": 0,
+   "org_per_unit": 3,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_ifv",
+   "side": "blue",
+   "role": "ifv",
+   "model": "",
+   "domain": "ground",
+   "count": 4,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 33.99920783717437,
+     "lon": 119.52068998122013,
+     "alt_m": 0.0,
+     "speed_kts": 0.0
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "gun"
+   ],
+   "commander": false,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": "机步",
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 4,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "red_tank（red）重复声明 3 次，按分批相加合并为 9",
+  "red_tank 角色为坦克，补齐 gun",
+  "blue_ifv 角色为步战车，补齐 gun",
+  "blue_ifv 按需求摆到 red_tank 的 90° / 40 km",
+  "blue_ifv 队形展开后最近一对只有 32.00 km，整体外推到 40 km"
+ ]
+}

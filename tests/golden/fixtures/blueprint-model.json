@@ -1,0 +1,142 @@
+{
+ "scenario": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近",
+ "duration_sec": 240.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_fighter",
+   "side": "red",
+   "role": "fighter",
+   "model": "j20",
+   "domain": "air",
+   "count": 2,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.6,
+     "alt_m": 8000.0,
+     "speed_kts": 420.0
+    },
+    {
+     "lat": 34.155450603023056,
+     "lon": 119.60000000000002,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 34.155437726429746,
+     "lon": 119.65635552588196,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 33.999987123406704,
+     "lon": 119.65635552588196,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 34.0,
+     "lon": 119.6,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm",
+    "esm"
+   ],
+   "commander": true,
+   "weapon_quantity": 4,
+   "weapon_range_km": 80.0,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_fighter",
+   "side": "blue",
+   "role": "fighter",
+   "model": "f35a",
+   "domain": "air",
+   "count": 2,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 34.269796481775614,
+     "lon": 119.60000000000002,
+     "alt_m": 8000.0,
+     "speed_kts": 420.0
+    },
+    {
+     "lat": 33.82013567881625,
+     "lon": 119.59999999999991,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm",
+    "eoir",
+    "esm"
+   ],
+   "commander": false,
+   "weapon_quantity": 4,
+   "weapon_range_km": 80.0,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "red_fighter 同位置单实例声明 2 次，合并为一条 count=2，按编队间隔展开",
+  "blue_fighter 同位置单实例声明 2 次，合并为一条 count=2，按编队间隔展开",
+  "red_fighter 机型为歼-20，补齐 esm",
+  "blue_fighter 机型为F-35A，补齐 eoir",
+  "blue_fighter 机型为F-35A，补齐 esm",
+  "red_fighter 单点航路，沿 0° 补 50 km",
+  "blue_fighter 单点航路，沿 0° 补 50 km",
+  "blue_fighter 按需求摆到 red_fighter 的 0° / 30 km",
+  "red_fighter 按“接近”设定航向 0°",
+  "blue_fighter 按“接近”设定航向 180°",
+  "red_fighter 按巡逻生成 17.2853×5.1856 km 闭环航路"
+ ]
+}

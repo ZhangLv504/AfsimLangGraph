@@ -7,6 +7,8 @@ import pytest
 from afsim_lg.afsim.runner import run_mission
 from afsim_lg.config import get_settings
 
+pytestmark = pytest.mark.engine
+
 
 @pytest.fixture(scope="module", autouse=True)
 def require_afsim():

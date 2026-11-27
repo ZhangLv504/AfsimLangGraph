@@ -9,7 +9,7 @@
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 Side = Literal["red", "blue", "green", "white"]
 # space 是第 5 个域：卫星没有航路，初态由 `orbit_*` 与星下点决定
@@ -177,6 +177,7 @@ class Laydown(BaseModel):
     platforms: list[PlatformSpec] = Field(default_factory=list)
     # 结构归一化的痕迹（例如把重叠的敌对平台按默认间隔摆开），供报告追溯
     auto_notes: list[str] = Field(default_factory=list)
+    _decision_log: object | None = PrivateAttr(default=None)
 
     @property
     def sides(self) -> list[str]:

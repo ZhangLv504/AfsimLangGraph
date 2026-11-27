@@ -1,0 +1,139 @@
+{
+ "scenario": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在东北方向 100 公里处警戒",
+ "duration_sec": 300.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_fighter",
+   "side": "red",
+   "role": "fighter",
+   "model": null,
+   "domain": "air",
+   "count": 2,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.0,
+     "lon": 120.0,
+     "alt_m": 8000.0,
+     "speed_kts": 420.0
+    },
+    {
+     "lat": 30.168381384932513,
+     "lon": 120.11207951414076,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.139298825068547,
+     "lon": 120.17050716580957,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 29.97082256083995,
+     "lon": 120.05865117591645,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.0,
+     "lon": 120.0,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "weapon_quantity": 4,
+   "weapon_range_km": 80.0,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 5.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_awacs",
+   "side": "blue",
+   "role": "awacs",
+   "model": null,
+   "domain": "air",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.655921313455323,
+     "lon": 120.76470562756447,
+     "alt_m": 10000.0,
+     "speed_kts": 350.0
+    },
+    {
+     "lat": 30.339514242589164,
+     "lon": 120.39398600351319,
+     "alt_m": 10000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": {
+    "anchor": "red_fighter",
+    "bearing_deg": 45.0,
+    "distance_km": 100.0
+   },
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "red_fighter 指向歼-20，但需求未点名型号，按类别处理",
+  "blue_awacs 角色为预警机，补齐 radar",
+  "blue_awacs 角色为预警机，补齐 comm",
+  "blue_awacs 单点航路，沿 225° 补 50 km",
+  "blue_awacs 按需求摆到 red_fighter 的 45° / 100 km",
+  "blue_awacs 队形展开后最近一对只有 96.53 km，整体外推到 100 km",
+  "red_fighter 按巡逻生成 21.6066×6.48199 km 闭环航路"
+ ]
+}

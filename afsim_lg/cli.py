@@ -28,9 +28,9 @@ def _mission_dict(result) -> dict:
     }
 
 
-def _laydown_summary(report: dict) -> dict:
+def _laydown_summary(report: dict, explain: bool = False) -> dict:
     """把部署态报告压成 CLI 输出摘要，去掉整份部署与契约明细。"""
-    return {
+    summary = {
         "run_id": report["run_id"],
         "status": report["status"],
         "run_dir": report["run_dir"],
@@ -44,6 +44,9 @@ def _laydown_summary(report: dict) -> dict:
         "capabilities": report.get("capabilities", {}),
         "manifest": str(Path(report["run_dir"]) / "manifest.json"),
     }
+    if explain:
+        summary["decisions"] = report.get("decisions", {"version": 1, "passes": []})
+    return summary
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -91,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     laydown_parser.add_argument("requirement")
     laydown_parser.add_argument("--run-id")
+    laydown_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
 
     blueprint_parser = sub.add_parser(
         "blueprint",
@@ -98,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     blueprint_parser.add_argument("requirement")
     blueprint_parser.add_argument("--run-id")
+    blueprint_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
     blueprint_parser.add_argument(
         "--customer", help="客户组件覆盖表（JSON），相对路径按项目根解析"
     )
@@ -107,6 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     build_parser.add_argument("requirement")
     build_parser.add_argument("--run-id")
+    build_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
     build_parser.add_argument("--max-attempts", type=int, default=3)
 
     args = parser.parse_args(argv)
@@ -159,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if report["summary"]["failed"] == 0 else 1
     if args.command == "laydown":
-        summary = _laydown_summary(deploy(args.requirement, args.run_id))
+        summary = _laydown_summary(deploy(args.requirement, args.run_id), args.explain)
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0 if summary["status"] == "passed" else 1
 
@@ -173,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
             # 配置错误（槽位写错、客户文件缺失、派生基类型不存在）重试无益
             print(f"蓝图配置错误：{exc}", file=sys.stderr)
             return 2
-        summary = _laydown_summary(report)
+        summary = _laydown_summary(report, args.explain)
         summary["chain"] = report.get("chain", "blueprint")
         summary["components"] = report.get("components", [])
         summary["customer"] = report.get("customer", {})
@@ -183,11 +189,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "build":
         mode, reason = detect_mode(args.requirement)
         if mode == "laydown":
-            summary = _laydown_summary(deploy(args.requirement, args.run_id))
+            summary = _laydown_summary(
+                deploy(args.requirement, args.run_id), args.explain
+            )
         else:
             # 含行为的需求也走同一套态势渲染，只是多追加一层行为片段
             summary = _laydown_summary(
-                deploy(args.requirement, args.run_id, with_behavior=True)
+                deploy(args.requirement, args.run_id, with_behavior=True), args.explain
             )
         summary["route"] = {"mode": mode, "reason": reason}
         print(json.dumps(summary, indent=2, ensure_ascii=False))

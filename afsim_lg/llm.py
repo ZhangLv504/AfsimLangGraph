@@ -14,6 +14,7 @@ def chat(
     user: str,
     *,
     json_mode: bool = False,
+    json_schema: dict | None = None,
     temperature: float = 0.2,
     num_ctx: int = 8192,
     num_predict: int = 4096,
@@ -25,6 +26,7 @@ def chat(
         system: 系统提示词。
         user: 用户消息。
         json_mode: 是否让 Ollama 约束输出为 JSON。
+        json_schema: 非空时使用原生 JSON Schema，否则使用普通 JSON 模式。
         temperature: 采样温度，结构化任务保持较低值。
         num_ctx: 上下文窗口大小。
         num_predict: 单次生成的最大 token 数。
@@ -53,7 +55,7 @@ def chat(
     }
     if json_mode:
         # 让 Ollama 在采样阶段就约束为合法 JSON，减少解析失败
-        payload["format"] = "json"
+        payload["format"] = json_schema if json_schema is not None else "json"
     # trust_env=False：本机环境注入的 NO_PROXY 含 [::1]，httpx 解析会直接抛错
     with httpx.Client(base_url=settings.ollama_host, timeout=timeout, trust_env=False) as client:
         response = client.post("/api/chat", json=payload)

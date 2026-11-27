@@ -1,0 +1,707 @@
+"""影子 RequirementSpec 的来源绑定、数量解析与只写盘测试。"""
+
+import json
+from dataclasses import replace
+
+from afsim_lg.adapters.models.fake import FakeGateway
+from afsim_lg.config import get_settings
+from afsim_lg.domain.requirement import (
+    RequirementSpec,
+    aggregate_unit_counts,
+    extract_requirement_spec,
+    write_requirement_spec,
+)
+from afsim_lg.laydown import build
+from afsim_lg.laydown.platforms import model_by_name
+from scripts.compare_spec import compare_case, write_report
+
+
+def make_spec(requirement: str, units: list[dict]) -> RequirementSpec:
+    prepared = []
+    for unit in units:
+        quote = unit.get("ref", {}).get("quote") or unit.get("model_word") or unit["role_word"]
+        start = requirement.find(quote)
+        if unit.get("model_word") and "model_key" not in unit:
+            unit = {**unit, "model_key": model_by_name(unit["model_word"]).key}
+        prepared.append(
+            {
+                **unit,
+                "ref": unit.get("ref")
+                or {"quote": quote, "start": start, "end": start + len(quote)},
+            }
+        )
+    return RequirementSpec.model_validate({"raw": requirement, "units": prepared})
+
+
+def test_extract_spec_parses_count_and_role_from_quote():
+    gateway = FakeGateway(
+        structured=[
+            {
+                "units": [
+                    {"quote": "红方 2 架歼-20 战斗机", "role_key": "fighter"},
+                    {"quote": "蓝方预警机", "role_key": "awacs"},
+                ]
+            }
+        ]
+    )
+    requirement = "红方 2 架歼-20 战斗机巡逻，蓝方预警机警戒"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert spec.raw == requirement
+    assert aggregate_unit_counts(spec) == {("red", "fighter", "j20"): 2}
+    assert spec.units[0].ref.quote == "红方 2 架歼-20 战斗机"
+    assert requirement[spec.units[0].ref.start : spec.units[0].ref.end] == spec.units[0].ref.quote
+    assert spec.units[0].model_key == "j20"
+    assert spec.units[0].side_ref.quote == "红方"
+    assert spec.units[0].count == 2
+    assert spec.units[1].count is None
+    assert len(gateway.structured_calls) == 1
+
+
+def test_extract_spec_retries_when_side_is_missing():
+    gateway = FakeGateway(
+        structured=[
+            {"units": [{"quote": "红方 1 架战斗机", "role_key": "fighter"}]},
+            {
+                "units": [
+                    {"quote": "红方 1 架战斗机", "role_key": "fighter"},
+                    {"quote": "蓝方 1 架战斗机", "role_key": "fighter"},
+                ]
+            },
+        ]
+    )
+    requirement = "红方 1 架战斗机巡逻；蓝方 1 架战斗机接近"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert aggregate_unit_counts(spec) == {("red", "fighter", None): 1, ("blue", "fighter", None): 1}
+    assert len(gateway.structured_calls) == 2
+
+
+def test_extract_spec_retries_when_source_phrase_is_not_in_raw():
+    gateway = FakeGateway(
+        structured=[
+            {"units": [{"quote": "红方 99 架不存在", "role_key": "fighter"}]},
+            {"units": [{"quote": "红方 1 架战斗机", "role_key": "fighter"}]},
+        ]
+    )
+
+    spec, error = extract_requirement_spec("红方 1 架战斗机巡逻", gateway=gateway)
+
+    assert error == ""
+    assert aggregate_unit_counts(spec) == {("red", "fighter", None): 1}
+    assert len(gateway.structured_calls) == 2
+    assert "上一次抽取失败" in gateway.structured_calls[1]["system"]
+
+
+def test_extract_spec_drops_noncontiguous_side_prefix():
+    gateway = FakeGateway(
+        structured=[{"units": [{"quote": "红方 2 架歼-16", "role_key": "fighter"}]}]
+    )
+    requirement = "红方 2 架歼-20 和 2 架歼-16 巡逻"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert spec.units[0].ref.quote == "2 架歼-16"
+    assert spec.units[0].side_ref.quote == "红方"
+    assert aggregate_unit_counts(spec) == {("red", "fighter", "j16"): 2}
+
+
+def test_extract_spec_rejects_role_that_does_not_match_quote():
+    gateway = FakeGateway(
+        structured=[
+            {"units": [{"quote": "红方 2 架战斗机", "role_key": "awacs"}]},
+            {"units": [{"quote": "红方 2 架战斗机", "role_key": "fighter"}]},
+        ]
+    )
+
+    spec, error = extract_requirement_spec("红方 2 架战斗机巡逻", gateway=gateway)
+
+    assert error == ""
+    assert aggregate_unit_counts(spec) == {("red", "fighter", None): 2}
+    assert len(gateway.structured_calls) == 2
+
+
+def test_extract_spec_rejects_multi_role_quote():
+    gateway = FakeGateway(
+        structured=[
+            {"units": [{"quote": "红方 2 架预警机和 1 架战斗机", "role_key": "fighter"}]},
+            {
+                "units": [
+                    {"quote": "红方 2 架预警机", "role_key": "awacs"},
+                    {"quote": "1 架战斗机", "role_key": "fighter"},
+                ]
+            },
+        ]
+    )
+    requirement = "红方 2 架预警机和 1 架战斗机巡逻"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert aggregate_unit_counts(spec) == {
+        ("red", "awacs", None): 2,
+        ("red", "fighter", None): 1,
+    }
+    assert len(gateway.structured_calls) == 2
+
+
+def test_extract_spec_rejects_side_inheritance_in_multi_side_raw():
+    gateway = FakeGateway(
+        structured=[
+            {
+                "units": [
+                    {"quote": "红方 2 架战斗机", "role_key": "fighter"},
+                    {"quote": "1 架战斗机", "role_key": "fighter"},
+                ]
+            },
+            {
+                "units": [
+                    {"quote": "红方 2 架战斗机", "role_key": "fighter"},
+                    {"quote": "蓝方 1 架预警机", "role_key": "awacs"},
+                ]
+            },
+        ]
+    )
+    requirement = "红方 2 架战斗机巡逻；蓝方 1 架预警机警戒"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert aggregate_unit_counts(spec) == {
+        ("red", "fighter", None): 2,
+        ("blue", "awacs", None): 1,
+    }
+    assert len(gateway.structured_calls) == 2
+
+
+def test_ascii_model_alias_does_not_match_longer_model():
+    gateway = FakeGateway(
+        structured=[{"units": [{"quote": "红方 1 架 F-35B 战斗机", "role_key": "fighter"}]}]
+    )
+    requirement = "红方 1 架 F-35B 战斗机巡逻"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert spec.units[0].model_key != "f35a"
+
+
+def test_battalion_quote_rejects_embedded_platform_role():
+    payload = {"units": [{"quote": "红方 1 个合成营和战斗机", "role_key": "battalion"}]}
+    gateway = FakeGateway(structured=[payload, payload, payload])
+    requirement = "红方 1 个合成营和战斗机"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error
+    assert not spec.units
+    assert len(gateway.structured_calls) == 3
+
+
+def test_quote_rejects_per_unit_and_direct_count_together():
+    gateway = FakeGateway(
+        structured=[
+            {"units": [{"quote": "每连 3 辆坦克，另 2 辆坦克", "role_key": "tank"}]},
+            {
+                "units": [
+                    {"quote": "每连 3 辆坦克", "role_key": "tank"},
+                    {"quote": "另 2 辆坦克", "role_key": "tank"},
+                ]
+            },
+        ]
+    )
+    requirement = "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，另 2 辆坦克"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert [(unit.per_unit, unit.count) for unit in spec.units] == [(3, None), (None, 2)]
+    assert len(gateway.structured_calls) == 2
+
+
+def test_ambiguous_side_less_unit_is_rejected():
+    payload = {
+        "units": [
+            {"quote": "红方 2 架预警机", "role_key": "awacs"},
+            {"quote": "蓝方 1 架战斗机", "role_key": "fighter"},
+            {"quote": "另有 1 架战斗机", "role_key": "fighter"},
+        ]
+    }
+    gateway = FakeGateway(structured=[payload, payload, payload])
+    requirement = "红方 2 架预警机；蓝方 1 架战斗机；另有 1 架战斗机"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error
+    assert not spec.units
+    assert len(gateway.structured_calls) == 3
+
+
+def test_extract_spec_keeps_per_unit_without_inventing_total():
+    gateway = FakeGateway(
+        structured=[{"units": [{"quote": "每连 3 辆坦克", "role_key": "tank"}]}]
+    )
+    requirement = "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert spec.units[0].count is None
+    assert spec.units[0].per_unit == 3
+    assert aggregate_unit_counts(spec) == {}
+
+
+def test_extract_spec_rejects_multiple_counts_in_one_quote():
+    gateway = FakeGateway(
+        structured=[
+            {"units": [{"quote": "红方 1 个装甲营下辖 3 个坦克连", "role_key": "tank"}]},
+            {"units": [{"quote": "每连 3 辆坦克", "role_key": "tank"}]},
+        ]
+    )
+    requirement = "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert spec.units[0].per_unit == 3
+    assert len(gateway.structured_calls) == 2
+
+
+def test_extract_spec_expands_each_side_from_one_source():
+    gateway = FakeGateway(
+        structured=[{"units": [{"quote": "红方与蓝方各 2 架战斗机", "role_key": "fighter"}]}]
+    )
+    requirement = "红方与蓝方各 2 架战斗机在同一空域活动"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert aggregate_unit_counts(spec) == {("red", "fighter", None): 2, ("blue", "fighter", None): 2}
+    assert spec.units[0].ref == spec.units[1].ref
+
+
+def test_extract_spec_preserves_green_side():
+    gateway = FakeGateway(
+        structured=[
+            {
+                "units": [
+                    {"quote": "红方 2 架战斗机", "role_key": "fighter"},
+                    {"quote": "绿方 1 架预警机", "role_key": "awacs"},
+                ]
+            }
+        ]
+    )
+    requirement = "红方 2 架战斗机和绿方 1 架预警机巡逻"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert aggregate_unit_counts(spec) == {
+        ("red", "fighter", None): 2,
+        ("green", "awacs", None): 1,
+    }
+
+
+def test_extract_spec_rejects_multiple_per_unit_values_in_one_quote():
+    gateway = FakeGateway(
+        structured=[
+            {"units": [{"quote": "红方每连 3 辆坦克，蓝方每连 4 辆坦克", "role_key": "tank"}]},
+            {
+                "units": [
+                    {"quote": "红方每连 3 辆坦克", "role_key": "tank"},
+                    {"quote": "蓝方每连 4 辆坦克", "role_key": "tank"},
+                ]
+            },
+        ]
+    )
+    requirement = "红方每连 3 辆坦克，蓝方每连 4 辆坦克"
+
+    spec, error = extract_requirement_spec(requirement, gateway=gateway)
+
+    assert error == ""
+    assert [unit.per_unit for unit in spec.units] == [3, 4]
+    assert len(gateway.structured_calls) == 2
+
+
+def test_write_spec_only_writes_requested_file(tmp_path):
+    spec = RequirementSpec(raw="红方 1 架战斗机")
+    path = tmp_path / "run" / "requirement_spec.json"
+
+    write_requirement_spec(spec, path)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["raw"] == spec.raw
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_shadow_deploy_writes_spec_without_changing_hard_boundary(tmp_path, monkeypatch):
+    settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="shadow")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    spec = RequirementSpec(raw="红方 1 个空间站")
+    monkeypatch.setattr(build, "extract_requirement_spec", lambda requirement: (spec, ""))
+
+    report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+
+    run_dir = tmp_path / report["run_id"]
+    assert (run_dir / "requirement_spec.json").is_file()
+    assert report["status"] == "failed"
+    assert [check["name"] for check in report["checks"]] == ["能力边界"]
+    assert "requirement_spec" not in report
+
+
+def test_shadow_extract_failure_does_not_block_mainline(tmp_path, monkeypatch):
+    settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="shadow")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+
+    def fail_extract(requirement):
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(build, "extract_requirement_spec", fail_extract)
+
+    report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+
+    run_dir = tmp_path / report["run_id"]
+    assert report["status"] == "failed"
+    assert (run_dir / "requirement_spec.error.txt").read_text(encoding="utf-8") == (
+        "RuntimeError: model unavailable"
+    )
+
+
+def test_shadow_write_failure_does_not_block_mainline(tmp_path, monkeypatch):
+    settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="shadow")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    spec = RequirementSpec(raw="红方 1 个空间站")
+    monkeypatch.setattr(build, "extract_requirement_spec", lambda requirement: (spec, ""))
+
+    def fail_write(spec, path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(build, "write_requirement_spec", fail_write)
+
+    report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+
+    run_dir = tmp_path / report["run_id"]
+    assert report["status"] == "failed"
+    assert (run_dir / "requirement_spec.error.txt").read_text(encoding="utf-8") == "OSError: disk full"
+
+
+def test_shadow_default_off_writes_nothing(tmp_path, monkeypatch):
+    settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="off")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+
+    report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+
+    run_dir = tmp_path / report["run_id"]
+    assert not (run_dir / "requirement_spec.json").exists()
+    assert not (run_dir / "requirement_spec.error.txt").exists()
+
+
+def test_compare_uses_gold_to_identify_existing_rule_gap():
+    requirement = "红方 1 个地面雷达站在 34 度北 119 度东部署"
+    case = {
+        "id": "station-count",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "radar_site", "count": 1}],
+    }
+    spec = make_spec(
+        requirement,
+        [{"side": "red", "role_key": "radar_site", "role_word": "地面雷达站", "count": 1}],
+    )
+
+    result = compare_case(case, spec)
+
+    assert result["consistent"] is True
+    assert result["rule_agreement"] is False
+    assert result["rule_counts"] == []
+    assert result["truth_source"] == "gold_entities"
+
+
+def test_compare_keeps_model_dimension():
+    requirement = "红方 2 架歼-20 和 4 架歼-16 巡逻"
+    case = {
+        "id": "model-mixed",
+        "requirement": requirement,
+        "entities": [
+            {"side": "red", "role": "fighter", "model": "j20", "count": 2},
+            {"side": "red", "role": "fighter", "model": "j16", "count": 4},
+        ],
+    }
+    spec = make_spec(
+        requirement,
+        [
+            {"side": "red", "role_key": "fighter", "role_word": "歼-20", "model_word": "歼-20", "count": 2},
+            {"side": "red", "role_key": "fighter", "role_word": "歼-16", "model_word": "歼-16", "count": 4},
+        ],
+    )
+
+    result = compare_case(case, spec)
+    swapped = make_spec(
+        requirement,
+        [
+            {"side": "red", "role_key": "fighter", "role_word": "歼-20", "model_word": "歼-16", "count": 2},
+            {"side": "red", "role_key": "fighter", "role_word": "歼-16", "model_word": "歼-20", "count": 4},
+        ],
+    )
+    swapped_result = compare_case(case, swapped)
+
+    assert result["consistent"] is True
+    assert swapped_result["consistent"] is False
+    assert swapped_result["category"] == "spec 抽错"
+
+
+def test_gold_without_model_accepts_specific_model():
+    requirement = "红方 2 架直-10 直升机巡逻"
+    case = {
+        "id": "helicopter-model",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "helicopter", "count": 2}],
+    }
+    spec = make_spec(
+        requirement,
+        [{"side": "red", "role_key": "helicopter", "role_word": "直-10", "model_word": "直-10", "count": 2}],
+    )
+
+    result = compare_case(case, spec)
+
+    assert result["consistent"] is True
+    assert result["category"] == "none"
+
+
+def test_gold_allows_additional_explicit_facts():
+    requirement = "红方 1 个合成营装备主战坦克 31 辆、步战车 30 辆"
+    case = {
+        "id": "composite-battalion",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "battalion", "count": 1}],
+    }
+    spec = make_spec(
+        requirement,
+        [
+            {"side": "red", "role_key": "battalion", "role_word": "合成营", "count": 1},
+            {"side": "red", "role_key": "tank", "role_word": "主战坦克", "count": 31},
+            {"side": "red", "role_key": "ifv", "role_word": "步战车", "count": 30},
+        ],
+    )
+
+    result = compare_case(case, spec)
+
+    assert result["consistent"] is True
+    assert len(result["additional_counts"]) == 2
+
+
+def test_compare_normalizes_org_only_in_comparator():
+    requirement = (
+        "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克；"
+        "蓝方 1 个机步连，每连 4 辆步战车"
+    )
+    case = {
+        "id": "org-count",
+        "requirement": requirement,
+        "entities": [
+            {"side": "red", "role": "tank", "count": 9},
+            {"side": "blue", "role": "ifv", "count": 4},
+        ],
+    }
+    red_quote = "每连 3 辆坦克"
+    blue_quote = "每连 4 辆步战车"
+    spec = make_spec(
+        requirement,
+        [
+            {
+                "side": "red",
+                "role_key": "tank",
+                "role_word": "坦克",
+                "count": None,
+                "per_unit": 3,
+                "ref": {
+                    "quote": red_quote,
+                    "start": requirement.index(red_quote),
+                    "end": requirement.index(red_quote) + len(red_quote),
+                },
+            },
+            {
+                "side": "blue",
+                "role_key": "ifv",
+                "role_word": "步战车",
+                "count": None,
+                "per_unit": 4,
+                "ref": {
+                    "quote": blue_quote,
+                    "start": requirement.index(blue_quote),
+                    "end": requirement.index(blue_quote) + len(blue_quote),
+                },
+            },
+        ],
+    )
+
+    result = compare_case(case, spec)
+
+    assert result["consistent"] is True
+    assert result["spec_counts"] == [
+        {"side": "blue", "role": "ifv", "model": None, "count": 4},
+        {"side": "red", "role": "tank", "model": None, "count": 9},
+    ]
+    assert len(result["org_normalized"]) == 2
+    assert all(unit.count is None for unit in spec.units)
+
+
+def test_compare_adds_direct_count_to_org_total():
+    requirement = "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，另 2 辆坦克"
+    case = {
+        "id": "org-plus-direct",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "tank", "count": 11}],
+    }
+    per_quote = "每连 3 辆坦克"
+    direct_quote = "另 2 辆坦克"
+    spec = make_spec(
+        requirement,
+        [
+            {
+                "side": "red",
+                "role_key": "tank",
+                "role_word": "坦克",
+                "count": None,
+                "per_unit": 3,
+                "ref": {
+                    "quote": per_quote,
+                    "start": requirement.index(per_quote),
+                    "end": requirement.index(per_quote) + len(per_quote),
+                },
+            },
+            {
+                "side": "red",
+                "role_key": "tank",
+                "role_word": "坦克",
+                "count": 2,
+                "ref": {
+                    "quote": direct_quote,
+                    "start": requirement.index(direct_quote),
+                    "end": requirement.index(direct_quote) + len(direct_quote),
+                },
+            },
+        ],
+    )
+
+    result = compare_case(case, spec)
+
+    assert result["consistent"] is True
+    assert result["spec_counts"] == [{"side": "red", "role": "tank", "model": None, "count": 11}]
+
+
+def test_compare_classifies_spec_error_when_rule_matches_gold():
+    requirement = "红方 2 架战斗机巡逻"
+    case = {
+        "id": "fighter-count",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "fighter", "count": 2}],
+    }
+    spec = make_spec(
+        requirement,
+        [{"side": "red", "role_key": "fighter", "role_word": "战斗机", "count": 3}],
+    )
+
+    result = compare_case(case, spec)
+
+    assert result["consistent"] is False
+    assert result["category"] == "spec 抽错"
+
+
+def test_compare_without_gold_is_not_counted_as_gold_agreement():
+    requirement = "红方 1 艘驱逐舰使用拖曳声呐搜索"
+    case = {"id": "sonar", "requirement": requirement, "expected_status": "unsupported"}
+    spec = make_spec(
+        requirement,
+        [{"side": "red", "role_key": "destroyer", "role_word": "驱逐舰", "count": 1}],
+    )
+
+    result = compare_case(case, spec)
+
+    assert result["truth_source"] == "rule_counts"
+    assert result["consistent"] is None
+    assert result["rule_agreement"] is True
+
+
+def test_ambiguous_difference_requires_review():
+    requirement = "红方 2 架歼-20 巡逻"
+    case = {
+        "id": "ambiguous",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "fighter", "model": "j20", "count": 3}],
+    }
+    spec = make_spec(
+        requirement,
+        [{"side": "red", "role_key": "fighter", "role_word": "歼-20", "count": 3}],
+    )
+
+    result = compare_case(case, spec)
+    reviewed = compare_case(
+        case,
+        spec,
+        review={"ambiguous": {"category": "spec 抽错", "reason": "人工核对原文数量为 2"}},
+    )
+
+    assert result["category"] == "待人工归因"
+    assert reviewed["category"] == "spec 抽错"
+
+
+def gate_results(gold_consistent: int, unclassified: int = 0) -> list[dict]:
+    results = []
+    for index in range(110):
+        consistent = index < gold_consistent
+        category = "none" if consistent else "spec 抽错"
+        if not consistent and index - gold_consistent < unclassified:
+            category = "待人工归因"
+        results.append(
+            {
+                "id": f"g{index}",
+                "expected_status": "supported",
+                "evaluable": True,
+                "consistent": consistent,
+                "rule_agreement": consistent,
+                "category": category,
+                "differences": [],
+            }
+        )
+    for index in range(14):
+        results.append(
+            {
+                "id": f"r{index}",
+                "expected_status": "unsupported",
+                "evaluable": False,
+                "consistent": None,
+                "rule_agreement": True,
+                "category": "none",
+                "differences": [],
+            }
+        )
+    return results
+
+
+def test_report_stops_below_ninety_percent(tmp_path):
+    report = write_report(gate_results(96), tmp_path, 124)
+
+    assert report["status"] == "stopped"
+    assert report["exit_code"] == 2
+    assert report["gold_evaluable"] == 110
+    assert report["rule_backed"] == 14
+
+
+def test_report_passes_at_ninety_five_percent(tmp_path):
+    report = write_report(gate_results(105), tmp_path, 124)
+
+    assert report["status"] == "passed"
+    assert report["exit_code"] == 0
+    assert report["gold_consistency"] >= 0.95
+
+
+def test_report_blocks_unclassified_differences(tmp_path):
+    report = write_report(gate_results(105, unclassified=1), tmp_path, 124)
+
+    assert report["status"] == "needs_fix"
+    assert report["exit_code"] == 1
+    assert report["unclassified"] == 1

@@ -34,11 +34,8 @@ type = "forbidden"
 source_modules = ["afsim_lg.rag"]
 forbidden_modules = ["afsim_lg.laydown", "afsim_lg.blueprint"]
 
-# 目标契约（阶段44 S4 完成后启用）：
-# 领域规则与验收层不得导入基础设施，届时把下面这段取消注释并让 CI 跑 lint-imports。
-#
-# [[tool.importlinter.contracts]]
-# name = "领域层不得依赖基础设施"
-# type = "forbidden"
-# source_modules = ["afsim_lg.laydown.rules", "afsim_lg.acceptance"]
-# forbidden_modules = ["afsim_lg.afsim", "afsim_lg.rag", "afsim_lg.blueprint"]
+[[tool.importlinter.contracts]]
+name = "领域规则不得依赖基础设施"
+type = "forbidden"
+source_modules = ["afsim_lg.domain.rules"]
+forbidden_modules = ["afsim_lg.afsim", "afsim_lg.rag", "afsim_lg.blueprint"]

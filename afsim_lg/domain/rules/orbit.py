@@ -1,0 +1,256 @@
+"""轨道规则：卫星星下点、圆轨道、椭圆轨道、TLE 与变轨。"""
+
+import math
+import re
+
+from afsim_lg.laydown.render import EARTH_RADIUS_KM
+from afsim_lg.laydown.schema import (
+    DEFAULT_ORBIT_ALT_KM,
+    DEFAULT_ORBIT_INCL_DEG,
+    Laydown,
+    Waypoint,
+)
+
+# 需求里的“高度 N 公里”与“倾角 N 度”：卫星轨道参数，两种语序都认
+SPACE_ALT_AFTER_RE = re.compile(r"(?:轨道)?高度\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+
+
+SPACE_ALT_BEFORE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)\s*(?:轨道)?高度")
+
+
+SPACE_INCL_RE = re.compile(r"倾角\s*(\d+(?:\.\d+)?)\s*(?:度|°)")
+
+
+# 星下点：只认“34 度北 119 度东”与“北纬 34 度 东经 119 度”两种写法
+SPACE_POINT_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*度\s*北\s*[，,、\s]*(\d+(?:\.\d+)?)\s*度\s*东"
+)
+
+
+SPACE_POINT_CJK_RE = re.compile(
+    r"北纬\s*(\d+(?:\.\d+)?)\s*度\s*[，,、\s]*东经\s*(\d+(?:\.\d+)?)\s*度"
+)
+
+
+# 同步/静止轨道：高度与倾角由轨道力学定死（35786 km、i≈0），需求只能改定点经度
+SPACE_GEO_RE = re.compile(r"(地球同步|地球静止|同步轨道|静止轨道|GEO)", re.IGNORECASE)
+
+
+SPACE_GEO_ALT_KM = 35786.0
+
+
+# 定点经度：“定点在 110 度东”“定点于 110 度东经上空”。必须带“定点/位于”
+# 前缀，否则会把普通星下点的“119 度东”也当成定点经度
+SPACE_GEO_LON_RE = re.compile(
+    r"(?:定点|固定|定位|位于|在)\s*(?:于)?\s*(\d+(?:\.\d+)?)\s*(?:度|°)\s*"
+    r"(东经|西经|东|西)(?:上空|附近|定点)?"
+)
+
+
+# 椭圆轨道：近地点/远地点高度、偏心率，以及“高度 A 到 B 公里”的区间写法
+SPACE_PERIGEE_RE = re.compile(r"近地点(?:高度)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+
+
+SPACE_APOGEE_RE = re.compile(r"远地点(?:高度)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+
+
+SPACE_ECC_RE = re.compile(r"偏心率\s*([01](?:\.\d+)?)")
+
+
+SPACE_ALT_RANGE_RE = re.compile(
+    r"高度\s*(\d+(?:\.\d+)?)\s*(?:到|至|~|-|—)\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
+)
+
+
+# 两行根数：需求里直接粘两行（第 1 行以 “1 NNNNN” 开头，第 2 行以 “2 NNNNN”）
+SPACE_TLE_RE = re.compile(
+    r"^\s*(1 [0-9]{5}[A-Z].{20,}|2 [0-9]{5}\s.{20,})\s*$", re.MULTILINE
+)
+
+
+# 单次变轨：时刻与速度增量，两句可以挨着也可以分开写
+SPACE_BURN_RE = re.compile(
+    r"(?:第|在|于)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:时|时刻)?\s*"
+    r"(?:执行|进行|实施|开始|点火)?\s*(?:一次)?变轨"
+)
+
+
+SPACE_BURN_DV_RE = re.compile(
+    r"(?:速度增量|Δv|delta[-_ ]?v)\s*(?:为|是|=)?\s*(\d+(?:\.\d+)?)\s*"
+    r"(?:米每秒|米/秒|m/s)",
+    re.IGNORECASE,
+)
+
+
+# 多颗卫星按经度均布：5 度一条，避免同型多星叠在同一个星下点
+SPACE_SPACING_DEG = 5.0
+
+
+def _apply_orbits(laydown: Laydown, requirement: str) -> None:
+    """把卫星的星下点、轨道参数与变轨落到结构上。
+
+    卫星与飞机/舰船的根本差别是“位置”有两层：星下点在地面，平台本体在
+    500 km 以上。这里只负责星下点（route 只留一个点）与几个轨道标量，初速
+    由渲染层按活力公式与倾角换算。
+
+    三种轨道来源，优先级从高到低：
+
+    1. **两行根数**：需求里粘了两行 TLE 原文，星下点由根数与历元决定，
+       不再接受“某地上空”的坐标（两者只能取一个）；
+    2. **同步/静止轨道**：高度 35786 km、倾角 0 由轨道力学定死，需求只能
+       改定点经度；
+    3. **星下点 + 高度/倾角**：默认圆轨道；给了近地点/远地点或偏心率时
+       转成椭圆，近地点速度仍由渲染层用活力公式算。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    tle_pair: list[str] = []
+    tle_lines = [line.strip() for line in SPACE_TLE_RE.findall(requirement)]
+    for index in range(len(tle_lines) - 1):
+        first, second = tle_lines[index], tle_lines[index + 1]
+        if first.startswith("1 ") and second.startswith("2 ") and 65 <= len(first) <= 72:
+            tle_pair = [first, second]
+            break
+    geo = bool(SPACE_GEO_RE.search(requirement))
+    geo_lon = SPACE_GEO_LON_RE.search(requirement) if geo else None
+    alt_match = SPACE_ALT_AFTER_RE.search(requirement) or SPACE_ALT_BEFORE_RE.search(
+        requirement
+    )
+    incl_match = SPACE_INCL_RE.search(requirement)
+    point_match = SPACE_POINT_RE.search(requirement) or SPACE_POINT_CJK_RE.search(
+        requirement
+    )
+    # 椭圆的两种写法：近/远地点高度，或“高度 A 到 B 公里”的区间；也可以只给偏心率
+    perigee_match = SPACE_PERIGEE_RE.search(requirement)
+    apogee_match = SPACE_APOGEE_RE.search(requirement)
+    alt_range = SPACE_ALT_RANGE_RE.search(requirement)
+    ecc_match = SPACE_ECC_RE.search(requirement)
+    want_peri: float | None = None
+    want_apo: float | None = None
+    if alt_range:
+        want_peri, want_apo = sorted(
+            (float(alt_range.group(1)), float(alt_range.group(2)))
+        )
+    elif perigee_match and apogee_match:
+        want_peri = float(perigee_match.group(1))
+        want_apo = float(apogee_match.group(1))
+    want_ecc = float(ecc_match.group(1)) if ecc_match else 0.0
+    burn_match = SPACE_BURN_RE.search(requirement)
+    burn_dv_match = SPACE_BURN_DV_RE.search(requirement)
+    for platform in laydown.platforms:
+        if platform.domain != "space":
+            continue
+        if tle_pair:
+            platform.orbit_tle = list(tle_pair)
+            # 根数已经定义整条轨道，模型另填的椭圆/变轨参数必须清掉，
+            # 否则验收会拿模型编的“远地点 12000 km”去卡一颗 540 km 的星
+            platform.orbit_ecc = 0.0
+            platform.orbit_apo_alt_km = None
+            platform.orbit_burn_sec = None
+            platform.orbit_burn_dv_mps = None
+            # 倾角直接从第二行第 9–16 列读：不读的话倾角检查会拿默认 90 度
+            # 去卡一颗 28 度的哈勃轨道，把正确的根数判成错误
+            try:
+                platform.orbit_incl_deg = float(tle_pair[1][8:16])
+            except ValueError:
+                pass
+            laydown.auto_notes.append(
+                f"{platform.name} 按两行根数部署（{tle_pair[0][2:7].strip()}），"
+                f"星下点由根数与历元决定，倾角 {platform.orbit_incl_deg:g} 度"
+            )
+            continue
+        if geo:
+            # 同步轨道必须落在赤道面上；定点经度取需求，缺省沿用模型给的点
+            lon = (
+                float(geo_lon.group(1))
+                * (-1 if geo_lon.group(2).startswith("西") else 1)
+                if geo_lon
+                else (platform.route[0].lon if platform.route else 120.0)
+            )
+            platform.route = [Waypoint(lat=0.0, lon=lon)]
+            laydown.auto_notes.append(
+                f"{platform.name} 按地球同步轨道部署，定点 {lon:g}E"
+            )
+        elif point_match:
+            lat, lon = float(point_match.group(1)), float(point_match.group(2))
+            point = Waypoint(lat=lat, lon=lon)
+            if platform.route:
+                old = platform.route[0]
+                if abs(old.lat - lat) > 0.01 or abs(old.lon - lon) > 0.01:
+                    laydown.auto_notes.append(
+                        f"{platform.name} 星下点按需求取 {lat:g}N/{lon:g}E"
+                        f"（模型给 {old.lat:g}/{old.lon:g}）"
+                    )
+            platform.route = [point]
+        elif not platform.route:
+            # 需求没给坐标时用任务区默认点，并留痕，避免卫星没有初始状态
+            platform.route = [Waypoint(lat=30.0, lon=120.0)]
+            laydown.auto_notes.append(
+                f"{platform.name} 未给星下点坐标，按默认任务区 30N/120E 生成"
+            )
+        elif len(platform.route) > 1:
+            platform.route = platform.route[:1]
+            laydown.auto_notes.append(
+                f"{platform.name} 是卫星，只保留首个星下点，其余航路点忽略"
+            )
+        # 轨道参数同样不让模型自己编：需求点名就按需求，没点名就回到默认值
+        if geo:
+            want_alt, want_incl = SPACE_GEO_ALT_KM, 0.0
+        else:
+            want_alt = (
+                want_peri
+                if want_peri is not None
+                else float(alt_match.group(1))
+                if alt_match
+                else DEFAULT_ORBIT_ALT_KM
+            )
+            want_incl = (
+                float(incl_match.group(1)) if incl_match else DEFAULT_ORBIT_INCL_DEG
+            )
+        if platform.orbit_alt_km != want_alt:
+            laydown.auto_notes.append(
+                f"{platform.name} 轨道高度取 {want_alt:g} km"
+                f"（{'同步轨道' if geo else '需求给定' if alt_match or want_peri else '默认值'}，"
+                f"模型给 {platform.orbit_alt_km:g}）"
+            )
+            platform.orbit_alt_km = want_alt
+        if platform.orbit_incl_deg != want_incl:
+            laydown.auto_notes.append(
+                f"{platform.name} 轨道倾角取 {want_incl:g} 度"
+                f"（{'需求给定' if incl_match or geo else '默认值'}，模型给 {platform.orbit_incl_deg:g}）"
+            )
+            platform.orbit_incl_deg = want_incl
+        # 椭圆：偏心率由近/远地点反算（r 用地球半径加高度），
+        # 只给偏心率时按近地点高度与该偏心率生成
+        if want_apo is not None and want_apo > want_alt:
+            platform.orbit_apo_alt_km = want_apo
+            platform.orbit_ecc = round(
+                (want_apo - want_alt) / (2.0 * EARTH_RADIUS_KM + want_apo + want_alt), 4
+            )
+            laydown.auto_notes.append(
+                f"{platform.name} 椭圆轨道：近地点 {want_alt:g} km、远地点 {want_apo:g} km"
+                f"（偏心率 {platform.orbit_ecc:g}）"
+            )
+        elif want_ecc > 0.0:
+            platform.orbit_ecc = want_ecc
+            laydown.auto_notes.append(
+                f"{platform.name} 椭圆轨道：偏心率 {want_ecc:g}、近地点 {want_alt:g} km"
+            )
+        # 变轨：只支持一次切向点火，时刻与速度增量都必须写到
+        if burn_match and burn_dv_match:
+            platform.orbit_burn_sec = float(burn_match.group(1))
+            platform.orbit_burn_dv_mps = float(burn_dv_match.group(1))
+            laydown.auto_notes.append(
+                f"{platform.name} 在 {platform.orbit_burn_sec:g} s 沿速度方向变轨，"
+                f"Δv {platform.orbit_burn_dv_mps:g} m/s"
+            )
+        if platform.count > 1:
+            # 同型多星沿经度展开；真实星座是相位差，这里只是一份“不重叠”的近似
+            step_km = 111.32 * math.cos(math.radians(platform.route[0].lat)) * SPACE_SPACING_DEG
+            platform.spacing_bearing_deg = 90.0
+            platform.spacing_km = round(step_km, 3)
+            laydown.auto_notes.append(
+                f"{platform.name} 共 {platform.count} 颗，按经度 {SPACE_SPACING_DEG:g} 度均布（近似星座）"
+            )

@@ -1,0 +1,133 @@
+{
+ "scenario": "红方航空母舰在 28 度北 125 度东海域巡逻，蓝方战斗机在 100 公里外接近",
+ "duration_sec": 300.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_carrier",
+   "side": "red",
+   "role": "carrier",
+   "model": "",
+   "domain": "surface",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 28.0,
+     "lon": 125.0,
+     "alt_m": 0.0,
+     "speed_kts": 30.0
+    },
+    {
+     "lat": 27.99997598228655,
+     "lon": 125.08148356523634,
+     "alt_m": 0.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 27.97299633410899,
+     "lon": 125.08148356523634,
+     "alt_m": 0.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 27.97297234369654,
+     "lon": 125.00002040528136,
+     "alt_m": 0.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 28.0,
+     "lon": 125.0,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": true,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_fighter",
+   "side": "blue",
+   "role": "fighter",
+   "model": "",
+   "domain": "air",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 28.899321605918736,
+     "lon": 125.0,
+     "alt_m": 8000.0,
+     "speed_kts": 420.0
+    },
+    {
+     "lat": 28.449660802959368,
+     "lon": 125.0,
+     "alt_m": 8000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "blue_fighter 单点航路，沿 0° 补 50 km",
+  "blue_fighter 按需求摆到 red_carrier 的 0° / 100 km",
+  "red_carrier 按“接近”设定航向 0°",
+  "blue_fighter 按“接近”设定航向 180°",
+  "red_carrier 按巡逻生成 8×3 km 闭环航路"
+ ]
+}

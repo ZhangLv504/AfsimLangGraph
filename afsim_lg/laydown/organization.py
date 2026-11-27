@@ -157,7 +157,7 @@ def plan_organizations(requirement: str, side_before) -> list[OrgPlan]:
     Args:
         requirement: 用户原始需求。
         side_before: 传入 match 起点、返回该处所属阵营的回调（复用
-            `build._side_before`，保证阵营词口径一致）。
+            `domain.rules.quantities._side_before`，保证阵营词口径一致）。
 
     Returns:
         编成计划列表；没有可识别编成时为空。

@@ -1,0 +1,434 @@
+"""需求事实层：只保存原文可指认的单位与数量，不参与部署决策。"""
+
+import re
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from afsim_lg.adapters.models import get_gateway
+from afsim_lg.laydown.platforms import MODELS, model_by_name
+from afsim_lg.laydown.roles import ROLES, role_by_key
+from afsim_lg.ports.model import ModelGateway
+
+
+class SourceRef(BaseModel):
+    """由代码在原文中定位的片段，不采信模型自报的字符位置。"""
+
+    quote: str
+    start: int
+    end: int
+
+
+class UnitFactPayload(BaseModel):
+    """模型只负责切出原文片段并标角色，数量由代码解析。"""
+
+    quote: str
+    role_key: str
+
+
+class UnitFact(BaseModel):
+    """带上代码定位来源的单位事实。"""
+
+    side: Literal["red", "blue", "green", "white"] | None
+    role_key: str
+    role_word: str
+    count: int | None = Field(default=None, gt=0)
+    model_word: str | None = None
+    model_key: str | None = None
+    per_unit: int | None = Field(default=None, gt=0)
+    ref: SourceRef
+    side_ref: SourceRef | None = None
+
+
+class RequirementSpecPayload(BaseModel):
+    """S4 影子抽取的最小模型 schema。"""
+
+    units: list[UnitFactPayload] = Field(default_factory=list)
+
+
+class RequirementSpec(BaseModel):
+    """L1 需求事实；当前 S4 只落单位与数量，不派生部署坐标。"""
+
+    raw: str
+    units: list[UnitFact] = Field(default_factory=list)
+
+
+def _role_catalog() -> str:
+    return "\n".join(
+        f"- {role.key}: {role.label}（{'、'.join(role.aliases)}）"
+        for role in ROLES
+    )
+
+
+REQUIREMENT_SPEC_SYSTEM = f"""你是需求事实抽取器。只输出 JSON，不解释。
+把用户需求里明确提到的平台单位拆成 units；不要生成部署坐标、不要补默认值、不要推导编制总数。
+units 必须按原文出现顺序输出；不同阵营、不同平台短语各占一项，不能合并或遗漏。
+
+每个 unit 只输出两个字段：
+- quote: 原文里一段连续文字，必须包含平台/型号词；有明确数量时也要包含数量词。
+  没写数量就只引用平台词，例如“蓝方战斗机”。
+- role_key: 从下面目录选；合成营/合成旅这类没有具体平台角色的编制写 battalion。
+
+不要输出 side、count、per_unit、model_word 或字符位置；这些全部由代码从 quote 与原文解析。
+
+示例：
+- “红方 2 架战斗机…蓝方 1 架预警机…” → 两个 unit，quote 分别为“红方 2 架战斗机”“蓝方 1 架预警机”。
+- “红方 2 架歼-20 和 2 架歼-16…” → 两个 unit，role_key 都是 fighter，quote 分别为“红方 2 架歼-20”“2 架歼-16”；不要给不相邻的第二项补“红方”。
+- “红方 1 个地面雷达站” → role_key=radar_site，quote=“红方 1 个地面雷达站”。
+- “1 个装甲营下辖 3 个坦克连，每连 3 辆坦克” → 只输出车辆 unit：role_key=tank、quote=“每连 3 辆坦克”。
+- “红方 2 个坦克连，每连 3 辆” → 只输出 role_key=tank、quote=“每连 3 辆”。
+- “红方 1 个合成营…” → role_key=battalion、quote=“红方 1 个合成营”。
+
+角色目录：
+{_role_catalog()}
+"""
+
+_NUMBER = r"[0-9]+|[一二两三四五六七八九十]+"
+_COUNT_RE = re.compile(rf"(?P<number>{_NUMBER})\s*(?P<classifier>架|艘|辆|台|部|门|颗|个)")
+_PER_UNIT_RE = re.compile(
+    rf"每(?:个)?连\s*(?:装备|配属|编有|有)?\s*(?P<number>{_NUMBER})\s*(?:辆|门|台|部)"
+)
+_CN_DIGITS = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+
+
+def _number(text: str) -> int:
+    if text.isdigit():
+        return int(text)
+    if "十" in text:
+        head, _, tail = text.partition("十")
+        tens = _CN_DIGITS.get(head, 1) if head else 1
+        ones = _CN_DIGITS.get(tail, 0)
+        return tens * 10 + ones
+    return _CN_DIGITS.get(text, 0)
+
+
+def _alias_match(quote: str, alias: str) -> re.Match | None:
+    if alias.isascii():
+        pattern = rf"(?<![A-Za-z0-9-]){re.escape(alias)}(?![A-Za-z0-9-])"
+        return re.search(pattern, quote, re.IGNORECASE)
+    return re.search(re.escape(alias), quote)
+
+
+def _longest_alias(quote: str, aliases) -> str | None:
+    matches = [(len(alias), alias) for alias in aliases if _alias_match(quote, alias)]
+    return max(matches)[1] if matches else None
+
+
+def _mentioned_roles(quote: str) -> set[str]:
+    matches: list[tuple[int, int, str]] = []
+    for role in ROLES:
+        for alias in role.aliases:
+            match = _alias_match(quote, alias)
+            if match:
+                matches.append((match.start(), match.end(), role.key))
+    for model in MODELS:
+        for alias in model.aliases:
+            match = _alias_match(quote, alias)
+            if match:
+                matches.append((match.start(), match.end(), model.role))
+    selected: list[tuple[int, int, str]] = []
+    for start, end, role_key in sorted(matches, key=lambda item: (-(item[1] - item[0]), item[0])):
+        if any(start < other_end and end > other_start for other_start, other_end, _ in selected):
+            continue
+        selected.append((start, end, role_key))
+    return {role_key for _, _, role_key in selected}
+
+
+def _role_words(quote: str, role_key: str) -> tuple[str, str | None]:
+    if role_key == "battalion":
+        word = _longest_alias(
+            quote,
+            ("合成营", "合成旅", "混编营", "装甲营", "防空营", "机步营", "营", "旅"),
+        )
+        if word is None:
+            raise ValueError(f"quote 中没有营/旅建制：{quote}")
+        if _mentioned_roles(quote):
+            raise ValueError(f"battalion quote 不得夹带具体平台角色：{quote}")
+        return word, None
+
+    model_word = _longest_alias(
+        quote,
+        (alias for model in MODELS for alias in model.aliases),
+    )
+    if model_word is not None:
+        model = model_by_name(model_word)
+        if model is None or model.role != role_key:
+            raise ValueError(f"型号“{model_word}”与角色 {role_key} 不对应")
+        if _mentioned_roles(quote) != {role_key}:
+            raise ValueError(f"quote 包含多个角色或角色与 {role_key} 不对应：{quote}")
+        return model_word, model.key
+
+    role = role_by_key(role_key)
+    if role is None:
+        raise ValueError(f"未知角色 key：{role_key}")
+    word = _longest_alias(quote, role.aliases)
+    if word is None:
+        raise ValueError(f"quote 中没有角色 {role_key} 的原文词：{quote}")
+    if _mentioned_roles(quote) != {role_key}:
+        raise ValueError(f"quote 包含多个角色或角色与 {role_key} 不对应：{quote}")
+    return word, None
+
+
+def _per_unit(quote: str, role_key: str) -> int | None:
+    matches = list(_PER_UNIT_RE.finditer(quote))
+    if not matches:
+        if role_key != "battalion" and "每连" in quote:
+            raise ValueError(f"quote 有“每连”但无法解析每连数量：{quote}")
+        return None
+    if role_key == "battalion":
+        raise ValueError("battalion 是建制事实，不能把每连数量挂到建制上")
+    values = {_number(match.group("number")) for match in matches}
+    if len(values) != 1 or next(iter(values)) <= 0:
+        raise ValueError(f"quote 包含多个或非正每连数量，请拆分：{quote}")
+    return next(iter(values))
+
+
+def _direct_count(quote: str, role_key: str) -> int | None:
+    per_unit_matches = list(_PER_UNIT_RE.finditer(quote))
+    if role_key != "battalion" and re.search(r"[营连旅团]", quote) and not re.search(
+        r"[辆门台部]", quote
+    ):
+        raise ValueError(f"编制短语不是平台数量事实：{quote}")
+    matches = []
+    for match in _COUNT_RE.finditer(quote):
+        if any(match.start() < per.end() and match.end() > per.start() for per in per_unit_matches):
+            continue
+        if "每" in quote[max(0, match.start() - 2) : match.start()]:
+            continue
+        tail = quote[match.end() :]
+        if role_key != "battalion" and re.match(
+            r"\s*(?:\S{0,6})?(?:营|连|旅|团|批)", tail
+        ):
+            continue
+        matches.append(match)
+    if per_unit_matches and matches:
+        raise ValueError(f"同一 quote 同时含每连数量和直接数量，请拆分：{quote}")
+    if per_unit_matches:
+        return None
+    if len(matches) > 1:
+        raise ValueError(f"一个 quote 包含多个平台数量，请拆分：{quote}")
+    if not matches:
+        return None
+    value = _number(matches[0].group("number"))
+    if value <= 0:
+        raise ValueError(f"平台数量必须为正：{quote}")
+    return value
+
+
+def _side_entry(
+    raw: str, side: str, word: str, start: int, end: int
+) -> tuple[str, SourceRef]:
+    position = raw.find(word, start, end)
+    if position < 0:
+        raise ValueError(f"原文找不到阵营词：{word}")
+    return side, SourceRef(quote=word, start=position, end=position + len(word))
+
+
+def _sides(
+    raw: str, quote: str, start: int, end: int
+) -> list[tuple[str, SourceRef]]:
+    side_words = (
+        ("red", "红方"),
+        ("blue", "蓝方"),
+        ("green", "绿方"),
+        ("white", "白方"),
+    )
+    present = [(side, word) for side, word in side_words if word in quote]
+    if len(present) == 2:
+        if "各" not in quote:
+            raise ValueError(f"同一 quote 含两个阵营但没有“各”：{quote}")
+        return [_side_entry(raw, side, word, start, end) for side, word in present]
+    if len(present) == 1:
+        side, word = present[0]
+        return [_side_entry(raw, side, word, start, end)]
+    side_start = _last_side_start(raw, start)
+    if side_start is None:
+        raise ValueError(f"quote 没有侧别且前方没有阵营：{quote}")
+    lead = raw[max(0, start - 4) : start]
+    if any(word in lead for word in ("另有", "其中", "分别", "各")) or any(
+        word in quote[:4] for word in ("另有", "其中", "分别", "各")
+    ):
+        raise ValueError(f"quote 没有侧别且含歧义指代，不能继承：{quote}")
+    segment_sides = [
+        (side, word)
+        for side, word in side_words
+        if word in raw[side_start:end]
+    ]
+    if len(segment_sides) != 1:
+        raise ValueError(f"quote 没有侧别且前方出现多个阵营，不能继承：{quote}")
+    side, word = segment_sides[0]
+    return [_side_entry(raw, side, word, side_start, end)]
+
+
+def _has_role_word(quote: str, role_key: str) -> bool:
+    if role_key == "battalion":
+        return any(word in quote for word in ("营", "旅"))
+    role = role_by_key(role_key)
+    if role and any(_alias_match(quote, alias) for alias in role.aliases):
+        return True
+    return any(
+        model.role == role_key
+        and any(_alias_match(quote, alias) for alias in model.aliases)
+        for model in MODELS
+    )
+
+
+def _last_side_start(raw: str, before: int) -> int | None:
+    sentence_start = max(raw.rfind(mark, 0, before) for mark in ("；", ";", "。"))
+    candidates = [
+        raw.rfind(word, sentence_start + 1, before)
+        for word in ("红方", "蓝方", "绿方", "白方")
+    ]
+    positions = [position for position in candidates if position >= 0]
+    return max(positions) if positions else None
+
+
+def _last_role_alias_start(raw: str, role_key: str, before: int) -> int | None:
+    aliases = []
+    role = role_by_key(role_key)
+    if role:
+        aliases.extend(role.aliases)
+    aliases.extend(
+        alias
+        for model in MODELS
+        if model.role == role_key
+        for alias in model.aliases
+    )
+    positions = []
+    for alias in aliases:
+        match = _alias_match(raw[:before], alias)
+        if match:
+            positions.append(match.start())
+    return max(positions) if positions else None
+
+
+def _find_source(raw: str, quote: str, cursor: int) -> tuple[int, int] | None:
+    if not quote:
+        return None
+    pattern = r"\s*".join(re.escape(char) for char in quote if not char.isspace())
+    match = re.search(pattern, raw[cursor:])
+    if match is None:
+        return None
+    start = cursor + match.start()
+    return start, cursor + match.end()
+
+
+def extract_requirement_spec(
+    requirement: str, *, gateway: ModelGateway | None = None
+) -> tuple[RequirementSpec, str]:
+    """抽取影子需求事实，失败时最多重试三次。"""
+    model = gateway or get_gateway()
+    error = ""
+    for _ in range(3):
+        try:
+            payload = model.structured(
+                REQUIREMENT_SPEC_SYSTEM
+                + (f"\n上一次抽取失败：{error}" if error else ""),
+                requirement,
+                schema=RequirementSpecPayload,
+            )
+            parsed = RequirementSpecPayload.model_validate(payload)
+            units: list[UnitFact] = []
+            cursor = 0
+            for item in parsed.units:
+                quote = item.quote.strip()
+                found = _find_source(requirement, quote, cursor)
+                if found is None:
+                    for word in ("红方", "蓝方", "绿方", "白方"):
+                        if quote.startswith(word):
+                            trimmed = quote[len(word) :].lstrip()
+                            found = _find_source(requirement, trimmed, cursor)
+                            if found is not None:
+                                quote = trimmed
+                                break
+                if found is None:
+                    role = role_by_key(item.role_key)
+                    aliases = list(role.aliases) if role else []
+                    aliases.extend(
+                        alias
+                        for model in MODELS
+                        if model.role == item.role_key
+                        for alias in model.aliases
+                    )
+                    for alias in sorted(set(aliases), key=len, reverse=True):
+                        if quote.endswith(alias):
+                            trimmed = quote[: -len(alias)].rstrip()
+                            found = _find_source(requirement, trimmed, cursor)
+                            if found is not None:
+                                quote = trimmed
+                                break
+                if found is None:
+                    raise ValueError(f"原文找不到后续单位片段：{quote}")
+                start, end = found
+                quote = requirement[start:end]
+                if not _has_role_word(quote, item.role_key) and _PER_UNIT_RE.search(quote):
+                    role_start = _last_role_alias_start(requirement, item.role_key, start)
+                    if role_start is not None:
+                        start = role_start
+                        quote = requirement[start:end]
+                        end = start + len(quote)
+                role_word, model_key = _role_words(quote, item.role_key)
+                count = _direct_count(quote, item.role_key)
+                per_unit = _per_unit(quote, item.role_key)
+                sides = _sides(requirement, quote, start, end)
+                if not sides:
+                    raise ValueError(f"无法从原文确定单位阵营：{quote}")
+                ref = SourceRef(quote=quote, start=start, end=end)
+                for side, side_ref in sides:
+                    units.append(
+                        UnitFact(
+                            side=side,
+                            role_key=item.role_key,
+                            role_word=role_word,
+                            count=count,
+                            model_word=role_word if model_key else None,
+                            model_key=model_key,
+                            per_unit=per_unit,
+                            ref=ref,
+                            side_ref=side_ref,
+                        )
+                    )
+                cursor = end
+            for side, word in (
+                ("red", "红方"),
+                ("blue", "蓝方"),
+                ("green", "绿方"),
+                ("white", "白方"),
+            ):
+                if word in requirement and not any(unit.side == side for unit in units):
+                    raise ValueError(f"需求提到{word}，但 units 里没有该阵营的平台")
+            return RequirementSpec(raw=requirement, units=units), ""
+        except ValueError as exc:
+            error = str(exc)[:500]
+    return RequirementSpec(raw=requirement), error
+
+
+def write_requirement_spec(spec: RequirementSpec, path: Path) -> None:
+    """只写影子文件；不修改 Laydown、manifest 或任何检查项。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(spec.model_dump_json(indent=1), encoding="utf-8")
+
+
+def aggregate_unit_counts(
+    spec: RequirementSpec,
+) -> dict[tuple[str | None, str, str | None], int]:
+    """按阵营、角色与型号汇总原文明确数量；未写数量不补 1。"""
+    counts: dict[tuple[str | None, str, str | None], int] = {}
+    for unit in spec.units:
+        if unit.count is None:
+            continue
+        key = (unit.side, unit.role_key, unit.model_key)
+        counts[key] = counts.get(key, 0) + unit.count
+    return counts

@@ -1,0 +1,196 @@
+{
+ "scenario": "红方驱逐舰和反潜机在海域巡逻，蓝方潜艇潜航",
+ "duration_sec": 300.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "name": "red_destroyer",
+   "side": "red",
+   "role": "destroyer",
+   "model": "",
+   "domain": "surface",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.57645049492623,
+     "lon": 121.52683602079082,
+     "alt_m": 0.0,
+     "speed_kts": 30.0
+    },
+    {
+     "lat": 30.576423806073542,
+     "lon": 121.61040140412013,
+     "alt_m": 0.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.549444157895977,
+     "lon": 121.61040140412013,
+     "alt_m": 0.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.549417497759165,
+     "lon": 121.52685927744858,
+     "alt_m": 0.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.57645049492623,
+     "lon": 121.52683602079082,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": true,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "red_asw_aircraft",
+   "side": "red",
+   "role": "asw_aircraft",
+   "model": "",
+   "domain": "air",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.57645049492623,
+     "lon": 121.52683602079082,
+     "alt_m": 5000.0,
+     "speed_kts": 300.0
+    },
+    {
+     "lat": 30.576351167693797,
+     "lon": 121.68804735301683,
+     "alt_m": 5000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.53471261331262,
+     "lon": 121.68804735301683,
+     "alt_m": 5000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.534613451222803,
+     "lon": 121.52690533448606,
+     "alt_m": 5000.0,
+     "speed_kts": null
+    },
+    {
+     "lat": 30.57645049492623,
+     "lon": 121.52683602079082,
+     "alt_m": 5000.0,
+     "speed_kts": null
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  },
+  {
+   "name": "blue_submarine",
+   "side": "blue",
+   "role": "submarine",
+   "model": "",
+   "domain": "subsurface",
+   "count": 1,
+   "heading_deg": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "route": [
+    {
+     "lat": 30.57579851544408,
+     "lon": 121.94221305852193,
+     "alt_m": -100.0,
+     "speed_kts": 3.0
+    }
+   ],
+   "orbit_alt_km": 550.0,
+   "orbit_incl_deg": 90.0,
+   "orbit_ecc": 0.0,
+   "orbit_apo_alt_km": null,
+   "orbit_tle": [],
+   "orbit_burn_sec": null,
+   "orbit_burn_dv_mps": null,
+   "equipment": [
+    "comm"
+   ],
+   "commander": false,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "relative": null,
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0
+  }
+ ],
+ "auto_notes": [
+  "red_asw_aircraft 高度 10000 m 超出反潜机包线，夹到 5000 m",
+  "blue_submarine 速度 0 kt 超出潜艇包线，夹到 3 kt",
+  "red_asw_aircraft 单点航路，沿 0° 补 50 km",
+  "blue_submarine 与 red_destroyer 初始重合，已按 40 km 默认间隔分开",
+  "red_destroyer 落在陆地，整个想定平移 160 km 到海上",
+  "red_destroyer 按巡逻生成 8×3 km 闭环航路",
+  "red_asw_aircraft 按巡逻生成 15.4333×4.63 km 闭环航路"
+ ]
+}
