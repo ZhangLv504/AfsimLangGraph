@@ -34,6 +34,17 @@ def test_entries_import_without_chromadb():
     assert result.stdout.strip() == "ok"
 
 
+def test_entries_import_without_pyside6():
+    """GUI 是可选依赖，未安装 PySide6 时核心入口仍可导入。"""
+    result = _run(
+        "import sys; sys.modules['PySide6'] = None; "
+        "import afsim_lg.cli, afsim_lg.laydown.build, afsim_lg.blueprint; "
+        "print('ok')"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
 def test_behavior_reference_degrades_without_chromadb():
     """检索不可用时行为参考退化为空串，而不是让生成失败。"""
     result = _run(

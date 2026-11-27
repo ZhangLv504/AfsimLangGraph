@@ -16,10 +16,12 @@ dependencies = [
 
 [project.optional-dependencies]
 rag = ["chromadb>=0.5", "numpy>=1.26"]
+gui = ["PySide6>=6.6"]
 dev = ["pytest>=8", "import-linter>=2.0"]
 
 [project.scripts]
 afsim-lg = "afsim_lg.cli:main"
+afsim-lg-gui = "afsim_lg.ui:main"
 
 [tool.setuptools.packages.find]
 # 显式限定：工作区里还有发行包、语料、参考项目，不能被当成源码包收进来
