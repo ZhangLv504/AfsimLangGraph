@@ -6,10 +6,15 @@
 
 import collections
 import re
+import sys
 from pathlib import Path
 
-ROOT = Path("afsim2.9en/documentation/html/docs/script")
-OUT = Path("afsim_lg/laydown/script_api.py")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from afsim_lg.config import get_settings
+
 MEMBER_RE = re.compile(r'<dt id="([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)"')
 
 # prompt 里要列给模型的常见类，按这个顺序输出便于阅读
@@ -28,8 +33,11 @@ FOCUS = (
 
 
 def main() -> None:
+    settings = get_settings()
+    source = settings.afsim_home / "documentation" / "html" / "docs" / "script"
+    output = settings.project_root / "afsim_lg" / "laydown" / "script_api.py"
     members: dict[str, set[str]] = collections.defaultdict(set)
-    for path in ROOT.glob("*.html"):
+    for path in source.glob("*.html"):
         text = path.read_text(encoding="utf-8", errors="replace")
         for match in MEMBER_RE.finditer(text):
             members[match.group(1)].add(match.group(2))
@@ -112,8 +120,9 @@ def main() -> None:
         "    return name in ALL_METHODS",
         "",
     ]
-    OUT.write_text("\n".join(lines), encoding="utf-8")
-    print(f"写入 {OUT} | 类 {len(members)} | 成员 {len(all_names)} | Platform {len(platform)}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("\n".join(lines), encoding="utf-8")
+    print(f"写入 {output} | 类 {len(members)} | 成员 {len(all_names)} | Platform {len(platform)}")
 
 
 if __name__ == "__main__":

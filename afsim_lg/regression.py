@@ -431,9 +431,10 @@ def run_all(
         "results": results,
     }
 
-    root = Path(report_dir) if report_dir else Path("workspace") / "regressions" / f"{started:%Y%m%d-%H%M%S}"
+    settings = get_settings()
+    root = Path(report_dir) if report_dir else settings.workspace_root / "regressions" / f"{started:%Y%m%d-%H%M%S}"
     if not root.is_absolute():
-        root = get_settings().project_root / root
+        root = settings.project_root / root
     root.mkdir(parents=True, exist_ok=True)
     (root / "report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"

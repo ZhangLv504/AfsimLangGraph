@@ -199,7 +199,7 @@ def run_probe(out_dir: Path | str | None = None, timeout_sec: float = 600) -> di
     settings = get_settings()
     if out_dir is None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        work = settings.project_root / "workspace" / "probes" / f"missile-{stamp}"
+        work = settings.workspace_root / "probes" / f"missile-{stamp}"
     else:
         work = Path(out_dir)
         if not work.is_absolute():

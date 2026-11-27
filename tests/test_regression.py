@@ -1,5 +1,6 @@
 """回归集报告与单例异常隔离的单元测试。"""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from afsim_lg import regression
@@ -17,7 +18,11 @@ def _patch_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(
         regression,
         "get_settings",
-        lambda: SimpleNamespace(project_root=tmp_path, runs_dir=tmp_path / "runs"),
+        lambda: SimpleNamespace(
+            project_root=tmp_path,
+            workspace_root=tmp_path / "workspace",
+            runs_dir=tmp_path / "runs",
+        ),
     )
 
 
@@ -60,6 +65,20 @@ def test_run_all_writes_reports(tmp_path, monkeypatch):
     markdown = (root / "report.md").read_text(encoding="utf-8")
     assert "| a | laydown | PASS" in markdown
     assert "| b | laydown | FAIL" in markdown
+
+
+def test_run_all_defaults_to_configured_workspace(tmp_path, monkeypatch):
+    """未显式指定报告目录时，写到 workspace_root/regressions。"""
+    _patch_settings(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        regression,
+        "deploy",
+        lambda requirement, run_id, with_behavior=False: dict(REPORT),
+    )
+
+    report = regression.run_all([{"name": "a", "requirement": "r1"}])
+
+    assert Path(report["report_dir"]).parent == tmp_path / "workspace" / "regressions"
 
 
 def test_run_case_records_exception(tmp_path, monkeypatch):

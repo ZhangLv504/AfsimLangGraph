@@ -19,6 +19,11 @@ def find_manual():
       1. <skill_dir>/references/reference_manual.txt  (offline copy in skill)
       2. <skill_dir>/../pdf_out/reference_manual.txt  (legacy workspace location)
     """
+    references = os.getenv('AFSIM_REFERENCES_DIR')
+    if references:
+        path = os.path.join(references, 'reference_manual.txt')
+        if os.path.isfile(path):
+            return path
     script_dir = os.path.dirname(os.path.abspath(__file__))
     # Preferred: offline copy inside the skill itself
     for rel in ['../references/reference_manual.txt', '../../references/reference_manual.txt']:

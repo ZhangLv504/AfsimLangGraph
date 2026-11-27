@@ -137,7 +137,9 @@ def _validate_embedding_model(connection: sqlite3.Connection) -> None:
         )
 
 
-def build_index(base: Path, rebuild: bool = False) -> IndexStats:
+def build_index(
+    base: Path, rebuild: bool = False, references_root: Path | None = None
+) -> IndexStats:
     """切块并写入 SQLite FTS5 与 NumPy 向量。"""
     settings = get_settings()
     path = _db_path()
@@ -145,7 +147,7 @@ def build_index(base: Path, rebuild: bool = False) -> IndexStats:
     if rebuild and path.exists():
         path.unlink()
     path.parent.mkdir(parents=True, exist_ok=True)
-    chunks = chunk_skills(base)
+    chunks = chunk_skills(base, references_root=references_root)
     vectors = embed_texts([chunk.embedding_text() for chunk in chunks]) if chunks else []
 
     with closing(_connect(path)) as connection, connection:

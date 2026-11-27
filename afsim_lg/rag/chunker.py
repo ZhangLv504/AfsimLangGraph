@@ -286,10 +286,35 @@ def chunk_file(skill_root: Path, path: Path) -> list[Chunk]:
     return chunks
 
 
-def chunk_skills(base: Path) -> list[Chunk]:
-    """切分 base 下所有技能语料。"""
+def chunk_skills(base: Path, references_root: Path | None = None) -> list[Chunk]:
+    """切分 base 下所有技能语料，并可追加独立 references 目录。"""
     chunks: list[Chunk] = []
     for skill_root in discover_skill_roots(base):
         for path in iter_corpus_files(skill_root):
             chunks.extend(chunk_file(skill_root, path))
+    if references_root is None:
+        return chunks
+    if not references_root.is_dir():
+        raise FileNotFoundError(f"外部 references 目录不存在：{references_root}")
+
+    seen = {(chunk.skill, chunk.path, chunk.chunk_index): chunk.text for chunk in chunks}
+    for path in iter_corpus_files(references_root):
+        rel = f"references/{path.relative_to(references_root).as_posix()}"
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        extra = (
+            chunk_markdown(text, rel, "afsim-projectskill", "reference")
+            if path.suffix.lower() == ".md"
+            else chunk_afsim_text(text, rel, "afsim-projectskill", "reference")
+        )
+        for index, chunk in enumerate(extra):
+            chunk.chunk_index = index
+            key = (chunk.skill, chunk.path, chunk.chunk_index)
+            if key in seen:
+                if seen[key] != chunk.text:
+                    raise ValueError(
+                        f"外部 references 与现有语料稳定 ID 冲突：{chunk.skill}/{chunk.path}"
+                    )
+                continue
+            seen[key] = chunk.text
+            chunks.append(chunk)
     return chunks

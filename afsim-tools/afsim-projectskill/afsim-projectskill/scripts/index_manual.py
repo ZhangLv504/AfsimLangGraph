@@ -22,6 +22,11 @@ BULLET = '\u25aa'  # ▪ (black small square)
 def find_manual():
     if len(sys.argv) > 1:
         return sys.argv[1]
+    references = os.getenv('AFSIM_REFERENCES_DIR')
+    if references:
+        path = os.path.join(references, 'reference_manual.txt')
+        if os.path.isfile(path):
+            return path
     script_dir = os.path.dirname(os.path.abspath(__file__))
     # Preferred: offline copy inside skill
     for rel in ['../references/reference_manual.txt', '../../references/reference_manual.txt']:
@@ -96,7 +101,9 @@ def main():
         sys.exit(1)
     print(f"Size: {len(txt)} chars, {txt.count(BULLET)} bullets found")
 
-    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'references')
+    out_dir = os.getenv('AFSIM_REFERENCES_DIR') or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), '..', 'references'
+    )
     os.makedirs(out_dir, exist_ok=True)
 
     targets = [

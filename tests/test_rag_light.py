@@ -8,6 +8,7 @@ import pytest
 
 from afsim_lg.config import get_settings
 from afsim_lg.rag import light, provider
+from afsim_lg.rag.chunker import chunk_skills
 
 
 def _corpus(tmp_path):
@@ -116,6 +117,70 @@ def test_embedding_model_mismatch_requires_rebuild(light_index, monkeypatch):
 
     with pytest.raises(ValueError, match="索引嵌入模型"):
         light.search("radar")
+
+
+def test_existing_references_root_does_not_duplicate_chunks():
+    """把技能内 references 再传一次也只能得到同一份块集合。"""
+    base = get_settings().project_root / "afsim-tools"
+    references = base / "afsim-projectskill" / "afsim-projectskill" / "references"
+
+    assert chunk_skills(base, references) == chunk_skills(base)
+
+
+def test_external_references_append_only_new_paths(tmp_path):
+    """独立 references 只追加新路径，已有稳定 ID 不重复索引。"""
+    base = _corpus(tmp_path)
+    project_skill = base / "afsim-projectskill"
+    (project_skill / "references").mkdir(parents=True)
+    (project_skill / "SKILL.md").write_text("# Project Skill\n", encoding="utf-8")
+    (project_skill / "references" / "duplicate.txt").write_text(
+        "sensor duplicate WSF_RADAR_SENSOR\nend_sensor\n",
+        encoding="utf-8",
+    )
+    external = tmp_path / "external-references"
+    external.mkdir()
+    (external / "duplicate.txt").write_text(
+        "sensor duplicate WSF_RADAR_SENSOR\nend_sensor\n",
+        encoding="utf-8",
+    )
+    (external / "extra.txt").write_text(
+        "sensor extra WSF_GEOMETRIC_SENSOR\nend_sensor\n",
+        encoding="utf-8",
+    )
+
+    original = chunk_skills(base)
+    combined = chunk_skills(base, external)
+
+    assert len(combined) == len(original) + 1
+    assert combined[-1].path == "references/extra.txt"
+    assert combined[-1].kind == "reference"
+
+
+def test_external_references_reject_same_id_different_content(tmp_path):
+    """同名 references 内容不同必须报错，不能静默跳过。"""
+    base = _corpus(tmp_path)
+    project_skill = base / "afsim-projectskill"
+    (project_skill / "references").mkdir(parents=True)
+    (project_skill / "SKILL.md").write_text("# Project Skill\n", encoding="utf-8")
+    (project_skill / "references" / "same.txt").write_text(
+        "sensor original WSF_RADAR_SENSOR\nend_sensor\n",
+        encoding="utf-8",
+    )
+    external = tmp_path / "external-references"
+    external.mkdir()
+    (external / "same.txt").write_text(
+        "sensor changed WSF_EOIR_SENSOR\nend_sensor\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="稳定 ID 冲突"):
+        chunk_skills(base, external)
+
+
+def test_external_references_missing_directory_is_an_error(tmp_path):
+    """显式配置不存在的外部 references 必须报错。"""
+    with pytest.raises(FileNotFoundError, match="外部 references 目录不存在"):
+        chunk_skills(_corpus(tmp_path), tmp_path / "missing")
 
 
 def test_provider_dispatches_explicit_backend(tmp_path, monkeypatch):

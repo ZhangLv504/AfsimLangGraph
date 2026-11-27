@@ -49,7 +49,9 @@ def get_collection(create: bool = True):
     return client.get_collection(name=settings.corpus_collection, embedding_function=None)
 
 
-def build_index(base: Path, rebuild: bool = False) -> IndexStats:
+def build_index(
+    base: Path, rebuild: bool = False, references_root: Path | None = None
+) -> IndexStats:
     """切块、向量化并写入 Chroma。
 
     Args:
@@ -73,7 +75,7 @@ def build_index(base: Path, rebuild: bool = False) -> IndexStats:
         metadata={"hnsw:space": "cosine"},
     )
 
-    chunks = chunk_skills(base)
+    chunks = chunk_skills(base, references_root=references_root)
     for start in range(0, len(chunks), WRITE_BATCH):
         batch = chunks[start : start + WRITE_BATCH]
         collection.add(

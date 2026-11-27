@@ -348,12 +348,13 @@ def main() -> int:
     all_cases = _load_gold(gold_path)
     cases = all_cases[: args.limit] if args.limit is not None else all_cases
     review = _load_review(review_path)
+    settings = get_settings()
     output_dir = args.out
     if output_dir is None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_dir = get_settings().runs_dir.parent / "nlu" / f"{stamp}-spec"
+        output_dir = settings.workspace_root / "nlu" / f"{stamp}-spec"
     elif not output_dir.is_absolute():
-        output_dir = PROJECT_ROOT / output_dir
+        output_dir = settings.project_root / output_dir
     reuse_dir = args.reuse_specs
     if reuse_dir is not None and not reuse_dir.is_absolute():
         reuse_dir = PROJECT_ROOT / reuse_dir

@@ -126,10 +126,10 @@
     <span class="chip"><b>19</b> 机型</span>
     <span class="chip"><b>15</b> 装备</span>
     <span class="chip"><b>124</b> 条 gold（100 supported / 8 approximated / 16 unsupported）</span>
-    <span class="chip"><b>22</b> 测试文件 / <b>378</b> 项测试</span>
+    <span class="chip"><b>23</b> 测试文件 / <b>387</b> 项测试</span>
     <span class="chip">部署态回归 <b>24/24</b></span>
   </div>
-  <p class="note" style="margin-top:10px"><b>阶段 44：</b>S0′ 可选依赖门禁、S1′ 删除自由生成链路、S2 固定输入快照、S3 模型端口/原生 JSON Schema、S4 影子 RequirementSpec、S5 规则分层、S6 显式 Pass 与 decisions、S7 稳定错误码与修复分流、S8 schema 版本与契约只读派生、S9 FTS5+NumPy 轻量 RAG 均已完成；下一片是可选 S10（工作区收敛）。项目名保留 LangGraph，当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。</p>
+  <p class="note" style="margin-top:10px"><b>阶段 44：</b>S0′ 可选依赖门禁、S1′ 删除自由生成链路、S2 固定输入快照、S3 模型端口/原生 JSON Schema、S4 影子 RequirementSpec、S5 规则分层、S6 显式 Pass 与 decisions、S7 稳定错误码与修复分流、S8 schema 版本与契约只读派生、S9 FTS5+NumPy 轻量 RAG、S10 第一切片路径外部化均已完成；剩余为可选文档归档与分发时包名迁移。项目名保留 LangGraph，当前主线是普通 Python 单进程编排，不依赖 LangGraph 或 checkpoint。</p>
   <div class="legend">
     <span><i class="dot blue"></i>部署态主线</span>
     <span><i class="dot green"></i>三层蓝图（独立命令）</span>
@@ -241,7 +241,7 @@
         <li><b>ports/model.py</b>：ModelGateway / ModelProfile</li>
         <li><b>domain/requirement.py</b>：影子需求事实（默认 off）</li>
         <li><b>adapters/models/</b>：Ollama / legacy / Fake</li>
-        <li><b>config.py</b>：冻结 Settings</li>
+        <li><b>config.py</b>：冻结 Settings；运行时/语料/工作区/references 可外部化</li>
         <li>模型：qwen2.5-coder-7b / bge-m3</li>
         <li>无 LangGraph / checkpoint 运行时依赖</li>
       </ul>
@@ -249,7 +249,7 @@
     <div class="panel">
       <h3>质量 / 回归</h3>
       <ul>
-        <li><b>pytest</b>：22 文件 / 378 项（L1 350 / L2 24 / engine 4）</li>
+        <li><b>pytest</b>：23 文件 / 387 项（L1 359 / L2 24 / engine 4）</li>
         <li><b>L2 固定快照</b>：22 份输入 / 24 项测试</li>
         <li><b>gold.json</b>：124 条（100/8/16）</li>
         <li><b>scripts/eval_nlu.py</b>：覆盖率 / pass@N</li>

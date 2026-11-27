@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from afsim_lg.config import get_settings
 from afsim_lg.laydown.build import _normalize
 from afsim_lg.laydown.pipeline import PIPELINE, PASSES, run_pass
 from afsim_lg.laydown.schema import Laydown
@@ -115,11 +116,12 @@ def main() -> int:
     parser.add_argument("--case", action="append", dest="case_names")
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
+    settings = get_settings()
     output_dir = args.output_dir
     if output_dir is None:
-        output_dir = ROOT / "workspace" / "nlu" / f"{datetime.now():%Y%m%d-%H%M%S}-idempotent"
+        output_dir = settings.workspace_root / "nlu" / f"{datetime.now():%Y%m%d-%H%M%S}-idempotent"
     elif not output_dir.is_absolute():
-        output_dir = ROOT / output_dir
+        output_dir = settings.project_root / output_dir
     report = audit(set(args.case_names) if args.case_names else None)
     path = write_report(report, output_dir)
     print(f"检查 {report['total']} 项，失败 {report['failed']}；报告：{path}")

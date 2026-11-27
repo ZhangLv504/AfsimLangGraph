@@ -588,7 +588,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.repeat < 1:
         parser.error("--repeat 至少为 1")
 
-    root = get_settings().project_root
+    settings = get_settings()
+    root = settings.project_root
     gold_path = Path(args.gold)
     if not gold_path.is_absolute():
         gold_path = root / gold_path
@@ -599,7 +600,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit:
         cases = cases[: args.limit]
 
-    out_dir = Path(args.out) if args.out else root / "workspace" / "nlu" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = Path(args.out) if args.out else settings.workspace_root / "nlu" / datetime.now().strftime("%Y%m%d-%H%M%S")
     if not out_dir.is_absolute():
         out_dir = root / out_dir
 

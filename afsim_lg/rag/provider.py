@@ -18,17 +18,22 @@ def backend_name() -> str:
     return backend
 
 
-def build_index(base: Path, rebuild: bool = False, backend: str | None = None):
+def build_index(
+    base: Path,
+    rebuild: bool = False,
+    backend: str | None = None,
+    references_root: Path | None = None,
+):
     """按指定后端建库；未指定时使用配置。"""
     selected = backend or backend_name()
     if selected == "fts":
         from afsim_lg.rag.light import build_index as build
 
-        return build(base, rebuild=rebuild)
+        return build(base, rebuild=rebuild, references_root=references_root)
     if selected == "chroma":
         from afsim_lg.rag.index import build_index as build
 
-        return build(base, rebuild=rebuild)
+        return build(base, rebuild=rebuild, references_root=references_root)
     raise ValueError(f"未知 RAG 后端：{selected}")
 
 

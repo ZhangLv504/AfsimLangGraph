@@ -129,9 +129,10 @@ def main(argv: list[str] | None = None) -> int:
         from afsim_lg.rag.provider import build_index
 
         stats = build_index(
-            get_settings().project_root / "afsim-tools",
+            get_settings().corpus_root,
             rebuild=args.rebuild,
             backend=args.backend,
+            references_root=get_settings().references_root,
         )
         print(json.dumps(asdict(stats), indent=2, ensure_ascii=False))
         return 0

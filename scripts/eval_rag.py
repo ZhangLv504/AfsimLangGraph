@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from afsim_lg.config import get_settings
+
 DEFAULT_QUERIES = ROOT / "tests" / "rag" / "queries.json"
 
 
@@ -116,17 +118,23 @@ def main() -> int:
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
 
-    payload = json.loads(args.queries.read_text(encoding="utf-8"))
+    settings = get_settings()
+    queries_path = args.queries
+    if not queries_path.is_absolute():
+        queries_path = settings.project_root / queries_path
+    payload = json.loads(queries_path.read_text(encoding="utf-8"))
     semantic_k = args.semantic_k or payload["semantic_k"]
     error_k = args.error_k or payload["error_k"]
     report = evaluate(args.backend, payload["queries"], semantic_k, error_k)
-    out_dir = args.out or ROOT / "workspace" / "rag" / (
+    out_dir = args.out or settings.workspace_root / "rag" / (
         f"{datetime.now():%Y%m%d-%H%M%S}-{args.backend}"
     )
+    if not out_dir.is_absolute():
+        out_dir = settings.project_root / out_dir
     report.update(
         {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
-            "queries_path": str(args.queries.resolve()),
+            "queries_path": str(queries_path.resolve()),
             "semantic_k": semantic_k,
             "error_k": error_k,
         }

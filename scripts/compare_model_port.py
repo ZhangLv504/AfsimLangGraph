@@ -336,12 +336,13 @@ def main() -> int:
     parser.add_argument("--record-legacy", action="store_true", help="先记录 12 条旧链路真实采样")
     parser.add_argument("--live", action="store_true", help="额外跑 12 条真实模型 Schema 冒烟")
     args = parser.parse_args()
+    settings = get_settings()
     output_dir = args.output_dir
     if output_dir is None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        output_dir = get_settings().runs_dir.parent / "nlu" / stamp
+        output_dir = settings.workspace_root / "nlu" / stamp
     elif not output_dir.is_absolute():
-        output_dir = PROJECT_ROOT / output_dir
+        output_dir = settings.project_root / output_dir
 
     if args.record_legacy:
         path = record_legacy_baseline(output_dir)
