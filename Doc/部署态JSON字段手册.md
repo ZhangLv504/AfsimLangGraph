@@ -24,7 +24,7 @@
 ① laydown.json      —— Laydown 结构（本文第 1 节）
    │  _contract_of() 确定性推导，不调用模型
    ▼
-② contract          —— ScenarioContract（第 2 节）
+② contract          —— ScenarioContract.from_laydown() 确定性派生（第 2 节）
    │  render() 确定性拼装，同一份 Laydown 永远同一份文本
    ▼
 ③ main.txt          —— AFSIM 工程（第 3 节的字段→构件映射）
@@ -45,6 +45,7 @@
 
 | 字段 | 类型 | 约束 | 默认值 | 含义与去向 |
 | --- | --- | --- | --- | --- |
+| `schema_version` | `int` | 当前只接受 `1` | `1` | 部署结构版本，由代码提供并透传给验收契约；模型不能声明其他版本 |
 | `scenario` | `str` | 无校验 | `""` | 一句话概括。写进 `main.txt` 文件头注释、契约 `summary`、报告 |
 | `duration_sec` | `float` | `> 0` | `300.0` | 仿真时长（秒）。渲染成 `end_time <值> sec`，同时作为契约时长检查项 |
 | `radar_frequency_mhz` | `float` | `> 0` | `9000.0` | 全场景雷达工作频率。雷达 transmitter 用它，ESM 收 `f±1000 MHz`，干扰机发 `f±500 MHz` 且 `StartJamming` 对准 `f`，保证干扰真能落在雷达带宽内 |
@@ -291,11 +292,14 @@
 
 | 契约字段 | 来源 | 说明 |
 | --- | --- | --- |
+| `schema_version` | `laydown.schema_version` | 由 `ScenarioContract.from_laydown()` 透传，部署态契约不再单独维护版本 |
 | `summary` | `laydown.scenario` | 原样透传 |
 | `duration_sec` | `laydown.duration_sec` | 用于"仿真时长"检查项 |
 | `platforms[]` | 每个 `PlatformSpec` 一项 | 见下表 |
 | `expectations` | **恒为空数组** | 部署态不对交战结果提要求，理由见下 |
 | `notes` | `""` | 部署态不走模型契约，无降级信息 |
+
+`ScenarioContract.from_laydown()` 是部署态契约的唯一派生入口，`_contract_of()` 只做薄转发；派生后的契约顶层字段只读，后续 `Laydown` 变更不会反向改写已生成的契约。
 
 `platforms[]` 每项字段：
 
@@ -398,6 +402,7 @@
 
 | 字段 | 类型 | 取值 / 说明 |
 | --- | --- | --- |
+| `schema_version` | `int` | 报告结构版本，当前为 `1`；读取旧报告时缺省按 `1` 处理 |
 | `run_id` | `str` | `laydown-YYYYMMDD-HHMMSS`，或 `--run-id` 指定 |
 | `requirement` | `str` | 用户原始自然语言需求 |
 | `status` | `str` | `passed` / `failed` / `unsupported`；`passed` 要求 `parse_error` 为空、`mission.ok` 且所有检查通过；硬拦与软拦均可为 `unsupported`，但硬拦不生成工程，软拦保留降级工程 |

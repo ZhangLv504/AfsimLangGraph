@@ -5,6 +5,10 @@ import math
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
+from pydantic import ValidationError
+
+from afsim_lg import SCHEMA_VERSION
 from afsim_lg.config import get_settings
 from afsim_lg.issues import Issue
 from afsim_lg.laydown import Laydown, PlatformSpec, render
@@ -94,6 +98,13 @@ def make_laydown() -> Laydown:
     )
 
 
+def test_laydown_schema_version_is_code_owned():
+    """部署结构只接受当前 schema 版本，模型不能声明未来版本。"""
+    assert Laydown().schema_version == SCHEMA_VERSION
+    with pytest.raises(ValidationError):
+        Laydown(schema_version=SCHEMA_VERSION + 1)
+
+
 def test_dms_never_emits_sixty_seconds():
     """小数度换算不能出现 56:60 这类非法值。"""
     assert to_dms(29.95, True) == "29:57:00.00n"
@@ -136,10 +147,24 @@ def test_render_includes_comm_network_only_when_needed():
 
 def test_contract_has_no_side_specific_expectations():
     """部署态不按方断言事件，避免把“被压制”误判为失败。"""
-    contract = _contract_of(make_laydown())
+    laydown = make_laydown()
+    contract = _contract_of(laydown)
+    assert contract.schema_version == laydown.schema_version == SCHEMA_VERSION
     assert contract.expectations == []
     assert contract.expected_platform_count == 4
     assert contract.expected_sides == {"red", "blue"}
+
+
+def test_contract_is_a_read_only_projection_of_laydown():
+    """契约从 Laydown 派生后不共享事实字段，后续部署变更不反向改写契约。"""
+    laydown = make_laydown()
+    contract = _contract_of(laydown)
+
+    laydown.duration_sec = 999
+    laydown.platforms[0].count = 9
+
+    assert contract.duration_sec == 120
+    assert contract.platforms[0].count == 2
 
 
 def test_function_checks_report_equipment_activity():
@@ -211,13 +236,15 @@ def test_deploy_stops_early_when_parse_fails(tmp_path, monkeypatch):
     report = build.deploy("测试需求", run_id="laydown-empty")
 
     assert report["status"] == "failed"
+    assert report["schema_version"] == SCHEMA_VERSION
     assert report["parse_error"] == "模型输出无法解析"
     assert report["laydown"]["platforms"] == []
     # 早退分支也要给出行为层占位，而不是缺键或抛异常
     assert report["behavior"] == {}
     assert report["checks"] == []
     run_dir = tmp_path / "runs" / "laydown-empty"
-    assert (run_dir / "manifest.json").exists()
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == SCHEMA_VERSION
     assert (run_dir / "laydown_error.txt").read_text(encoding="utf-8") == "模型输出无法解析"
     # 没有渲染就不该有工程文件
     assert not (run_dir / "main.txt").exists()

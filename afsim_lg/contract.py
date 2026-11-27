@@ -5,11 +5,16 @@
 
 import json
 import re
-from typing import Literal
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from afsim_lg import SCHEMA_VERSION
 from afsim_lg.llm import chat
+
+if TYPE_CHECKING:
+    from afsim_lg.laydown.schema import Laydown
 
 # 模型输出中文、英文、大小写混用都有可能，统一在契约入口归一化，后续检查只认英文值
 SIDE_MAP = {
@@ -127,11 +132,49 @@ class Expectation(BaseModel):
 class ScenarioContract(BaseModel):
     """一次需求对应的完整验收契约。"""
 
+    model_config = ConfigDict(frozen=True)
+
+    schema_version: int = Field(default=SCHEMA_VERSION, ge=1, le=SCHEMA_VERSION)
     summary: str = ""
     duration_sec: float | None = Field(default=None, ge=0)
     platforms: list[PlatformSpec] = Field(default_factory=list)
     expectations: list[Expectation] = Field(default_factory=list)
     notes: str = ""
+
+    @classmethod
+    def from_laydown(cls, laydown: "Laydown") -> "ScenarioContract":
+        """从部署态事实源确定性派生只读验收契约。"""
+        platforms = [
+            PlatformSpec(
+                side=platform.side,
+                domain=platform.domain,
+                count=platform.count,
+                main_entity=platform.name,
+                sensors=[
+                    {"radar": "雷达", "eoir": "光电", "esm": "电子侦察"}[item]
+                    for item in platform.equipment
+                    if item in {"radar", "eoir", "esm"}
+                ],
+                weapons=[
+                    label
+                    for item, label in (
+                        ("jammer", "干扰机"),
+                        ("aam", "武器"),
+                        ("sam", "武器"),
+                        ("gun", "武器"),
+                    )
+                    if item in platform.equipment
+                ],
+            )
+            for platform in laydown.platforms
+        ]
+        return cls(
+            schema_version=laydown.schema_version,
+            summary=laydown.scenario,
+            duration_sec=laydown.duration_sec,
+            platforms=platforms,
+            expectations=[],
+        )
 
     @property
     def expected_sides(self) -> set[str]:
@@ -147,6 +190,14 @@ class ScenarioContract(BaseModel):
     def needs_event_evidence(self) -> bool:
         """是否需要读取 evt 验证交战事件。"""
         return bool(self.expectations)
+
+
+def manifest_schema_version(manifest: Mapping[str, object]) -> int:
+    """读取 manifest 版本；旧报告没有该字段时按 v1 处理。"""
+    version = manifest.get("schema_version", 1)
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise ValueError(f"manifest.schema_version 必须是整数：{version!r}")
+    return version
 
 
 # 单位后禁止再跟字母，避免从 "minimum" 里截出 min、从 "hours" 里截出 h

@@ -1,6 +1,15 @@
 """需求契约的归一化与降级测试。"""
 
-from afsim_lg.contract import ScenarioContract, fallback_contract, guess_duration
+import pytest
+from pydantic import ValidationError
+
+from afsim_lg import SCHEMA_VERSION
+from afsim_lg.contract import (
+    ScenarioContract,
+    fallback_contract,
+    guess_duration,
+    manifest_schema_version,
+)
 
 
 def test_guess_duration():
@@ -36,3 +45,25 @@ def test_fallback_contract_keeps_duration():
     assert contract.duration_sec == 90
     assert contract.platforms == []
     assert "降级契约" in contract.notes
+
+
+def test_contract_carries_schema_version_and_is_read_only():
+    """契约版本由代码提供，派生后不能再次改写事实字段。"""
+    contract = ScenarioContract()
+
+    assert contract.schema_version == SCHEMA_VERSION
+    with pytest.raises(ValidationError):
+        contract.summary = "改写"
+
+
+def test_manifest_schema_version_defaults_old_reports_to_v1():
+    """旧 manifest 没有版本号时按 v1 读取。"""
+    assert manifest_schema_version({}) == 1
+    assert manifest_schema_version({"schema_version": 1}) == 1
+
+
+def test_manifest_schema_version_rejects_invalid_values():
+    """显式版本号必须是整数，不能把布尔值或字符串当版本。"""
+    for value in (True, "1", 1.0, None):
+        with pytest.raises(ValueError):
+            manifest_schema_version({"schema_version": value})

@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
+from afsim_lg import SCHEMA_VERSION
+
 Side = Literal["red", "blue", "green", "white"]
 # space 是第 5 个域：卫星没有航路，初态由 `orbit_*` 与星下点决定
 Domain = Literal["air", "ground", "surface", "subsurface", "space"]
@@ -168,6 +170,7 @@ class PlatformSpec(BaseModel):
 class Laydown(BaseModel):
     """一次部署态想定的完整描述。"""
 
+    schema_version: int = Field(default=SCHEMA_VERSION, ge=1, le=SCHEMA_VERSION)
     scenario: str = ""
     duration_sec: float = Field(default=300.0, gt=0)
     # 所有雷达的工作频率，干扰机按这个频率对准，保证干扰真能生效

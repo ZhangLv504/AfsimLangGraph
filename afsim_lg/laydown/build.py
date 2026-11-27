@@ -11,6 +11,7 @@ import re
 from datetime import datetime
 from typing import NamedTuple
 
+from afsim_lg import SCHEMA_VERSION
 from afsim_lg.afsim.evt import find_evt, parse_evt, parse_orbit_states
 from afsim_lg.afsim.runner import extract_link_warnings, run_mission
 from afsim_lg.afsim.statics import (
@@ -20,7 +21,7 @@ from afsim_lg.afsim.statics import (
     check_platform_types,
 )
 from afsim_lg.config import get_settings
-from afsim_lg.contract import Expectation, PlatformSpec as ContractPlatform, ScenarioContract
+from afsim_lg.contract import ScenarioContract
 from afsim_lg.acceptance.checks import evaluate
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.requirement import extract_requirement_spec, write_requirement_spec
@@ -1554,48 +1555,8 @@ def parse_laydown(
 
 
 def _contract_of(laydown: Laydown) -> ScenarioContract:
-    """把部署声明转成验收契约，让既有检查项直接可用。
-
-    期望事件由装备推导：谁有雷达就验探测、谁有干扰机就验干扰、谁有通信
-    就验通联。部署态不对交战结果作要求，所以不推导 fire/hit/kill。
-    """
-    platforms: list[ContractPlatform] = []
-    for platform in laydown.platforms:
-        platforms.append(
-            ContractPlatform(
-                side=platform.side,
-                domain=platform.domain,
-                count=platform.count,
-                main_entity=platform.name,
-                sensors=[
-                    {"radar": "雷达", "eoir": "光电", "esm": "电子侦察"}[item]
-                    for item in platform.equipment
-                    if item in {"radar", "eoir", "esm"}
-                ],
-                weapons=[
-                    label
-                    for item, label in (
-                        ("jammer", "干扰机"),
-                        ("aam", "武器"),
-                        ("sam", "武器"),
-                        # 直瞄火炮在契约里同样是“有武器”，验收只问有没有开火事件
-                        ("gun", "武器"),
-                    )
-                    if item in platform.equipment
-                ],
-            )
-        )
-
-    # 不对具体某一方的事件提期望：部署态里“蓝方雷达被红方干扰压制”
-    # 是合理结果，按方判会误伤。功能是否工作由 deploy 里的整体检查负责。
-    expectations: list[Expectation] = []
-
-    return ScenarioContract(
-        summary=laydown.scenario,
-        duration_sec=laydown.duration_sec,
-        platforms=platforms,
-        expectations=expectations,
-    )
+    """从部署态事实源派生验收契约。"""
+    return ScenarioContract.from_laydown(laydown)
 
 
 REPAIR_LAYDOWN_SYSTEM = LAYDOWN_SYSTEM + """
@@ -2054,6 +2015,7 @@ def deploy(
         )
         _write_decisions(run_dir, laydown)
         report = {
+            "schema_version": SCHEMA_VERSION,
             "run_id": run_id,
             "requirement": requirement,
             "chain": chain,
@@ -2099,6 +2061,7 @@ def deploy(
         # 软拦例外：需求本身就是不支持的编制，空工程正是“降级产物”，
         # 该继续走到渲染，让报告带 status=unsupported 而不是 failed。
         report = {
+            "schema_version": SCHEMA_VERSION,
             "run_id": run_id,
             "requirement": requirement,
             "chain": chain,
@@ -2201,6 +2164,7 @@ def deploy(
     else:
         status = "passed" if passed else "failed"
     report = {
+        "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
         "requirement": requirement,
         "chain": chain,
