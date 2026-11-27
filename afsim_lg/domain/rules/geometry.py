@@ -127,7 +127,7 @@ def _separation_targets(requirement: str) -> list[tuple[float, float | None]]:
     return targets
 
 
-FIRE_WORDS = ("导弹", "火力", "打击", "攻击", "交战", "发射", "开火")
+FIRE_WORDS = ("导弹", "火力", "打击", "攻击", "反击", "交战", "发射", "开火")
 
 
 def _formation_target(requirement: str) -> tuple[float | None, str | None]:

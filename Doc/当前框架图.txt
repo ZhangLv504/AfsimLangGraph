@@ -108,7 +108,7 @@ statics → mission.exe -es → events.evt
   相对值按项目根解析；默认目录布局不变
 质量：
   gold 124 条（100 supported / 8 approximated / 16 unsupported）
-  pytest 24 文件 / 393 项（L1 365 / L2 24 / engine 4）
+  pytest 24 文件 / 399 项（L1 371 / L2 24 / engine 4）
   L2 固定快照 22 份输入 / 24 项测试
   部署态回归 24/24（laydown 20 + behavior 3 + blueprint 1）
 产物：

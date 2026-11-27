@@ -94,8 +94,8 @@ DOMAIN_FORBIDDEN = {
 # 属于机型常识，加严会误杀“战斗机默认带雷达”这类合理默认。
 EQUIPMENT_TERMS = {
     "jammer": ("干扰", "压制", "电子战", "电子对抗"),
-    "aam": ("导弹", "空空", "火力", "打击", "交战", "发射", "击落"),
-    "sam": ("导弹", "地空", "防空", "火力", "打击", "交战", "发射"),
+    "aam": ("导弹", "空空", "火力", "打击", "攻击", "反击", "交战", "发射", "开火", "击落"),
+    "sam": ("导弹", "地空", "防空", "火力", "打击", "攻击", "反击", "交战", "发射", "开火"),
     "rocket": ("火箭炮", "火箭弹", "齐射"),
     "arm": ("反辐射", "反辐射导弹", "压制防空", "雷达压制", "SEAD"),
     "tbm": ("弹道导弹", "战术弹道导弹", "TBM"),
@@ -210,10 +210,19 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
     """
     if not any(word in requirement for word in FIRE_WORDS):
         return
-    positions = [requirement.find(word) for word in FIRE_WORDS if word in requirement]
-    side = _side_before(requirement, min(positions))
+    fire_sides: set[str] = set()
+    for word in FIRE_WORDS:
+        start = 0
+        while True:
+            pos = requirement.find(word, start)
+            if pos < 0:
+                break
+            side = _side_before(requirement, pos)
+            if side:
+                fire_sides.add(side)
+            start = pos + len(word)
     for platform in laydown.platforms:
-        if side and platform.side != side:
+        if fire_sides and platform.side not in fire_sides:
             continue
         # 已经挂火力的平台不再补：按平台判断而不是看全场景，
         # 否则对面坦克挂了一门炮就会让本方的直升机一架武器都补不上

@@ -746,6 +746,101 @@ def test_equipment_checks_flag_unrequested_jammer():
     assert "jammer" in by_name["装备超出需求"]["detail"]
 
 
+def test_fire_words_match_requested_equipment_terms():
+    """火力补齐词与装备验收词必须一致，不能补齐后再判超出需求。"""
+    from afsim_lg.domain.rules.equipment import EQUIPMENT_TERMS
+    from afsim_lg.domain.rules.geometry import FIRE_WORDS
+
+    for word in FIRE_WORDS:
+        laydown = Laydown(
+            platforms=[
+                P(
+                    name="red_fighter",
+                    side="red",
+                    domain="air",
+                    equipment=["aam"],
+                    route=[W(lat=30.0, lon=120.0)],
+                )
+            ]
+        )
+        by_name = {
+            check["name"]: check
+            for check in _equipment_checks(f"红方战斗机{word}", laydown)
+        }
+        check = by_name.get("装备超出需求")
+        assert check is None or check["ok"], word
+        assert any(word in term for term in EQUIPMENT_TERMS["aam"]), word
+        assert any(word in term for term in EQUIPMENT_TERMS["sam"]), word
+
+
+def test_unrequested_aam_is_still_flagged():
+    """没有交战语义时挂空空导弹，仍属于超出需求。"""
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                domain="air",
+                equipment=["aam"],
+                route=[W(lat=30.0, lon=120.0)],
+            )
+        ]
+    )
+    by_name = {
+        check["name"]: check for check in _equipment_checks("红方战斗机巡逻", laydown)
+    }
+    assert by_name["装备超出需求"]["ok"] is False
+
+
+def test_counterattack_adds_fire_equipment():
+    """反击是明确火力语义，应按域补齐武器。"""
+    from afsim_lg.domain.rules.equipment import _apply_fire_equipment
+
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                domain="air",
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0)],
+            )
+        ]
+    )
+    _apply_fire_equipment(laydown, "红方战斗机发现目标后反击")
+    assert "aam" in laydown.platforms[0].equipment
+
+
+def test_fire_equipment_follows_each_attacking_side():
+    """蓝方攻击、红方反击时，双方都应按各自小句补齐武器。"""
+    from afsim_lg.domain.rules.equipment import _apply_fire_equipment
+
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", domain="air", equipment=["radar"]),
+            P(name="blue_fighter", side="blue", domain="air", equipment=["radar"]),
+        ]
+    )
+    _apply_fire_equipment(laydown, "蓝方战斗机攻击红方，红方战斗机反击")
+    assert "aam" in laydown.platforms[0].equipment
+    assert "aam" in laydown.platforms[1].equipment
+
+
+def test_fire_equipment_does_not_arm_unmentioned_side():
+    """只有红方攻击时，不应给蓝方凭空补武器。"""
+    from afsim_lg.domain.rules.equipment import _apply_fire_equipment
+
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", domain="air", equipment=["radar"]),
+            P(name="blue_fighter", side="blue", domain="air", equipment=["radar"]),
+        ]
+    )
+    _apply_fire_equipment(laydown, "红方战斗机攻击蓝方")
+    assert "aam" in laydown.platforms[0].equipment
+    assert "aam" not in laydown.platforms[1].equipment
+
+
 def test_function_checks_skip_without_opponent():
     """单平台场景没有对端，不该要求探测或通信事件。"""
     solo = Laydown(

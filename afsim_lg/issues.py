@@ -114,16 +114,9 @@ def patch_context(laydown, issues: list[Issue]) -> dict:
         return {}
     platforms = []
     for platform in laydown.platforms:
-        item = {
-            "name": platform.name,
-            "side": platform.side,
-            "role": platform.role,
-            "domain": platform.domain,
-        }
-        for name in sorted(fields):
-            if name in type(platform).model_fields:
-                item[name] = getattr(platform, name)
-        platforms.append(item)
+        include = {"name", "side", "role", "domain"}
+        include.update(name for name in fields if name in type(platform).model_fields)
+        platforms.append(platform.model_dump(include=include))
     return {"platforms": platforms}
 
 

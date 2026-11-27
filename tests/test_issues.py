@@ -1,5 +1,7 @@
 """稳定错误码与修复分流契约。"""
 
+import json
+
 import pytest
 
 from afsim_lg.issues import (
@@ -89,3 +91,25 @@ def test_patch_context_contains_only_routed_fields():
     assert platform["count"] == 4
     assert "route" not in platform
     assert platform["name"] == "red_fighter"
+
+
+def test_patch_context_is_json_serializable():
+    """几何修复上下文里的 route 必须转成字典，不能直接塞 Waypoint 对象。"""
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[Waypoint(lat=30, lon=120)],
+            )
+        ]
+    )
+    issue = Issue("GEOMETRY_MISMATCH", "platforms[*].route", "航路", "位置错误")
+
+    context = patch_context(laydown, [issue])
+
+    assert context["platforms"][0]["route"] == [
+        {"lat": 30.0, "lon": 120.0, "alt_m": 0.0, "speed_kts": None}
+    ]
+    json.dumps(context)
