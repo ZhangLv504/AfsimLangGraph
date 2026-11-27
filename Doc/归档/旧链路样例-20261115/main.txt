@@ -1,0 +1,29 @@
+radar_signature FIGHTER_RADAR_SIGNATURE
+  constant 10 m^2
+end_radar_signature
+
+platform_type TARGET_TYPE WSF_PLATFORM
+   side blue
+   icon F-18E
+   radar_signature FIGHTER_RADAR_SIGNATURE
+   mover WSF_AIR_MOVER
+      debug
+      print_route true
+      maximum_radial_acceleration 150 g
+      maximum_linear_acceleration 150 g
+   end_mover
+end_platform_type
+
+platform test_aircraft TARGET_TYPE
+   side blue
+   route
+      position 30:00:00n 120:00:00e altitude 10000 ft msl
+         speed 300 kts
+      position 30:30:00n 120:30:00e altitude 10000 ft msl
+         speed 300 kts
+   end_route
+end_platform
+
+random_seed 1
+end_time 60 sec
+log_file output/minimal_test.log

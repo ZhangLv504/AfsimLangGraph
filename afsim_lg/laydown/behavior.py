@@ -18,7 +18,6 @@ from afsim_lg.laydown.script_api import (
 from afsim_lg.laydown.render import instance_names
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.llm import chat
-from afsim_lg.rag.index import search
 
 BEHAVIOR_SYSTEM = """你在已有 AFSIM 工程上追加行为逻辑。平台和装备都已定义好，只缺交互逻辑。
 
@@ -130,8 +129,14 @@ def _platform_catalog(laydown: Laydown) -> str:
 
 
 def _reference_hits(requirement: str) -> str:
-    """检索行为相关的语法片段，作为写法的参考。"""
+    """检索行为相关的语法片段，作为写法的参考。
+
+    检索栈（chromadb）是可选依赖，导入失败与检索失败都按“没有参考片段”处理：
+    行为生成本身只依赖平台清单与脚本白名单，不该因为装不上向量库就不可用。
+    """
     try:
+        from afsim_lg.rag.index import search
+
         hits = search(requirement, k=3)
     except Exception:  # noqa: BLE001 - 检索失败不该阻断生成
         return ""

@@ -11,7 +11,6 @@ from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
 from afsim_lg.laydown.build import deploy
 from afsim_lg.missile_probe import run_probe
-from afsim_lg.rag.index import build_index, search
 from afsim_lg.regression import CASES, run_all
 from afsim_lg.router import detect_mode
 
@@ -119,10 +118,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(_mission_dict(result), indent=2, ensure_ascii=False))
         return 0 if result.ok else 1
     if args.command == "index":
+        # 检索栈（chromadb）是可选依赖：延迟到分支内导入，只装 core 时其余入口照常可用
+        from afsim_lg.rag.index import build_index
+
         stats = build_index(get_settings().project_root / "afsim-tools", rebuild=args.rebuild)
         print(json.dumps(asdict(stats), indent=2, ensure_ascii=False))
         return 0
     if args.command == "search":
+        from afsim_lg.rag.index import search
+
         where = {"skill": args.skill} if args.skill else None
         hits = search(args.query, k=args.k, where=where)
         for i, hit in enumerate(hits, 1):
