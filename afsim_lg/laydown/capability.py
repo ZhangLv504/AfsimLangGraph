@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from afsim_lg.domain.tactics import TIER3_GATES
 from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
 from afsim_lg.laydown.render import ARTILLERY_TABLES, MORTAR_TABLES, ROCKET_TABLES
 
@@ -43,7 +44,15 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (
         re.compile(r"A\s*射\s*B\s*导|协同制导|中继制导|协同交战|CEC", re.IGNORECASE),
         "cooperative_engagement",
-        "A射B导/协同交战需要验证导弹中段上行链，当前尚未接入",
+        TIER3_GATES["cooperative_engagement"] + "；当前未开放",
+    ),
+    (
+        re.compile(
+            r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
+            re.IGNORECASE,
+        ),
+        "dynamic_sead_jamming",
+        TIER3_GATES["dynamic_sead_jamming"] + "；当前未开放",
     ),
     (
         re.compile(r"(箔条|红外诱饵|有源诱饵)"),

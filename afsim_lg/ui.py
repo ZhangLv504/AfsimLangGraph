@@ -25,7 +25,96 @@ from PySide6.QtWidgets import (
 )
 
 from afsim_lg.config import get_settings
+from afsim_lg.domain.tactics import TIER3_GATES
 from afsim_lg.laydown.build import deploy
+
+_SIDE_LABELS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
+_SELECTOR_LABELS = {
+    "side": "阵营",
+    "group": "平台组",
+    "slot": "实例槽位",
+    "trigger_target": "触发目标",
+    "nearest_hostile": "最近敌方",
+}
+_TRIGGER_LABELS = {
+    "on_start": "仿真开始",
+    "on_time": "到达时刻",
+    "on_detect": "建立探测",
+    "on_in_range": "进入射程",
+    "on_track_received": "收到共享航迹",
+}
+_ACTION_LABELS = {
+    "set_altitude_profile": "设置高度剖面",
+    "sensor_off": "关闭传感器",
+    "sensor_on": "开启传感器",
+    "hold_fire": "保持停火",
+    "engage_target": "交战",
+    "share_track": "共享航迹",
+    "maneuver_intercept": "截击机动",
+    "maneuver_escort": "伴随机动",
+}
+
+
+def _format_selector(selector: dict | None) -> str:
+    if not isinstance(selector, dict):
+        return "—"
+    kind = str(selector.get("kind") or "")
+    label = _SELECTOR_LABELS.get(kind, kind or "—")
+    parts = [label]
+    side = selector.get("side")
+    if side:
+        parts.append(_SIDE_LABELS.get(str(side), str(side)))
+    platform = selector.get("platform_name")
+    if platform:
+        parts.append(str(platform))
+    slot = selector.get("slot")
+    if slot:
+        parts.append(str(slot))
+    return " / ".join(parts)
+
+
+def _format_trigger(trigger: dict | None) -> str:
+    if not isinstance(trigger, dict):
+        return "—"
+    kind = str(trigger.get("type") or "")
+    parts = [_TRIGGER_LABELS.get(kind, kind or "—")]
+    if trigger.get("time_sec") is not None:
+        parts.append(f"{trigger['time_sec']:g}s")
+    if trigger.get("range_km") is not None:
+        parts.append(f"{trigger['range_km']:g}km")
+    if trigger.get("observer"):
+        parts.append(f"观察者={_format_selector(trigger['observer'])}")
+    if trigger.get("target"):
+        parts.append(f"目标={_format_selector(trigger['target'])}")
+    return "；".join(parts)
+
+
+def _format_action(action: dict) -> str:
+    op = str(action.get("op") or "")
+    parts = [_ACTION_LABELS.get(op, op or "—")]
+    for key, label in (
+        ("target", "目标"),
+        ("protect", "保护对象"),
+        ("sensor", "传感器"),
+        ("weapon", "武器"),
+        ("profile", "剖面"),
+    ):
+        value = action.get(key)
+        if value:
+            parts.append(f"{label}={_format_selector(value) if key in {'target', 'protect'} else value}")
+    for key, label, unit in (
+        ("altitude_m", "高度", "m"),
+        ("speed_mps", "速度", "m/s"),
+        ("duration_sec", "持续", "s"),
+        ("count", "次数", ""),
+        ("interval_sec", "间隔", "s"),
+        ("frequency_mhz", "频率", "MHz"),
+        ("bandwidth_mhz", "带宽", "MHz"),
+    ):
+        value = action.get(key)
+        if value is not None:
+            parts.append(f"{label}={value:g}{unit}")
+    return "；".join(parts)
 
 
 class DeployWorker(QThread):
@@ -122,6 +211,8 @@ class MainWindow(QMainWindow):
             ("sides", "阵营"),
             ("mission", "mission"),
             ("evidence", "事件证据"),
+            ("behavior", "战术行为"),
+            ("residual", "语义残差"),
             ("attempts", "尝试轮数"),
             ("run_dir", "运行目录"),
             ("manifest", "manifest"),
@@ -138,6 +229,14 @@ class MainWindow(QMainWindow):
         self.checks_tree.setRootIsDecorated(False)
         self.checks_tree.header().stretchLastSection()
         self.result_tabs.addTab(self.checks_tree, "检查项")
+
+        self.behavior_tree = QTreeWidget(central)
+        self.behavior_tree.setObjectName("behaviorTree")
+        self.behavior_tree.setHeaderLabels(["项目", "状态", "说明"])
+        self.behavior_tree.setColumnWidth(0, 280)
+        self.behavior_tree.setColumnWidth(1, 110)
+        self.behavior_tree.header().stretchLastSection()
+        self.result_tabs.addTab(self.behavior_tree, "战术行为")
         layout.addWidget(self.result_tabs)
 
         bottom_row = QHBoxLayout()
@@ -182,6 +281,7 @@ class MainWindow(QMainWindow):
         for label in self.summary_labels.values():
             label.setText("—")
         self.checks_tree.clear()
+        self.behavior_tree.clear()
         self.open_dir_button.setEnabled(False)
         self.result_tabs.setCurrentIndex(0)
 
@@ -226,6 +326,8 @@ class MainWindow(QMainWindow):
         sides = sorted({str(item.get("side")) for item in platforms if item.get("side")})
         mission = report.get("mission") or {}
         evidence = report.get("evidence") or {}
+        behavior = report.get("behavior") or {}
+        residual = report.get("behavior_residual") or {}
         run_dir_value = str(report.get("run_dir") or "")
         run_dir = Path(run_dir_value) if run_dir_value else None
         manifest = run_dir / "manifest.json" if run_dir else None
@@ -246,6 +348,8 @@ class MainWindow(QMainWindow):
             "sides": "、".join(sides) or "—",
             "mission": "通过" if mission.get("ok") else "失败",
             "evidence": "，".join(evidence_parts),
+            "behavior": f"{behavior.get('mode', '未启用')} / {len(behavior.get('rules') or [])} 条规则",
+            "residual": f"{residual.get('unmapped', 0)} 条未映射",
             "attempts": str(report.get("attempts", 0)),
             "run_dir": run_dir_value or "—",
             "manifest": str(manifest) if manifest else "—",
@@ -270,7 +374,186 @@ class MainWindow(QMainWindow):
             )
             item.setForeground(1, QColor("#15803d" if ok else "#b91c1c"))
             self.checks_tree.addTopLevelItem(item)
+        self._render_behaviors(report)
         self.open_dir_button.setEnabled(run_dir is not None and run_dir.is_dir())
+
+    def _add_behavior_item(
+        self,
+        parent: QTreeWidgetItem | None,
+        name: str,
+        status: str,
+        detail: str,
+    ) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([name, status, detail])
+        colors = {
+            "passed": "#15803d",
+            "exact": "#15803d",
+            "通过": "#15803d",
+            "approximated": "#a16207",
+            "近似": "#a16207",
+            "unsupported": "#c2410c",
+            "未开放": "#c2410c",
+            "failed": "#b91c1c",
+            "失败": "#b91c1c",
+        }
+        color = colors.get(status, "#475569")
+        item.setForeground(1, QColor(color))
+        if parent is None:
+            self.behavior_tree.addTopLevelItem(item)
+        else:
+            parent.addChild(item)
+        return item
+
+    def _render_behaviors(self, report: dict) -> None:
+        self.behavior_tree.clear()
+        behavior = report.get("behavior") or {}
+        residual = report.get("behavior_residual") or {}
+        mode = str(behavior.get("mode") or "未启用")
+        edited = behavior.get("edited_platforms") or []
+        channel = self._add_behavior_item(
+            None,
+            "行为通道",
+            mode,
+            "编辑平台：" + "、".join(edited) if edited else "没有平台级行为片段",
+        )
+        channel.setExpanded(True)
+
+        for rule in behavior.get("rules") or []:
+            rule_id = str(rule.get("id") or "未命名规则")
+            resolution = str(rule.get("resolution") or "exact")
+            rule_item = self._add_behavior_item(
+                channel,
+                rule_id,
+                resolution,
+                str(rule.get("source_quote") or ""),
+            )
+            self._add_behavior_item(
+                rule_item, "执行者", "信息", _format_selector(rule.get("actor"))
+            )
+            self._add_behavior_item(
+                rule_item, "触发条件", "信息", _format_trigger(rule.get("trigger"))
+            )
+            initial = rule.get("initial_state") or []
+            if initial:
+                self._add_behavior_item(
+                    rule_item, "初始状态", "信息", "、".join(initial)
+                )
+            for action in rule.get("actions") or []:
+                self._add_behavior_item(
+                    rule_item, "动作", "信息", _format_action(action)
+                )
+            note = rule.get("approximation_note")
+            if resolution == "approximated":
+                self._add_behavior_item(
+                    rule_item,
+                    "近似说明",
+                    "approximated",
+                    str(note or "该规则未提供近似说明"),
+                )
+
+        profiles = behavior.get("altitude_profiles") or []
+        if profiles:
+            profile_group = self._add_behavior_item(
+                channel, "高度剖面", "信息", f"{len(profiles)} 个平台声明"
+            )
+            for profile in profiles:
+                note = (
+                    "无 DTED 地形数据，不含真实地形遮蔽"
+                    if profile.get("profile") == "low"
+                    else "按声明剖面渲染"
+                )
+                self._add_behavior_item(
+                    profile_group,
+                    str(profile.get("platform") or ""),
+                    "approximated" if profile.get("profile") == "low" else "信息",
+                    f"{profile.get('profile')}；{note}",
+                )
+
+        expansions = behavior.get("macro_expansions") or []
+        if expansions:
+            expansion_group = self._add_behavior_item(
+                channel, "宏展开", "信息", f"{len(expansions)} 条"
+            )
+            for expansion in expansions:
+                status = str(expansion.get("resolution") or "信息")
+                detail = (
+                    f"tier={expansion.get('tier')}；"
+                    f"actions={' → '.join(_ACTION_LABELS.get(str(op), str(op)) for op in expansion.get('actions') or [])}"
+                )
+                if expansion.get("approximation_note"):
+                    detail += f"；{expansion['approximation_note']}"
+                self._add_behavior_item(
+                    expansion_group,
+                    str(expansion.get("macro_key") or expansion.get("rule_id") or ""),
+                    status,
+                    detail,
+                )
+
+        unmapped: dict[str, str] = {}
+        for item in behavior.get("unmapped") or []:
+            quote = str(item.get("source_quote") or "")
+            unmapped[quote] = str(item.get("reason") or "未映射行为")
+        for clause in residual.get("clauses") or []:
+            if clause.get("kind") == "behavior" and not clause.get("consumed"):
+                text = str(clause.get("text") or "")
+                unmapped.setdefault(text, "子句级残差审计未覆盖")
+        residual_group = self._add_behavior_item(
+            channel,
+            "未映射残差",
+            "失败" if unmapped else "通过",
+            f"{len(unmapped)} 条",
+        )
+        for quote, reason in unmapped.items():
+            self._add_behavior_item(
+                residual_group, quote, "unsupported", reason
+            )
+
+        behavior_checks = [
+            check
+            for check in report.get("checks") or []
+            if str(check.get("name") or "").startswith("行为")
+        ]
+        if behavior_checks:
+            evidence_group = self._add_behavior_item(
+                channel, "因果验收", "信息", f"{len(behavior_checks)} 项"
+            )
+            for check in behavior_checks:
+                self._add_behavior_item(
+                    evidence_group,
+                    str(check.get("name") or ""),
+                    "通过" if check.get("ok") else "失败",
+                    str(check.get("detail") or ""),
+                )
+
+        capabilities = report.get("capabilities") or {}
+        capability_items = capabilities.get("items") or []
+        if capability_items:
+            capability_group = self._add_behavior_item(
+                channel, "能力边界", "信息", f"{len(capability_items)} 项"
+            )
+            for item in capability_items:
+                self._add_behavior_item(
+                    capability_group,
+                    str(item.get("category") or ""),
+                    str(item.get("status") or "信息"),
+                    f"{item.get('text')}：{item.get('reason')}",
+                )
+
+        gate_group = self._add_behavior_item(
+            None, "第 3 梯队准入门禁", "未开放", "未通过探针前保持 unsupported / hard block"
+        )
+        gate_group.setExpanded(True)
+        gate_labels = {
+            "dynamic_sead_jamming": "动态 SEAD",
+            "cooperative_engagement": "A射B导",
+        }
+        for key, reason in TIER3_GATES.items():
+            self._add_behavior_item(
+                gate_group,
+                f"{gate_labels[key]}（{key}）",
+                "unsupported",
+                reason + "；当前未开放",
+            )
 
     def _open_run_dir(self) -> None:
         if self.report is None:

@@ -37,6 +37,9 @@ def _laydown_summary(report: dict, explain: bool = False) -> dict:
         "parse_error": report["parse_error"],
         "platforms": len(report["laydown"]["platforms"]),
         "behavior": report.get("behavior", {}),
+        "behavior_residual": report.get(
+            "behavior_residual", {"clauses": [], "unmapped": 0}
+        ),
         "sides": sorted({p["side"] for p in report["laydown"]["platforms"]}),
         "mission": report["mission"],
         "checks": report["checks"],

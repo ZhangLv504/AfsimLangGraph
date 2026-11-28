@@ -291,6 +291,14 @@ def test_scan_cooperative_engagement_is_hard_unsupported():
         assert [item.category for item in report.hard] == ["cooperative_engagement"]
 
 
+def test_scan_dynamic_sead_is_hard_unsupported_until_probe_evidence():
+    report = scan("红方电子战飞机发现辐射源后实施动态电子压制，仿真 120 秒")
+    assert [item.category for item in report.hard] == ["dynamic_sead_jamming"]
+    reason = report.hard[0].reason
+    assert "StartJamming" in reason
+    assert "Noise_J/N >= 10 dB" in reason
+
+
 def test_scan_terrain_masking_is_approximated():
     """无 DTED 时地形掩蔽/贴地飞行只能近似。"""
     report = scan("红方 1 架战斗机贴地飞行利用地形遮挡接近，仿真 120 秒")

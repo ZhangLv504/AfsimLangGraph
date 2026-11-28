@@ -214,6 +214,17 @@ TACTIC_MACRO_BY_KEY: dict[str, TacticMacro] = {
     macro.key: macro for macro in TACTIC_MACROS
 }
 
+TIER3_GATES: dict[str, str] = {
+    "dynamic_sead_jamming": (
+        "需先证明 ESM 发现辐射源后能读取频率/带宽并触发 StartJamming，"
+        "且 events.evt 出现 Noise_J/N >= 10 dB"
+    ),
+    "cooperative_engagement": (
+        "需先证明脱离 WSF_PERFECT_TRACKER 后，使用 WSF_UPLINK_PROCESSOR "
+        "完成无发射雷达照射的中段制导并命中"
+    ),
+}
+
 
 class BehaviorSpecPayload(BaseModel):
     """Stage 2 普通 JSON 抽取结果，仅包含三个行为相关列表。"""

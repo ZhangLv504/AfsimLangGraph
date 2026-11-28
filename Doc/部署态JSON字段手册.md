@@ -408,6 +408,8 @@
 | `status` | `str` | `passed` / `failed` / `unsupported`；`passed` 要求 `parse_error` 为空、`mission.ok` 且所有检查通过；硬拦与软拦均可为 `unsupported`，但硬拦不生成工程，软拦保留降级工程 |
 | `parse_error` | `str` | 模型解析/语义校验最终失败时的错误文本；成功为 `""` |
 | `laydown` | `object` | 第 1 节的完整结构 |
+| `behavior` | `object` | 行为通道审计：`mode`、`edited_platforms`、`rules`、`altitude_profiles`、`macro_expansions`、`unmapped`；编译失败时有 `error` |
+| `behavior_residual` | `object` | 子句级残差审计：`clauses[]`（`text/span/kind/consumed/source`）与未映射数量 `unmapped` |
 | `contract` | `object` | 第 2 节的契约 |
 | `mission` | `object` | 见 4.2 |
 | `checks` | `list[object]` | 见 4.3 |
@@ -508,14 +510,18 @@
 | `雷达挂载` | 有雷达、但敌方都在探测距离外 | 恒 `true`；替代「雷达探测」，避免安静场景误判 | `敌方最近 300 km，超出 148 km 探测距离，只验挂载` |
 | `海陆位置` | 存在 `NAVAL_ROLES` 平台 | **整条航路**都不在陆地：归一化先把整场景平移入海，再把仍在陆地的中途点挪到最近海面，纠偏后仍落在陆地才判失败 | `red_destroyer 航路点 2 在陆地（30.05, 120.60）` |
 
-行为层（仅 `build` 判定需要片段时）：
+行为层：
 
 | `name` | 触发条件 | 判定 |
 | --- | --- | --- |
-| `行为片段` | 总会出现 | 片段非空（生成 3 次仍不合规时记失败原因） |
-| `行为目标` | 片段里有 `edit platform` | 被编辑的平台名必须真实存在于渲染出的 `main.txt` 实例行 |
-| `行为开火` | 片段里出现 `Fire(` | `evidence.fires > 0`，防止"写了脚本但条件永不满足" |
-| `行为干扰` | 片段里出现 `StartJamming(` | `evidence.jammings > 0` |
+| `行为目标` | 受控规则含 `engage_target` | 实际 `WEAPON_FIRED.actor/target` 与规则选择器精确匹配 |
+| `行为时序` | 受控规则含条件反击/定时动作 | 首次发射不早于真实探测或指定触发时刻；`hold_fire` 期间无偷跑 |
+| `行为开关机` | EMCON 规则 | 传感器初始 `off`，触发后出现 `SENSOR_TURNED_ON`，触发前无主动探测 |
+| `行为低空` | 低空剖面 | 对应生成平台高度为 400 m MSL，并保留无 DTED 近似说明 |
+| `行为协同` | 僚机掩护/航迹共享 | 长→僚消息 `Number/Type/TrackId` 配对，僚机发射不早于首次收航迹 |
+| `行为机动` | 僚机掩护/截击 | 触发后位移 >500 m 或航向变化 >5°，且与长机距离 ≤50 km |
+| `行为残差` | 存在未映射行为子句 | 恒 `false`，逐条列出原文与原因 |
+| `行为片段` | 旧自由片段通道 | 片段非空且编辑平台真实存在；受控通道另显示编辑平台清单 |
 
 判定：`status = passed` 当且仅当 `parse_error` 为空 **且** `mission.ok` **且** 所有检查项 `ok`。
 
@@ -580,6 +586,8 @@
 | `run_dir` | 运行目录 |
 | `parse_error` | 解析错误（同报告） |
 | `platforms` | **整数**：平台声明条数（注意不是实例数） |
+| `behavior` | 同 manifest 的行为通道审计，含规则清单、宏展开、近似说明与未映射项 |
+| `behavior_residual` | 同 manifest 的子句级残差审计 |
 | `sides` | **排序后的数组**：出现过的阵营 |
 | `mission` | 同 4.2 |
 | `checks` | 同 4.3 |
@@ -588,6 +596,10 @@
 | `manifest` | 报告文件绝对路径 |
 
 与 `manifest.json` 的差异只有四处：`platforms` 由数组压成计数、`sides` 由内部派生改为显式输出、`laydown`/`contract`/`requirement` 不打印（完整内容看报告）、`capabilities` 直接透传。
+
+### 5.1 GUI 审计展示
+
+PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，直接展示 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 中既有信息，不在 UI 内重算结论。第 3 梯队门禁显示 `dynamic_sead_jamming` 与 `cooperative_engagement` 当前均为 `unsupported`，并列出开放前必须提供的真引擎证据。
 
 ---
 

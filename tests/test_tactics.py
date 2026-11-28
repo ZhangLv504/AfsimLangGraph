@@ -19,6 +19,7 @@ from afsim_lg.domain.tactics import (
     Selector,
     SelectorKind,
     TacticMacro,
+    TIER3_GATES,
     TriggerSpec,
     TriggerType,
     UnmappedBehavior,
@@ -319,6 +320,17 @@ def test_tactic_macro_registry_metadata_and_immutability():
     assert low_alt.actions == (ActionSpec(op="set_altitude_profile", profile="low"),)
     with pytest.raises(FrozenInstanceError):
         low_alt.tier = 2
+
+
+def test_tier3_gates_require_explicit_engine_evidence():
+    assert set(TIER3_GATES) == {
+        "dynamic_sead_jamming",
+        "cooperative_engagement",
+    }
+    assert "StartJamming" in TIER3_GATES["dynamic_sead_jamming"]
+    assert "Noise_J/N >= 10 dB" in TIER3_GATES["dynamic_sead_jamming"]
+    assert "WSF_PERFECT_TRACKER" in TIER3_GATES["cooperative_engagement"]
+    assert "WSF_UPLINK_PROCESSOR" in TIER3_GATES["cooperative_engagement"]
 
 
 def test_wingman_cover_is_an_approximated_communication_macro():

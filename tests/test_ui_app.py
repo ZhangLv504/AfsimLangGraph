@@ -31,6 +31,13 @@ def _wait_for(predicate, timeout=3.0):
     return True
 
 
+def _tree_text(item):
+    parts = [item.text(0), item.text(1), item.text(2)]
+    for index in range(item.childCount()):
+        parts.extend(_tree_text(item.child(index)))
+    return parts
+
+
 def _report(tmp_path, status="passed"):
     return {
         "run_id": "ui-test",
@@ -155,4 +162,122 @@ def test_window_stays_responsive_while_worker_runs(qapp, tmp_path, monkeypatch):
 
     assert _wait_for(lambda: window.report is not None and window.send_button.isEnabled())
     assert window.send_button.isEnabled()
+    window.close()
+
+
+def test_behavior_tab_exposes_rules_expansion_residual_and_evidence(qapp, tmp_path):
+    window = ui.MainWindow()
+    report = _report(tmp_path, status="failed")
+    report["behavior"] = {
+        "mode": "controlled",
+        "edited_platforms": ["red_fighter_2"],
+        "rules": [
+            {
+                "id": "wingman_cover_1",
+                "source_quote": "由僚机掩护并反击",
+                "actor": {
+                    "kind": "slot",
+                    "platform_name": "red_fighter",
+                    "slot": "wingman",
+                },
+                "initial_state": ["hold_fire"],
+                "trigger": {
+                    "type": "on_track_received",
+                    "target": {"kind": "nearest_hostile", "side": "blue"},
+                },
+                "actions": [
+                    {"op": "share_track"},
+                    {"op": "maneuver_escort"},
+                    {"op": "engage_target", "target": {"kind": "trigger_target"}},
+                ],
+                "resolution": "approximated",
+                "approximation_note": "简单伴随占位，不建模复杂队形",
+            }
+        ],
+        "altitude_profiles": [{"platform": "blue_fighter", "profile": "low"}],
+        "macro_expansions": [
+            {
+                "rule_id": "wingman_cover_1",
+                "macro_key": "wingman_cover",
+                "tier": 2,
+                "actions": ["share_track", "maneuver_escort", "engage_target"],
+                "resolution": "approximated",
+                "approximation_note": "共享航迹后伴随占位",
+            }
+        ],
+        "unmapped": [
+            {"source_quote": "实施复杂协同", "reason": "词库未覆盖"}
+        ],
+    }
+    report["behavior_residual"] = {
+        "clauses": [
+            {
+                "text": "保留未解析条件",
+                "span": [0, 7],
+                "kind": "behavior",
+                "consumed": False,
+                "source": "",
+            }
+        ],
+        "unmapped": 1,
+    }
+    report["checks"].append(
+        {"name": "行为协同", "ok": True, "detail": "长机航迹共享先于僚机发射"}
+    )
+    report["capabilities"] = {
+        "items": [
+            {
+                "status": "approximated",
+                "category": "low_alt_penetration",
+                "text": "低空突防",
+                "reason": "无 DTED",
+            }
+        ],
+        "approximated": 1,
+        "unsupported": 0,
+    }
+
+    window._render_report(report)
+
+    assert window.result_tabs.count() == 3
+    assert window.result_tabs.tabText(2) == "战术行为"
+    assert "1 条规则" in window.summary_labels["behavior"].text()
+    text = "\n".join(
+        part
+        for index in range(window.behavior_tree.topLevelItemCount())
+        for part in _tree_text(window.behavior_tree.topLevelItem(index))
+    )
+    for fragment in (
+        "wingman_cover_1",
+        "由僚机掩护并反击",
+        "收到共享航迹",
+        "伴随机动",
+        "共享航迹 → 伴随机动 → 交战",
+        "简单伴随占位，不建模复杂队形",
+        "实施复杂协同",
+        "保留未解析条件",
+        "长机航迹共享先于僚机发射",
+        "low_alt_penetration",
+        "动态 SEAD",
+        "A射B导",
+        "Noise_J/N >= 10 dB",
+        "WSF_UPLINK_PROCESSOR",
+    ):
+        assert fragment in text
+    window.close()
+
+
+def test_behavior_tab_always_shows_tier3_gates_without_controlled_rules(qapp, tmp_path):
+    window = ui.MainWindow()
+    window._render_report(_report(tmp_path))
+
+    text = "\n".join(
+        part
+        for index in range(window.behavior_tree.topLevelItemCount())
+        for part in _tree_text(window.behavior_tree.topLevelItem(index))
+    )
+    assert "第 3 梯队准入门禁" in text
+    assert "当前未开放" in text
+    assert "dynamic_sead_jamming" in text
+    assert "cooperative_engagement" in text
     window.close()

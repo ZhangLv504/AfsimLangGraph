@@ -1905,6 +1905,12 @@ def _attempt(
         behavior = {
             "mode": "controlled",
             "edited_platforms": list(compiled.edited_platforms),
+            "rules": [rule.model_dump() for rule in laydown.behaviors],
+            "altitude_profiles": [
+                {"platform": platform.name, "profile": platform.altitude_profile}
+                for platform in laydown.platforms
+                if platform.altitude_profile is not None
+            ],
             "macro_expansions": list(compiled.macro_expansions),
             "unmapped": [item.model_dump() for item in laydown.unmapped_behaviors],
         }

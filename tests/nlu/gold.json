@@ -3679,7 +3679,7 @@
         }
       ],
       "unsupported_items": [
-        "A射B导/协同交战需要验证导弹中段上行链，当前尚未接入"
+        "A射B导：需先证明脱离 WSF_PERFECT_TRACKER 后，使用 WSF_UPLINK_PROCESSOR 完成无发射雷达照射的中段制导并命中；当前未开放"
       ],
       "duration_sec": 120,
       "note": "S46-1：协同制导在独立探针前硬拦"
@@ -3862,6 +3862,26 @@
       ],
       "duration_sec": 240,
       "note": "S46-2 靶例变体：不含僚机机动，验证定向攻击、探测后反击与低空剖面"
+    },
+    {
+      "id": "g135-dynamic-sead",
+      "requirement": "红方 1 架电子战飞机发现辐射源后实施动态电子压制，仿真 120 秒",
+      "expected_status": "unsupported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "ew_aircraft",
+          "count": 1
+        }
+      ],
+      "unsupported_items": [
+        "动态 SEAD：需先证明 ESM 发现辐射源后能读取频率/带宽并触发 StartJamming，且 events.evt 出现 Noise_J/N >= 10 dB；当前未开放"
+      ],
+      "duration_sec": 120,
+      "note": "S46-4：动态 ESM→Jamming 闭环在独立探针前硬拦"
     }
   ]
 }
