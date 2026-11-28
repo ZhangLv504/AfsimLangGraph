@@ -777,6 +777,16 @@ def _route_block(route: list[Waypoint], indent: str) -> list[str]:
     return lines
 
 
+def _route_with_profile(platform: PlatformSpec, route: list[Waypoint]) -> list[Waypoint]:
+    """低空突防只改高度剖面；无 DTED 时不声称地形遮蔽。"""
+    if getattr(platform, "altitude_profile", None) != "low":
+        return route
+    return [
+        Waypoint(lat=point.lat, lon=point.lon, alt_m=400.0, speed_kts=point.speed_kts)
+        for point in route
+    ]
+
+
 def _missile_globals(equipment: set[str]) -> list[str]:
     """导弹平台与武器定义：只有平台真的挂了火力才输出。
 
@@ -1468,12 +1478,20 @@ def _shooter_block(
         "   end_processor",
     ]
 
-def _radar_block(frequency_mhz: float, range_km: float | None) -> list[str]:
+def _radar_block(
+    frequency_mhz: float,
+    range_km: float | None,
+    *,
+    reports_side: bool = False,
+    initially_on: bool = True,
+) -> list[str]:
     """搜索雷达：与 blocks 里验证过的参数一致，频率与探测距离按想定替换。
 
     Args:
         frequency_mhz: 工作频率。
         range_km: 需求给出的探测距离（公里）；None 时用模板默认 80 nm。
+        reports_side: 是否让航迹携带敌我阵营，受控行为编译器按需开启。
+        initially_on: 传感器初始状态；EMCON 初始静默时写 off。
 
     Returns:
         渲染出的 sensor 块行。
@@ -1495,8 +1513,9 @@ def _radar_block(frequency_mhz: float, range_km: float | None) -> list[str]:
         "      reports_location",
         "      reports_velocity",
         "      reports_bearing",
+        *(["      reports_side"] if reports_side else []),
         "      internal_link track_proc",
-        "      on",
+        "      on" if initially_on else "      off",
         "      transmitter",
         "         antenna_pattern SEARCH_ANTENNA",
         "         power 200 kw",
@@ -1859,7 +1878,10 @@ def _lon_text(lon: float) -> str:
 
 
 def _platform_type_block(
-    platform: PlatformSpec, frequency_mhz: float, range_km: float | None
+    platform: PlatformSpec,
+    frequency_mhz: float,
+    range_km: float | None,
+    controls=None,
 ) -> list[str]:
     """渲染一个 platform_type：mover + 装备组件。"""
     model = model_by_key(platform.model)
@@ -1883,6 +1905,8 @@ def _platform_type_block(
         lines += _radar_block(
             frequency_mhz,
             range_km or (model.radar_range_km if model else None),
+            reports_side=platform.name in getattr(controls, "reports_side", frozenset()),
+            initially_on=platform.name not in getattr(controls, "radar_off", frozenset()),
         )
     if "eoir" in platform.equipment:
         lines += _eoir_block()
@@ -1935,7 +1959,7 @@ def _platform_type_block(
             platform.reload_increment,
         )
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
-    if fire_items:
+    if fire_items and platform.name not in getattr(controls, "skip_shooter", frozenset()):
         primary = fire_items[0]
         direct = primary in ("gun", "spaa")
         anti_radiation = primary == "arm"
@@ -2067,11 +2091,23 @@ def _platform_instance(
         # 卫星用轨道初态代替航路，位置/朝向都从 mover 出
         point = route[0] if route else Waypoint(lat=30.0, lon=120.0)
         return _space_instance_block(platform, name, point, creation_sec)
+    route = _route_with_profile(platform, route)
     lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
     # 编成：链根报自己（`SELF`），其余报上级；没有编成时整行不输出
     if platform.org_per_unit > 0 and total_instances(platform) > 1:
         target = command_chain_target(platform, index)
         lines.append(f"   command_chain ARMY {target or 'SELF'}")
+    elif platform.member_roles and index < len(platform.member_roles):
+        role = platform.member_roles[index]
+        if role == "leader":
+            target = "SELF"
+        elif "leader" in platform.member_roles:
+            leader_index = platform.member_roles.index("leader")
+            target = instance_names(platform)[leader_index]
+        else:
+            target = f"{platform.name}_1"
+        lines.append(f"   commander {target}")
+        lines.append(f"   command_chain ARMY {target}")
     # 静止平台没有航路，朝向只能靠 heading 命令表达；有航路时首段方向
     # 已经决定了朝向，这里再写一次也不会冲突（引擎按最后一条命令生效）。
     if platform.heading_deg is not None:
@@ -2202,9 +2238,17 @@ def render(laydown: Laydown) -> dict[str, str]:
     seen: dict[str, PlatformSpec] = {}
     for platform in laydown.platforms:
         seen.setdefault(type_name(platform), platform)
+    controls = None
+    if getattr(laydown, "behaviors", None):
+        from afsim_lg.laydown.behavior_compiler import behavior_controls
+
+        controls = behavior_controls(laydown)
     for platform in seen.values():
         lines += _platform_type_block(
-            platform, laydown.radar_frequency_mhz, laydown.radar_range_km
+            platform,
+            laydown.radar_frequency_mhz,
+            laydown.radar_range_km,
+            controls,
         )
         lines.append("")
 
@@ -2223,9 +2267,12 @@ def render(laydown: Laydown) -> dict[str, str]:
             )
             lines.append("")
 
+    event_names = list(EVENT_ENABLES)
+    if getattr(laydown, "behaviors", None):
+        event_names += ["SENSOR_TURNED_OFF", "SENSOR_TURNED_ON"]
     lines.append("event_output")
     lines.append("   file output/events.evt")
-    lines += [f"   enable {name}" for name in EVENT_ENABLES]
+    lines += [f"   enable {name}" for name in event_names]
     lines.append("end_event_output")
     lines.append("")
     lines.append(f"end_time {laydown.duration_sec:g} sec")

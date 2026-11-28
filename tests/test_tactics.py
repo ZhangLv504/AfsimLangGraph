@@ -1,0 +1,404 @@
+"""阶段 46 S46-2 战术 IR 的 schema、选择器与宏展开测试。"""
+
+import json
+from dataclasses import FrozenInstanceError, fields
+from typing import get_args
+
+import pytest
+from pydantic import ValidationError
+
+from afsim_lg.domain.tactics import (
+    TACTIC_MACRO_BY_KEY,
+    TACTIC_MACROS,
+    ActionOp,
+    ActionSpec,
+    AltitudeProfileSpec,
+    BehaviorRule,
+    BehaviorSpecPayload,
+    MemberSlot,
+    Selector,
+    SelectorKind,
+    TacticMacro,
+    TriggerSpec,
+    TriggerType,
+    UnmappedBehavior,
+)
+
+
+def _rule(**overrides) -> dict:
+    value = {
+        "id": "rule-1",
+        "source_quote": "红方发现目标后反击",
+        "actor": {"kind": "side", "side": "red"},
+        "trigger": {"type": "on_detect"},
+        "actions": [{"op": "engage_target"}],
+    }
+    value.update(overrides)
+    return value
+
+
+def test_schema_defines_controlled_vocabularies_and_exact_fields():
+    assert get_args(MemberSlot) == ("leader", "wingman", "flagship", "escort", "vanguard")
+    assert get_args(SelectorKind) == (
+        "side",
+        "group",
+        "slot",
+        "trigger_target",
+        "nearest_hostile",
+    )
+    assert get_args(TriggerType) == (
+        "on_start",
+        "on_time",
+        "on_detect",
+        "on_in_range",
+        "on_track_received",
+        "on_message_received",
+        "on_under_attack",
+        "on_track_lost",
+    )
+    assert get_args(ActionOp) == (
+        "set_altitude_profile",
+        "sensor_off",
+        "sensor_on",
+        "hold_fire",
+        "engage_target",
+        "share_track",
+        "maneuver_intercept",
+        "maneuver_escort",
+        "maneuver_evade",
+        "jam_on",
+        "jam_off",
+        "cease_fire",
+        "assign_task",
+        "set_speed_profile",
+        "maneuver_orbit",
+    )
+    assert set(Selector.model_fields) == {"kind", "side", "platform_name", "slot"}
+    assert set(TriggerSpec.model_fields) == {
+        "type",
+        "observer",
+        "target",
+        "range_km",
+        "time_sec",
+    }
+    assert set(ActionSpec.model_fields) == {
+        "op",
+        "target",
+        "protect",
+        "sensor",
+        "weapon",
+        "profile",
+        "altitude_m",
+        "speed_mps",
+        "duration_sec",
+        "count",
+        "interval_sec",
+        "frequency_mhz",
+        "bandwidth_mhz",
+    }
+    assert set(AltitudeProfileSpec.model_fields) == {
+        "actor",
+        "profile",
+        "altitude_m",
+        "source_quote",
+    }
+    assert set(BehaviorRule.model_fields) == {
+        "id",
+        "source_quote",
+        "actor",
+        "initial_state",
+        "trigger",
+        "actions",
+        "macro_key",
+        "resolution",
+        "approximation_note",
+    }
+    assert set(UnmappedBehavior.model_fields) == {"source_quote", "reason", "category"}
+    assert set(BehaviorSpecPayload.model_fields) == {
+        "altitude_profiles",
+        "behaviors",
+        "unmapped_behaviors",
+    }
+    assert {field.name for field in fields(TacticMacro)} == {
+        "key",
+        "tier",
+        "aliases",
+        "requires_equipment",
+        "requires_comm",
+        "grounding_level",
+        "approximation_note",
+        "verifier_kind",
+        "actions",
+    }
+
+
+def test_schema_defaults_and_numeric_constraints():
+    trigger = TriggerSpec(type="on_time", time_sec=0)
+    assert trigger.observer is None
+    assert trigger.target is None
+    assert trigger.range_km is None
+    assert trigger.time_sec == 0
+
+    action = ActionSpec(op="set_speed_profile")
+    assert all(
+        getattr(action, name) is None
+        for name in (
+            "speed_mps",
+            "duration_sec",
+            "count",
+            "interval_sec",
+            "frequency_mhz",
+            "bandwidth_mhz",
+        )
+    )
+    action = ActionSpec(
+        op="jam_on",
+        speed_mps=1,
+        duration_sec=1,
+        count=1,
+        interval_sec=1,
+        frequency_mhz=1,
+        bandwidth_mhz=1,
+    )
+    assert action.count == 1
+
+    rule = BehaviorRule.model_validate(_rule())
+    assert rule.initial_state == []
+    assert rule.macro_key is None
+    assert rule.resolution == "exact"
+    assert rule.approximation_note is None
+    assert UnmappedBehavior(source_quote="原文", reason="未映射").category == "tactic_unmapped"
+    assert BehaviorSpecPayload().model_dump() == {
+        "altitude_profiles": [],
+        "behaviors": [],
+        "unmapped_behaviors": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "invalid_path"),
+    [
+        ({"type": "unknown"}, ("type",)),
+        ({"type": "on_in_range", "range_km": 0}, ("range_km",)),
+        ({"type": "on_time", "time_sec": -1}, ("time_sec",)),
+    ],
+)
+def test_trigger_rejects_invalid_values(value, invalid_path):
+    with pytest.raises(ValidationError) as error:
+        TriggerSpec.model_validate(value)
+    assert all(error["loc"][0] in invalid_path for error in error.value.errors())
+
+
+@pytest.mark.parametrize("name", ("speed_mps", "duration_sec", "interval_sec", "frequency_mhz", "bandwidth_mhz"))
+def test_action_rejects_nonpositive_parameters(name):
+    with pytest.raises(ValidationError) as error:
+        ActionSpec.model_validate({"op": "jam_on", name: 0})
+    assert error.value.errors()[0]["loc"] == (name,)
+
+
+@pytest.mark.parametrize("count", [0, -1])
+def test_action_rejects_nonpositive_count(count):
+    with pytest.raises(ValidationError):
+        ActionSpec(op="engage_target", count=count)
+
+
+def test_selector_side_requires_side_and_platform_name_is_optional():
+    selector = Selector(kind="side", side="red")
+    assert selector.side == "red"
+    assert selector.platform_name is None
+    assert Selector(kind="side", side="blue", platform_name="blue_fighter").platform_name == "blue_fighter"
+    with pytest.raises(ValidationError) as error:
+        Selector(kind="side")
+    assert error.value.errors()[0]["loc"] == ()
+
+
+def test_selector_slot_requires_slot_and_allows_platform_binding():
+    selector = Selector(kind="slot", slot="leader", platform_name="red_fighter")
+    assert selector.slot == "leader"
+    assert selector.platform_name == "red_fighter"
+    with pytest.raises(ValidationError) as error:
+        Selector(kind="slot")
+    assert error.value.errors()[0]["loc"] == ()
+
+
+@pytest.mark.parametrize("kind", ["group", "trigger_target", "nearest_hostile"])
+def test_other_selector_kinds_need_no_side_or_slot(kind):
+    assert Selector(kind=kind).model_dump() == {
+        "kind": kind,
+        "side": None,
+        "platform_name": None,
+        "slot": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"kind": "unknown"},
+        {"kind": "side", "side": "orange"},
+        {"kind": "slot", "slot": "captain"},
+    ],
+)
+def test_selector_rejects_values_outside_controlled_vocabulary(value):
+    with pytest.raises(ValidationError):
+        Selector.model_validate(value)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["low_alt_penetration", "targeted_attack", "detect_and_counterattack", "emcon_ingress"],
+)
+def test_first_tier_macros_fill_omitted_actions(key):
+    macro = TACTIC_MACRO_BY_KEY[key]
+    data = _rule(macro_key=key)
+    del data["actions"]
+
+    rule = BehaviorRule.model_validate(data)
+
+    assert rule.macro_key == key
+    assert [action.op for action in rule.actions] == [action.op for action in macro.actions]
+    assert rule.actions[0] is not macro.actions[0]
+    assert all(isinstance(action, ActionSpec) for action in rule.actions)
+
+
+def test_macro_actions_are_not_shared_between_rules_or_with_registry():
+    data = _rule(macro_key="detect_and_counterattack")
+    del data["actions"]
+    first = BehaviorRule.model_validate(data)
+    second = BehaviorRule.model_validate(data)
+
+    first.actions[1].target.side = "blue"
+
+    assert second.actions[1].target.side is None
+    assert TACTIC_MACRO_BY_KEY["detect_and_counterattack"].actions[1].target.side is None
+
+
+def test_explicit_actions_override_macro_defaults():
+    rule = BehaviorRule.model_validate(
+        _rule(macro_key="targeted_attack", actions=[{"op": "cease_fire"}])
+    )
+    assert [action.op for action in rule.actions] == ["cease_fire"]
+
+
+def test_rule_without_macro_requires_at_least_one_action():
+    data = _rule()
+    del data["actions"]
+    with pytest.raises(ValidationError) as error:
+        BehaviorRule.model_validate(data)
+    assert error.value.errors()[0]["loc"] == ("actions",)
+    with pytest.raises(ValidationError):
+        BehaviorRule.model_validate(_rule(actions=[]))
+
+
+def test_unknown_macro_is_rejected_instead_of_silently_ignored():
+    with pytest.raises(ValidationError) as error:
+        BehaviorRule.model_validate(_rule(macro_key="not_registered"))
+    assert "未知战术宏" in str(error.value)
+
+
+def test_tactic_macro_registry_metadata_and_immutability():
+    assert len(TACTIC_MACROS) >= 5
+    assert len({macro.key for macro in TACTIC_MACROS}) == len(TACTIC_MACROS)
+    for macro in TACTIC_MACROS:
+        assert macro.tier in {1, 2}
+        assert macro.aliases
+        assert isinstance(macro.requires_equipment, tuple)
+        assert isinstance(macro.requires_comm, bool)
+        assert macro.grounding_level in {"exact", "approximated"}
+        assert macro.approximation_note
+        assert macro.verifier_kind
+        assert macro.actions
+        assert all(isinstance(action, ActionSpec) for action in macro.actions)
+        assert TACTIC_MACRO_BY_KEY[macro.key] is macro
+        if macro.tier == 1:
+            assert macro.requires_comm is False
+
+    low_alt = TACTIC_MACRO_BY_KEY["low_alt_penetration"]
+    assert low_alt.grounding_level == "approximated"
+    assert "DTED" in low_alt.approximation_note
+    assert low_alt.actions == (ActionSpec(op="set_altitude_profile", profile="low"),)
+    with pytest.raises(FrozenInstanceError):
+        low_alt.tier = 2
+
+
+def test_wingman_cover_is_an_approximated_communication_macro():
+    macro = TACTIC_MACRO_BY_KEY["wingman_cover"]
+
+    assert macro.tier == 2
+    assert macro.aliases == ("僚机掩护", "长僚协同", "二号机护航", "僚机护航")
+    assert macro.requires_equipment == ("comm",)
+    assert macro.requires_comm is True
+    assert macro.grounding_level == "approximated"
+    assert macro.approximation_note == "掩护按僚机关闭本机雷达、接收长机共享航迹后伴随占位并优先拦截威胁近似"
+    assert macro.verifier_kind == "wingman_cover"
+    assert macro.actions == (
+        ActionSpec(op="share_track"),
+        ActionSpec(op="maneuver_escort"),
+        ActionSpec(op="engage_target", target=Selector(kind="trigger_target")),
+    )
+
+    data = _rule(macro_key="wingman_cover", resolution="approximated")
+    del data["actions"]
+    rule = BehaviorRule.model_validate(data)
+    assert [action.op for action in rule.actions] == [
+        "share_track",
+        "maneuver_escort",
+        "engage_target",
+    ]
+    assert rule.actions[2].target == Selector(kind="trigger_target")
+    assert rule.actions[0] is not macro.actions[0]
+
+
+def test_behavior_payload_round_trips_as_ordinary_json():
+    payload = BehaviorSpecPayload.model_validate(
+        {
+            "altitude_profiles": [
+                {
+                    "actor": {"kind": "group", "platform_name": "blue_fighter"},
+                    "profile": "low",
+                    "source_quote": "蓝方战斗机低空突防",
+                }
+            ],
+            "behaviors": [
+                {
+                    "id": "red-counterattack",
+                    "source_quote": "红方发现目标后反击",
+                    "actor": {"kind": "side", "side": "red"},
+                    "trigger": {
+                        "type": "on_detect",
+                        "target": {"kind": "nearest_hostile"},
+                    },
+                    "macro_key": "detect_and_counterattack",
+                },
+                _rule(
+                    id="blue-emcon",
+                    actor={"kind": "side", "side": "blue"},
+                    trigger={"type": "on_in_range", "range_km": 30},
+                    macro_key="emcon_ingress",
+                    actions=None,
+                ),
+            ],
+            "unmapped_behaviors": [
+                {"source_quote": "实施复杂协同", "reason": "当前词库未覆盖"}
+            ],
+        }
+    )
+
+    dumped = payload.model_dump(mode="json")
+    encoded = json.dumps(dumped, ensure_ascii=False)
+    decoded = json.loads(encoded)
+
+    assert decoded == dumped
+    assert BehaviorSpecPayload.model_validate(decoded) == payload
+    assert decoded["altitude_profiles"][0]["altitude_m"] is None
+    assert decoded["behaviors"][0]["macro_key"] == "detect_and_counterattack"
+    assert [item["op"] for item in decoded["behaviors"][0]["actions"]] == [
+        "hold_fire",
+        "engage_target",
+    ]
+    assert [item["op"] for item in decoded["behaviors"][1]["actions"]] == [
+        "sensor_off",
+        "sensor_on",
+    ]
+    assert json.loads(payload.model_dump_json()) == dumped
+    assert set(decoded) == {"altitude_profiles", "behaviors", "unmapped_behaviors"}

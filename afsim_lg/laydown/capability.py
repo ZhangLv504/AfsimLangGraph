@@ -9,6 +9,7 @@
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
@@ -38,6 +39,61 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         re.compile(r"(交会对接|在轨服务|在轨编队|伴飞)"),
         "space_orbit",
         "交会对接/在轨编队不在当前目录，当前只支持单星轨道与一次切向变轨",
+    ),
+    (
+        re.compile(r"A\s*射\s*B\s*导|协同制导|中继制导|协同交战|CEC", re.IGNORECASE),
+        "cooperative_engagement",
+        "A射B导/协同交战需要验证导弹中段上行链，当前尚未接入",
+    ),
+    (
+        re.compile(r"(箔条|红外诱饵|有源诱饵)"),
+        "countermeasure",
+        "当前装备目录不含箔条/诱饵弹等消耗性对抗器材",
+    ),
+    (
+        re.compile(r"(空中加油|受油|空中补给)"),
+        "air_refueling",
+        "当前只生成加油机平台，不建模受油、燃油传输与油量耗尽",
+    ),
+    (
+        re.compile(r"(星间激光|卫星通信中继|跨域卫通|卫星中继)"),
+        "satcom_relay",
+        "当前未验证星间链路与卫星中继拓扑，不能把普通 comm 视为卫通",
+    ),
+    (
+        re.compile(r"(网络战|网络入侵|赛博攻击|赛博战)"),
+        "cyber",
+        "当前只建模电磁域传感器、通信与干扰，不含赛博效果模型",
+    ),
+    (
+        re.compile(r"(气象影响|天气影响|风雨雪|云层遮蔽)"),
+        "weather",
+        "当前想定不含天气对传感、机动和武器的影响",
+    ),
+    (
+        re.compile(r"(后勤补给|维修|再装填|燃料耗尽|补给车)"),
+        "logistics",
+        "当前不建模后勤补给、维修、再装填与燃料耗尽行为",
+    ),
+    (
+        re.compile(r"(频率捷变|复杂欺骗干扰|协议级通信干扰)"),
+        "rf_detail",
+        "当前未建立精细射频/协议模型，相关干扰效果只能近似或不予支持",
+    ),
+    (
+        re.compile(r"(地形通视|植被遮蔽|城市峡谷)"),
+        "terrain_environment",
+        "当前无地形/植被/城市环境数据，不能把几何距离等同于真实通视",
+    ),
+    (
+        re.compile(r"(士气|心理战|意志损耗|人员伤亡)"),
+        "human_behavior",
+        "当前只仿真平台级物理、信息与火力行为，不含人员/士气模型",
+    ),
+    (
+        re.compile(r"(六自由度|精确队形|密集队形保持)"),
+        "formation_6dof",
+        "当前只支持简单间距/航路编队，不支持精确六自由度队形控制",
     ),
 )
 
@@ -87,7 +143,47 @@ _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "anaphora",
         "真子集行为绑定不建模，数量与任务可能落到错误平台",
     ),
+    (
+        re.compile(r"(长机|僚机|掩护|护航|诱敌|伏击)"),
+        "formation_role",
+        "编队角色可绑定，掩护按僚机关闭本机雷达、接收长机共享航迹后伴随占位并反击近似",
+    ),
+    (
+        re.compile(r"(低空突防|超低空突防|低空渗透)"),
+        "low_alt_penetration",
+        "低空突防只能近似为低空高度剖面，当前不含真实地形遮蔽",
+    ),
+    (
+        re.compile(r"(地形掩蔽|地形屏蔽|贴地飞行|NOE|利用地形遮挡)", re.IGNORECASE),
+        "terrain_masking",
+        "无 DTED 地形数据，不能生成真实地形掩蔽/贴地飞行",
+    ),
 )
+
+
+_EMCON_BOUNDARY_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达)")
+_EMCON_EXIT_RE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*(?:秒|s)|发现|探测|进入射程).{0,16}"
+    r"(?:后|之后).{0,10}(?:开启|打开|恢复|TurnOn)",
+    re.IGNORECASE,
+)
+
+
+def _emcon_boundary_items(requirement: str) -> list["CapabilityItem"]:
+    """没有明确退出触发的 EMCON 只能近似为持续静默。"""
+    match = _EMCON_BOUNDARY_RE.search(requirement)
+    if match is None or _EMCON_EXIT_RE.search(requirement):
+        return []
+    return [
+        CapabilityItem(
+            "approximated",
+            "emcon_unbounded",
+            match.group(0),
+            "未说明何时解除静默，只能按持续雷达静默近似",
+            match.span(),
+            "none",
+        )
+    ]
 
 
 @dataclass(frozen=True)
@@ -169,6 +265,121 @@ class CapabilityReport:
             "approximated": len(self.approximated),
             "blocking": {"hard": len(self.hard), "soft": len(self.soft)},
         }
+
+
+_CLAUSE_RE = re.compile(r"[^，。；;！？!?\n]+")
+_TACTICAL_CLAUSE_WORDS = re.compile(
+    r"(发现|探测|攻击|反击|掩护|护航|诱敌|伏击|干扰|静默|关闭|"
+    r"共享|上报|指挥|协同|制导|机动|变轨|如果|一旦|当.{0,6}时|"
+    r"(?<!方)后(?!者|方)|之后|再|先|然后|随后)"
+)
+_DEPLOYMENT_CLAUSE_WORDS = re.compile(
+    r"(部署|巡逻|飞行|集结|待命|携带|挂载|编成|高度|速度|航路|位置)"
+)
+
+
+@dataclass(frozen=True)
+class ClauseSpan:
+    """按原文标点切出的子句及其消费状态。"""
+
+    text: str
+    span: tuple[int, int]
+    kind: str
+    consumed: bool = False
+    source: str = ""
+
+    def as_dict(self) -> dict:
+        """供后续 RequirementSpec/残差报告复用。"""
+        return {
+            "text": self.text,
+            "span": list(self.span),
+            "kind": self.kind,
+            "consumed": self.consumed,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True)
+class ResidualAudit:
+    """子句级语义残差审计结果。"""
+
+    clauses: tuple[ClauseSpan, ...] = ()
+
+    @property
+    def unmapped(self) -> tuple[ClauseSpan, ...]:
+        """尚未被任何阶段消费的战术/条件子句。"""
+        return tuple(
+            clause
+            for clause in self.clauses
+            if clause.kind == "behavior" and not clause.consumed
+        )
+
+    def as_dict(self) -> dict:
+        """写进后续 manifest 的精简结构。"""
+        return {
+            "clauses": [clause.as_dict() for clause in self.clauses],
+            "unmapped": len(self.unmapped),
+        }
+
+
+def split_clauses(requirement: str) -> tuple[ClauseSpan, ...]:
+    """按中文标点切句子，同时保留原文字符区间。"""
+    clauses: list[ClauseSpan] = []
+    for match in _CLAUSE_RE.finditer(requirement):
+        raw = match.group(0)
+        left = len(raw) - len(raw.lstrip())
+        right = len(raw) - len(raw.rstrip())
+        text = raw.strip()
+        if not text:
+            continue
+        if _TACTICAL_CLAUSE_WORDS.search(text):
+            kind = "behavior"
+        elif _DEPLOYMENT_CLAUSE_WORDS.search(text):
+            kind = "deployment"
+        else:
+            kind = "other"
+        clauses.append(
+            ClauseSpan(
+                text=text,
+                span=(match.start() + left, match.end() - right),
+                kind=kind,
+            )
+        )
+    return tuple(clauses)
+
+
+def audit_residual(
+    requirement: str, consumed_spans: Iterable[tuple[int, int]] = ()
+) -> ResidualAudit:
+    """标记未被 Stage 1/Stage 2/能力扫描消费的战术子句。
+
+    S46-1 只预留接口；调用方在 S46-2 接入行为抽取后再传入实际消费区间。
+    """
+    consumed = tuple(
+        (start, end)
+        for start, end in consumed_spans
+        if 0 <= start < end <= len(requirement)
+    )
+    clauses: list[ClauseSpan] = []
+    for clause in split_clauses(requirement):
+        source = next(
+            (
+                "consumed"
+                for start, end in consumed
+                if start <= clause.span[0] and clause.span[1] <= end
+            ),
+            "",
+        )
+        clauses.append(
+            ClauseSpan(
+                text=clause.text,
+                span=clause.span,
+                kind=clause.kind,
+                consumed=bool(source),
+                source=source,
+            )
+        )
+    return ResidualAudit(tuple(clauses))
 
 
 # 间瞄火炮：射程必须落在某张射表的带里，落在带外打不中
@@ -517,6 +728,8 @@ def scan(requirement: str) -> CapabilityReport:
                 )
             )
 
+    items.extend(_emcon_boundary_items(requirement))
+
     # 同一条文本可能被“显式规则 + 通用规则”各命中一次，按区间/类别去重
     unique: list[CapabilityItem] = []
     seen: set[tuple[str, str, tuple[int, int]]] = set()
@@ -530,4 +743,12 @@ def scan(requirement: str) -> CapabilityReport:
     return CapabilityReport(tuple(unique))
 
 
-__all__ = ["CapabilityItem", "CapabilityReport", "scan"]
+__all__ = [
+    "CapabilityItem",
+    "CapabilityReport",
+    "ClauseSpan",
+    "ResidualAudit",
+    "audit_residual",
+    "scan",
+    "split_clauses",
+]

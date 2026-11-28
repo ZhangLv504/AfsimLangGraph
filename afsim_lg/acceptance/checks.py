@@ -1,10 +1,12 @@
 """把契约与运行结果对照成可复现的检查项。"""
 
+import math
 import re
 from collections import Counter
 
 from afsim_lg.afsim.evt import EvtSummary
 from afsim_lg.contract import Expectation, ScenarioContract
+from afsim_lg.laydown.render import instance_names
 
 # 数值和单位分开捕获，单位换算在 parse_end_time 里按表处理
 END_TIME_RE = re.compile(r"(?mi)^\s*end_time\s+([\d.]+)\s*([A-Za-z]+)")
@@ -22,6 +24,8 @@ EVENT_KEYS = [
     "PLATFORM_ADDED",
     "SENSOR_TRACK_INITIATED",
     "SENSOR_TRACK_DROPPED",
+    "SENSOR_TURNED_ON",
+    "SENSOR_TURNED_OFF",
     # 检测尝试带距离/信噪比/检测概率，是雷达性能的唯一来源
     "SENSOR_DETECTION_ATTEMPT",
     "WEAPON_FIRED",
@@ -218,6 +222,682 @@ def _required_equipment(
     return required
 
 
+# 生成文本中的块边界只按行首命令识别，避免把 platform_type / edit platform
+# 当成真实平台实例。行为验收读的是最终产物，不拿 Laydown 里的意图代替事实。
+_PLATFORM_BLOCK_RE = re.compile(
+    r"(?mis)^[ \t]*platform[ \t]+([A-Za-z_][A-Za-z0-9_]*)"
+    r"[ \t]+([A-Za-z_][A-Za-z0-9_]*)[^\n]*\n"
+    r"(.*?)^[ \t]*end_platform[ \t]*$"
+)
+_PLATFORM_TYPE_BLOCK_RE = re.compile(
+    r"(?mis)^[ \t]*platform_type[ \t]+([A-Za-z_][A-Za-z0-9_]*)"
+    r"[^\n]*\n(.*?)^[ \t]*end_platform_type[ \t]*$"
+)
+_ALTITUDE_MSL_RE = re.compile(
+    r"(?mi)\baltitude[ \t]+(-?[\d.]+)[ \t]+m[ \t]+msl\b"
+)
+_SENSOR_STATE_RE = re.compile(r"(?mi)^[ \t]*(on|off)[ \t]*$")
+_SENSOR_BLOCK_RE = re.compile(
+    r"(?mis)^[ \t]*sensor[ \t]+([A-Za-z_][A-Za-z0-9_]*)"
+    r"[ \t]+[A-Za-z_][A-Za-z0-9_]*[^\n]*\n"
+    r"(.*?)^[ \t]*end_sensor[ \t]*$"
+)
+
+
+def _behavior_field(value, name: str, default=None):
+    """兼容未来的 Pydantic BehaviorRule 与当前测试中的字典/简单对象。"""
+    if isinstance(value, dict):
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
+def _platform_blocks(files_text: str) -> dict[str, tuple[str, str]]:
+    """返回真实平台实例名到（类型名，块正文）的映射。"""
+    return {
+        match.group(1): (match.group(2), match.group(3))
+        for match in _PLATFORM_BLOCK_RE.finditer(files_text)
+    }
+
+
+def _selector_names(laydown, selector) -> tuple[set[str], str]:
+    """把选择器解析为精确实例名；动态选择器由调用方结合事件解析。"""
+    if selector is None:
+        return set(), ""
+    if isinstance(selector, str):
+        names, _ = _selector_names(
+            laydown, {"kind": "platform_name", "platform_name": selector}
+        )
+        return names or {selector}, ""
+    kind = str(_behavior_field(selector, "kind", "") or "")
+    if kind in {"trigger_target", "nearest_hostile"}:
+        return set(), kind
+    side = _behavior_field(selector, "side")
+    platform_name = _behavior_field(selector, "platform_name") or _behavior_field(
+        selector, "name"
+    )
+    slot = _behavior_field(selector, "slot")
+    names: set[str] = set()
+    for platform in _behavior_field(laydown, "platforms", []) or []:
+        if side and str(_behavior_field(platform, "side", "")).lower() != str(side).lower():
+            continue
+        instances = instance_names(platform)
+        declared = _behavior_field(platform, "name", "")
+        if platform_name:
+            if declared == platform_name:
+                selected = instances
+            elif platform_name in instances:
+                # 已精确到实例时不能再展开成整组，否则 blue_fighter_1 会
+                # 错误地允许 blue_fighter_2 开火或使用另一架的高度证据。
+                selected = [platform_name]
+            else:
+                continue
+        else:
+            selected = instances
+        if kind == "slot":
+            roles = list(_behavior_field(platform, "member_roles", []) or [])
+            if roles:
+                names.update(
+                    name
+                    for index, name in enumerate(instances)
+                    if name in selected
+                    and index < len(roles)
+                    and roles[index] == slot
+                )
+            elif len(instances) == 2 and slot in {"leader", "wingman"}:
+                slot_name = instances[0 if slot == "leader" else 1]
+                if slot_name in selected:
+                    names.add(slot_name)
+        elif platform_name or side or kind in {"side", "group"}:
+            names.update(selected)
+    return names, ""
+
+
+def _dynamic_targets(evt: EvtSummary | None, actors: set[str]) -> set[str]:
+    """动态目标来自本机探测，或本机收到的同 TrackId 共享航迹。"""
+    if evt is None:
+        return set()
+    rows = list(evt.detections) + list(evt.detect_attempts)
+    targets = {row["target"] for row in rows if row.get("actor") in actors}
+    track_targets = {
+        row.get("track_id"): row.get("target")
+        for row in evt.detections
+        if row.get("track_id")
+    }
+    for message in evt.messages:
+        if (
+            message.get("actor") not in actors
+            or message.get("direction") != "rx"
+            or message.get("type") != "WSF_TRACK_MESSAGE"
+        ):
+            continue
+        target = track_targets.get(message.get("track_id"))
+        if target:
+            targets.add(target)
+    return targets
+
+
+def _rule_label(rule) -> str:
+    return str(_behavior_field(rule, "id", "") or _behavior_field(rule, "macro_key", "") or "未命名")
+
+
+def _engage_target_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+    actions = [
+        action
+        for action in (_behavior_field(rule, "actions", []) or [])
+        if _behavior_field(action, "op") == "engage_target"
+    ]
+    if not actions:
+        return None
+    label = _rule_label(rule)
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if evt is None or dynamic_actor or not actors:
+        return _check("行为目标", False, f"{label}：证据不足，无法解析 actor 或缺少 evt")
+
+    expected: list[set[str]] = []
+    trigger = _behavior_field(rule, "trigger")
+    for action in actions:
+        targets, dynamic = _selector_names(
+            laydown, _behavior_field(action, "target") or _behavior_field(trigger, "target")
+        )
+        if dynamic:
+            targets = _dynamic_targets(evt, actors)
+        expected.append(targets)
+    allowed = set().union(*expected) if expected else set()
+    actor_fires = [row for row in evt.fires if row.get("actor") in actors]
+    if not actor_fires:
+        wrong_actors = [row for row in evt.fires if row.get("target", "") in allowed]
+        if wrong_actors:
+            pairs = sorted(
+                {f"{row.get('actor')}→{row.get('target')}" for row in wrong_actors}
+            )
+            return _check(
+                "行为目标",
+                False,
+                f"{label}：存在越界发射（actor 不匹配）：" + "、".join(pairs),
+            )
+        return _check("行为目标", False, f"{label}：证据不足，本方尚无 WEAPON_FIRED")
+    fired_targets = {row.get("target", "") for row in actor_fires}
+    missing = [index + 1 for index, targets in enumerate(expected) if not targets & fired_targets]
+    wrong = [row for row in actor_fires if row.get("target", "") not in allowed]
+    ok = not missing and not wrong
+    if ok:
+        detail = (
+            f"{label}：actor={'、'.join(sorted(actors))}，"
+            f"实际发射目标={'、'.join(sorted(fired_targets))}，精确匹配"
+        )
+    else:
+        problems = []
+        if missing:
+            problems.append(f"第 {missing} 个 engage_target 没有对应发射")
+        if wrong:
+            pairs = sorted({f"{row.get('actor')}→{row.get('target')}" for row in wrong})
+            problems.append("存在越界发射：" + "、".join(pairs))
+        if not allowed:
+            problems.append("证据不足，目标选择器未解析出实例")
+        detail = f"{label}：" + "；".join(problems)
+    return _check("行为目标", ok, detail)
+
+
+def _counterattack_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+    macro = _behavior_field(rule, "macro_key")
+    trigger = _behavior_field(rule, "trigger")
+    initial = set(_behavior_field(rule, "initial_state", []) or [])
+    has_engage = any(
+        _behavior_field(action, "op") == "engage_target"
+        for action in (_behavior_field(rule, "actions", []) or [])
+    )
+    if macro != "detect_and_counterattack" and not (
+        "hold_fire" in initial
+        and has_engage
+        and _behavior_field(trigger, "type") == "on_detect"
+    ):
+        return None
+    label = _rule_label(rule)
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if evt is None or dynamic_actor or not actors:
+        return _check("行为时序", False, f"{label}：证据不足，无法解析本方或缺少 evt")
+    detections = [row for row in evt.detections if row.get("actor") in actors]
+    fires = [row for row in evt.fires if row.get("actor") in actors]
+    if not detections:
+        return _check("行为时序", False, f"{label}：证据不足，本方没有首次探测记录")
+    if not fires:
+        return _check("行为时序", False, f"{label}：证据不足，本方没有发射记录")
+    first_detect = min(row["time"] for row in detections)
+    first_fire = min(row["time"] for row in fires)
+    early = [row for row in fires if row["time"] < first_detect]
+    problems = []
+    if first_fire < first_detect:
+        problems.append(f"首次发射 {first_fire:g}s 早于首次探测 {first_detect:g}s")
+    if "hold_fire" not in initial:
+        problems.append("initial_state 未声明 hold_fire")
+    elif early:
+        problems.append(f"hold_fire 期间偷跑 {len(early)} 次")
+    ok = not problems
+    detail = (
+        f"{label}：首次探测 {first_detect:g}s，首次发射 {first_fire:g}s，无偷跑"
+        if ok
+        else f"{label}：" + "；".join(problems)
+    )
+    return _check("行为时序", ok, detail)
+
+
+def _sensor_initial_state(
+    files_text: str, actors: set[str], sensor: str
+) -> bool | None:
+    """读取生成文本中的传感器初态；无法证明时返回 None，不猜默认值。"""
+    platforms = _platform_blocks(files_text)
+    types = {
+        match.group(1): match.group(2)
+        for match in _PLATFORM_TYPE_BLOCK_RE.finditer(files_text)
+    }
+    sensor_defs = {
+        match.group(1): match.group(2)
+        for match in _SENSOR_BLOCK_RE.finditer(files_text)
+    }
+    sensor_re = re.compile(
+        rf"(?mis)^[ \t]*(?:add[ \t]+)?sensor[ \t]+{re.escape(sensor)}"
+        rf"[ \t]+[^\n]*\n(.*?)^[ \t]*end_sensor[ \t]*$"
+    )
+    ref_re = re.compile(
+        rf"(?mi)^[ \t]*sensor[ \t]+{re.escape(sensor)}[ \t]+(\S+)"
+    )
+    states: list[bool | None] = []
+    for actor in sorted(actors):
+        block = platforms.get(actor)
+        if block is None:
+            states.append(None)
+            continue
+        type_name, body = block
+        candidates = [body, types.get(type_name, "")]
+        for candidate in tuple(candidates):
+            ref = ref_re.search(candidate or "")
+            if ref and ref.group(1) in sensor_defs:
+                candidates.append(sensor_defs[ref.group(1)])
+        found = False
+        state: bool | None = None
+        for candidate in candidates:
+            for match in sensor_re.finditer(candidate or ""):
+                found = True
+                switches = _SENSOR_STATE_RE.findall(match.group(1))
+                if switches:
+                    state = switches[-1].lower() == "off"
+            if candidate in sensor_defs.values():
+                switches = _SENSOR_STATE_RE.findall(candidate)
+                if switches:
+                    found = True
+                    state = switches[-1].lower() == "off"
+        states.append(state if found else None)
+    if any(state is False for state in states):
+        return False
+    return True if states and all(state is True for state in states) else None
+
+
+def _behavior_trigger_time(
+    laydown, rule, evt: EvtSummary | None, actors: set[str]
+) -> float | None:
+    trigger = _behavior_field(rule, "trigger")
+    kind = _behavior_field(trigger, "type")
+    time_sec = _behavior_field(trigger, "time_sec")
+    if kind == "on_time" or time_sec is not None:
+        return float(time_sec) if time_sec is not None else None
+    if evt is None:
+        return None
+    observers, dynamic = _selector_names(laydown, _behavior_field(trigger, "observer"))
+    observers = actors if dynamic or not observers else observers
+    targets, dynamic_target = _selector_names(laydown, _behavior_field(trigger, "target"))
+    rows = list(evt.detections) + [
+        row for row in evt.detect_attempts if row.get("detected")
+    ]
+    times = [
+        row["time"]
+        for row in rows
+        if row.get("actor") in observers
+        and (dynamic_target or not targets or row.get("target") in targets)
+    ]
+    return min(times) if times else None
+
+
+def _emcon_check(laydown, rule, evt: EvtSummary | None, files_text: str) -> dict | None:
+    if _behavior_field(rule, "macro_key") != "emcon_ingress":
+        return None
+    label = _rule_label(rule)
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if dynamic_actor or not actors:
+        return _check("行为开关机", False, f"{label}：证据不足，无法解析 actor")
+    actions = _behavior_field(rule, "actions", []) or []
+    sensor = next(
+        (
+            _behavior_field(action, "sensor")
+            for action in actions
+            if _behavior_field(action, "op") in {"sensor_on", "sensor_off"}
+            and _behavior_field(action, "sensor")
+        ),
+        "radar",
+    )
+    trigger_time = _behavior_trigger_time(laydown, rule, evt, actors)
+    initial_state = _sensor_initial_state(files_text, actors, sensor)
+    state_events = [
+        row
+        for row in (evt.sensor_events if evt else [])
+        if row.get("actor") in actors and row.get("sensor") == sensor
+    ]
+    if initial_state is None:
+        # 可靠构型在传感器定义中直接写 off，开局不一定产生 OFF 事件；
+        # 只有文本缺失时才用“触发前最后一个状态为 off”补证。
+        fallback: list[bool | None] = []
+        for actor in sorted(actors):
+            own = sorted(
+                (row for row in state_events if row.get("actor") == actor),
+                key=lambda row: row["time"],
+            )
+            if not own:
+                fallback.append(None)
+            elif own[0].get("state") == "on":
+                fallback.append(False)
+            elif trigger_time is not None and own[0]["time"] > trigger_time:
+                fallback.append(None)
+            else:
+                fallback.append(True)
+        if any(state is False for state in fallback):
+            initial_state = False
+        elif fallback and all(state is True for state in fallback):
+            initial_state = True
+
+    problems = []
+    success = []
+    if initial_state is not True:
+        problems.append(
+            "初始传感器未关闭或证据不足"
+            if initial_state is False
+            else "证据不足：未找到传感器初始 off 声明或关机事件"
+        )
+    if evt is None:
+        problems.append("证据不足：缺少 evt")
+    if trigger_time is None:
+        problems.append("证据不足：无法确定行为触发时刻")
+    else:
+        early_attempts = [
+            row
+            for row in evt.detect_attempts
+            if row.get("actor") in actors
+            and row["time"] < trigger_time
+            and (not row.get("sensor") or row.get("sensor") == sensor)
+        ]
+        if early_attempts:
+            problems.append(f"触发前 {trigger_time:g}s 有 {len(early_attempts)} 次主动探测")
+        turned_on = [
+            row["time"]
+            for row in state_events
+            if row.get("state") == "on" and row["time"] >= trigger_time
+        ]
+        if not turned_on:
+            problems.append(f"触发后 {trigger_time:g}s 没有 SENSOR_TURNED_ON")
+        else:
+            success.append(f"触发后 {min(turned_on):g}s 已开机")
+    ok = initial_state is True and not problems
+    detail = (
+        f"{label}：sensor={sensor}，初始 off，触发 {trigger_time:g}s，"
+        + "，".join(success)
+        if ok and trigger_time is not None
+        else f"{label}：" + "；".join(problems)
+    )
+    return _check("行为开关机", ok, detail)
+
+
+def _low_altitude_check(laydown, rule, files_text: str) -> dict | None:
+    macro = _behavior_field(rule, "macro_key")
+    low_action = any(
+        _behavior_field(action, "op") == "set_altitude_profile"
+        and _behavior_field(action, "profile") == "low"
+        for action in (_behavior_field(rule, "actions", []) or [])
+    )
+    if macro != "low_alt_penetration" and not low_action:
+        return None
+    label = _rule_label(rule)
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if dynamic_actor or not actors:
+        return _check("行为低空", False, f"{label}：证据不足，无法解析 actor")
+    blocks = _platform_blocks(files_text)
+    missing = sorted(actor for actor in actors if actor not in blocks)
+    wrong: list[str] = []
+    no_altitude: list[str] = []
+    for actor in sorted(actors - set(missing)):
+        altitudes = [float(value) for value in _ALTITUDE_MSL_RE.findall(blocks[actor][1])]
+        if not altitudes:
+            no_altitude.append(actor)
+        elif any(abs(value - 400.0) > 1e-6 for value in altitudes):
+            wrong.append(f"{actor}({', '.join(f'{value:g}' for value in altitudes)})")
+    ok = not missing and not no_altitude and not wrong
+    problems = []
+    if missing:
+        problems.append("缺少平台块：" + "、".join(missing))
+    if no_altitude:
+        problems.append("缺少 altitude m msl：" + "、".join(no_altitude))
+    if wrong:
+        problems.append("高度不是 400 m msl：" + "、".join(wrong))
+    detail = (
+        f"{label}：{'、'.join(sorted(actors))} 的生成高度均为 400 m msl"
+        if ok
+        else f"{label}：" + "；".join(problems)
+    )
+    # 没有 DTED 时高度校验只证明剖面，不代表地形遮蔽；近似仍由 capability 门禁保留。
+    detail += "；无 DTED，地形遮蔽由 capability 近似门禁兜底"
+    return _check("行为低空", ok, detail)
+
+
+def _wingman_pair(laydown, rule) -> tuple[tuple[str, str] | None, str]:
+    """把 actor 绑定到 member_roles 中的 wingman，并推导同声明 leader。"""
+    actors, dynamic = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if dynamic or len(actors) != 1:
+        return None, "证据不足：actor 必须唯一解析为一个 wingman 实例"
+    actor = next(iter(actors))
+    for platform in _behavior_field(laydown, "platforms", []) or []:
+        instances = instance_names(platform)
+        if actor not in instances:
+            continue
+        roles = list(_behavior_field(platform, "member_roles", []) or [])
+        actor_index = instances.index(actor)
+        if actor_index >= len(roles) or roles[actor_index] != "wingman":
+            return None, f"证据不足：actor={actor} 在 member_roles 中不是 wingman"
+        if roles.count("leader") != 1:
+            return None, "证据不足：同一声明 member_roles 未唯一声明 leader"
+        leader_index = roles.index("leader")
+        if leader_index >= len(instances) or leader_index == actor_index:
+            return None, "证据不足：member_roles 中的 leader 未对应有效实例"
+        return (actor, instances[leader_index]), ""
+    return None, f"证据不足：无法从声明解析 actor={actor} 的 member_roles"
+
+
+def _valid_track_message(row: dict, actor: str, direction: str) -> bool:
+    """只接受带有效编号、航迹类型和非空 TrackId 的航迹消息。"""
+    return (
+        row.get("actor") == actor
+        and row.get("direction") == direction
+        and row.get("number") not in (None, "", 0)
+        and row.get("type") == "WSF_TRACK_MESSAGE"
+        and bool(str(row.get("track_id") or "").strip())
+    )
+
+
+def _track_message_pairs(
+    evt: EvtSummary, leader: str, actor: str
+) -> list[tuple[dict, dict]]:
+    """按 Number 配对长机发送与僚机接收，且发送不得晚于接收。"""
+    sent = [
+        row
+        for row in evt.messages
+        if _valid_track_message(row, leader, "tx")
+    ]
+    received = [
+        row
+        for row in evt.messages
+        if _valid_track_message(row, actor, "rx")
+    ]
+    return [
+        (tx, rx)
+        for tx in sent
+        for rx in received
+        if tx["number"] == rx["number"]
+        and tx["track_id"] == rx["track_id"]
+        and tx["time"] <= rx["time"]
+    ]
+
+
+def _air_distance_m(left: dict, right: dict) -> float:
+    """两个空中样本的三维距离；纬经度用 haversine，再叠加高度差。"""
+    lat1 = math.radians(float(left["lat"]))
+    lat2 = math.radians(float(right["lat"]))
+    dlat = lat2 - lat1
+    dlon = math.radians(float(right["lon"]) - float(left["lon"]))
+    haversine = (
+        math.sin(dlat / 2.0) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2.0) ** 2
+    )
+    horizontal = 2.0 * 6371008.8 * math.asin(math.sqrt(min(1.0, haversine)))
+    altitude = float(right["alt_m"]) - float(left["alt_m"])
+    return math.hypot(horizontal, altitude)
+
+
+def _heading_change_deg(left: dict, right: dict) -> float:
+    """航向按圆周计算最短夹角，正确处理 359°→1°。"""
+    return abs((float(right["heading"]) - float(left["heading"]) + 180.0) % 360.0 - 180.0)
+
+
+def _air_samples_by_name(
+    air_samples: dict[str, list[dict]] | None, name: str
+) -> list[dict]:
+    """读取并排序数值完整的遥测样本；坏样本不参与正向判定。"""
+    rows = (air_samples or {}).get(name, [])
+    valid: list[dict] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            values = [
+                float(row[key])
+                for key in ("time", "lat", "lon", "alt_m", "heading")
+            ]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if all(math.isfinite(value) for value in values):
+            valid.append(row)
+    return sorted(valid, key=lambda row: float(row["time"]))
+
+
+def _wingman_cover_checks(
+    laydown,
+    rule,
+    evt: EvtSummary | None,
+    air_samples: dict[str, list[dict]] | None,
+) -> list[dict]:
+    """验收长僚航迹共享、接收后发射时序与僚机触发后机动。"""
+    macro = _behavior_field(rule, "macro_key")
+    has_cover_action = any(
+        _behavior_field(action, "op") in {
+            "share_track",
+            "maneuver_intercept",
+            "maneuver_escort",
+        }
+        for action in (_behavior_field(rule, "actions", []) or [])
+    )
+    if macro != "wingman_cover" and not has_cover_action:
+        return []
+    label = f"{_rule_label(rule)}（wingman_cover，approximated）"
+    pair, problem = _wingman_pair(laydown, rule)
+    if pair is None:
+        return [
+            _check("行为协同", False, f"{label}：{problem}"),
+            _check("行为机动", False, f"{label}：{problem}"),
+        ]
+    actor, leader = pair
+    if evt is None:
+        return [
+            _check("行为协同", False, f"{label}：证据不足：缺少 evt"),
+            _check("行为机动", False, f"{label}：证据不足：缺少 evt，无法确定触发时刻"),
+        ]
+
+    pairs = _track_message_pairs(evt, leader, actor)
+    if not pairs:
+        reason = (
+            f"证据不足：未找到 {leader}→{actor} 同 Number 的 "
+            "MESSAGE_TRANSMITTED/RECEIVED，且 Type=WSF_TRACK_MESSAGE、TrackId 非空"
+        )
+        return [
+            _check("行为协同", False, f"{label}：{reason}"),
+            _check("行为机动", False, f"{label}：{reason}，无法确定触发时刻"),
+        ]
+
+    first_rx = min(pairs, key=lambda item: item[1]["time"])[1]
+    trigger_time = float(first_rx["time"])
+    fires = [row for row in evt.fires if row.get("actor") == actor]
+    if not fires:
+        coordination = _check(
+            "行为协同",
+            False,
+            f"{label}：证据不足：首次收到航迹 {trigger_time:g}s，但 actor 没有 WEAPON_FIRED",
+        )
+    else:
+        first_fire = min(float(row["time"]) for row in fires)
+        ok = first_fire >= trigger_time
+        detail = (
+            f"{label}：{leader}→{actor}，Number={first_rx['number']}，"
+            f"TrackId={first_rx['track_id']}，首次收到航迹 {trigger_time:g}s，"
+            f"首次发射 {first_fire:g}s，"
+            + ("发射不早于收航迹" if ok else "发射早于收到航迹")
+        )
+        coordination = _check("行为协同", ok, detail)
+
+    actor_samples = _air_samples_by_name(air_samples, actor)
+    leader_samples = _air_samples_by_name(air_samples, leader)
+    if not actor_samples or not leader_samples:
+        missing = []
+        if not actor_samples:
+            missing.append(actor)
+        if not leader_samples:
+            missing.append(leader)
+        maneuver = _check(
+            "行为机动",
+            False,
+            f"{label}：证据不足：air_samples 缺少有效样本：{'、'.join(missing)}",
+        )
+        return [coordination, maneuver]
+
+    post_trigger = [
+        row for row in actor_samples if float(row["time"]) >= trigger_time
+    ]
+    if len(post_trigger) < 2:
+        maneuver = _check(
+            "行为机动",
+            False,
+            f"{label}：证据不足：触发后 {trigger_time:g}s 的 actor 样本只有 "
+            f"{len(post_trigger)} 个，至少需要 2 个",
+        )
+        return [coordination, maneuver]
+
+    baseline = post_trigger[0]
+    displacement = max(_air_distance_m(baseline, row) for row in post_trigger[1:])
+    heading_change = max(
+        _heading_change_deg(baseline, row) for row in post_trigger[1:]
+    )
+    # 每个 actor 样本配时间最近的 leader 样本；掩护期间所有采样点都不得失联过 50 km
+    separation_km = max(
+        _air_distance_m(
+            row,
+            min(
+                leader_samples,
+                key=lambda leader_row: abs(
+                    float(leader_row["time"]) - float(row["time"])
+                ),
+            ),
+        )
+        for row in post_trigger
+    ) / 1000.0
+    moved = displacement > 500.0 or heading_change > 5.0
+    near_leader = separation_km <= 50.0
+    ok = moved and near_leader
+    problems = []
+    if not moved:
+        problems.append(
+            f"最大位移 {displacement:.1f}m、最大航向变化 {heading_change:.1f}deg，"
+            "未超过 >500m 或 >5deg"
+        )
+    if not near_leader:
+        problems.append(f"与 leader 最大距离 {separation_km:.1f}km >50km")
+    detail = (
+        f"{label}：触发 {trigger_time:g}s，最大位移 {displacement:.1f}m，"
+        f"最大航向变化 {heading_change:.1f}deg，与 leader 最大距离 "
+        f"{separation_km:.1f}km，机动且保持伴随"
+        if ok
+        else f"{label}：" + "；".join(problems)
+    )
+    return [coordination, _check("行为机动", ok, detail)]
+
+
+def evaluate_behaviors(
+    laydown,
+    evt: EvtSummary | None,
+    files_text: str,
+    air_samples: dict[str, list[dict]] | None = None,
+) -> list[dict]:
+    """按行为 IR 与最终工程、evt 做确定性因果验收。
+
+    检查顺序固定为声明顺序；同一规则内依次检查目标、时序、开关机、低空剖面、
+    长僚协同与机动。缺少事件或无法解析选择器时明确记为证据不足，不用空集合充当通过。
+    """
+    checks: list[dict] = []
+    for rule in _behavior_field(laydown, "behaviors", []) or []:
+        for check in (
+            _engage_target_check(laydown, rule, evt),
+            _counterattack_check(laydown, rule, evt),
+            _emcon_check(laydown, rule, evt, files_text),
+            _low_altitude_check(laydown, rule, files_text),
+            *_wingman_cover_checks(laydown, rule, evt, air_samples),
+        ):
+            if check is not None:
+                checks.append(check)
+    return checks
+
+
 def evaluate(
     contract: ScenarioContract,
     files_text: str,
@@ -363,6 +1043,7 @@ def evaluate(
         "fires": len(evt.fires) if evt else 0,
         "hits": len(evt.hits) if evt else 0,
         "kills": len(evt.kills) if evt else 0,
+        "sensor_events": len(evt.sensor_events) if evt else 0,
         "jammings": len(evt.jammings) if evt else 0,
         "messages": len(evt.messages) if evt else 0,
         "detect_attempts": len(evt.detect_attempts) if evt else 0,
@@ -376,6 +1057,13 @@ def evaluate(
         ),
         "fires_by_actor": (
             dict(Counter(row["actor"] for row in evt.fires)) if evt else {}
+        ),
+        # 目标维度证据用于识别“发射了但打错对象”和“探测与射手不一致”
+        "detections_by_target": (
+            dict(Counter(row["target"] for row in evt.detections)) if evt else {}
+        ),
+        "fires_by_target": (
+            dict(Counter(row["target"] for row in evt.fires)) if evt else {}
         ),
         "messages_by_actor": (
             dict(

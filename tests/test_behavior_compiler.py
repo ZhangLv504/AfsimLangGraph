@@ -1,0 +1,901 @@
+"""阶段 46 S46-2：行为抽取、选择器与确定性编译测试。"""
+
+import inspect
+from dataclasses import replace
+
+import pytest
+
+from afsim_lg.adapters.models.fake import FakeGateway
+from afsim_lg.afsim.statics import check_builtin_types
+from afsim_lg.domain.tactics import (
+    TACTIC_MACRO_BY_KEY,
+    ActionSpec,
+    BehaviorRule,
+    BehaviorSpecPayload,
+    Selector,
+    TriggerSpec,
+)
+from afsim_lg.laydown import behavior_compiler
+from afsim_lg.laydown.behavior import check_fragment
+from afsim_lg.laydown.behavior_compiler import (
+    BehaviorControls,
+    apply_behavior_payload,
+    behavior_controls,
+    compile_behaviors,
+    has_controlled_behavior,
+    parse_behaviors,
+)
+from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+
+def make_laydown(*, red_range: float | None = 80.0) -> Laydown:
+    return Laydown(
+        scenario="双机交战",
+        duration_sec=240,
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                domain="air",
+                count=2,
+                equipment=["radar", "aam"],
+                weapon_range_km=red_range,
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            ),
+            PlatformSpec(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                count=2,
+                equipment=["radar", "aam"],
+                weapon_range_km=60.0,
+                route=[Waypoint(lat=30.1, lon=120.1, alt_m=8000, speed_kts=400)],
+            ),
+        ],
+    )
+
+
+def valid_payload() -> dict:
+    return {
+        "altitude_profiles": [
+            {
+                "actor": {"kind": "group", "platform_name": "blue_fighter"},
+                "profile": "low",
+                "source_quote": "蓝方2架战斗机低空突防接近",
+            }
+        ],
+        "behaviors": [
+            {
+                "id": "blue_attack",
+                "source_quote": "进入射程后攻击红方长机",
+                "actor": {"kind": "group", "platform_name": "blue_fighter"},
+                "initial_state": ["hold_fire"],
+                "trigger": {
+                    "type": "on_in_range",
+                    "range_km": 30,
+                    "target": {
+                        "kind": "slot",
+                        "side": "red",
+                        "platform_name": "red_fighter",
+                        "slot": "leader",
+                    },
+                },
+                "macro_key": "targeted_attack",
+            },
+            {
+                "id": "red_counterattack",
+                "source_quote": "红方发现目标后反击",
+                "actor": {"kind": "side", "side": "red"},
+                "initial_state": ["hold_fire"],
+                "trigger": {
+                    "type": "on_detect",
+                    "target": {"kind": "nearest_hostile"},
+                },
+                "macro_key": "detect_and_counterattack",
+            },
+        ],
+        "unmapped_behaviors": [
+            {"source_quote": "实施复杂协同", "reason": "当前词库未覆盖"}
+        ],
+    }
+
+
+REQUIREMENT = (
+    "红方2架战斗机在空中巡逻；蓝方2架战斗机低空突防接近，"
+    "进入射程后攻击红方长机，红方发现目标后反击，并实施复杂协同，仿真240秒"
+)
+
+
+def targeted_rule(*, rule_id: str = "blue_attack") -> BehaviorRule:
+    return BehaviorRule(
+        id=rule_id,
+        source_quote="进入射程后攻击红方长机",
+        actor=Selector(kind="group", platform_name="blue_fighter"),
+        initial_state=["hold_fire"],
+        trigger=TriggerSpec(
+            type="on_in_range",
+            range_km=30,
+            target=Selector(
+                kind="slot",
+                side="red",
+                platform_name="red_fighter",
+                slot="leader",
+            ),
+        ),
+        macro_key="targeted_attack",
+    )
+
+
+def counter_rule(*, rule_id: str = "red_counterattack") -> BehaviorRule:
+    return BehaviorRule(
+        id=rule_id,
+        source_quote="红方发现目标后反击",
+        actor=Selector(kind="side", side="red"),
+        initial_state=["hold_fire"],
+        trigger=TriggerSpec(
+            type="on_detect", target=Selector(kind="nearest_hostile")
+        ),
+        macro_key="detect_and_counterattack",
+    )
+
+
+def wingman_rule(*, rule_id: str = "red_wingman_cover") -> BehaviorRule:
+    return BehaviorRule(
+        id=rule_id,
+        source_quote="由僚机掩护并反击",
+        actor=Selector(kind="slot", platform_name="red_fighter", slot="wingman"),
+        initial_state=["hold_fire"],
+        trigger=TriggerSpec(
+            type="on_track_received",
+            target=Selector(kind="nearest_hostile", side="blue"),
+        ),
+        macro_key="wingman_cover",
+        resolution="approximated",
+        approximation_note=TACTIC_MACRO_BY_KEY["wingman_cover"].approximation_note,
+    )
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "蓝方战斗机低空突防接近",
+        "攻击红方长机",
+        "打击蓝方预警机",
+        "红方发现目标后反击",
+        "红方发现目标后实施反击",
+        "探测到目标后立即交战",
+        "蓝方实施电磁静默",
+        "开启 EMCON 后接近",
+        "僚机掩护",
+        "长僚协同",
+        "二号机护航",
+        "僚机护航",
+        "由僚机前出掩护并反击",
+    ],
+)
+def test_has_controlled_behavior_accepts_controlled_phrases(phrase):
+    assert has_controlled_behavior(phrase) is True
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "",
+        "红方战斗机攻击蓝方战斗机",
+        "双方进入射程后交战",
+        "红方巡逻并开启雷达搜索",
+        "蓝方发射空空导弹",
+        "红方打击蓝方阵地",
+    ],
+)
+def test_has_controlled_behavior_does_not_behaviorize_generic_attack(phrase):
+    assert has_controlled_behavior(phrase) is False
+
+
+def test_parse_behaviors_uses_plain_structured_port_and_returns_valid_ir():
+    gateway = FakeGateway(structured=[valid_payload()])
+
+    payload, error = parse_behaviors(REQUIREMENT, make_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert payload.altitude_profiles[0].profile == "low"
+    assert [rule.id for rule in payload.behaviors] == [
+        "blue_attack",
+        "red_counterattack",
+    ]
+    assert [action.op for action in payload.behaviors[0].actions] == [
+        "hold_fire",
+        "engage_target",
+    ]
+    assert payload.unmapped_behaviors[0].source_quote == "实施复杂协同"
+    assert len(gateway.structured_calls) == 1
+    call = gateway.structured_calls[0]
+    assert call["schema"] is BehaviorSpecPayload
+    assert call["temperature"] == 0.0
+    assert "red_fighter_1[leader]" in call["user"]
+    assert "red_fighter_2[wingman]" in call["user"]
+    assert "wingman_cover: tier=2" in call["user"]
+    assert "requires_comm=true" in call["user"]
+    assert gateway.text_calls == []
+
+
+def test_parse_behaviors_skips_model_for_uncontrolled_requirement():
+    gateway = FakeGateway(structured=[])
+    payload, error = parse_behaviors("红方攻击蓝方", make_laydown(), gateway)
+    assert (payload, error) == (None, "")
+    assert gateway.structured_calls == []
+
+
+def test_parse_behaviors_retries_quote_and_selector_errors_with_feedback():
+    bad_quote = valid_payload()
+    bad_quote["behaviors"][0]["source_quote"] = "模型改写的攻击长机"
+    bad_selector = valid_payload()
+    bad_selector["behaviors"][1]["actor"] = {
+        "kind": "group",
+        "platform_name": "ghost_fighter",
+    }
+    gateway = FakeGateway(
+        structured=[bad_quote, bad_selector, valid_payload()]
+    )
+
+    payload, error = parse_behaviors(REQUIREMENT, make_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert len(gateway.structured_calls) == 3
+    assert "source_quote 未锚定原文" in gateway.structured_calls[1]["system"]
+    assert "platform_name 不存在" in gateway.structured_calls[2]["system"]
+
+
+def test_parse_behaviors_uses_deterministic_fallback_after_invalid_spans():
+    bad = valid_payload()
+    bad["altitude_profiles"][0]["source_quote"] = "不在原文中的低空突防"
+    gateway = FakeGateway(structured=[bad, bad, bad])
+
+    payload, error = parse_behaviors(REQUIREMENT, make_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert payload.altitude_profiles[0].source_quote == "低空突防"
+    assert any(rule.macro_key == "detect_and_counterattack" for rule in payload.behaviors)
+    assert len(gateway.structured_calls) == 3
+
+
+def test_parse_behaviors_retries_gateway_exception():
+    gateway = FakeGateway(structured=[ValueError("temporary"), valid_payload()])
+    payload, error = parse_behaviors(REQUIREMENT, make_laydown(), gateway)
+    assert error == ""
+    assert payload is not None
+    assert len(gateway.structured_calls) == 2
+
+
+def test_source_span_is_original_character_offset_not_model_reported_position():
+    requirement = "前文；红方发现目标后反击；后文"
+    assert behavior_compiler._source_span(requirement, "红方发现目标后反击") == (
+        3,
+        12,
+    )
+    with pytest.raises(ValueError, match="未锚定原文"):
+        behavior_compiler._source_span(requirement, "红方发现敌人后反击")
+
+
+def test_selector_resolves_side_group_slot_and_dynamic_targets():
+    laydown = make_laydown()
+    assert behavior_compiler._resolve_selector(
+        Selector(kind="side", side="red"), laydown
+    ) == ["red_fighter_1", "red_fighter_2"]
+    assert behavior_compiler._resolve_selector(
+        Selector(kind="group", platform_name="blue_fighter"), laydown
+    ) == ["blue_fighter_1", "blue_fighter_2"]
+    assert behavior_compiler._resolve_selector(
+        Selector(kind="slot", platform_name="red_fighter", slot="leader"),
+        laydown,
+    ) == ["red_fighter_1"]
+    assert behavior_compiler._resolve_selector(
+        Selector(kind="slot", platform_name="red_fighter", slot="wingman"),
+        laydown,
+    ) == ["red_fighter_2"]
+    assert behavior_compiler._resolve_selector(
+        Selector(kind="trigger_target"),
+        laydown,
+        actor_names={"red_fighter_1"},
+    ) == ["blue_fighter_1", "blue_fighter_2"]
+
+
+def test_selector_rejects_unknown_group_wrong_side_and_missing_slot():
+    laydown = make_laydown()
+    with pytest.raises(ValueError, match="platform_name 不存在"):
+        behavior_compiler._resolve_selector(
+            Selector(kind="group", platform_name="ghost"), laydown
+        )
+    with pytest.raises(ValueError, match="属于 red"):
+        behavior_compiler._resolve_selector(
+            Selector(kind="group", side="blue", platform_name="red_fighter"),
+            laydown,
+        )
+    with pytest.raises(ValueError, match="没有 flagship 槽位"):
+        behavior_compiler._resolve_selector(
+            Selector(kind="slot", platform_name="red_fighter", slot="flagship"),
+            laydown,
+        )
+
+
+def test_dynamic_target_requires_a_real_hostile_candidate():
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                equipment=["radar", "aam"],
+                route=[Waypoint(lat=30, lon=120)],
+            )
+        ]
+    )
+    with pytest.raises(ValueError, match="未解析到实例"):
+        behavior_compiler._resolve_selector(
+            Selector(kind="nearest_hostile"),
+            laydown,
+            actor_names={"red_fighter"},
+        )
+
+
+def test_apply_behavior_payload_sets_fields_and_is_idempotent():
+    laydown = make_laydown()
+    payload = BehaviorSpecPayload.model_validate(valid_payload())
+    before_unrelated = (
+        laydown.scenario,
+        laydown.duration_sec,
+        [item.equipment for item in laydown.platforms],
+        [item.route for item in laydown.platforms],
+    )
+
+    apply_behavior_payload(laydown, payload, REQUIREMENT)
+    first = laydown.model_dump()
+    apply_behavior_payload(laydown, payload, REQUIREMENT)
+
+    assert laydown.model_dump() == first
+    assert before_unrelated == (
+        laydown.scenario,
+        laydown.duration_sec,
+        [item.equipment for item in laydown.platforms],
+        [item.route for item in laydown.platforms],
+    )
+    assert all(
+        item.member_roles == ["leader", "wingman"] for item in laydown.platforms
+    )
+    assert laydown.platforms[1].altitude_profile == "low"
+    assert laydown.platforms[0].altitude_profile is None
+    assert laydown.behaviors == payload.behaviors
+    assert laydown.unmapped_behaviors == payload.unmapped_behaviors
+
+
+def test_apply_payload_copies_ir_and_handles_action_altitude_profile():
+    laydown = make_laydown()
+    payload = BehaviorSpecPayload(
+        behaviors=[
+            BehaviorRule(
+                id="low",
+                source_quote="低空突防",
+                actor=Selector(kind="group", platform_name="blue_fighter"),
+                trigger=TriggerSpec(type="on_start"),
+                actions=[ActionSpec(op="set_altitude_profile", altitude_m=500)],
+            )
+        ]
+    )
+    apply_behavior_payload(laydown, payload, "蓝方低空突防")
+    payload.behaviors[0].actions[0].altitude_m = 9000
+    assert laydown.behaviors[0].actions[0].altitude_m == 500
+    assert laydown.platforms[1].altitude_profile == "low"
+
+
+def test_apply_payload_rejects_unanchored_quote_without_partial_mutation():
+    laydown = make_laydown()
+    before = laydown.model_dump()
+    payload = BehaviorSpecPayload.model_validate(valid_payload())
+    payload.behaviors[0].source_quote = "伪造引用"
+    with pytest.raises(ValueError, match="未锚定原文"):
+        apply_behavior_payload(laydown, payload, REQUIREMENT)
+    assert laydown.model_dump() == before
+
+
+def test_behavior_controls_returns_declaration_names_and_emcon_state():
+    laydown = make_laydown()
+    laydown.behaviors = [
+        targeted_rule(),
+        counter_rule(),
+        BehaviorRule(
+            id="blue_emcon",
+            source_quote="蓝方电磁静默",
+            actor=Selector(kind="group", platform_name="blue_fighter"),
+            initial_state=["emcon_radar_off"],
+            trigger=TriggerSpec(type="on_time", time_sec=10),
+            macro_key="emcon_ingress",
+        ),
+    ]
+
+    controls = behavior_controls(laydown)
+
+    assert controls == BehaviorControls(
+        skip_shooter={"red_fighter", "blue_fighter"},
+        reports_side={"red_fighter", "blue_fighter"},
+        radar_off={"blue_fighter"},
+    )
+
+
+def test_compile_targeted_attack_uses_slot_target_filter_and_cue_before_fire():
+    laydown = make_laydown()
+    laydown.behaviors = [targeted_rule()]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert result.edited_platforms == ["blue_fighter_1", "blue_fighter_2"]
+    assert result.fragment.count("add processor tactic_blue_attack WSF_SCRIPT_PROCESSOR") == 2
+    assert 'target_name == "red_fighter_1"' in result.fragment
+    assert 'target_type != "MISSILE"' in result.fragment
+    assert "PLATFORM.SlantRangeTo(trk) <= 30000" in result.fragment
+    assert "trigger: on_in_range" in result.fragment
+    assert result.fragment.index("wpn.CueToTarget(trk)") < result.fragment.index(
+        "wpn.Fire(trk)"
+    )
+    assert result.macro_expansions[0]["macro_key"] == "targeted_attack"
+    assert result.macro_expansions[0]["actions"] == ["hold_fire", "engage_target"]
+    assert check_fragment(result.fragment, laydown) == ""
+    assert check_builtin_types({"behavior.txt": result.fragment}) == []
+
+
+def test_compile_counterattack_is_gated_by_detection_and_uses_platform_range():
+    laydown = make_laydown(red_range=None)
+    laydown.behaviors = [counter_rule()]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert result.edited_platforms == ["red_fighter_1", "red_fighter_2"]
+    assert "trigger: on_detect" in result.fragment
+    assert "PLATFORM.MasterTrackList().TrackCount()" in result.fragment
+    assert "trk.SideValid()" in result.fragment
+    assert "PLATFORM.SlantRangeTo(trk) <= 12000" in result.fragment
+    assert "if (triggered && shots_1 < 1" in result.fragment
+    assert result.fragment.index("trigger_matched = true") < result.fragment.index(
+        "wpn.CueToTarget(trk)"
+    )
+
+
+def test_compile_emcon_uses_sensor_initial_off_and_only_turns_on_at_trigger():
+    laydown = make_laydown()
+    laydown.behaviors = [
+        BehaviorRule(
+            id="blue_emcon",
+            source_quote="蓝方电磁静默",
+            actor=Selector(kind="group", platform_name="blue_fighter"),
+            initial_state=["emcon_radar_off"],
+            trigger=TriggerSpec(type="on_time", time_sec=10),
+            macro_key="emcon_ingress",
+        )
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert behavior_controls(laydown).radar_off == {"blue_fighter"}
+    assert "TIME_NOW >= 10" in result.fragment
+    assert 'PLATFORM.Sensor("radar").TurnOn()' in result.fragment
+    assert 'PLATFORM.Sensor("radar").TurnOff()' not in result.fragment
+    assert "radar 初态 off 由传感器块处理" in result.fragment
+
+
+def test_emcon_initial_off_does_not_suppress_another_rules_timed_off():
+    laydown = make_laydown()
+    actor = Selector(kind="group", platform_name="blue_fighter")
+    laydown.behaviors = [
+        BehaviorRule(
+            id="blue_emcon",
+            source_quote="蓝方电磁静默",
+            actor=actor,
+            initial_state=["emcon_radar_off"],
+            trigger=TriggerSpec(type="on_time", time_sec=10),
+            macro_key="emcon_ingress",
+        ),
+        BehaviorRule(
+            id="blue_radar_off_later",
+            source_quote="20秒关闭雷达",
+            actor=actor,
+            trigger=TriggerSpec(type="on_time", time_sec=20),
+            actions=[ActionSpec(op="sensor_off", sensor="radar")],
+        ),
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert result.fragment.count('PLATFORM.Sensor("radar").TurnOff()') == 2
+    assert result.fragment.count('PLATFORM.Sensor("radar").TurnOn()') == 2
+    assert "TIME_NOW >= 20" in result.fragment
+
+
+def test_compile_rejects_ambiguous_observer_without_raising():
+    laydown = make_laydown()
+    laydown.behaviors = [
+        BehaviorRule(
+            id="remote_observer",
+            source_quote="观察员发现目标",
+            actor=Selector(
+                kind="slot", platform_name="red_fighter", slot="leader"
+            ),
+            trigger=TriggerSpec(
+                type="on_detect",
+                observer=Selector(kind="group", platform_name="blue_fighter"),
+            ),
+            actions=[ActionSpec(op="hold_fire")],
+        )
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.fragment == ""
+    assert any("observer 必须唯一" in error for error in result.errors)
+
+
+def test_compile_all_first_tier_triggers():
+    laydown = make_laydown()
+    laydown.behaviors = [
+        BehaviorRule(
+            id="start",
+            source_quote="开始",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_start"),
+            actions=[ActionSpec(op="sensor_on", sensor="radar")],
+        ),
+        BehaviorRule(
+            id="time",
+            source_quote="定时",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_time", time_sec=5),
+            actions=[ActionSpec(op="sensor_off", sensor="radar")],
+        ),
+        BehaviorRule(
+            id="detect",
+            source_quote="发现",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_detect"),
+            actions=[ActionSpec(op="sensor_on", sensor="radar")],
+        ),
+        BehaviorRule(
+            id="range",
+            source_quote="进入射程",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_in_range", range_km=25),
+            actions=[ActionSpec(op="sensor_on", sensor="radar")],
+        ),
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    for trigger in ("on_start", "on_time", "on_detect", "on_in_range"):
+        assert f"trigger: {trigger}" in result.fragment
+    assert "TIME_NOW >= 5" in result.fragment
+    assert "PLATFORM.SlantRangeTo(trk) <= 25000" in result.fragment
+    assert 'PLATFORM.Sensor("radar").TurnOff()' in result.fragment
+    assert 'PLATFORM.Sensor("radar").TurnOn()' in result.fragment
+
+
+def test_fallback_emcon_quote_covers_timed_radar_clause():
+    requirement = "红方 1 架战斗机电磁静默接近，10 秒后开启雷达搜索；蓝方 1 架战斗机接近，仿真 120 秒"
+    gateway = FakeGateway(structured=[ValueError("bad")] * 3)
+    payload, error = parse_behaviors(requirement, make_laydown(), gateway)
+    assert error == ""
+    assert payload is not None
+    rule = next(item for item in payload.behaviors if item.macro_key == "emcon_ingress")
+    assert "10 秒后开启雷达搜索" in rule.source_quote
+    assert rule.trigger.time_sec == 10.0
+
+
+def test_low_altitude_macro_is_field_only_but_recorded_as_expansion():
+    laydown = make_laydown()
+    laydown.behaviors = [
+        BehaviorRule(
+            id="blue_low",
+            source_quote="蓝方低空突防",
+            actor=Selector(kind="group", platform_name="blue_fighter"),
+            trigger=TriggerSpec(type="on_start"),
+            macro_key="low_alt_penetration",
+            resolution="approximated",
+            approximation_note="无 DTED，仅低空剖面",
+        )
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert result.fragment == ""
+    assert result.edited_platforms == []
+    assert result.macro_expansions == [
+        {
+            "rule_id": "blue_low",
+            "macro_key": "low_alt_penetration",
+            "tier": 1,
+            "actions": ["set_altitude_profile"],
+            "resolution": "approximated",
+            "approximation_note": "无 DTED，仅低空剖面",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        "maneuver_evade",
+        "jam_on",
+        "jam_off",
+        "cease_fire",
+        "assign_task",
+        "set_speed_profile",
+        "maneuver_orbit",
+    ],
+)
+def test_compile_rejects_unsupported_primitives_with_explicit_error(op):
+    laydown = make_laydown()
+    laydown.behaviors = [
+        BehaviorRule(
+            id="unsupported",
+            source_quote="复杂行为",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_start"),
+            actions=[ActionSpec(op=op)],
+        )
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.fragment == ""
+    assert result.edited_platforms == []
+    assert any("unsupported action" in error and op in error for error in result.errors)
+
+
+def test_compile_rejects_unsupported_trigger_and_fails_closed_with_valid_rule():
+    laydown = make_laydown()
+    laydown.behaviors = [
+        targeted_rule(),
+        BehaviorRule(
+            id="remote",
+            source_quote="接收消息",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_message_received"),
+            actions=[ActionSpec(op="hold_fire")],
+        ),
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.fragment == ""
+    assert any("unsupported trigger" in error for error in result.errors)
+
+
+def test_compile_checks_duplicate_ids_and_equipment_preconditions():
+    laydown = make_laydown()
+    laydown.behaviors = [targeted_rule(), targeted_rule()]
+    duplicate = compile_behaviors(laydown)
+    assert duplicate.fragment == ""
+    assert any("id 重复" in error for error in duplicate.errors)
+
+    laydown.behaviors = [targeted_rule(rule_id="no_weapon")]
+    laydown.platforms[1].equipment = ["radar"]
+    missing = compile_behaviors(laydown)
+    assert missing.fragment == ""
+    assert any("没有可用于 engage_target" in error for error in missing.errors)
+
+
+def test_compile_is_deterministic_and_does_not_import_render():
+    laydown = make_laydown()
+    laydown.behaviors = [targeted_rule(), counter_rule()]
+    first = compile_behaviors(laydown)
+    second = compile_behaviors(laydown)
+    assert first == second
+    source = inspect.getsource(behavior_compiler)
+    assert "from afsim_lg.laydown.render import" not in source
+    assert "import afsim_lg.laydown.render" not in source
+
+
+@pytest.mark.parametrize(
+    ("requirement", "quote"),
+    [
+        ("僚机掩护", "僚机掩护"),
+        ("红方2架战斗机巡逻，由僚机前出掩护并立即反击，仿真120秒", "由僚机前出掩护并立即反击"),
+        ("红方2架战斗机巡逻，由僚机实施掩护，再实施反击", "由僚机实施掩护，再实施反击"),
+    ],
+)
+def test_parse_fallback_builds_red_wingman_cover_from_original_quote(requirement, quote):
+    gateway = FakeGateway(structured=[ValueError("bad")] * 3)
+
+    payload, error = parse_behaviors(requirement, make_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert len(payload.behaviors) == 1
+    rule = payload.behaviors[0]
+    assert rule.id == "wingman_cover_1"
+    assert rule.source_quote == quote
+    assert quote in requirement
+    assert rule.actor.model_dump() == {
+        "kind": "slot",
+        "side": None,
+        "platform_name": "red_fighter",
+        "slot": "wingman",
+    }
+    assert rule.trigger.type == "on_track_received"
+    assert rule.trigger.target.model_dump() == {
+        "kind": "nearest_hostile",
+        "side": "blue",
+        "platform_name": None,
+        "slot": None,
+    }
+    assert rule.initial_state == ["hold_fire"]
+    assert rule.macro_key == "wingman_cover"
+    assert rule.resolution == "approximated"
+    assert rule.approximation_note == TACTIC_MACRO_BY_KEY["wingman_cover"].approximation_note
+    assert [action.op for action in rule.actions] == [
+        "share_track",
+        "maneuver_escort",
+        "engage_target",
+    ]
+    assert len(gateway.structured_calls) == 3
+
+
+def test_apply_wingman_cover_adds_comm_once_and_compile_checks_precondition():
+    laydown = make_laydown()
+    payload = BehaviorSpecPayload(behaviors=[wingman_rule()])
+    requirement = "由僚机掩护并反击"
+
+    missing_laydown = laydown.model_copy(deep=True)
+    missing_laydown.behaviors = payload.behaviors
+    missing = compile_behaviors(missing_laydown)
+    assert missing.fragment == ""
+    assert any("comm" in error for error in missing.errors)
+
+    apply_behavior_payload(laydown, payload, requirement)
+    first = laydown.model_dump()
+    apply_behavior_payload(laydown, payload, requirement)
+
+    assert laydown.model_dump() == first
+    assert laydown.platforms[0].equipment == ["radar", "aam", "comm"]
+    assert laydown.platforms[1].equipment == ["radar", "aam"]
+    assert laydown.platforms[0].member_roles == ["leader", "wingman"]
+    assert compile_behaviors(laydown).errors == []
+
+
+@pytest.mark.parametrize(
+    ("trigger", "actions", "skip_shooter"),
+    [
+        (TriggerSpec(type="on_track_received"), [ActionSpec(op="hold_fire")], {"red_fighter"}),
+        (TriggerSpec(type="on_start"), [ActionSpec(op="share_track")], set()),
+        (
+            TriggerSpec(type="on_start"),
+            [ActionSpec(op="engage_target")],
+            {"red_fighter"},
+        ),
+    ],
+)
+def test_behavior_controls_report_tracks_and_skip_only_controlled_shooters(
+    trigger, actions, skip_shooter
+):
+    laydown = make_laydown()
+    laydown.behaviors = [
+        BehaviorRule(
+            id="track_control",
+            source_quote="航迹控制",
+            actor=Selector(kind="slot", platform_name="red_fighter", slot="wingman"),
+            trigger=trigger,
+            actions=actions,
+        )
+    ]
+
+    controls = behavior_controls(laydown)
+
+    assert controls.reports_side == {"red_fighter"}
+    assert controls.skip_shooter == skip_shooter
+    assert controls.radar_off == set()
+
+
+def test_compile_wingman_cover_uses_real_tracks_one_escort_and_telemetry():
+    laydown = make_laydown()
+    payload = BehaviorSpecPayload(behaviors=[wingman_rule()])
+    apply_behavior_payload(laydown, payload, "由僚机掩护并反击")
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert result.edited_platforms == ["red_fighter_2", "red_fighter_1"]
+    assert result.fragment.count("add processor tactic_red_wingman_cover WSF_SCRIPT_PROCESSOR") == 1
+    assert "trigger: on_track_received" in result.fragment
+    assert behavior_controls(laydown).radar_off == {"red_fighter"}
+    assert "add processor tactic_red_wingman_cover_leader_radar WSF_SCRIPT_PROCESSOR" in result.fragment
+    assert 'PLATFORM.Sensor("radar").TurnOn();' in result.fragment
+    assert "PLATFORM.MasterTrackList().TrackCount()" in result.fragment
+    assert 'trk.Side() == "blue"' in result.fragment
+    assert "share_track：由渲染侧 comm/track_proc 实现航迹共享" in result.fragment
+    assert "SendMessage" not in result.fragment
+    assert 'WsfSimulation.FindPlatform("red_fighter_1")' in result.fragment
+    assert result.fragment.count(
+        "PLATFORM.GoToLocation(leader.Latitude()+0.01, leader.Longitude(), leader.Altitude());"
+    ) == 1
+    assert result.fragment.index("trigger_matched = true") < result.fragment.index(
+        "PLATFORM.GoToLocation(leader.Latitude()+0.01"
+    )
+    assert result.fragment.index("wpn.CueToTarget(trk)") < result.fragment.index("wpn.Fire(trk)")
+    assert result.fragment.count("add processor tactic_telemetry_red_wingman_cover WSF_SCRIPT_PROCESSOR") == 2
+    assert result.fragment.count("update_interval 2 sec") == 2
+    assert result.fragment.count('writeln("AIR_TELEM ", TIME_NOW,') == 2
+    for method in ("Latitude", "Longitude", "Altitude", "Speed", "Heading"):
+        assert result.fragment.count(f"PLATFORM.{method}()") == 2
+    assert '" name=red_fighter_2"' in result.fragment
+    assert '" name=red_fighter_1"' in result.fragment
+    assert result.macro_expansions == [
+        {
+            "rule_id": "red_wingman_cover",
+            "macro_key": "wingman_cover",
+            "tier": 2,
+            "actions": ["share_track", "maneuver_escort", "engage_target"],
+            "resolution": "approximated",
+            "approximation_note": TACTIC_MACRO_BY_KEY["wingman_cover"].approximation_note,
+        }
+    ]
+    assert check_builtin_types({"behavior.txt": result.fragment}) == []
+
+
+def test_compile_intercept_goes_to_first_matching_track_and_adds_telemetry():
+    laydown = make_laydown()
+    laydown.platforms[0].member_roles = ["leader", "wingman"]
+    laydown.behaviors = [
+        BehaviorRule(
+            id="red_intercept",
+            source_quote="僚机截击首个目标",
+            actor=Selector(kind="slot", platform_name="red_fighter", slot="wingman"),
+            trigger=TriggerSpec(
+                type="on_detect", target=Selector(kind="nearest_hostile", side="blue")
+            ),
+            actions=[ActionSpec(op="maneuver_intercept")],
+        )
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    goto = "PLATFORM.GoToLocation(trk.Latitude(),trk.Longitude(),trk.Altitude());"
+    assert result.fragment.count(goto) == 1
+    assert result.fragment.index('target_type != "MISSILE"') < result.fragment.index(goto)
+    assert result.fragment.index(goto) < result.fragment.index("break;")
+    assert result.fragment.count("add processor tactic_telemetry_red_intercept WSF_SCRIPT_PROCESSOR") == 2
+    assert result.edited_platforms == ["red_fighter_2", "red_fighter_1"]
+    assert check_builtin_types({"behavior.txt": result.fragment}) == []
+
+
+def test_compile_derives_leader_from_declared_member_role_order():
+    laydown = make_laydown()
+    laydown.platforms[0].member_roles = ["wingman", "leader"]
+    laydown.platforms[0].equipment.append("comm")
+    laydown.behaviors = [wingman_rule()]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert "edit platform red_fighter_1\n   add processor tactic_red_wingman_cover" in result.fragment
+    assert 'WsfSimulation.FindPlatform("red_fighter_2")' in result.fragment
+    assert result.edited_platforms == ["red_fighter_1", "red_fighter_2"]
+
+
+def test_compile_still_rejects_tier_three_macro(monkeypatch):
+    laydown = make_laydown()
+    laydown.platforms[0].equipment.append("comm")
+    rule = wingman_rule()
+    laydown.behaviors = [rule]
+    tier_three = replace(TACTIC_MACRO_BY_KEY["wingman_cover"], tier=3)
+    monkeypatch.setattr(behavior_compiler, "TACTIC_MACROS", (tier_three,))
+
+    result = compile_behaviors(laydown)
+
+    assert result.fragment == ""
+    assert result.edited_platforms == []
+    assert any("unsupported macro tier 3" in error for error in result.errors)

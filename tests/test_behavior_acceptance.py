@@ -1,0 +1,827 @@
+"""S46-2 事件解析与行为因果验收测试。"""
+
+from types import SimpleNamespace
+
+import pytest
+
+from afsim_lg.acceptance.checks import evaluate, evaluate_behaviors
+from afsim_lg.afsim.evt import EvtSummary, parse_air_states, parse_evt
+from afsim_lg.contract import ScenarioContract
+from afsim_lg.issues import classify_check, patch_context, retry_policy
+from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+
+def selector(**values):
+    return SimpleNamespace(**values)
+
+
+def rule(
+    *,
+    rule_id="r1",
+    macro=None,
+    actor=None,
+    target=None,
+    initial=(),
+    trigger_type="on_time",
+    trigger_time=10.0,
+    actions=None,
+):
+    if actions is None:
+        actions = [SimpleNamespace(op="engage_target", target=target, sensor=None)]
+    return SimpleNamespace(
+        id=rule_id,
+        source_quote="",
+        macro_key=macro,
+        actor=actor or selector(kind="platform_name", platform_name="red_fighter"),
+        initial_state=list(initial),
+        trigger=SimpleNamespace(
+            type=trigger_type,
+            time_sec=trigger_time,
+            observer=None,
+            target=None,
+            range_km=None,
+        ),
+        actions=actions,
+    )
+
+
+def laydown_with(*behaviors):
+    """当前 schema 尚未扩展 behaviors，用只读替身固定验收输入。"""
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                equipment=["radar", "aam"],
+                route=[Waypoint(lat=30, lon=120, alt_m=400)],
+                weapon_range_km=40,
+            ),
+            PlatformSpec(
+                name="blue_fighter",
+                side="blue",
+                count=2,
+                route=[Waypoint(lat=30.1, lon=120.1, alt_m=400)],
+            ),
+        ]
+    )
+    return SimpleNamespace(platforms=laydown.platforms, behaviors=list(behaviors))
+
+
+def engaged_rule():
+    return rule(
+        macro="targeted_attack",
+        target=selector(kind="slot", platform_name="blue_fighter", slot="leader"),
+    )
+
+
+def emcon_text(state="off"):
+    return f"""
+platform_type RED_FIGHTER WSF_PLATFORM
+   sensor radar WSF_RADAR_SENSOR
+      {state}
+   end_sensor
+end_platform_type
+platform red_fighter RED_FIGHTER
+   side red
+   position 30:00:00.00n 120:00:00.00e altitude 400 m msl
+end_platform
+"""
+
+
+def test_parse_sensor_switch_events_and_to_dict(tmp_path):
+    path = tmp_path / "sensor.evt"
+    path.write_text(
+        "\n".join(
+            [
+                "0.00000 SENSOR_TURNED_OFF red_fighter Sensor: radar Type: WSF_RADAR_SENSOR",
+                "10.00000 SENSOR_TURNED_ON red_fighter Sensor: radar Type: WSF_RADAR_SENSOR",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    summary = parse_evt(path)
+
+    assert summary.sensor_events == [
+        {"time": 0.0, "actor": "red_fighter", "sensor": "radar", "state": "off"},
+        {"time": 10.0, "actor": "red_fighter", "sensor": "radar", "state": "on"},
+    ]
+    assert summary.to_dict()["sensor_events"] == summary.sensor_events
+    assert summary.counts["SENSOR_TURNED_OFF"] == 1
+    assert summary.counts["SENSOR_TURNED_ON"] == 1
+
+
+def test_evaluate_evidence_contains_sensor_and_target_dimensions():
+    evt = EvtSummary(
+        sensor_events=[
+            {"time": 0.0, "actor": "red_fighter", "sensor": "radar", "state": "off"}
+        ],
+        detections=[
+            {"time": 5.0, "actor": "red_fighter", "target": "blue_fighter_1"}
+        ],
+        fires=[
+            {"time": 6.0, "actor": "red_fighter", "target": "blue_fighter_1"}
+        ],
+    )
+
+    _, evidence = evaluate(ScenarioContract(), "", evt)
+
+    assert evidence["sensor_events"] == 1
+    assert evidence["detections_by_target"] == {"blue_fighter_1": 1}
+    assert evidence["fires_by_target"] == {"blue_fighter_1": 1}
+    assert evidence["counts"]["SENSOR_TURNED_OFF"] == 0
+    assert evidence["counts"]["SENSOR_TURNED_ON"] == 0
+
+
+def test_engage_target_accepts_exact_slot_instance():
+    evt = EvtSummary(
+        fires=[
+            {"time": 12.0, "actor": "red_fighter", "target": "blue_fighter_1"}
+        ]
+    )
+
+    checks = evaluate_behaviors(laydown_with(engaged_rule()), evt, "")
+
+    assert checks == [
+        {
+            "name": "行为目标",
+            "ok": True,
+            "detail": "r1：actor=red_fighter，实际发射目标=blue_fighter_1，精确匹配",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("actor", "target", "fragment"),
+    [
+        ("blue_fighter_1", "blue_fighter_1", "存在越界发射"),
+        ("red_fighter", "blue_fighter_2", "存在越界发射"),
+    ],
+)
+def test_engage_target_rejects_wrong_actor_or_target(actor, target, fragment):
+    evt = EvtSummary(fires=[{"time": 12.0, "actor": actor, "target": target}])
+
+    checks = evaluate_behaviors(laydown_with(engaged_rule()), evt, "")
+
+    assert checks[0]["name"] == "行为目标"
+    assert checks[0]["ok"] is False
+    assert fragment in checks[0]["detail"]
+
+
+def test_engage_target_reports_missing_fire_evidence():
+    checks = evaluate_behaviors(laydown_with(engaged_rule()), EvtSummary(), "")
+
+    assert checks[0]["ok"] is False
+    assert "证据不足" in checks[0]["detail"]
+
+
+def test_counterattack_allows_fire_at_first_detection():
+    behavior = rule(
+        macro="detect_and_counterattack",
+        initial=("hold_fire",),
+        trigger_type="on_detect",
+        trigger_time=None,
+        target=selector(kind="trigger_target"),
+    )
+    evt = EvtSummary(
+        detections=[{"time": 10.0, "actor": "red_fighter", "target": "blue_fighter_1"}],
+        fires=[{"time": 10.0, "actor": "red_fighter", "target": "blue_fighter_1"}],
+    )
+
+    checks = evaluate_behaviors(laydown_with(behavior), evt, "")
+
+    assert [check["name"] for check in checks] == ["行为目标", "行为时序"]
+    assert all(check["ok"] for check in checks)
+    assert "无偷跑" in checks[1]["detail"]
+
+
+def test_counterattack_rejects_hold_fire_premature_fire():
+    behavior = rule(
+        macro="detect_and_counterattack",
+        initial=("hold_fire",),
+        trigger_type="on_detect",
+        trigger_time=None,
+        target=selector(kind="trigger_target"),
+    )
+    evt = EvtSummary(
+        detections=[{"time": 10.0, "actor": "red_fighter", "target": "blue_fighter_1"}],
+        fires=[
+            {"time": 9.0, "actor": "red_fighter", "target": "blue_fighter_1"},
+            {"time": 10.0, "actor": "red_fighter", "target": "blue_fighter_1"},
+        ],
+    )
+
+    checks = evaluate_behaviors(laydown_with(behavior), evt, "")
+    timing = next(check for check in checks if check["name"] == "行为时序")
+
+    assert timing["ok"] is False
+    assert "偷跑" in timing["detail"]
+
+
+def test_counterattack_reports_missing_detection_evidence():
+    behavior = rule(
+        macro="detect_and_counterattack",
+        initial=("hold_fire",),
+        trigger_type="on_detect",
+        trigger_time=None,
+        target=selector(kind="trigger_target"),
+    )
+    evt = EvtSummary(
+        fires=[{"time": 10.0, "actor": "red_fighter", "target": "blue_fighter_1"}]
+    )
+
+    checks = evaluate_behaviors(laydown_with(behavior), evt, "")
+    timing = next(check for check in checks if check["name"] == "行为时序")
+
+    assert timing["ok"] is False
+    assert "证据不足" in timing["detail"]
+
+
+def test_targeted_attack_uses_trigger_target_when_action_omits_it():
+    behavior = rule(
+        macro="targeted_attack",
+        actions=[SimpleNamespace(op="engage_target", target=None, sensor=None)],
+    )
+    behavior.trigger.target = selector(kind="group", platform_name="blue_fighter")
+    evt = EvtSummary(
+        fires=[{"time": 10.0, "actor": "red_fighter", "target": "blue_fighter_1"}]
+    )
+    checks = evaluate_behaviors(laydown_with(behavior), evt, "")
+    target = next(check for check in checks if check["name"] == "行为目标")
+    assert target["ok"] is True
+
+
+def emcon_rule():
+    return rule(
+        macro="emcon_ingress",
+        initial=("emcon_radar_off",),
+        actions=[
+            SimpleNamespace(op="sensor_off", sensor="radar", target=None),
+            SimpleNamespace(op="sensor_on", sensor="radar", target=None),
+        ],
+    )
+
+
+def test_emcon_accepts_initial_off_and_post_trigger_sensor_on():
+    evt = EvtSummary(
+        detect_attempts=[
+            {
+                "time": 10.0,
+                "actor": "red_fighter",
+                "target": "blue_fighter_1",
+                "detected": True,
+            }
+        ],
+        sensor_events=[
+            {"time": 10.0, "actor": "red_fighter", "sensor": "radar", "state": "on"}
+        ],
+    )
+
+    checks = evaluate_behaviors(laydown_with(emcon_rule()), evt, emcon_text())
+
+    assert checks[0]["name"] == "行为开关机"
+    assert checks[0]["ok"] is True
+    assert "初始 off" in checks[0]["detail"]
+
+
+def test_emcon_accepts_blueprint_component_initial_off():
+    evt = EvtSummary(
+        detect_attempts=[
+            {
+                "time": 10.0,
+                "actor": "red_fighter",
+                "target": "blue_fighter_1",
+                "detected": True,
+            }
+        ],
+        sensor_events=[
+            {"time": 10.0, "actor": "red_fighter", "sensor": "radar", "state": "on"}
+        ],
+    )
+    text = """
+sensor RADAR_OFF WSF_RADAR_SENSOR
+   off
+end_sensor
+platform_type RED_FIGHTER WSF_PLATFORM
+   sensor radar RADAR_OFF
+   end_sensor
+end_platform_type
+platform red_fighter RED_FIGHTER
+   side red
+   position 30:00:00.00n 120:00:00.00e altitude 400 m msl
+end_platform
+"""
+    checks = evaluate_behaviors(laydown_with(emcon_rule()), evt, text)
+    assert checks[0]["name"] == "行为开关机"
+    assert checks[0]["ok"] is True
+
+
+@pytest.mark.parametrize(
+    ("text_state", "attempt_time", "sensor_events", "fragment"),
+    [
+        ("on", 10.0, [{"time": 10.0, "actor": "red_fighter", "sensor": "radar", "state": "on"}], "初始传感器未关闭"),
+        (
+            "off",
+            9.0,
+            [{"time": 10.0, "actor": "red_fighter", "sensor": "radar", "state": "on"}],
+            "触发前",
+        ),
+        ("off", 10.0, [], "没有 SENSOR_TURNED_ON"),
+    ],
+)
+def test_emcon_rejects_bad_initial_state_or_causality(
+    text_state, attempt_time, sensor_events, fragment
+):
+    evt = EvtSummary(
+        detect_attempts=[
+            {
+                "time": attempt_time,
+                "actor": "red_fighter",
+                "target": "blue_fighter_1",
+                "detected": True,
+            }
+        ],
+        sensor_events=sensor_events,
+    )
+
+    checks = evaluate_behaviors(
+        laydown_with(emcon_rule()), evt, emcon_text(text_state)
+    )
+
+    assert checks[0]["ok"] is False
+    assert fragment in checks[0]["detail"]
+
+
+def test_emcon_reports_insufficient_initial_and_trigger_evidence():
+    checks = evaluate_behaviors(laydown_with(emcon_rule()), EvtSummary(), "")
+
+    assert checks[0]["ok"] is False
+    assert "证据不足" in checks[0]["detail"]
+
+
+def low_altitude_rule():
+    return rule(
+        macro="low_alt_penetration",
+        actor=selector(kind="platform_name", platform_name="blue_fighter_1"),
+        actions=[SimpleNamespace(op="set_altitude_profile", profile="low", target=None)],
+    )
+
+
+def test_low_altitude_checks_corresponding_generated_platform():
+    text = """
+platform blue_fighter_1 BLUE_FIGHTER
+   side blue
+   position 30:00:00.00n 120:00:00.00e altitude 400 m msl
+end_platform
+"""
+
+    checks = evaluate_behaviors(laydown_with(low_altitude_rule()), EvtSummary(), text)
+
+    assert checks[0]["name"] == "行为低空"
+    assert checks[0]["ok"] is True
+    assert "capability" in checks[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("text", "fragment"),
+    [
+        (
+            "platform red_fighter RED_FIGHTER\n"
+            "   position 30:00:00.00n 120:00:00.00e altitude 400 m msl\n"
+            "end_platform\n",
+            "缺少平台块",
+        ),
+        (
+            "platform blue_fighter_1 BLUE_FIGHTER\n"
+            "   position 30:00:00.00n 120:00:00.00e altitude 8000 m msl\n"
+            "end_platform\n",
+            "高度不是 400 m msl",
+        ),
+    ],
+)
+def test_low_altitude_rejects_wrong_platform_or_height(text, fragment):
+    checks = evaluate_behaviors(laydown_with(low_altitude_rule()), EvtSummary(), text)
+
+    assert checks[0]["ok"] is False
+    assert fragment in checks[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("name", "code", "action"),
+    [
+        ("行为编译", "BEHAVIOR_COMPILER", "abort"),
+        ("行为编译器", "BEHAVIOR_COMPILER", "abort"),
+        ("行为目标", "BEHAVIOR_CAUSALITY", "repair"),
+        ("行为时序", "BEHAVIOR_CAUSALITY", "repair"),
+        ("行为开关机", "BEHAVIOR_CAUSALITY", "repair"),
+        ("行为低空", "BEHAVIOR_CAUSALITY", "repair"),
+        ("行为协同", "BEHAVIOR_CAUSALITY", "repair"),
+        ("行为机动", "BEHAVIOR_CAUSALITY", "repair"),
+        ("行为片段", "BEHAVIOR_FRAGMENT", "skip"),
+    ],
+)
+def test_behavior_issue_classification(name, code, action):
+    issue = classify_check({"name": name, "ok": False, "detail": "失败"})
+
+    assert issue.code == code
+    assert issue.path == ("behavior.txt" if code == "BEHAVIOR_FRAGMENT" else "behaviors")
+    assert retry_policy([issue], mission_ok=True).action == action
+
+
+def test_behavior_causality_patch_fields_are_routed():
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                equipment=["radar", "aam"],
+                route=[Waypoint(lat=30, lon=120, alt_m=400)],
+                weapon_range_km=40,
+            )
+        ]
+    )
+    issue = classify_check({"name": "行为目标", "ok": False, "detail": "打错目标"})
+
+    context = patch_context(laydown, [issue])
+
+    assert context["platforms"][0]["equipment"] == ["radar", "aam"]
+    assert context["platforms"][0]["route"][0]["alt_m"] == 400.0
+    assert context["platforms"][0]["weapon_range_km"] == 40.0
+
+
+def test_parse_message_type_and_track_id_preserves_existing_fields(tmp_path):
+    path = tmp_path / "messages.evt"
+    path.write_text(
+        "\n".join(
+            [
+                "0.85795 MESSAGE_TRANSMITTED red_fighter_1 System: datalink "
+                "Number: 26 Type: WSF_TRACK_MESSAGE TrackId: red_fighter_1.1",
+                "0.85795 MESSAGE_RECEIVED red_fighter_2 System: datalink "
+                "Number: 26 Type: WSF_TRACK_MESSAGE TrackId: red_fighter_1.1",
+                "1.00000 MESSAGE_RECEIVED red_fighter_2 System: datalink Number: 27",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    messages = parse_evt(path).messages
+
+    assert messages[0] == {
+        "time": 0.85795,
+        "actor": "red_fighter_1",
+        "system": "datalink",
+        "number": 26,
+        "type": "WSF_TRACK_MESSAGE",
+        "track_id": "red_fighter_1.1",
+        "direction": "tx",
+    }
+    assert messages[1]["direction"] == "rx"
+    assert messages[1]["track_id"] == "red_fighter_1.1"
+    assert messages[2]["type"] == ""
+    assert messages[2]["track_id"] == ""
+
+
+def test_parse_air_states_sorts_fields_and_thins_to_240_samples():
+    from afsim_lg.afsim.evt import MAX_AIR_SAMPLES
+
+    text = (
+        "noise before\n"
+        "AIR_TELEM 6 name=red_fighter_2 lat=30.02 lon=120.01 alt=8000 "
+        "speed=205.778 heading=1.1e1\n"
+        "AIR_TELEM 4 name=red_fighter_2 lat=30.01 lon=120 alt=8000 "
+        "speed=205.778 heading=0\n"
+        "AIR_TELEM 4 name=red_fighter_1 lat=29.99 lon=119.99 alt=9000 "
+        "speed=200 heading=359.5\n"
+    )
+
+    states = parse_air_states(text)
+
+    assert [row["time"] for row in states["red_fighter_2"]] == [4.0, 6.0]
+    assert states["red_fighter_2"][0] == {
+        "time": 4.0,
+        "name": "red_fighter_2",
+        "lat": 30.01,
+        "lon": 120.0,
+        "alt_m": 8000.0,
+        "speed": 205.778,
+        "heading": 0.0,
+    }
+    assert states["red_fighter_2"][1]["heading"] == 11.0
+    assert states["red_fighter_1"][0]["alt_m"] == 9000.0
+
+    many = "".join(
+        f"AIR_TELEM {index} name=red_fighter_2 lat=30 lon=120 alt=8000 "
+        "speed=200 heading=0\n"
+        for index in range(MAX_AIR_SAMPLES * 2)
+    )
+    thinned = parse_air_states(many)["red_fighter_2"]
+    assert len(thinned) == MAX_AIR_SAMPLES == 240
+    assert thinned[0]["time"] == 0.0
+    assert thinned[-1]["time"] == float(MAX_AIR_SAMPLES * 2 - 1)
+
+
+def wingman_cover_rule():
+    return rule(
+        rule_id="cover",
+        macro="wingman_cover",
+        actor=selector(
+            kind="slot", platform_name="red_fighter", slot="wingman"
+        ),
+        trigger_type="on_track_received",
+        trigger_time=None,
+        actions=[
+            SimpleNamespace(op="share_track", target=None, sensor=None),
+            SimpleNamespace(op="maneuver_escort", target=None, sensor=None),
+        ],
+    )
+
+
+def wingman_laydown(behavior=None, roles=("leader", "wingman")):
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                count=2,
+                member_roles=list(roles),
+                equipment=["radar", "aam"],
+                route=[Waypoint(lat=30, lon=120, alt_m=8000)],
+            ),
+            PlatformSpec(
+                name="blue_fighter",
+                side="blue",
+                count=2,
+                route=[Waypoint(lat=30.1, lon=120.1, alt_m=8000)],
+            ),
+        ]
+    )
+    return SimpleNamespace(
+        platforms=laydown.platforms,
+        behaviors=[behavior or wingman_cover_rule()],
+    )
+
+
+def track_message(
+    time,
+    actor,
+    direction,
+    *,
+    number=26,
+    message_type="WSF_TRACK_MESSAGE",
+    track_id="red_fighter_1.1",
+):
+    return {
+        "time": time,
+        "actor": actor,
+        "system": "datalink",
+        "number": number,
+        "type": message_type,
+        "track_id": track_id,
+        "direction": direction,
+    }
+
+
+def cover_messages():
+    return [
+        track_message(1.0, "red_fighter_1", "tx"),
+        track_message(1.0, "red_fighter_2", "rx"),
+    ]
+
+
+def cover_evt(*, fire_time=1.0, messages=None):
+    return EvtSummary(
+        messages=cover_messages() if messages is None else messages,
+        fires=[
+            {
+                "time": fire_time,
+                "actor": "red_fighter_2",
+                "target": "blue_fighter_1",
+            }
+        ],
+    )
+
+
+def air_sample(name, time, *, lat=30.0, lon=120.0, heading=0.0, alt_m=8000.0):
+    return {
+        "time": time,
+        "name": name,
+        "lat": lat,
+        "lon": lon,
+        "alt_m": alt_m,
+        "speed": 205.778,
+        "heading": heading,
+    }
+
+
+def cover_air_samples():
+    return {
+        "red_fighter_2": [
+            air_sample("red_fighter_2", 1.0),
+            air_sample("red_fighter_2", 3.0, lat=30.01, heading=10.0),
+        ],
+        "red_fighter_1": [
+            air_sample("red_fighter_1", 1.0, lat=30.005),
+            air_sample("red_fighter_1", 3.0, lat=30.005),
+        ],
+    }
+
+
+def test_wingman_cover_accepts_paired_track_fire_timing_and_maneuver():
+    checks = evaluate_behaviors(
+        wingman_laydown(), cover_evt(), "", cover_air_samples()
+    )
+
+    assert [check["name"] for check in checks] == ["行为协同", "行为机动"]
+    assert all(check["ok"] for check in checks)
+    assert "red_fighter_1→red_fighter_2" in checks[0]["detail"]
+    assert "Number=26" in checks[0]["detail"]
+    assert "TrackId=red_fighter_1.1" in checks[0]["detail"]
+    assert "发射不早于收航迹" in checks[0]["detail"]
+    assert "机动且保持伴随" in checks[1]["detail"]
+
+
+def test_wingman_cover_rejects_fire_before_first_received_track():
+    checks = evaluate_behaviors(
+        wingman_laydown(), cover_evt(fire_time=0.5), "", cover_air_samples()
+    )
+
+    assert checks[0]["name"] == "行为协同"
+    assert checks[0]["ok"] is False
+    assert "发射早于收到航迹" in checks[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("row_index", "field", "value"),
+    [
+        (0, "actor", "red_fighter_2"),
+        (1, "actor", "red_fighter_1"),
+        (1, "number", 27),
+        (1, "direction", "tx"),
+        (1, "track_id", "red_fighter_1.2"),
+        (0, "type", "WSF_COMMAND_MESSAGE"),
+        (1, "track_id", ""),
+    ],
+)
+def test_wingman_cover_requires_matching_valid_track_message_pair(
+    row_index, field, value
+):
+    messages = cover_messages()
+    messages[row_index][field] = value
+
+    checks = evaluate_behaviors(
+        wingman_laydown(), cover_evt(messages=messages), "", cover_air_samples()
+    )
+
+    assert checks[0]["name"] == "行为协同"
+    assert checks[0]["ok"] is False
+    assert "证据不足" in checks[0]["detail"]
+    assert checks[1]["ok"] is False
+    assert "无法确定触发时刻" in checks[1]["detail"]
+
+
+def test_wingman_cover_derives_leader_from_declared_member_roles():
+    behavior = wingman_cover_rule()
+    messages = [
+        track_message(1.0, "red_fighter_2", "tx", track_id="red_fighter_2.1"),
+        track_message(1.0, "red_fighter_1", "rx", track_id="red_fighter_2.1"),
+    ]
+    samples = {
+        "red_fighter_1": [
+            air_sample("red_fighter_1", 1.0),
+            air_sample("red_fighter_1", 3.0, lat=30.01),
+        ],
+        "red_fighter_2": [
+            air_sample("red_fighter_2", 1.0, lat=30.005),
+            air_sample("red_fighter_2", 3.0, lat=30.005),
+        ],
+    }
+    evt = EvtSummary(
+        messages=messages,
+        fires=[{"time": 1.0, "actor": "red_fighter_1", "target": "blue_fighter_1"}],
+    )
+
+    checks = evaluate_behaviors(
+        wingman_laydown(behavior, roles=("wingman", "leader")),
+        evt,
+        "",
+        samples,
+    )
+
+    assert all(check["ok"] for check in checks)
+    assert "red_fighter_2→red_fighter_1" in checks[0]["detail"]
+
+
+def test_wingman_cover_rejects_actor_not_declared_as_wingman():
+    behavior = wingman_cover_rule()
+    behavior.actor = selector(
+        kind="platform_name", platform_name="red_fighter_1"
+    )
+
+    checks = evaluate_behaviors(
+        wingman_laydown(behavior), cover_evt(), "", cover_air_samples()
+    )
+
+    assert [check["name"] for check in checks] == ["行为协同", "行为机动"]
+    assert all(not check["ok"] for check in checks)
+    assert all("不是 wingman" in check["detail"] for check in checks)
+
+
+def test_wingman_cover_reports_missing_fire_evidence():
+    checks = evaluate_behaviors(
+        wingman_laydown(), EvtSummary(messages=cover_messages()), "", cover_air_samples()
+    )
+
+    assert checks[0]["ok"] is False
+    assert "证据不足" in checks[0]["detail"]
+    assert "没有 WEAPON_FIRED" in checks[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("samples", "fragment"),
+    [
+        (
+            {
+                "red_fighter_2": [
+                    air_sample("red_fighter_2", 1.0),
+                    air_sample("red_fighter_2", 3.0, lat=30.001, heading=2.0),
+                ],
+                "red_fighter_1": [
+                    air_sample("red_fighter_1", 1.0),
+                    air_sample("red_fighter_1", 3.0),
+                ],
+            },
+            "未超过 >500m 或 >5deg",
+        ),
+        (
+            {
+                "red_fighter_2": [
+                    air_sample("red_fighter_2", 1.0),
+                    air_sample("red_fighter_2", 3.0, lat=30.01),
+                ],
+                "red_fighter_1": [
+                    air_sample("red_fighter_1", 1.0, lon=120.6),
+                    air_sample("red_fighter_1", 3.0, lon=120.6),
+                    air_sample("red_fighter_1", 100.0, lat=30.01),
+                ],
+            },
+            ">50km",
+        ),
+    ],
+)
+def test_wingman_cover_rejects_insufficient_maneuver_or_lost_cover(
+    samples, fragment
+):
+    checks = evaluate_behaviors(
+        wingman_laydown(), cover_evt(), "", samples
+    )
+
+    assert checks[0]["ok"] is True
+    assert checks[1]["name"] == "行为机动"
+    assert checks[1]["ok"] is False
+    assert fragment in checks[1]["detail"]
+
+
+def test_wingman_cover_accepts_heading_only_maneuver_across_north():
+    samples = {
+        "red_fighter_2": [
+            air_sample("red_fighter_2", 1.0, heading=359.0),
+            air_sample("red_fighter_2", 3.0, heading=10.0),
+        ],
+        "red_fighter_1": [
+            air_sample("red_fighter_1", 1.0),
+            air_sample("red_fighter_1", 3.0),
+        ],
+    }
+
+    checks = evaluate_behaviors(
+        wingman_laydown(), cover_evt(), "", samples
+    )
+
+    assert checks[1]["ok"] is True
+    assert "最大航向变化 11.0deg" in checks[1]["detail"]
+
+
+@pytest.mark.parametrize(
+    "samples",
+    [
+        None,
+        {"red_fighter_2": cover_air_samples()["red_fighter_2"]},
+        {"red_fighter_1": cover_air_samples()["red_fighter_1"]},
+        {
+            "red_fighter_2": [
+                air_sample("red_fighter_2", 0.5),
+                air_sample("red_fighter_2", 1.0, lat=30.01),
+            ],
+            "red_fighter_1": cover_air_samples()["red_fighter_1"],
+        },
+    ],
+)
+def test_wingman_cover_reports_insufficient_air_evidence(samples):
+    checks = evaluate_behaviors(
+        wingman_laydown(), cover_evt(), "", samples
+    )
+
+    assert checks[0]["ok"] is True
+    assert checks[1]["name"] == "行为机动"
+    assert checks[1]["ok"] is False
+    assert "证据不足" in checks[1]["detail"]

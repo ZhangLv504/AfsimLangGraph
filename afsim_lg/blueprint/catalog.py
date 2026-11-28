@@ -82,13 +82,28 @@ def _range_label(range_km: float | None) -> str:
     return f"{round(range_km):g}KM" if range_km else f"{DEFAULT_RADAR_RANGE_NM:g}NM"
 
 
-def radar(range_km: float | None, frequency_mhz: float) -> Component:
+def radar(
+    range_km: float | None,
+    frequency_mhz: float,
+    *,
+    reports_side: bool = False,
+    initially_on: bool = True,
+) -> Component:
     """搜索雷达预设：参数进名字，保证“一参数组合一组件”。"""
     key = f"RADAR_{_range_label(range_km)}_{frequency_mhz:g}MHZ".replace(".", "P")
+    if reports_side:
+        key += "_SIDE"
+    if not initially_on:
+        key += "_OFF"
     return Component(
         key=key,
         text=_rehead(
-            _radar_block(frequency_mhz, range_km),
+            _radar_block(
+                frequency_mhz,
+                range_km,
+                reports_side=reports_side,
+                initially_on=initially_on,
+            ),
             "sensor radar WSF_RADAR_SENSOR",
             f"sensor {key} WSF_RADAR_SENSOR",
         ),

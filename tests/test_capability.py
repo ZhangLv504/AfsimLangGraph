@@ -1,7 +1,7 @@
 """需求能力边界扫描的单元测试。"""
 
 from afsim_lg.laydown import build
-from afsim_lg.laydown.capability import scan
+from afsim_lg.laydown.capability import audit_residual, scan, split_clauses
 
 
 def test_scan_supported_requirement_has_no_items():
@@ -256,3 +256,91 @@ def test_scan_organization_is_conditional():
             item.category == "organization" for item in report.soft
         ), requirement
         assert report.hard == ()
+
+
+def test_scan_stage46_target_reports_tactical_approximations():
+    """S46-1 靶例不再静默通过：低空剖面与长僚分工必须显式近似。"""
+    requirement = (
+        "红方 2 架战斗机在 30 度北 120 度东空域执行双机巡逻并开启雷达搜索；"
+        "蓝方 2 架战斗机从东南方向低空突防接近，进入射程后尝试锁定并攻击红方长机，"
+        "红方发现目标后由僚机掩护并实施反击，仿真 240 秒"
+    )
+    report = scan(requirement)
+    categories = {item.category for item in report.approximated}
+    assert "low_alt_penetration" in categories
+    assert "formation_role" in categories
+    assert report.hard == ()
+    assert all(item.blocking == "none" for item in report.approximated)
+
+
+def test_scan_emcon_requires_explicit_exit_trigger():
+    """有明确开机触发的 EMCON 走受控编译；无退出条件只能近似为持续静默。"""
+    report = scan("红方 1 架战斗机电磁静默接近目标，仿真 120 秒")
+    assert [item.category for item in report.approximated] == ["emcon_unbounded"]
+    assert scan("红方 1 架战斗机电磁静默接近，10 秒后开启雷达，仿真 120 秒").items == ()
+    assert scan("蓝方 1 艘驱逐舰关闭雷达后接近，仿真 120 秒").approximated
+
+
+def test_scan_cooperative_engagement_is_hard_unsupported():
+    """A射B导/协同制导没有中段上行探针，必须硬拦。"""
+    for requirement in (
+        "红方 1 架战斗机和 1 架预警机实施 A射B导，仿真 120 秒",
+        "蓝方 2 艘驱逐舰协同制导攻击，仿真 120 秒",
+    ):
+        report = scan(requirement)
+        assert [item.category for item in report.hard] == ["cooperative_engagement"]
+
+
+def test_scan_terrain_masking_is_approximated():
+    """无 DTED 时地形掩蔽/贴地飞行只能近似。"""
+    report = scan("红方 1 架战斗机贴地飞行利用地形遮挡接近，仿真 120 秒")
+    assert "terrain_masking" in {item.category for item in report.approximated}
+    assert report.hard == ()
+
+
+def test_scan_stage46_table_b_hard_boundaries():
+    """表 B 中超边界装备/物理能力必须显式硬拦。"""
+    cases = {
+        "红方 2 架战斗机进行空中加油，仿真 120 秒": "air_refueling",
+        "红方 1 架战斗机抛撒箔条，仿真 120 秒": "countermeasure",
+        "红方 1 颗卫星通过星间激光通信，仿真 120 秒": "satcom_relay",
+        "红方对蓝方实施网络战，仿真 120 秒": "cyber",
+        "红方战斗机在风雨雪条件下起飞，仿真 120 秒": "weather",
+        "红方 1 辆补给车实施后勤补给，仿真 120 秒": "logistics",
+        "蓝方雷达使用频率捷变，仿真 120 秒": "rf_detail",
+        "红方利用城市峡谷隐蔽接近，仿真 120 秒": "terrain_environment",
+        "红方开展心理战，仿真 120 秒": "human_behavior",
+        "红方 4 架战斗机保持精确六自由度队形，仿真 120 秒": "formation_6dof",
+    }
+    for requirement, category in cases.items():
+        report = scan(requirement)
+        assert category in {item.category for item in report.hard}, requirement
+
+
+def test_scan_tanker_platform_is_not_air_refueling():
+    """加油机平台仍受支持；只有“空中加油/受油”行为才硬拦。"""
+    assert scan("红方 1 架加油机在 30 度北 120 度东盘旋，仿真 120 秒").items == ()
+
+
+def test_residual_audit_preserves_source_spans():
+    """子句文本必须能按 span 回锚到原文，供后续 SourceRef 使用。"""
+    requirement = "红方 2 架战斗机巡逻；蓝方攻击红方长机，僚机掩护并反击，仿真 120 秒"
+    clauses = split_clauses(requirement)
+    assert clauses
+    assert all(requirement[start:end] == clause.text for clause in clauses for start, end in [clause.span])
+    audit = audit_residual(requirement)
+    assert any("僚机掩护" in clause.text for clause in audit.unmapped)
+    assert audit.as_dict()["unmapped"] == len(audit.unmapped)
+    positional = split_clauses("红方 1 架预警机在后方警戒；后者前出巡逻")
+    assert all(clause.kind != "behavior" for clause in positional)
+
+
+def test_residual_audit_respects_consumed_spans():
+    """Stage 1/2 已消费的子句不得再次报为残差。"""
+    requirement = "红方 2 架战斗机巡逻；蓝方攻击红方长机，僚机掩护并反击，仿真 120 秒"
+    target = next(clause for clause in split_clauses(requirement) if "僚机掩护" in clause.text)
+    audit = audit_residual(requirement, [target.span])
+    assert all(clause.text != target.text for clause in audit.unmapped)
+    marked = next(clause for clause in audit.clauses if clause.text == target.text)
+    assert marked.consumed is True
+    assert marked.source == "consumed"

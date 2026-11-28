@@ -1,0 +1,223 @@
+"""阶段 46 战术行为 IR：纯领域结构，不依赖部署、渲染或模型端口。"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+MemberSlot = Literal["leader", "wingman", "flagship", "escort", "vanguard"]
+SelectorKind = Literal["side", "group", "slot", "trigger_target", "nearest_hostile"]
+
+
+class Selector(BaseModel):
+    """统一对象选择器，指向阵营、平台组、实例槽位或触发目标。"""
+
+    kind: SelectorKind
+    side: Literal["red", "blue", "green", "white"] | None = None
+    platform_name: str | None = None
+    slot: MemberSlot | None = None
+
+    @model_validator(mode="after")
+    def _require_kind_conditions(self) -> "Selector":
+        if self.kind == "side" and self.side is None:
+            raise ValueError("kind 为 side 时必须提供 side")
+        if self.kind == "slot" and self.slot is None:
+            raise ValueError("kind 为 slot 时必须提供 slot")
+        return self
+
+
+TriggerType = Literal[
+    "on_start",
+    "on_time",
+    "on_detect",
+    "on_in_range",
+    "on_track_received",
+    "on_message_received",
+    "on_under_attack",
+    "on_track_lost",
+]
+
+ActionOp = Literal[
+    "set_altitude_profile",
+    "sensor_off",
+    "sensor_on",
+    "hold_fire",
+    "engage_target",
+    "share_track",
+    "maneuver_intercept",
+    "maneuver_escort",
+    "maneuver_evade",
+    "jam_on",
+    "jam_off",
+    "cease_fire",
+    "assign_task",
+    "set_speed_profile",
+    "maneuver_orbit",
+]
+
+
+class TriggerSpec(BaseModel):
+    type: TriggerType
+    observer: Selector | None = None
+    target: Selector | None = None
+    range_km: float | None = Field(default=None, gt=0)
+    time_sec: float | None = Field(default=None, ge=0)
+
+
+class ActionSpec(BaseModel):
+    op: ActionOp
+    target: Selector | None = None
+    protect: Selector | None = None
+    sensor: str | None = None
+    weapon: str | None = None
+    profile: Literal["low", "medium", "high"] | None = None
+    altitude_m: float | None = None
+    speed_mps: float | None = Field(default=None, gt=0)
+    duration_sec: float | None = Field(default=None, gt=0)
+    count: int | None = Field(default=None, gt=0)
+    interval_sec: float | None = Field(default=None, gt=0)
+    frequency_mhz: float | None = Field(default=None, gt=0)
+    bandwidth_mhz: float | None = Field(default=None, gt=0)
+
+
+class AltitudeProfileSpec(BaseModel):
+    """绑定对象的高度剖面；未给显式高度时由编译器按档位和平台包线处理。"""
+
+    actor: Selector
+    profile: Literal["low", "medium", "high"]
+    altitude_m: float | None = Field(default=None, gt=0)
+    source_quote: str
+
+
+class BehaviorRule(BaseModel):
+    id: str
+    source_quote: str
+    actor: Selector
+    initial_state: list[Literal["hold_fire", "emcon_radar_off"]] = Field(default_factory=list)
+    trigger: TriggerSpec
+    actions: list[ActionSpec] = Field(min_length=1)
+    macro_key: str | None = None
+    resolution: Literal["exact", "approximated"] = "exact"
+    approximation_note: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fill_macro_actions(cls, value):
+        """命中受控宏时补动作；显式动作优先，且不与宏共享可变对象。"""
+        if not isinstance(value, dict):
+            return value
+        macro_key = value.get("macro_key")
+        if macro_key is None:
+            return value
+        macro = TACTIC_MACRO_BY_KEY.get(macro_key)
+        if macro is None:
+            raise ValueError(f"未知战术宏：{macro_key}")
+        if not value.get("actions"):
+            return {
+                **value,
+                "actions": [action.model_dump() for action in macro.actions],
+            }
+        return value
+
+
+class UnmappedBehavior(BaseModel):
+    source_quote: str
+    reason: str
+    category: str = "tactic_unmapped"
+
+
+@dataclass(frozen=True)
+class TacticMacro:
+    key: str
+    tier: Literal[1, 2, 3]
+    aliases: tuple[str, ...]
+    requires_equipment: tuple[str, ...]
+    requires_comm: bool
+    grounding_level: Literal["exact", "approximated", "unsupported"]
+    approximation_note: str
+    verifier_kind: str
+    actions: tuple[ActionSpec, ...]
+
+
+TACTIC_MACROS: tuple[TacticMacro, ...] = (
+    TacticMacro(
+        key="low_alt_penetration",
+        tier=1,
+        aliases=("低空突防", "低空渗透", "超低空突防", "低空接近"),
+        requires_equipment=(),
+        requires_comm=False,
+        grounding_level="approximated",
+        approximation_note="仅设置低空高度剖面；无 DTED 地形数据，不含地形遮蔽。",
+        verifier_kind="altitude_profile",
+        actions=(ActionSpec(op="set_altitude_profile", profile="low"),),
+    ),
+    TacticMacro(
+        key="targeted_attack",
+        tier=1,
+        aliases=("定向目标攻击", "攻击长机", "打击预警机", "优先打高价值目标"),
+        requires_equipment=("radar",),
+        requires_comm=False,
+        grounding_level="exact",
+        approximation_note="目标可绑定到具体实例或槽位；武器类型由已配置装备决定。",
+        verifier_kind="target_match",
+        actions=(
+            ActionSpec(op="hold_fire"),
+            ActionSpec(op="engage_target"),
+        ),
+    ),
+    TacticMacro(
+        key="detect_and_counterattack",
+        tier=1,
+        aliases=("发现后反击", "探测后迎击", "见敌开火", "发现后交战"),
+        requires_equipment=("radar",),
+        requires_comm=False,
+        grounding_level="exact",
+        approximation_note="只消费真实航迹，探测建立后才允许对触发目标开火。",
+        verifier_kind="detection_before_fire",
+        actions=(
+            ActionSpec(op="hold_fire"),
+            ActionSpec(op="engage_target", target=Selector(kind="trigger_target")),
+        ),
+    ),
+    TacticMacro(
+        key="emcon_ingress",
+        tier=1,
+        aliases=("电磁静默", "EMCON", "雷达静默", "关雷达接近"),
+        requires_equipment=("radar",),
+        requires_comm=False,
+        grounding_level="exact",
+        approximation_note="仅约束雷达开关机，不隐含通信发射静默。",
+        verifier_kind="sensor_state",
+        actions=(
+            ActionSpec(op="sensor_off", sensor="radar"),
+            ActionSpec(op="sensor_on", sensor="radar"),
+        ),
+    ),
+    TacticMacro(
+        key="wingman_cover",
+        tier=2,
+        aliases=("僚机掩护", "长僚协同", "二号机护航", "僚机护航"),
+        requires_equipment=("comm",),
+        requires_comm=True,
+        grounding_level="approximated",
+        approximation_note="掩护按僚机关闭本机雷达、接收长机共享航迹后伴随占位并优先拦截威胁近似",
+        verifier_kind="wingman_cover",
+        actions=(
+            ActionSpec(op="share_track"),
+            ActionSpec(op="maneuver_escort"),
+            ActionSpec(op="engage_target", target=Selector(kind="trigger_target")),
+        ),
+    ),
+)
+
+TACTIC_MACRO_BY_KEY: dict[str, TacticMacro] = {
+    macro.key: macro for macro in TACTIC_MACROS
+}
+
+
+class BehaviorSpecPayload(BaseModel):
+    """Stage 2 普通 JSON 抽取结果，仅包含三个行为相关列表。"""
+
+    altitude_profiles: list[AltitudeProfileSpec] = Field(default_factory=list)
+    behaviors: list[BehaviorRule] = Field(default_factory=list)
+    unmapped_behaviors: list[UnmappedBehavior] = Field(default_factory=list)

@@ -1,0 +1,1322 @@
+"""阶段 46 第 1/2 梯队行为抽取与确定性编译。
+
+模型只负责把原文映射到受控 IR；平台实例、槽位、原文 span、脚本和传感器
+初态均由代码确定。本模块不导入 ``render``：渲染器会反向调用
+``behavior_controls`` / ``compile_behaviors``，导入渲染层会形成循环。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from afsim_lg.adapters.models import get_gateway
+from afsim_lg.domain.tactics import (
+    TACTIC_MACROS,
+    ActionSpec,
+    AltitudeProfileSpec,
+    BehaviorRule,
+    BehaviorSpecPayload,
+    Selector,
+    TriggerSpec,
+)
+from afsim_lg.laydown.schema import Laydown, PlatformSpec
+from afsim_lg.ports.model import ModelGateway
+
+DEFAULT_WEAPON_RANGE_KM = 12.0
+FIRE_EQUIPMENT = ("aam", "sam", "gun", "spaa", "atgm", "arm", "tbm")
+SUPPORTED_TRIGGERS = frozenset(
+    {"on_start", "on_time", "on_detect", "on_in_range", "on_track_received"}
+)
+SUPPORTED_ACTIONS = frozenset(
+    {
+        "set_altitude_profile",
+        "sensor_off",
+        "sensor_on",
+        "hold_fire",
+        "engage_target",
+        "share_track",
+        "maneuver_intercept",
+        "maneuver_escort",
+    }
+)
+_RULE_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+# 只取注册表第 1/2 梯队的明确别名；刻意不匹配单独“攻击”、“交战”或“搜索”，
+# 否则既有 gold 的普通交战需求会被整体行为化。
+_CONTROLLED_PHRASES = tuple(
+    sorted(
+        {
+            alias
+            for macro in TACTIC_MACROS
+            if macro.tier <= 2
+            for alias in macro.aliases
+        },
+        key=len,
+        reverse=True,
+    )
+)
+_TARGETED_ATTACK_RE = re.compile(
+    r"(?:攻击|打击|优先攻击|优先打击)\s*(?:红方|蓝方|绿方|白方)?\s*"
+    r"(?:长机|僚机|预警机|高价值目标|指定目标)"
+)
+_COUNTERATTACK_RE = re.compile(
+    r"(?:发现|探测)(?:到)?目标后[\s，,；;]*(?:再|立即|随即|实施|进行)*\s*"
+    r"(?:反击|交战|迎击|开火)"
+)
+_WINGMAN_COVER_RE = re.compile(
+    r"(?:僚机掩护|由僚机[^。；;\n]{0,40}?掩护[^。；;\n]{0,40}?反击)"
+)
+
+
+@dataclass
+class BehaviorControls:
+    """渲染器需要消费的声明级控制；名字均取 ``PlatformSpec.name``。"""
+
+    skip_shooter: set[str] = field(default_factory=set)
+    reports_side: set[str] = field(default_factory=set)
+    radar_off: set[str] = field(default_factory=set)
+
+
+@dataclass
+class CompileResult:
+    """确定性编译结果；任一错误都会 fail closed，不返回半份脚本。"""
+
+    fragment: str = ""
+    edited_platforms: list[str] = field(default_factory=list)
+    macro_expansions: list[dict[str, Any]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不解释。
+只抽取第 1/2 梯队明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护。
+普通“攻击/交战/搜索”不是行为指令，不要凭空扩展。
+
+输出结构：
+{
+  "altitude_profiles": [{"actor": {"kind": "group", "platform_name": "blue_fighter"},
+                         "profile": "low", "source_quote": "蓝方战斗机低空突防"}],
+  "behaviors": [{"id": "red_counterattack", "source_quote": "红方发现目标后反击",
+                 "actor": {"kind": "side", "side": "red"},
+                 "initial_state": ["hold_fire"],
+                 "trigger": {"type": "on_detect",
+                             "target": {"kind": "nearest_hostile"}},
+                 "macro_key": "detect_and_counterattack"},
+                {"id": "red_wingman_cover", "source_quote": "由僚机掩护并反击",
+                 "actor": {"kind": "slot", "platform_name": "red_fighter", "slot": "wingman"},
+                 "initial_state": ["hold_fire"],
+                 "trigger": {"type": "on_track_received",
+                             "target": {"kind": "nearest_hostile", "side": "blue"}},
+                 "macro_key": "wingman_cover", "resolution": "approximated"}],
+  "unmapped_behaviors": [{"source_quote": "实施复杂协同", "reason": "当前词库未覆盖"}]
+}
+
+硬性规则：
+- source_quote 必须是用户原文中连续、完全一致的非空子串，不得改写或补字；禁止把宏别名清单、示例 JSON 或“仿真 N 秒”当作 source_quote。
+- actor 只能是 side/group/slot，且必须解析到下方清单里的真实实例。
+- group 必须给 platform_name；slot 必须给 platform_name 和 slot。
+- trigger_target / nearest_hostile 表示运行时从真实航迹选择敌方目标。
+- on_time 必须给 time_sec；on_in_range 不给 range_km 时由代码使用平台射程。
+- sensor_off/sensor_on 要明确 sensor；engage_target 的 weapon 可省略，由代码选已配置武器。
+- 低空剖面既可放 altitude_profiles，也可用 set_altitude_profile(profile="low")。
+- EMCON 规则用 initial_state=["emcon_radar_off"]，触发动作用 sensor_on(radar)。
+- wingman_cover 的 actor 必须绑定红方双机声明的 wingman 槽位，trigger 用 on_track_received，
+  target 用 nearest_hostile(side="blue")，initial_state=["hold_fire"]，resolution="approximated"。
+- share_track 只声明航迹共享意图，实际共享由渲染侧 comm/track_proc 实现。
+- 不能输出第 3 梯队机动、协同交战或干扰原语。
+"""
+
+
+def has_controlled_behavior(requirement: str) -> bool:
+    """只识别第 1/2 梯队明确短语，避免把普通交战需求全量行为化。"""
+    if not requirement:
+        return False
+    lowered = requirement.lower()
+    if any(phrase.lower() in lowered for phrase in _CONTROLLED_PHRASES):
+        return True
+    return bool(
+        _TARGETED_ATTACK_RE.search(requirement)
+        or _COUNTERATTACK_RE.search(requirement)
+        or _WINGMAN_COVER_RE.search(requirement)
+        or re.search(r"\bEMCON\b", requirement, re.IGNORECASE)
+    )
+
+
+_SIDE_WORDS = {"红方": "red", "蓝方": "blue", "绿方": "green", "白方": "white"}
+_LOW_ALT_RE = re.compile(r"(超低空突防|低空突防|低空渗透|低空接近)")
+_EMCON_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达|EMCON)", re.IGNORECASE)
+_EMCON_TIME_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:后|之后).{0,8}(?:开启|打开|恢复).{0,4}(?:雷达|radar)",
+    re.IGNORECASE,
+)
+
+
+def _side_before(requirement: str, index: int) -> str | None:
+    matches = list(re.finditer(r"(红方|蓝方|绿方|白方)", requirement[:index]))
+    return _SIDE_WORDS[matches[-1].group(1)] if matches else None
+
+
+def _opposite_side(side: str) -> str:
+    return next(value for value in _SIDE_WORDS.values() if value != side)
+
+
+def _target_selector(
+    requirement: str, actor_side: str, phrase: str, laydown: Laydown
+) -> Selector:
+    explicit = re.search(r"(红方|蓝方|绿方|白方)", phrase)
+    target_side = _SIDE_WORDS[explicit.group(1)] if explicit else _opposite_side(actor_side)
+    if "长机" in phrase or "僚机" in phrase:
+        slot = "leader" if "长机" in phrase else "wingman"
+        for platform in laydown.platforms:
+            if (
+                platform.side == target_side
+                and platform.domain == "air"
+                and len(_instance_names(platform)) == 2
+            ):
+                return Selector(
+                    kind="slot", side=target_side, platform_name=platform.name, slot=slot
+                )
+    if "预警机" in phrase:
+        for platform in laydown.platforms:
+            if platform.side == target_side and platform.role == "awacs":
+                return Selector(
+                    kind="group", side=target_side, platform_name=platform.name
+                )
+    return Selector(kind="nearest_hostile", side=target_side)
+
+
+def _fallback_payload(
+    requirement: str, laydown: Laydown
+) -> BehaviorSpecPayload | None:
+    """模型失败时的确定性词表兜底；只接受原文精确命中，不生成自由脚本。"""
+    profiles: list[AltitudeProfileSpec] = []
+    rules: list[BehaviorRule] = []
+    for match in _LOW_ALT_RE.finditer(requirement):
+        side = _side_before(requirement, match.start())
+        if side is None:
+            continue
+        profiles.append(
+            AltitudeProfileSpec(
+                actor=Selector(kind="side", side=side),
+                profile="low",
+                source_quote=match.group(0),
+            )
+        )
+
+    for index, match in enumerate(_TARGETED_ATTACK_RE.finditer(requirement), start=1):
+        side = _side_before(requirement, match.start())
+        if side is None:
+            continue
+        target = _target_selector(requirement, side, match.group(0), laydown)
+        rules.append(
+            BehaviorRule(
+                id=f"targeted_attack_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="side", side=side),
+                initial_state=["hold_fire"],
+                trigger=TriggerSpec(type="on_in_range", target=target),
+                macro_key="targeted_attack",
+            )
+        )
+
+    for index, match in enumerate(_COUNTERATTACK_RE.finditer(requirement), start=1):
+        side = _side_before(requirement, match.start())
+        if side is None:
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"counterattack_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="side", side=side),
+                initial_state=["hold_fire"],
+                trigger=TriggerSpec(
+                    type="on_detect",
+                    target=Selector(kind="nearest_hostile", side=_opposite_side(side)),
+                ),
+                macro_key="detect_and_counterattack",
+            )
+        )
+
+    for index, match in enumerate(_WINGMAN_COVER_RE.finditer(requirement), start=1):
+        declaration = next(
+            (
+                platform
+                for platform in laydown.platforms
+                if platform.side == "red"
+                and platform.domain == "air"
+                and len(_instance_names(platform)) == 2
+                and "wingman" in _default_roles(platform)
+            ),
+            None,
+        )
+        if declaration is None:
+            continue
+        macro = next(item for item in TACTIC_MACROS if item.key == "wingman_cover")
+        rules.append(
+            BehaviorRule(
+                id=f"wingman_cover_{index}",
+                source_quote=match.group(0),
+                actor=Selector(
+                    kind="slot", platform_name=declaration.name, slot="wingman"
+                ),
+                initial_state=["hold_fire"],
+                trigger=TriggerSpec(
+                    type="on_track_received",
+                    target=Selector(kind="nearest_hostile", side="blue"),
+                ),
+                macro_key="wingman_cover",
+                resolution="approximated",
+                approximation_note=macro.approximation_note,
+            )
+        )
+
+    for index, match in enumerate(_EMCON_RE.finditer(requirement), start=1):
+        side = _side_before(requirement, match.start())
+        if side is None:
+            continue
+        timed = _EMCON_TIME_RE.search(requirement, match.end())
+        quote_end = timed.end() if timed else match.end()
+        if timed:
+            positions = [
+                requirement.find(separator, quote_end)
+                for separator in "，。；;"
+                if requirement.find(separator, quote_end) >= 0
+            ]
+            if positions:
+                quote_end = min(positions)
+        trigger = (
+            TriggerSpec(type="on_time", time_sec=float(timed.group(1)))
+            if timed
+            else TriggerSpec(
+                type="on_in_range",
+                target=Selector(kind="nearest_hostile", side=_opposite_side(side)),
+            )
+        )
+        rules.append(
+            BehaviorRule(
+                id=f"emcon_ingress_{index}",
+                source_quote=requirement[match.start() : quote_end],
+                actor=Selector(kind="side", side=side),
+                initial_state=["emcon_radar_off"],
+                trigger=trigger,
+                macro_key="emcon_ingress",
+            )
+        )
+
+    if not profiles and not rules:
+        return None
+    return BehaviorSpecPayload(
+        altitude_profiles=profiles,
+        behaviors=rules,
+        unmapped_behaviors=[],
+    )
+
+
+def _instance_names(platform: PlatformSpec) -> list[str]:
+    """与 render.instance_names 相同的确定性实例展开，但不导入渲染层。"""
+    per_wave = (
+        platform.count
+        if platform.wave_count <= 1
+        else -(-platform.count // platform.wave_count)
+    )
+    total = per_wave * platform.wave_count
+    if total == 1:
+        return [platform.name]
+    return [f"{platform.name}_{index}" for index in range(1, total + 1)]
+
+
+def _platform_catalog(laydown: Laydown) -> str:
+    lines: list[str] = []
+    for platform in laydown.platforms:
+        names = _instance_names(platform)
+        roles = list(platform.member_roles)
+        if not roles and platform.domain == "air" and len(names) == 2:
+            roles = ["leader", "wingman"]
+        slots = [
+            f"{name}[{roles[index]}]" if index < len(roles) else name
+            for index, name in enumerate(names)
+        ]
+        equipment = ",".join(platform.equipment) or "none"
+        lines.append(
+            f"- {platform.name}: side={platform.side}; instances={';'.join(slots)}; "
+            f"equipment={equipment}; weapon_range_km={platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM:g}"
+        )
+    return "\n".join(lines) or "（空）"
+
+
+def _macro_catalog() -> str:
+    lines: list[str] = []
+    for macro in TACTIC_MACROS:
+        if macro.tier > 2:
+            continue
+        actions = ",".join(action.op for action in macro.actions)
+        lines.append(
+            f"- {macro.key}: tier={macro.tier}; aliases={'/'.join(macro.aliases)}; "
+            f"actions={actions}; "
+            f"requires_equipment={'/'.join(macro.requires_equipment) or 'none'}; "
+            f"requires_comm={str(macro.requires_comm).lower()}; "
+            f"grounding={macro.grounding_level}"
+        )
+    return "\n".join(lines)
+
+
+def _source_span(requirement: str, quote: str) -> tuple[int, int]:
+    """在原文中定位连续子串；空引用或模型改写一律拒绝。"""
+    if not quote:
+        raise ValueError("source_quote 不能为空")
+    start = requirement.find(quote)
+    if start < 0:
+        raise ValueError(f"source_quote 未锚定原文：{quote!r}")
+    return start, start + len(quote)
+
+
+def _declaration_map(laydown: Laydown) -> dict[str, PlatformSpec]:
+    return {
+        instance: platform
+        for platform in laydown.platforms
+        for instance in _instance_names(platform)
+    }
+
+
+def _default_roles(platform: PlatformSpec) -> list[str]:
+    roles = list(platform.member_roles)
+    if not roles and platform.domain == "air" and len(_instance_names(platform)) == 2:
+        return ["leader", "wingman"]
+    return roles
+
+
+def _resolve_selector(
+    selector: Selector,
+    laydown: Laydown,
+    *,
+    actor_names: set[str] | None = None,
+) -> list[str]:
+    """把选择器解析为真实实例名；动态目标也必须至少有一个候选实例。"""
+    declarations = {platform.name: platform for platform in laydown.platforms}
+    if selector.platform_name is not None:
+        platform = declarations.get(selector.platform_name)
+        if platform is None:
+            raise ValueError(f"platform_name 不存在：{selector.platform_name}")
+        if selector.side is not None and selector.side != platform.side:
+            raise ValueError(
+                f"{selector.platform_name} 属于 {platform.side}，不是 {selector.side}"
+            )
+        names = _instance_names(platform)
+    elif selector.kind == "side":
+        if selector.side is None:
+            raise ValueError("side 选择器缺少 side")
+        names = [
+            name
+            for platform in laydown.platforms
+            if platform.side == selector.side
+            for name in _instance_names(platform)
+        ]
+    elif selector.kind in {"trigger_target", "nearest_hostile"}:
+        names = [
+            name
+            for platform in laydown.platforms
+            if selector.side is None or platform.side == selector.side
+            for name in _instance_names(platform)
+        ]
+        if actor_names is not None:
+            actor_sides = {
+                _declaration_map(laydown)[name].side for name in actor_names
+            }
+            names = [
+                name
+                for name in names
+                if _declaration_map(laydown)[name].side not in actor_sides
+            ]
+    else:
+        raise ValueError(f"{selector.kind} 选择器必须提供 platform_name")
+
+    if selector.kind == "slot":
+        if selector.platform_name is None or selector.slot is None:
+            raise ValueError("slot 选择器必须提供 platform_name 和 slot")
+        platform = declarations[selector.platform_name]
+        roles = _default_roles(platform)
+        names = _instance_names(platform)
+        if selector.slot not in roles:
+            raise ValueError(
+                f"{selector.platform_name} 没有 {selector.slot} 槽位；"
+                f"当前槽位={roles or '未声明'}"
+            )
+        names = [names[roles.index(selector.slot)]]
+    elif selector.slot is not None:
+        raise ValueError(f"{selector.kind} 选择器不能携带 slot")
+
+    if not names:
+        raise ValueError(f"选择器未解析到实例：{selector.model_dump()}")
+    return names
+
+
+def _actor_names(selector: Selector, laydown: Laydown) -> list[str]:
+    if selector.kind not in {"side", "group", "slot"}:
+        raise ValueError("actor 必须是 side/group/slot，不能是运行时目标选择器")
+    return _resolve_selector(selector, laydown)
+
+
+def _validate_selector(
+    selector: Selector,
+    laydown: Laydown,
+    *,
+    actor_names: set[str] | None = None,
+    allow_dynamic: bool = True,
+) -> None:
+    if not allow_dynamic and selector.kind not in {"side", "group", "slot"}:
+        raise ValueError("此处只允许静态 side/group/slot 选择器")
+    _resolve_selector(selector, laydown, actor_names=actor_names)
+
+
+def _payload_problem(
+    payload: BehaviorSpecPayload, requirement: str, laydown: Laydown
+) -> str | None:
+    """Stage 2 的代码侧硬校验；失败原因会回灌给下一轮结构化抽取。"""
+    try:
+        if not payload.behaviors and not payload.altitude_profiles:
+            raise ValueError("未抽取到任何行为或高度剖面")
+        for profile in payload.altitude_profiles:
+            _source_span(requirement, profile.source_quote)
+            _validate_selector(
+                profile.actor, laydown, allow_dynamic=False
+            )
+        for behavior in payload.unmapped_behaviors:
+            _source_span(requirement, behavior.source_quote)
+
+        seen: set[str] = set()
+        for rule in payload.behaviors:
+            _source_span(requirement, rule.source_quote)
+            if not _RULE_ID_RE.fullmatch(rule.id):
+                raise ValueError(f"行为 id 只能含字母、数字、下划线：{rule.id!r}")
+            if rule.id in seen:
+                raise ValueError(f"行为 id 重复：{rule.id}")
+            seen.add(rule.id)
+            actors = _actor_names(rule.actor, laydown)
+            actor_set = set(actors)
+            if rule.trigger.observer is not None:
+                _validate_selector(
+                    rule.trigger.observer,
+                    laydown,
+                    actor_names=actor_set,
+                    allow_dynamic=False,
+                )
+            if rule.trigger.target is not None:
+                _validate_selector(
+                    rule.trigger.target, laydown, actor_names=actor_set
+                )
+            if rule.trigger.type == "on_time" and rule.trigger.time_sec is None:
+                raise ValueError(f"{rule.id}: on_time 缺少 time_sec")
+            for action in rule.actions:
+                if action.target is not None:
+                    _validate_selector(
+                        action.target, laydown, actor_names=actor_set
+                    )
+                if action.protect is not None:
+                    _validate_selector(
+                        action.protect,
+                        laydown,
+                        actor_names=actor_set,
+                        allow_dynamic=False,
+                    )
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def parse_behaviors(
+    requirement: str,
+    laydown: Laydown,
+    gateway: ModelGateway | None = None,
+) -> tuple[BehaviorSpecPayload | None, str]:
+    """用普通结构化端口抽取行为；结构、span 与选择器失败时最多重试 3 次。"""
+    if not has_controlled_behavior(requirement):
+        return None, ""
+    try:
+        model = gateway or get_gateway()
+    except Exception as exc:  # noqa: BLE001 - 端口初始化失败也按 tuple 契约返回
+        return None, f"行为模型初始化失败：{exc}"
+
+    prompt = (
+        f"【用户原文】\n{requirement}\n\n"
+        f"【已确定平台与槽位】\n{_platform_catalog(laydown)}\n\n"
+        f"【第 1/2 梯队宏】\n{_macro_catalog()}"
+    )
+    error = ""
+    for _ in range(3):
+        try:
+            raw = model.structured(
+                BEHAVIOR_SYSTEM + (f"\n上一次校验失败：{error}" if error else ""),
+                prompt,
+                schema=BehaviorSpecPayload,
+                temperature=0.0,
+            )
+            payload = BehaviorSpecPayload.model_validate(raw)
+            problem = _payload_problem(payload, requirement, laydown)
+            if problem is None:
+                return payload, ""
+            error = problem
+        except Exception as exc:  # noqa: BLE001 - 网关/JSON/IR 校验统一进入独立重试
+            error = f"{type(exc).__name__}: {exc}"[:500]
+    fallback = _fallback_payload(requirement, laydown)
+    if fallback is not None:
+        problem = _payload_problem(fallback, requirement, laydown)
+        if problem is None:
+            return fallback, ""
+    return None, error
+
+
+def _profile_for_action(action: ActionSpec) -> str:
+    if action.profile is not None:
+        return action.profile
+    if action.altitude_m is not None:
+        if action.altitude_m <= 1000:
+            return "low"
+        if action.altitude_m <= 6000:
+            return "medium"
+        return "high"
+    raise ValueError("set_altitude_profile 必须提供 profile 或 altitude_m")
+
+
+def _selector_declarations(
+    selector: Selector, laydown: Laydown, *, actor_names: set[str] | None = None
+) -> list[PlatformSpec]:
+    by_instance = _declaration_map(laydown)
+    selected = {
+        by_instance[name].name
+        for name in _resolve_selector(selector, laydown, actor_names=actor_names)
+    }
+    return [platform for platform in laydown.platforms if platform.name in selected]
+
+
+def apply_behavior_payload(
+    laydown: Laydown,
+    payload: BehaviorSpecPayload,
+    requirement: str,
+) -> None:
+    """把已校验 IR 写入部署态；重复应用同一 payload 不追加、不改无关字段。"""
+    problem = _payload_problem(payload, requirement, laydown)
+    if problem is not None:
+        raise ValueError(problem)
+
+    for platform in laydown.platforms:
+        if (
+            platform.domain == "air"
+            and len(_instance_names(platform)) == 2
+            and not platform.member_roles
+        ):
+            platform.member_roles = ["leader", "wingman"]
+
+    for rule in payload.behaviors:
+        if rule.macro_key is None:
+            continue
+        macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
+        if macro is None or not macro.requires_comm:
+            continue
+        for platform in _actor_declarations(rule, laydown):
+            if "comm" not in platform.equipment:
+                platform.equipment.append("comm")
+
+    for profile in payload.altitude_profiles:
+        for platform in _selector_declarations(profile.actor, laydown):
+            platform.altitude_profile = profile.profile
+    for rule in payload.behaviors:
+        actors = set(_actor_names(rule.actor, laydown))
+        for action in rule.actions:
+            if action.op != "set_altitude_profile":
+                continue
+            profile = _profile_for_action(action)
+            for platform in _selector_declarations(
+                rule.actor, laydown, actor_names=actors
+            ):
+                platform.altitude_profile = profile
+
+    laydown.behaviors = [rule.model_copy(deep=True) for rule in payload.behaviors]
+    laydown.unmapped_behaviors = [
+        item.model_copy(deep=True) for item in payload.unmapped_behaviors
+    ]
+
+
+def _expanded_actions(rule: BehaviorRule) -> list[ActionSpec]:
+    if rule.actions:
+        return list(rule.actions)
+    if rule.macro_key is None:
+        return []
+    macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
+    if macro is None:
+        return []
+    return [action.model_copy(deep=True) for action in macro.actions]
+
+
+def _actor_declarations(rule: BehaviorRule, laydown: Laydown) -> list[PlatformSpec]:
+    by_instance = _declaration_map(laydown)
+    names = _actor_names(rule.actor, laydown)
+    selected = {by_instance[name].name for name in names}
+    return [platform for platform in laydown.platforms if platform.name in selected]
+
+
+def _rule_initially_radar_off(
+    rule: BehaviorRule, actions: list[ActionSpec]
+) -> bool:
+    """判断本规则是否把雷达初态设为 off；不跨规则推断。"""
+    return (
+        "emcon_radar_off" in rule.initial_state
+        or rule.macro_key == "emcon_ingress"
+        or (
+            rule.trigger.type == "on_start"
+            and bool(actions)
+            and actions[0].op == "sensor_off"
+            and (actions[0].sensor or "radar") == "radar"
+        )
+    )
+
+
+def behavior_controls(laydown: Laydown) -> BehaviorControls:
+    """汇总声明级渲染控制；交战规则与默认真值射手永不双开火。"""
+    controls = BehaviorControls()
+    for rule in laydown.behaviors:
+        try:
+            declarations = _actor_declarations(rule, laydown)
+            actions = _expanded_actions(rule)
+        except ValueError:
+            # 非法 IR 由 compile_behaviors 给出明确错误；这里不猜测平台。
+            continue
+        names = {platform.name for platform in declarations}
+        fire_controlled = (
+            "hold_fire" in rule.initial_state
+            or any(action.op in {"hold_fire", "engage_target"} for action in actions)
+        )
+        track_driven = (
+            rule.trigger.type in {"on_detect", "on_in_range", "on_track_received"}
+            or any(action.op in {"share_track", "engage_target"} for action in actions)
+        )
+        if fire_controlled:
+            controls.skip_shooter.update(names)
+        if track_driven:
+            controls.reports_side.update(names)
+        initial_radar_off = _rule_initially_radar_off(rule, actions)
+        if initial_radar_off or rule.macro_key == "wingman_cover":
+            controls.radar_off.update(names)
+        if rule.trigger.observer is not None:
+            try:
+                controls.reports_side.update(
+                    platform.name
+                    for platform in _selector_declarations(
+                        rule.trigger.observer,
+                        laydown,
+                        actor_names=set(_actor_names(rule.actor, laydown)),
+                    )
+                )
+            except ValueError:
+                pass
+    return controls
+
+
+def _weapon_for(platform: PlatformSpec, action: ActionSpec) -> str:
+    if action.weapon is not None:
+        weapon = action.weapon
+        if weapon not in FIRE_EQUIPMENT or weapon not in platform.equipment:
+            raise ValueError(
+                f"{platform.name} 未配置可用武器 {weapon}；"
+                f"已配置火力={','.join(item for item in FIRE_EQUIPMENT if item in platform.equipment) or 'none'}"
+            )
+        return weapon
+    for weapon in FIRE_EQUIPMENT:
+        if weapon in platform.equipment:
+            return weapon
+    raise ValueError(f"{platform.name} 没有可用于 engage_target 的直瞄/导弹武器")
+
+
+def _range_km(rule: BehaviorRule, platform: PlatformSpec) -> float:
+    return rule.trigger.range_km or platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
+
+
+def _target_condition(
+    selector: Selector, laydown: Laydown, actor_names: set[str]
+) -> str:
+    names = _resolve_selector(selector, laydown, actor_names=actor_names)
+    quoted = [f'target_name == "{name}"' for name in names]
+    name_test = " || ".join(quoted)
+    if len(quoted) > 1:
+        name_test = f"({name_test})"
+    if selector.kind in {"trigger_target", "nearest_hostile"} and not selector.platform_name:
+        side_test = "trk.SideValid() && trk.Side() != PLATFORM.Side()"
+        if selector.side is not None:
+            side_test = f'trk.SideValid() && trk.Side() == "{selector.side}"'
+        return f"target_type != \"MISSILE\" && {side_test} && {name_test}"
+    return f'target_type != "MISSILE" && {name_test}'
+
+
+def _effective_target(rule: BehaviorRule, action: ActionSpec) -> Selector:
+    if action.target is not None:
+        return action.target
+    if rule.trigger.target is not None:
+        return rule.trigger.target
+    return Selector(kind="trigger_target")
+
+
+def _leader_instance(actor_instance: str, laydown: Laydown) -> str:
+    """从 actor 所属声明的 member_roles 推导长机，禁止跨声明猜测。"""
+    platform = _declaration_map(laydown)[actor_instance]
+    roles = _default_roles(platform)
+    if "leader" not in roles:
+        raise ValueError(f"{platform.name} 缺少 maneuver 所需 leader 槽位")
+    return _instance_names(platform)[roles.index("leader")]
+
+
+def _observer_track_list(
+    rule: BehaviorRule, laydown: Laydown, actor_instance: str
+) -> str:
+    if rule.trigger.observer is None:
+        return "PLATFORM.MasterTrackList()"
+    names = _resolve_selector(
+        rule.trigger.observer,
+        laydown,
+        actor_names={actor_instance},
+    )
+    if actor_instance in names:
+        return "PLATFORM.MasterTrackList()"
+    if len(names) != 1:
+        raise ValueError(
+            f"{rule.id}: observer 必须唯一或包含 actor 自身；解析为 {names}"
+        )
+    return f'WsfSimulation.FindPlatform("{names[0]}").MasterTrackList()'
+
+
+def _comment(text: str, indent: str) -> str:
+    clean = " ".join(text.splitlines()).replace("#", "")
+    return f"{indent}// {clean}"
+
+
+def _sensor_lines(action: ActionSpec, indent: str) -> list[str]:
+    sensor = action.sensor or "radar"
+    method = "TurnOff" if action.op == "sensor_off" else "TurnOn"
+    return [
+        f"{indent}if (PLATFORM.Sensor(\"{sensor}\").IsValid())",
+        f"{indent}{{",
+        f"{indent}   PLATFORM.Sensor(\"{sensor}\").{method}();",
+        f"{indent}}}",
+    ]
+
+
+def _track_loop_lines(
+    condition: str,
+    track_list: str,
+    indent: str,
+    *,
+    range_m: float | None = None,
+    body: list[str] | None = None,
+) -> list[str]:
+    """生成真实航迹遍历；所有交战路径都过滤 TargetType != MISSILE。"""
+    if range_m is not None:
+        condition = f"({condition}) && PLATFORM.SlantRangeTo(trk) <= {range_m:g}"
+    lines = [
+        f"{indent}int track_count = {track_list}.TrackCount();",
+        f"{indent}for (int i = 0; i < track_count; i = i + 1)",
+        f"{indent}{{",
+        f"{indent}   WsfTrack trk = {track_list}.TrackEntry(i);",
+        f'{indent}   string target_name = trk.TargetName();',
+        f'{indent}   string target_type = trk.TargetType();',
+        f"{indent}   if ({condition})",
+        f"{indent}   {{",
+    ]
+    lines.extend(body or [])
+    lines += [f"{indent}   }}", f"{indent}}}"]
+    return lines
+
+
+def _trigger_lines(
+    rule: BehaviorRule,
+    laydown: Laydown,
+    actor_instance: str,
+    actor_names: set[str],
+    once_lines: list[str],
+    indent: str,
+) -> list[str]:
+    """把 IR 触发器映射为 WSF_SCRIPT_PROCESSOR 的 on_update 条件。"""
+    trigger = rule.trigger
+    lines = [f"{indent}if (!triggered)", f"{indent}{{"]
+    inner = indent + "   "
+    if trigger.type == "on_start":
+        lines.append(f"{inner}triggered = true;")
+        lines.extend(once_lines)
+    elif trigger.type == "on_time":
+        lines.append(f"{inner}if (TIME_NOW >= {trigger.time_sec:g})")
+        lines.append(f"{inner}{{")
+        lines.append(f"{inner}   triggered = true;")
+        lines.extend(once_lines)
+        lines.append(f"{inner}}}")
+    else:
+        target = trigger.target or Selector(kind="trigger_target")
+        condition = _target_condition(target, laydown, actor_names)
+        track_list = _observer_track_list(rule, laydown, actor_instance)
+        range_m = _range_km(rule, _declaration_map(laydown)[actor_instance]) * 1000.0
+        predicate_range = range_m if trigger.type == "on_in_range" else None
+        lines.append(f"{inner}bool trigger_matched = false;")
+        lines.extend(
+            _track_loop_lines(
+                condition,
+                track_list,
+                inner,
+                range_m=predicate_range,
+                body=[f"{inner}      trigger_matched = true;"],
+            )
+        )
+        lines.append(f"{inner}if (trigger_matched)")
+        lines.append(f"{inner}{{")
+        lines.append(f"{inner}   triggered = true;")
+        lines.extend(once_lines)
+        lines.append(f"{inner}}}")
+    lines.append(f"{indent}}}")
+    return lines
+
+
+def _engage_lines(
+    rule: BehaviorRule,
+    action: ActionSpec,
+    action_index: int,
+    laydown: Laydown,
+    actor_instance: str,
+    actor_names: set[str],
+    indent: str,
+) -> list[str]:
+    platform = _declaration_map(laydown)[actor_instance]
+    weapon = _weapon_for(platform, action)
+    target = _effective_target(rule, action)
+    condition = _target_condition(target, laydown, actor_names)
+    track_list = _observer_track_list(rule, laydown, actor_instance)
+    range_m = _range_km(rule, platform) * 1000.0
+    count = action.count or 1
+    interval = action.interval_sec or 0.0
+    shots = f"shots_{action_index}"
+    next_shot = f"next_shot_{action_index}"
+    body = [
+        f"{indent}      if ({shots} < {count} && TIME_NOW >= {next_shot})",
+        f"{indent}      {{",
+        f'{indent}         WsfWeapon wpn = PLATFORM.Weapon("{weapon}");',
+        f"{indent}         if (wpn.IsValid())",
+        f"{indent}         {{",
+        f"{indent}            wpn.CueToTarget(trk);",
+        f"{indent}            if (wpn.Fire(trk))",
+        f"{indent}            {{",
+        f"{indent}               {shots} = {shots} + 1;",
+        f"{indent}               {next_shot} = TIME_NOW + {interval:g};",
+        f"{indent}            }}",
+        f"{indent}         }}",
+        f"{indent}      }}",
+    ]
+    return [
+        f"{indent}if (triggered && {shots} < {count} && TIME_NOW >= {next_shot})",
+        f"{indent}{{",
+        *_track_loop_lines(
+            condition,
+            track_list,
+            indent + "   ",
+            range_m=range_m,
+            body=[indent + "   " + line if line else line for line in body],
+        ),
+        f"{indent}}}",
+    ]
+
+
+def _maneuver_once_lines(
+    rule: BehaviorRule,
+    action: ActionSpec,
+    laydown: Laydown,
+    actor_instance: str,
+    actor_names: set[str],
+) -> list[str]:
+    """机动只随规则触发执行一次；拦截取 MasterTrackList 中首个匹配航迹。"""
+    indent = "         "
+    if action.op == "share_track":
+        return [_comment("share_track：由渲染侧 comm/track_proc 实现航迹共享", indent)]
+    if action.op == "maneuver_escort":
+        leader = _leader_instance(actor_instance, laydown)
+        if leader == actor_instance:
+            raise ValueError(f"{actor_instance} 是 leader，不能执行 maneuver_escort")
+        return [
+            f'{indent}WsfPlatform leader = WsfSimulation.FindPlatform("{leader}");',
+            f"{indent}if (leader.IsValid())",
+            f"{indent}{{",
+            f"{indent}   PLATFORM.GoToLocation(leader.Latitude()+0.01, leader.Longitude(), leader.Altitude());",
+            f"{indent}}}",
+        ]
+    if action.op == "maneuver_intercept":
+        target = _effective_target(rule, action)
+        condition = _target_condition(target, laydown, actor_names)
+        track_list = _observer_track_list(rule, laydown, actor_instance)
+        return _track_loop_lines(
+            condition,
+            track_list,
+            indent,
+            body=[
+                f"{indent}      PLATFORM.GoToLocation(trk.Latitude(),trk.Longitude(),trk.Altitude());",
+                f"{indent}      break;",
+            ],
+        )
+    return []
+
+
+def _rule_block(
+    rule: BehaviorRule,
+    actor_instance: str,
+    laydown: Laydown,
+    initial_radar_off: bool,
+) -> str:
+    actor_names = {actor_instance}
+    actions = _expanded_actions(rule)
+    engage_actions = [
+        (index, action)
+        for index, action in enumerate(actions)
+        if action.op == "engage_target"
+    ]
+    once_lines: list[str] = []
+    skipped_initial_off = False
+    for action in actions:
+        if action.op == "set_altitude_profile":
+            once_lines.append(
+                _comment("set_altitude_profile 由 PlatformSpec.altitude_profile 处理", "         ")
+            )
+        elif action.op == "hold_fire":
+            once_lines.append(
+                _comment("hold_fire：默认 shooter 已关闭，发射等待本规则触发", "         ")
+            )
+        elif action.op in {"share_track", "maneuver_intercept", "maneuver_escort"}:
+            once_lines.extend(
+                _maneuver_once_lines(
+                    rule, action, laydown, actor_instance, actor_names
+                )
+            )
+        elif action.op in {"sensor_off", "sensor_on"}:
+            sensor = action.sensor or "radar"
+            if (
+                not skipped_initial_off
+                and initial_radar_off
+                and action.op == "sensor_off"
+                and sensor == "radar"
+            ):
+                # 传感器初态 off 由渲染器写入；避免 EMCON 触发时先关再开。
+                once_lines.append(
+                    _comment("radar 初态 off 由传感器块处理", "         ")
+                )
+                skipped_initial_off = True
+            else:
+                once_lines.extend(_sensor_lines(action, "         "))
+                skipped_initial_off = True
+
+    variables = ["         bool triggered = false;"]
+    for index, action in engage_actions:
+        variables.extend(
+            [
+                f"         int shots_{index} = 0;",
+                f"         double next_shot_{index} = 0.0;",
+            ]
+        )
+    lines = [
+        f"edit platform {actor_instance}",
+        f"   add processor tactic_{rule.id} WSF_SCRIPT_PROCESSOR",
+    ]
+    if "hold_fire" in rule.initial_state:
+        lines.append(_comment("initial_state: hold_fire", "      "))
+    if "emcon_radar_off" in rule.initial_state:
+        lines.append(_comment("initial_state: emcon_radar_off", "      "))
+    if rule.resolution == "approximated" and rule.approximation_note:
+        lines.append(_comment(f"approximation: {rule.approximation_note}", "      "))
+    lines.extend(
+        [
+            "      script_variables",
+            *variables,
+            "      end_script_variables",
+            "      update_interval 1 sec",
+            _comment(f"trigger: {rule.trigger.type}", "      "),
+            "      on_update",
+        ]
+    )
+    lines.extend(
+        _trigger_lines(
+            rule,
+            laydown,
+            actor_instance,
+            actor_names,
+            once_lines,
+            "         ",
+        )
+    )
+    for index, action in engage_actions:
+        lines.extend(
+            _engage_lines(
+                rule,
+                action,
+                index,
+                laydown,
+                actor_instance,
+                actor_names,
+                "         ",
+            )
+        )
+    lines.extend(
+        [
+            "      end_on_update",
+            "   end_processor",
+            "end_platform",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _leader_radar_block(rule: BehaviorRule, leader: str) -> str:
+    return "\n".join(
+        [
+            f"edit platform {leader}",
+            f"   add processor tactic_{rule.id}_leader_radar WSF_SCRIPT_PROCESSOR",
+            "      script_variables",
+            "         bool radar_enabled = false;",
+            "      end_script_variables",
+            "      update_interval 1 sec",
+            "      on_update",
+            "         if (!radar_enabled)",
+            "         {",
+            '            if (PLATFORM.Sensor("radar").IsValid())',
+            "            {",
+            '               PLATFORM.Sensor("radar").TurnOn();',
+            "            }",
+            "            radar_enabled = true;",
+            "         }",
+            "      end_on_update",
+            "   end_processor",
+            "end_platform",
+        ]
+    )
+
+
+def _telemetry_block(rule: BehaviorRule, platform_instance: str) -> str:
+    lines = [
+        f"edit platform {platform_instance}",
+        f"   add processor tactic_telemetry_{rule.id} WSF_SCRIPT_PROCESSOR",
+        "      update_interval 2 sec",
+        "      on_update",
+        '         writeln("AIR_TELEM ", TIME_NOW,',
+        f'                 " name={platform_instance}",',
+        '                 " lat=", PLATFORM.Latitude(),',
+        '                 " lon=", PLATFORM.Longitude(),',
+        '                 " alt=", PLATFORM.Altitude(),',
+        '                 " speed=", PLATFORM.Speed(),',
+        '                 " heading=", PLATFORM.Heading());',
+        "      end_on_update",
+        "   end_processor",
+        "end_platform",
+    ]
+    return "\n".join(lines)
+
+
+def _telemetry_instances(rule: BehaviorRule, laydown: Laydown) -> list[str]:
+    actors = _actor_names(rule.actor, laydown)
+    instances = list(actors)
+    for actor in actors:
+        try:
+            leader = _leader_instance(actor, laydown)
+        except ValueError:
+            continue
+        if leader not in instances:
+            instances.append(leader)
+    return instances
+
+
+def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
+    problems: list[str] = []
+    prefix = f"behavior {rule.id!r}"
+    if not _RULE_ID_RE.fullmatch(rule.id):
+        problems.append(f"{prefix}: id 只能含字母、数字、下划线")
+    try:
+        actor_names = _actor_names(rule.actor, laydown)
+    except ValueError as exc:
+        return [f"{prefix}: {exc}"]
+    actor_set = set(actor_names)
+    if rule.trigger.type not in SUPPORTED_TRIGGERS:
+        problems.append(
+            f"{prefix}: unsupported trigger {rule.trigger.type!r}；S46-3 只支持 "
+            "on_start/on_time/on_detect/on_in_range/on_track_received"
+        )
+    if rule.trigger.type == "on_time" and rule.trigger.time_sec is None:
+        problems.append(f"{prefix}: on_time 缺少 time_sec")
+    if rule.trigger.observer is not None:
+        try:
+            _validate_selector(
+                rule.trigger.observer,
+                laydown,
+                actor_names=actor_set,
+                allow_dynamic=False,
+            )
+            for actor_instance in actor_names:
+                _observer_track_list(rule, laydown, actor_instance)
+        except ValueError as exc:
+            problems.append(f"{prefix}: observer {exc}")
+    if rule.trigger.target is not None:
+        try:
+            _validate_selector(rule.trigger.target, laydown, actor_names=actor_set)
+        except ValueError as exc:
+            problems.append(f"{prefix}: trigger target {exc}")
+
+    if rule.macro_key is not None:
+        macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
+        if macro is None:
+            problems.append(f"{prefix}: unknown macro {rule.macro_key!r}")
+        elif macro.tier > 2:
+            problems.append(
+                f"{prefix}: unsupported macro tier {macro.tier}；S46-3 只编译第 1/2 梯队"
+            )
+        elif macro.grounding_level == "unsupported":
+            problems.append(f"{prefix}: unsupported macro grounding level")
+        else:
+            for platform in _actor_declarations(rule, laydown):
+                missing = [
+                    item for item in macro.requires_equipment if item not in platform.equipment
+                ]
+                if missing:
+                    problems.append(
+                        f"{prefix}: {platform.name} 缺少宏前置装备 {','.join(missing)}"
+                    )
+                if macro.requires_comm and "comm" not in platform.equipment and "comm" not in missing:
+                    problems.append(f"{prefix}: {platform.name} 缺少 requires_comm 所需 comm")
+
+    actions = _expanded_actions(rule)
+    if not actions:
+        problems.append(f"{prefix}: 没有可编译动作")
+    for action in actions:
+        if action.op not in SUPPORTED_ACTIONS:
+            problems.append(
+                f"{prefix}: unsupported action {action.op!r}；S46-3 只支持 "
+                "set_altitude_profile/sensor_off/sensor_on/hold_fire/engage_target/"
+                "share_track/maneuver_intercept/maneuver_escort"
+            )
+            continue
+        if action.op in {"sensor_off", "sensor_on"}:
+            sensor = action.sensor or "radar"
+            for platform in _actor_declarations(rule, laydown):
+                if sensor not in platform.equipment:
+                    problems.append(
+                        f"{prefix}: {platform.name} 未配置 sensor {sensor}"
+                    )
+        if action.op == "set_altitude_profile":
+            try:
+                _profile_for_action(action)
+            except ValueError as exc:
+                problems.append(f"{prefix}: {exc}")
+        if action.op == "engage_target":
+            try:
+                _effective_target(rule, action)
+                _validate_selector(
+                    _effective_target(rule, action), laydown, actor_names=actor_set
+                )
+                for platform in _actor_declarations(rule, laydown):
+                    _weapon_for(platform, action)
+            except ValueError as exc:
+                problems.append(f"{prefix}: engage_target {exc}")
+        if action.op == "maneuver_intercept":
+            try:
+                _validate_selector(
+                    _effective_target(rule, action), laydown, actor_names=actor_set
+                )
+            except ValueError as exc:
+                problems.append(f"{prefix}: maneuver_intercept {exc}")
+        if action.op == "maneuver_escort":
+            for actor_instance in actor_names:
+                try:
+                    leader = _leader_instance(actor_instance, laydown)
+                    if leader == actor_instance:
+                        raise ValueError(f"{actor_instance} 是 leader，不能执行 maneuver_escort")
+                except ValueError as exc:
+                    problems.append(f"{prefix}: maneuver_escort {exc}")
+        if action.target is not None:
+            try:
+                _validate_selector(action.target, laydown, actor_names=actor_set)
+            except ValueError as exc:
+                problems.append(f"{prefix}: action target {exc}")
+        if action.protect is not None:
+            try:
+                _validate_selector(
+                    action.protect,
+                    laydown,
+                    actor_names=actor_set,
+                    allow_dynamic=False,
+                )
+            except ValueError as exc:
+                problems.append(f"{prefix}: protect {exc}")
+    return problems
+
+
+def compile_behaviors(laydown: Laydown) -> CompileResult:
+    """把第 1/2 梯队 IR 确定性编译为 ``edit platform`` 片段。"""
+    expansions: list[dict[str, Any]] = []
+    errors: list[str] = []
+    seen_ids: set[str] = set()
+    for rule in laydown.behaviors:
+        if rule.id in seen_ids:
+            errors.append(f"behavior id 重复：{rule.id}")
+        seen_ids.add(rule.id)
+        if rule.macro_key is not None:
+            macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
+            expansions.append(
+                {
+                    "rule_id": rule.id,
+                    "macro_key": rule.macro_key,
+                    "tier": macro.tier if macro is not None else None,
+                    "actions": [action.op for action in _expanded_actions(rule)],
+                    "resolution": rule.resolution,
+                    "approximation_note": rule.approximation_note
+                    or (macro.approximation_note if macro is not None else None),
+                }
+            )
+        errors.extend(_rule_problems(rule, laydown))
+    if errors:
+        return CompileResult(macro_expansions=expansions, errors=list(dict.fromkeys(errors)))
+
+    blocks: list[str] = []
+    edited: list[str] = []
+    for rule in laydown.behaviors:
+        actions = _expanded_actions(rule)
+        if all(action.op == "set_altitude_profile" for action in actions):
+            continue
+        for actor_instance in _actor_names(rule.actor, laydown):
+            try:
+                block = _rule_block(
+                    rule,
+                    actor_instance,
+                    laydown,
+                    _rule_initially_radar_off(rule, actions),
+                )
+            except ValueError as exc:
+                return CompileResult(
+                    macro_expansions=expansions,
+                    errors=[*errors, f"behavior {rule.id!r}: {exc}"],
+                )
+            blocks.append(block)
+            edited.append(actor_instance)
+        if rule.macro_key == "wingman_cover":
+            for actor_instance in _actor_names(rule.actor, laydown):
+                leader = _leader_instance(actor_instance, laydown)
+                blocks.append(_leader_radar_block(rule, leader))
+                edited.append(leader)
+        if any(
+            action.op in {"maneuver_intercept", "maneuver_escort"}
+            for action in actions
+        ):
+            for platform_instance in _telemetry_instances(rule, laydown):
+                blocks.append(_telemetry_block(rule, platform_instance))
+                edited.append(platform_instance)
+    return CompileResult(
+        fragment="\n\n".join(blocks),
+        edited_platforms=list(dict.fromkeys(edited)),
+        macro_expansions=expansions,
+    )
+
+
+__all__ = [
+    "BehaviorControls",
+    "CompileResult",
+    "apply_behavior_payload",
+    "behavior_controls",
+    "compile_behaviors",
+    "has_controlled_behavior",
+    "parse_behaviors",
+]

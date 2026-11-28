@@ -192,6 +192,13 @@ CASES = [
         "requirement": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近，仿真 240 秒",
         "metrics": {"detect_attempts_min": 1},
     },
+    {
+        "name": "laydown-wingman-cover",
+        "route": "laydown+behavior",
+        "requirement": "红方 2 架战斗机在 30 度北 120 度东空域执行双机巡逻并开启雷达搜索；蓝方 2 架战斗机从东南方向低空突防接近，进入射程后尝试锁定并攻击红方长机，红方发现目标后由僚机掩护并实施反击，仿真 240 秒",
+        "expected_status": "approximated",
+        "metrics": {"messages_min": 1, "fires_min": 1},
+    },
 ]
 
 # 指标键由“证据字段 + 方向后缀”组成，方向只能是 min/max
@@ -236,6 +243,7 @@ def _run_laydown_case(case: dict, with_behavior: bool, run_dir: Path) -> dict:
         "status": report.get("status", "error"),
         "generations": 1,
         "evidence": report.get("evidence") or {},
+        "capabilities": report.get("capabilities") or {},
         "checks": checks,
         "missing": [
             f"{check['name']}：{check['detail']}" for check in checks if not check["ok"]
@@ -259,6 +267,7 @@ def _run_blueprint_case(case: dict, run_dir: Path) -> dict:
         "status": report.get("status", "error"),
         "generations": 1,
         "evidence": report.get("evidence") or {},
+        "capabilities": report.get("capabilities") or {},
         "checks": checks,
         "missing": [
             f"{check['name']}：{check['detail']}" for check in checks if not check["ok"]
@@ -316,7 +325,23 @@ def run_case(case: dict, max_attempts: int = 3) -> dict:
         else []
     )
     # 指标不达标也算失败：事件发生了不等于性能达标
-    passed = outcome["status"] == "passed" and not metric_failures
+    expected_status = case.get("expected_status", "passed")
+    mission_ok = bool(outcome["attempts"][-1]["mission_ok"]) if outcome["attempts"] else False
+    if expected_status == "approximated":
+        behavior_failures = [
+            check
+            for check in outcome["checks"]
+            if not check.get("ok") and check.get("name") not in {"能力边界", "能力边界（软拦）"}
+        ]
+        passed = (
+            outcome["status"] == "failed"
+            and mission_ok
+            and (outcome.get("capabilities") or {}).get("approximated", 0) > 0
+            and not behavior_failures
+            and not metric_failures
+        )
+    else:
+        passed = outcome["status"] == "passed" and not metric_failures
     return {
         "name": case["name"],
         "requirement": case["requirement"],

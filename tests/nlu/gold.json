@@ -2586,7 +2586,7 @@
     {
       "id": "g92-bomber-escort",
       "requirement": "红方 2 架轰炸机和 2 架战斗机护航，在 30 度北 120 度东空域飞行；蓝方 1 艘驱逐舰在正东 150 公里外，仿真 240 秒",
-      "expected_status": "supported",
+      "expected_status": "approximated",
       "sides": [
         "red",
         "blue"
@@ -2618,7 +2618,7 @@
         }
       ],
       "duration_sec": 240,
-      "note": "“轰炸机…战斗机护航”的依附关系不能让护航机顶替轰炸机"
+      "note": "S46-1 边界修正：护航角色可生成，但动态掩护/协同行为尚未接入，必须报告 approximated"
     },
     {
       "id": "g93-north-relative",
@@ -3585,6 +3585,283 @@
       ],
       "duration_sec": 240,
       "note": "需求只给射程不给方位：摆到射程 0.6 倍（36 km）并构造成迎面，否则两层同向平飞、发射 0 次"
+    },
+    {
+      "id": "g125-wingman-cover",
+      "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻；蓝方 2 架战斗机低空突防接近并攻击红方长机，红方发现目标后由僚机掩护并实施反击，仿真 240 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "unsupported_items": [
+        "低空突防：只近似为低空高度剖面，不含真实地形遮蔽",
+        "僚机掩护：按僚机关闭本机雷达、接收长机共享航迹后伴随占位并优先反击近似"
+      ],
+      "duration_sec": 240,
+      "note": "S46-3 完整靶例：长僚航迹共享、僚机伴随占位与反击均为近似，必须连续3次真实通过"
+    },
+    {
+      "id": "g126-emcon",
+      "requirement": "红方 1 架战斗机电磁静默接近蓝方 1 架战斗机，仿真 120 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "unsupported_items": [
+        "电磁静默：未说明何时解除静默，只能按持续雷达静默近似"
+      ],
+      "duration_sec": 120,
+      "note": "S46-2：无明确退出触发的 EMCON 仍为近似；定时开机由 g133 覆盖"
+    },
+    {
+      "id": "g127-terrain-masking",
+      "requirement": "红方 1 架战斗机贴地飞行利用地形遮挡接近，仿真 120 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "unsupported_items": [
+        "地形掩蔽：无 DTED 地形数据，不能生成真实地形掩蔽/贴地飞行"
+      ],
+      "duration_sec": 120,
+      "note": "S46-1：低空不等于地形遮蔽"
+    },
+    {
+      "id": "g128-cooperative-engagement",
+      "requirement": "红方 1 架战斗机和 1 架预警机实施 A射B导，仿真 120 秒",
+      "expected_status": "unsupported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "awacs",
+          "count": 1
+        }
+      ],
+      "unsupported_items": [
+        "A射B导/协同交战需要验证导弹中段上行链，当前尚未接入"
+      ],
+      "duration_sec": 120,
+      "note": "S46-1：协同制导在独立探针前硬拦"
+    },
+    {
+      "id": "g129-air-refueling",
+      "requirement": "红方 2 架战斗机进行空中加油，仿真 120 秒",
+      "expected_status": "unsupported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "unsupported_items": [
+        "空中加油：当前只生成加油机平台，不建模受油、燃油传输与油量耗尽"
+      ],
+      "duration_sec": 120,
+      "note": "S46-1：表 B 空中加油硬拦"
+    },
+    {
+      "id": "g130-chaff",
+      "requirement": "红方 1 架战斗机抛撒箔条规避攻击，仿真 120 秒",
+      "expected_status": "unsupported",
+      "sides": [
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "unsupported_items": [
+        "箔条/诱饵：当前装备目录不含消耗性对抗器材"
+      ],
+      "duration_sec": 120,
+      "note": "S46-1：表 B 箔条/诱饵硬拦"
+    },
+    {
+      "id": "g131-targeted-attack",
+      "requirement": "红方 1 架预警机在 30 度北 120 度东空域巡逻；蓝方 1 架战斗机携带 2 枚空空导弹、射程 60 公里，从正东 40 公里外进入射程后攻击红方预警机，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "awacs",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "weapon": [
+        {
+          "side": "blue",
+          "role": "fighter",
+          "quantity": 2,
+          "range_km": 60.0
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "awacs",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "S46-2：定向目标攻击必须只打红方预警机，默认真值射手不得双开火"
+    },
+    {
+      "id": "g132-detect-counterattack",
+      "requirement": "红方 1 架战斗机携带 2 枚空空导弹、射程 60 公里，在 30 度北 120 度东空域；蓝方 1 架战斗机从正东 40 公里外接近，红方发现目标后实施反击，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "weapon": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "quantity": 2,
+          "range_km": 60.0
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "S46-2：红方首次发射不得早于真实探测，hold_fire 期间零偷跑"
+    },
+    {
+      "id": "g133-emcon-timed",
+      "requirement": "红方 1 架战斗机电磁静默接近，10 秒后开启雷达搜索；蓝方 1 架战斗机从正东 40 公里外接近，仿真 120 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "lat": 30.0,
+          "lon": 120.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 120,
+      "note": "S46-2：雷达初始 off，10 秒触发 TurnOn，触发前无主动探测"
+    },
+    {
+      "id": "g134-low-alt-target-variant",
+      "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻；蓝方 2 架战斗机低空突防接近并攻击红方长机，红方发现目标后实施反击，仿真 240 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "fighter",
+          "count": 2
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 2
+        }
+      ],
+      "unsupported_items": [
+        "低空突防：只近似为低空高度剖面，不含真实地形遮蔽",
+        "长机：实例槽位可绑定；本用例不启用僚机协同"
+      ],
+      "duration_sec": 240,
+      "note": "S46-2 靶例变体：不含僚机机动，验证定向攻击、探测后反击与低空剖面"
     }
   ]
 }

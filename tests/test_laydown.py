@@ -2444,8 +2444,8 @@ def test_pipeline_contract_and_decision_log():
     log = build._normalize(laydown, "红方 2 架战斗机巡逻，仿真 180 秒")
 
     assert validate_pipeline(PASSES, SEED_FIELDS) == []
-    assert len(PIPELINE) == 35
-    assert [entry.name for entry in log.entries[:35]] == list(PIPELINE)
+    assert len(PIPELINE) == 36
+    assert [entry.name for entry in log.entries[:36]] == list(PIPELINE)
     assert PASSES[PIPELINE[0]].kind == "IDENTITY"
     assert laydown._decision_log is log
     assert any(entry.changed_paths for entry in log.entries)
@@ -2476,6 +2476,65 @@ def test_normalize_is_idempotent():
     assert laydown.model_dump() == first
 
 
+def test_apply_tactics_slots_and_low_profile_are_idempotent():
+    """Stage 1 只补长僚槽位与低空剖面，第二次归一化不得重复变化。"""
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_fighter", side="red", count=2),
+            PlatformSpec(name="blue_fighter", side="blue", count=2),
+        ]
+    )
+    requirement = (
+        "红方 2 架战斗机巡逻；蓝方 2 架战斗机低空突防接近并攻击红方长机，"
+        "红方发现目标后由僚机掩护并反击，仿真 240 秒"
+    )
+    build._normalize(laydown, requirement)
+    assert laydown.platforms[0].member_roles == ["leader", "wingman"]
+    assert laydown.platforms[1].altitude_profile == "low"
+    first = laydown.model_dump()
+    build._normalize(laydown, requirement)
+    assert laydown.model_dump() == first
+
+
+def test_render_member_roles_emit_leader_wingman_chain():
+    """长僚槽位必须落到实例级指挥链，不能只留在 IR。"""
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                count=2,
+                member_roles=["leader", "wingman"],
+                equipment=["radar", "aam", "comm"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            )
+        ]
+    )
+    text = render(laydown)["main.txt"]
+    assert "   commander SELF" in text
+    assert "   commander red_fighter_1" in text
+    assert "   command_chain ARMY SELF" in text
+    assert "   command_chain ARMY red_fighter_1" in text
+
+
+def test_render_member_roles_follow_declared_leader_order():
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                count=2,
+                member_roles=["wingman", "leader"],
+                equipment=["radar", "aam", "comm"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=400)],
+            )
+        ]
+    )
+    text = render(laydown)["main.txt"]
+    assert "   commander red_fighter_2" in text
+    assert "   command_chain ARMY red_fighter_2" in text
+
+
 def test_write_decisions_json(tmp_path):
     laydown = Laydown(
         platforms=[
@@ -2492,7 +2551,7 @@ def test_write_decisions_json(tmp_path):
     payload = json.loads((tmp_path / "decisions.json").read_text(encoding="utf-8"))
 
     assert payload["version"] == 1
-    assert [entry["name"] for entry in payload["passes"][:35]] == list(PIPELINE)
+    assert [entry["name"] for entry in payload["passes"][:36]] == list(PIPELINE)
 
 
 def test_apply_formation_spacing_from_requirement():

@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from afsim_lg import SCHEMA_VERSION
+from afsim_lg.domain.tactics import BehaviorRule, MemberSlot, UnmappedBehavior
 
 Side = Literal["red", "blue", "green", "white"]
 # space 是第 5 个域：卫星没有航路，初态由 `orbit_*` 与星下点决定
@@ -140,6 +141,10 @@ class PlatformSpec(BaseModel):
     # 同型多平台的展开间隔，0 表示完全重合（会被验收判为编队缺失）
     spacing_km: float = Field(default=1.0, ge=0, le=200)
     spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
+    # 实例级编队槽位；空表示未声明，Stage 1 可按长机/僚机确定性补全
+    member_roles: list[MemberSlot] = Field(default_factory=list)
+    # 定性高度剖面；low 只表示低空近似，不代表地形遮蔽
+    altitude_profile: Literal["low", "medium", "high"] | None = None
 
     @field_validator("equipment")
     @classmethod
@@ -178,6 +183,9 @@ class Laydown(BaseModel):
     # 需求写明探测距离时用它替换模板默认的 80 nm
     radar_range_km: float | None = Field(default=None, gt=0, le=1000)
     platforms: list[PlatformSpec] = Field(default_factory=list)
+    # 受控战术行为与未映射残差；默认空保证既有部署态快照不变
+    behaviors: list[BehaviorRule] = Field(default_factory=list)
+    unmapped_behaviors: list[UnmappedBehavior] = Field(default_factory=list)
     # 结构归一化的痕迹（例如把重叠的敌对平台按默认间隔摆开），供报告追溯
     auto_notes: list[str] = Field(default_factory=list)
     _decision_log: object | None = PrivateAttr(default=None)

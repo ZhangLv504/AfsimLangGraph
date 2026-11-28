@@ -25,3 +25,16 @@ def test_carrying_missiles_is_still_structure_only():
     """“携带导弹”是态势描述，不需要启动生成链路。"""
     mode, _ = detect_mode("红方 1 架战斗机携带 2 枚空空导弹在空域巡逻")
     assert mode == "laydown"
+
+
+def test_controlled_tactics_override_structure_markers():
+    """受控词库命中时不再被“巡逻”抵消，统一走确定性行为编译。"""
+    for text in (
+        "红方 1 架战斗机电磁静默接近，仿真 120 秒",
+        "蓝方 1 架战斗机进入射程后攻击红方长机，仿真 120 秒",
+        "红方发现目标后实施反击，仿真 120 秒",
+        "蓝方 1 架战斗机低空突防接近，仿真 120 秒",
+    ):
+        mode, reason = detect_mode(text)
+        assert mode == "laydown+behavior", text
+        assert "受控战术词库" in reason

@@ -23,6 +23,12 @@ JAMMING_RANGE_RE = re.compile(r"Xmtr->Rcvr:\s*Range:\s*([\d.]+)\s*km")
 # 通信：System 是通信系统名，Number 是同一条消息收发配对的唯一编号
 MESSAGE_SYSTEM_RE = re.compile(r"System:\s*([A-Za-z_][A-Za-z0-9_]*)")
 MESSAGE_NUMBER_RE = re.compile(r"Number:\s*(\d+)")
+# 航迹消息的类型与航迹编号：同 Number 只证明是同一封消息，Type/TrackId
+# 才证明这条链路共享的是航迹而不是其他数据
+MESSAGE_TYPE_RE = re.compile(r"Type:\s*(\S+)")
+MESSAGE_TRACK_ID_RE = re.compile(r"TrackId:\s*(\S+)")
+# 传感器开关机：事件形如 `<平台> Sensor: radar Type: ...`
+SENSOR_RE = re.compile(r"Sensor:\s*([A-Za-z_][A-Za-z0-9_]*)")
 # 检测尝试：距离、信噪比、检测概率三项合起来才能判断雷达性能
 # 雷达是 `Xmtr/Rcvr->Tgt`，几何传感器（卫星）只有 `Rcvr->Tgt`
 ATTEMPT_RANGE_RE = re.compile(r"(?:Xmtr/)?Rcvr->Tgt:\s*Range:\s*([\d.]+)\s*km")
@@ -95,6 +101,8 @@ class EvtSummary:
     fires: list[dict] = field(default_factory=list)
     hits: list[dict] = field(default_factory=list)
     kills: list[dict] = field(default_factory=list)
+    # 传感器开关机明细：EMCON 必须能区分开局关闭与触发后开启
+    sensor_events: list[dict] = field(default_factory=list)
     # 干扰、通信、检测尝试三类明细：军工场景的成败靠这些指标判断，
     # 只看 fire/hit 覆盖不到 CNI 与 EW 领域
     jammings: list[dict] = field(default_factory=list)
@@ -123,6 +131,7 @@ class EvtSummary:
             "fires": self.fires,
             "hits": self.hits,
             "kills": self.kills,
+            "sensor_events": self.sensor_events,
             "jammings": self.jammings,
             "messages": self.messages,
             "detect_attempts": self.detect_attempts,
@@ -230,8 +239,27 @@ def parse_evt(path: Path) -> EvtSummary:
             if pair not in seen_detections:
                 seen_detections.add(pair)
                 summary.detections.append(
-                    {"time": timestamp, "actor": tokens[0], "target": tokens[1]}
+                    {
+                        "time": timestamp,
+                        "actor": tokens[0],
+                        "target": tokens[1],
+                        "track_id": (
+                            MESSAGE_TRACK_ID_RE.search(rest).group(1)
+                            if MESSAGE_TRACK_ID_RE.search(rest)
+                            else ""
+                        ),
+                    }
                 )
+        elif event in {"SENSOR_TURNED_ON", "SENSOR_TURNED_OFF"}:
+            sensor = SENSOR_RE.search(rest)
+            summary.sensor_events.append(
+                {
+                    "time": timestamp,
+                    "actor": tokens[0],
+                    "sensor": sensor.group(1) if sensor else "",
+                    "state": "on" if event == "SENSOR_TURNED_ON" else "off",
+                }
+            )
         elif event == "WEAPON_FIRED" and len(tokens) >= 2:
             summary.fires.append(
                 {
@@ -285,12 +313,16 @@ def parse_evt(path: Path) -> EvtSummary:
             if len(summary.messages) < MAX_DETAILS:
                 system_match = MESSAGE_SYSTEM_RE.search(rest)
                 number = _metric(MESSAGE_NUMBER_RE, rest)
+                message_type = MESSAGE_TYPE_RE.search(rest)
+                track_id = MESSAGE_TRACK_ID_RE.search(rest)
                 summary.messages.append(
                     {
                         "time": timestamp,
                         "actor": tokens[0],
                         "system": system_match.group(1) if system_match else "",
                         "number": int(number) if number is not None else 0,
+                        "type": message_type.group(1) if message_type else "",
+                        "track_id": track_id.group(1) if track_id else "",
                         "direction": (
                             "tx" if event == "MESSAGE_TRANSMITTED" else "rx"
                         ),
@@ -372,6 +404,55 @@ def parse_orbit_states(text: str) -> dict[str, list[dict]]:
             # 等间隔抽稀，保留首尾：极值与首点都在，样本量可控
             step = len(items) / MAX_ORBIT_SAMPLES
             thinned = [items[int(index * step)] for index in range(MAX_ORBIT_SAMPLES)]
+            thinned[-1] = items[-1]
+            samples[name] = thinned
+    return samples
+
+
+# mission 标准输出里的空中平台周期遥测，例如：
+# AIR_TELEM 4 name=red_go lat=30.0074 lon=120 alt=8000 speed=205.778 heading=0
+AIR_TELEM_RE = re.compile(
+    r"AIR_TELEM\s+"
+    r"(-?[\d.]+(?:[eE][-+]?\d+)?)\s+"
+    r"name\s*=\s*(\S+)\s+"
+    r"lat\s*=\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\s+"
+    r"lon\s*=\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\s+"
+    r"alt\s*=\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\s+"
+    r"speed\s*=\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\s+"
+    r"heading\s*=\s*(-?[\d.]+(?:[eE][-+]?\d+)?)"
+)
+# 与轨道遥测一致，按平台等间隔抽稀，避免长航时把 checkpoint 撑大
+MAX_AIR_SAMPLES = 240
+
+
+def parse_air_states(text: str) -> dict[str, list[dict]]:
+    """从 mission 标准输出里取空中平台的位置、速度与航向样本。
+
+    Args:
+        text: mission 进程的标准输出。
+
+    Returns:
+        平台名到样本列表的映射，按时间升序；每个平台最多 240 条。
+    """
+    samples: dict[str, list[dict]] = {}
+    for match in AIR_TELEM_RE.finditer(text):
+        name = match.group(2)
+        samples.setdefault(name, []).append(
+            {
+                "time": float(match.group(1)),
+                "name": name,
+                "lat": float(match.group(3)),
+                "lon": float(match.group(4)),
+                "alt_m": float(match.group(5)),
+                "speed": float(match.group(6)),
+                "heading": float(match.group(7)),
+            }
+        )
+    for name, items in samples.items():
+        items.sort(key=lambda item: item["time"])
+        if len(items) > MAX_AIR_SAMPLES:
+            step = len(items) / MAX_AIR_SAMPLES
+            thinned = [items[int(index * step)] for index in range(MAX_AIR_SAMPLES)]
             thinned[-1] = items[-1]
             samples[name] = thinned
     return samples

@@ -1,0 +1,252 @@
+# 阶段 46：AFSIM 2.9 真引擎探针结论（S46-0）
+
+- **执行日期**：2026-11-28
+- **引擎**：本机 `afsim2.9en/bin/mission.exe`，WSF 2.9.0
+- **运行方式**：各探针目录内执行 `mission.exe -es main.txt`
+- **范围**：只新增 `workspace/experiments/s46_probe/` 探针工程与本结论文档；未修改 `afsim_lg/` 生产代码。
+- **总结果**：5 个探针最终全部 `exit code 0`，均产生真实 `output/events.evt`；其中 4 项直接支撑 S46-2/S46-3，EMCON 项额外发现了初始化时机陷阱并给出可靠构型。
+
+## 1. 探针总表
+
+| 编号 | 探针 | 最终 exit | 语义结论 | 主要证据 |
+|---|---|---:|---|---|
+| 1 | 真实航迹字段 | 0 | `reports_side` 后 `SideValid/Side/LocationValid/TargetName/TargetType` 均有效 | `mission.log` 的 `TRACK_FIELD`；`events.evt` 的 `SENSOR_TRACK_INITIATED` |
+| 2 | EMCON 开关机 | 0 | `on_initialize2` 直接 `TurnOff` 不可靠；传感器初始 `off` + 更新期定时开关可靠 | `SENSOR_TURNED_ON/OFF`；10 s 前无探测；状态在下一更新 tick 生效 |
+| 3 | 长僚数据链航迹共享 | 0 | `BASIC_COMM + report_to_group + internal_link` 可共享航迹，`TargetName` 保留 | 0.85795 s 成对收发；僚机 1 s 时读到 `blue_fighter_1` |
+| 4 | 定向目标过滤与交战 | 0 | 按 `TargetName` 可只打指定目标，`CueToTarget → Fire` 成功并命中 | 只对 `blue_fighter_1` 发射；27.7 s `WEAPON_HIT Result: KILLED` |
+| 5 | 空中平台动态机动 | 0 | `GoToLocation` 与 `TurnToHeading` 都真实改变运动状态 | 遥测显示转向、偏离原航路；`events.evt` 无连续轨迹事件 |
+
+## 2. 探针 1：真实航迹字段
+
+### 2.1 构型
+
+- 红方 `RED_AIR_RC`：`WSF_RADAR_SENSOR` + `WSF_TRACK_PROCESSOR` + `WSF_SCRIPT_PROCESSOR`。
+- 雷达开启 `reports_location / reports_velocity / reports_bearing / reports_side`。
+- 蓝方 `blue_fighter` 在雷达包线内飞行。
+- 脚本每秒遍历 `PLATFORM.MasterTrackList()`，输出 `TargetName / SideValid / Side / LocationValid / TargetType`。
+
+### 2.2 真实结果
+
+`mission.log`：
+
+```text
+TRACK_FIELDS 0 count=1
+TRACK_FIELD 0 name=blue_fighter side_valid=1 side=blue location_valid=1 type=BLUE_AIR_RC
+```
+
+`output/events.evt`：
+
+```text
+0.00000 SENSOR_TRACK_INITIATED red_fighter blue_fighter Sensor: radar TrackId: red_fighter.1 \
+  Start_Time: 0.00000 Update_Time: 0.00000 Update_Count: 0 Quality: 0.5 Domain: air Type: M \
+  Target_Truth: Name: blue_fighter Type: BLUE_AIR_RC Side: blue \
+  ...
+  Side_ID: blue
+```
+
+### 2.3 结论
+
+1. `reports_side` 是本机雷达形成可判别敌我航迹的必要配置；缺失时不能假设 `SideValid()` 为真。
+2. `TargetName()` 返回真实平台名，可直接用于定向目标选择。
+3. `TargetType()` 返回平台类型名，可过滤 `MISSILE`；`CategoryMemberOf("WEAPON")` 属于平台对象，不是 `WsfTrack` 的已确认接口。
+4. 本场景开局即建立有效航迹，说明最小几何与雷达参数配置正确。
+
+## 3. 探针 2：EMCON 开关机
+
+### 3.1 首次构型与发现
+
+首次在 `on_initialize2` 中调用：
+
+```text
+PLATFORM.Sensor("radar").TurnOff()
+```
+
+真实日志为：
+
+```text
+EMCON_INIT 0 turn_off=0 is_on=0
+EMCON_STATE 0 is_on=1 tracks=1
+```
+
+即：调用返回 `0`，随后引擎仍把传感器置为开机，并产生探测与航迹。**不能把 `on_initialize2` 直接 `TurnOff` 当作可靠 EMCON 初始化。**
+
+### 3.2 可靠构型
+
+改为：
+
+- 传感器定义中直接写 `off`；
+- 更新处理器在 10 s 调 `TurnOn()`；
+- 20 s 调 `TurnOff()`。
+
+真实事件：
+
+```text
+10.00000 SENSOR_TURNED_ON red_fighter Sensor: radar Type: WSF_RADAR_SENSOR \
+ LLA: 30:01:06.81n 120:00:00.00e 8000 m Heading: 0.000 deg Pitch: 0.000 deg Roll: 0.000 deg \
+ Speed: 205.778 m/s * [ 1.000 0.000 -0.000 ] Acceleration: 0.000 m/s2 * [ 0.000 0.000 -0.000 ]
+```
+
+```text
+20.00000 SENSOR_TURNED_OFF red_fighter Sensor: radar Type: WSF_RADAR_SENSOR \
+ LLA: 30:02:13.61n 120:00:00.00e 8000 m Heading: 0.000 deg Pitch: 0.000 deg Roll: 0.000 deg \
+ Speed: 205.778 m/s * [ 1.000 0.000 -0.000 ] Acceleration: 0.000 m/s2 * [ 0.000 0.000 -0.000 ]
+```
+
+### 3.3 语义结果
+
+- 10 s 前 `SENSOR_DETECTION_ATTEMPT` 数量为 0。
+- 首次探测与首次 `SENSOR_TURNED_ON` 均在 10.00000 s。
+- 20 s 关机后不再产生新的探测尝试。
+- 已有航迹在关机后仍保留在 `MasterTrackList`，因此“停雷达”不等于“清空航迹”。
+
+### 3.4 编译器与验收建议
+
+1. 初始 EMCON 应直接渲染传感器 `off`，不要依赖 `on_initialize2` 的 `TurnOff`。
+2. 动态开关放在 `on_update`，按仿真时间触发。
+3. `TurnOn/TurnOff` 返回成功只表示命令已接受；`IsTurnedOn()` 在下一更新 tick 才反映新状态。
+4. 验收使用 `SENSOR_TURNED_ON/OFF` 与 `SENSOR_DETECTION_ATTEMPT`，不要用调用后同一 tick 的 `IsTurnedOn()` 作为唯一证据。
+
+## 4. 探针 3：长僚数据链航迹共享
+
+### 4.1 构型
+
+- 长机 `red_fighter_1`：雷达 + `track_proc` + `BASIC_COMM`。
+- 僚机 `red_fighter_2`：无雷达，`track_proc` + `BASIC_COMM`，脚本读取 `MasterTrackList`。
+- 双方 `group_join RED_NET`，`comm internal_link track_proc`。
+- 长机 `track_proc` 配置 `report_to_group RED_NET via datalink`。
+- 僚机配置 `command_chain ARMY red_fighter_1`。
+
+### 4.2 真实消息
+
+```text
+0.85795 MESSAGE_TRANSMITTED red_fighter_1 System: datalink Number: 26 DataTag: 3.000000000000000000 Type: WSF_TRACK_MESSAGE Size: 0 bits \
+ TrackId: red_fighter_1.1 Update_Time: 0.00000 Update_Count: 0 Quality: 0.5 Type: M
+0.85795 MESSAGE_RECEIVED red_fighter_2 System: datalink Number: 26 DataTag: 3.000000000000000000 Type: WSF_TRACK_MESSAGE Size: 0 bits \
+ TrackId: red_fighter_1.1 Update_Time: 0.00000 Update_Count: 0 Quality: 0.5 Type: M
+```
+
+僚机脚本：
+
+```text
+WINGMAN_TRACKS 0 count=0
+WINGMAN_TRACKS 1 count=1
+WINGMAN_TRACK 1 name=blue_fighter_1 side_valid=1 side=blue location_valid=1
+```
+
+### 4.3 结论
+
+1. `BASIC_COMM + report_to_group + internal_link` 可实现长机到僚机的航迹共享。
+2. 消息 `Number` 与 `TrackId` 可用于收发配对和因果追溯。
+3. 僚机在 1 s 更新时读到共享航迹，`TargetName` 保留为 `blue_fighter_1`。
+4. 本探针证明的是“航迹共享”，不是“任务自动下发”；`command_chain` 未被证明会自行产生任务消息。
+5. S46-3 的 `wingman_cover` 可复用此通信底座，但 `AssignTask` 仍需独立探针。
+
+## 5. 探针 4：定向目标过滤与交战
+
+### 5.1 构型
+
+- 红方只有雷达与 `aam`，不挂默认真值 `shooter`。
+- 脚本遍历 `MasterTrackList`，只选择 `TargetName()=="blue_fighter_1"` 且 `TargetType()!="MISSILE"` 的航迹。
+- 发射前调用 `wpn.CueToTarget(trk)`，再调用 `wpn.Fire(trk)`。
+- 蓝方 `blue_fighter_2` 距离更近，用于验证不会误选最近目标。
+
+### 5.2 真实开火与命中
+
+```text
+0.00000 WEAPON_FIRED red_fighter blue_fighter_1 red_fighter_aam_1 Engagement: 1 Start_Time: 0.00000 \
+ Launch: LLA: 30:00:00.00n 120:00:00.00e 8000 m Heading: 0.000 deg Pitch: 0.000 deg Roll: 0.000 deg \
+ ...
+ Target: LLA: 30:07:12.00n 120:07:12.00e 8000 m Heading: 0.000 deg Pitch: 0.000 deg Roll: 0.000 deg \
+ ...
+```
+
+```text
+27.70000 WEAPON_HIT red_fighter blue_fighter_1 red_fighter_aam_1 Engagement: 1 Start_Time: 0.00000 \
+ Intercept_Pk: 0.8 Pk_Degrade: 1 Pk: 0.8 Pk_Drawn: 0.383442 INTENDED_TARGET Damage_Factor: 1 Result: KILLED \
+ Extended_Result: Target_proximity \
+ ...
+```
+
+### 5.3 结论
+
+1. `TargetName()` 可直接绑定具体目标实例，避免“最近敌”或“第一条航迹”误选。
+2. 本次只产生 1 条 `WEAPON_FIRED`，目标为 `blue_fighter_1`；没有向更近的 `blue_fighter_2` 开火。
+3. `CueToTarget → Fire` 可完成真实导引并在 27.7 s 命中。
+4. `TargetType()!="MISSILE"` 可作为当前武器类别过滤；若编译器需要通用 `WEAPON` 类别判断，应通过 `WsfSimulation.FindPlatform(TargetName)` 再调用平台级 `CategoryMemberOf`，但这条路径带真值解析，只适合探针/特殊模板，不宜作为通用行为语义。
+5. S46-2 的 `targeted_attack` 与 `detect_and_counterattack` 已具备真实引擎基础。
+
+## 6. 探针 5：空中平台动态机动
+
+### 6.1 构型
+
+- `red_go` 沿东向巡逻，5 s 调用 `GoToLocation(30.25, 120.25, 8000)`。
+- `red_turn` 沿东向巡逻，5 s 调用 `TurnToHeading(180)`。
+- 每 2 s 输出平台经纬度、高度、速度、航向。
+
+### 6.2 真实遥测
+
+```text
+AIR_GOTO 5 ok=1
+AIR_TURN 5 ok=1
+```
+
+`red_go`：
+
+```text
+AIR_TELEM 4 name=red_go lat=30.0074 lon=120 alt=8000 speed=205.778 heading=2.09917e-13
+AIR_TELEM 6 name=red_go lat=30.0111 lon=120 alt=8000 speed=205.778 heading=16.3833
+AIR_TELEM 30 name=red_go lat=30.0444 lon=120.034 alt=8000 speed=205.778 heading=42.3278
+```
+
+`red_turn`：
+
+```text
+AIR_TELEM 4 name=red_turn lat=30.0111 lon=120.05 alt=8000 speed=205.778 heading=-9.04872e-12
+AIR_TELEM 16 name=red_turn lat=30.0093 lon=120.035 alt=8000 speed=205.778 heading=179.993
+AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 heading=179.993
+```
+
+### 6.3 结论
+
+1. `GoToLocation` 与 `TurnToHeading` 均返回 `1`，并真实改变平台轨迹。
+2. `GoToLocation` 使平台偏离原经线航路并转向东北；`TurnToHeading` 使平台完成约 180° 转向并开始向西/南偏离。
+3. 本探针的 `events.evt` 只有 `PLATFORM_ADDED`，没有连续轨迹或航向变化事件。
+4. 机动验收必须依赖周期性坐标/航向采样、`event_pipe` 或额外 observer，不能只查现有事件计数。
+
+## 7. 对后续切片的准入结论
+
+| 后续能力 | 当前结论 | 依据 |
+|---|---|---|
+| S46-2 定向攻击、发现后反击 | **可进入实现** | 探针 1、4 通过；`reports_side`、`TargetName`、`CueToTarget/Fire` 均已实测 |
+| S46-2 EMCON | **可进入实现，但必须采用可靠构型** | 探针 2 通过；初始 `off` + 更新期开关，禁止依赖 `on_initialize2 TurnOff` |
+| S46-3 航迹共享 | **可进入实现** | 探针 3 通过；消息与航迹关联证据完整 |
+| S46-3 僚机机动掩护 | **可进入简单原型** | 探针 5 通过；但复杂队形保持、任务下发仍未验证 |
+| `AssignTask` 强协同 | **仍需独立探针** | 本 S46-0 未测试任务消息格式与接收端执行 |
+| 动态速度剖面 | **仍需独立探针** | 已验证航路点速度语法，未验证运行中切换 |
+| 航迹关联、通信干扰、卫星中继、轨道机动 | **保持 unsupported** | 本 S46-0 未覆盖，不能凭类型存在升级 |
+
+## 8. 工程调试记录
+
+首轮运行暴露并修正了以下加载语法问题，最终工程均已跑通：
+
+1. 雷达探针缺少 `SEARCH_ANTENNA` 定义，引擎报 `Bad value for: antenna_pattern`。
+2. 长僚共享探针缺少 `comm BASIC_COMM WSF_COMM_TRANSCEIVER` 定义，引擎报 `Could not find comm BASIC_COMM`。
+3. 空中机动探针最初在平台实例上直接写 `mover`，引擎报 `Unknown mover: mover`；改为从 `platform_type RED_AIR_RC` 继承 mover。
+
+这些修正只涉及探针工程，不改生产代码。
+
+### 8.1 告警说明
+
+- 探针 1、2、4 的本地 `WSF_TRACK_PROCESSOR` 会提示 `Track processor will not report tracks as it has no external communication links`。这些探针只读取本机 `MasterTrackList`，不需要对外上报，告警属于预期，不影响航迹字段与交战验证。
+- 探针 4 的导弹 `WSF_GUIDED_MOVER` 会提示未选择 `compute_all_forces_each_substep` 的积分精度告警；本次仍完成真实导引、命中和毁伤，不影响本探针结论。
+- 5 个探针均没有 `Platform part unable to link` 断链告警。
+
+## 9. 产物清单
+
+- `workspace/experiments/s46_probe/01_track_fields/main.txt`
+- `workspace/experiments/s46_probe/02_emcon/main.txt`
+- `workspace/experiments/s46_probe/03_wingman_track_share/main.txt`
+- `workspace/experiments/s46_probe/04_targeted_engagement/main.txt`
+- `workspace/experiments/s46_probe/05_air_maneuver/main.txt`
+- 各目录下的 `mission.log` 与 `output/events.evt`
+- 本结论文档

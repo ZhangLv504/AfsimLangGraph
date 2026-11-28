@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import NamedTuple
 
 from afsim_lg import SCHEMA_VERSION
-from afsim_lg.afsim.evt import find_evt, parse_evt, parse_orbit_states
+from afsim_lg.afsim.evt import find_evt, parse_air_states, parse_evt, parse_orbit_states
 from afsim_lg.afsim.runner import extract_link_warnings, run_mission
 from afsim_lg.afsim.statics import (
     check_builtin_types,
@@ -22,9 +22,10 @@ from afsim_lg.afsim.statics import (
 )
 from afsim_lg.config import get_settings
 from afsim_lg.contract import ScenarioContract
-from afsim_lg.acceptance.checks import evaluate
+from afsim_lg.acceptance.checks import evaluate, evaluate_behaviors
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.requirement import extract_requirement_spec, write_requirement_spec
+from afsim_lg.domain.tactics import UnmappedBehavior
 from afsim_lg.issues import (
     Issue,
     annotate_checks,
@@ -33,11 +34,23 @@ from afsim_lg.issues import (
     patch_context,
     retry_policy,
 )
+from afsim_lg.laydown.behavior import check_fragment
 from afsim_lg.laydown.behavior import EDIT_PLATFORM_RE
 from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
 from afsim_lg.laydown.behavior import merge as merge_behavior
-from afsim_lg.laydown.capability import CapabilityReport, scan
+from afsim_lg.laydown.behavior_compiler import (
+    apply_behavior_payload,
+    compile_behaviors,
+    has_controlled_behavior,
+    parse_behaviors,
+)
+from afsim_lg.laydown.capability import (
+    CapabilityReport,
+    audit_residual,
+    scan,
+    split_clauses,
+)
 from afsim_lg.laydown.geo import is_land, nearest_water
 from afsim_lg.laydown.platforms import (
     MODELS,
@@ -1554,6 +1567,52 @@ def parse_laydown(
     return Laydown(scenario=requirement.strip()[:100]), error
 
 
+def _prepare_behaviors(requirement: str, laydown: Laydown):
+    """Stage 2：抽取受控行为、残差审计并回填 Laydown。"""
+    if laydown.behaviors or not has_controlled_behavior(requirement):
+        return None, None, ""
+    payload, error = parse_behaviors(requirement, laydown)
+    if error or payload is None:
+        return None, None, error or "行为抽取未返回结果"
+    apply_behavior_payload(laydown, payload, requirement)
+
+    clauses = split_clauses(requirement)
+    quotes = [item.source_quote for item in payload.behaviors]
+    quotes += [item.source_quote for item in payload.altitude_profiles]
+    quotes += [item.source_quote for item in payload.unmapped_behaviors]
+    consumed: list[tuple[int, int]] = []
+    for quote in quotes:
+        start = requirement.find(quote)
+        if start < 0:
+            continue
+        end = start + len(quote)
+        for clause in clauses:
+            if start < clause.span[1] and end > clause.span[0]:
+                consumed.append(clause.span)
+
+    residual = audit_residual(requirement, consumed)
+    known = {item.source_quote for item in laydown.unmapped_behaviors}
+    for clause in residual.unmapped:
+        if clause.text in known:
+            continue
+        laydown.unmapped_behaviors.append(
+            UnmappedBehavior(
+                source_quote=clause.text,
+                reason="子句级残差审计未发现已映射的受控行为或显式 unsupported 说明",
+                category="tactic_unmapped",
+            )
+        )
+        known.add(clause.text)
+        consumed.append(clause.span)
+    residual = audit_residual(requirement, consumed)
+    if laydown._decision_log is not None:
+        laydown._decision_log.record_note(
+            "parse_behaviors",
+            f"受控行为 {len(laydown.behaviors)} 条，未映射残差 {len(laydown.unmapped_behaviors)} 条",
+        )
+    return payload, residual, ""
+
+
 def _contract_of(laydown: Laydown) -> ScenarioContract:
     """从部署态事实源派生验收契约。"""
     return ScenarioContract.from_laydown(laydown)
@@ -1809,6 +1868,7 @@ def _attempt(
     with_behavior: bool,
     render_fn=None,
     check_patch=None,
+    behavior_error: str = "",
 ) -> dict:
     """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。
 
@@ -1826,20 +1886,43 @@ def _attempt(
         含 `files` / `behavior` / `mission` / `checks` / `evidence` /
         `contract` / `passed` 的结果字典。
     """
+    compiled = (
+        compile_behaviors(laydown)
+        if laydown.behaviors or any(p.altitude_profile for p in laydown.platforms)
+        else None
+    )
+    compiler_errors = ([behavior_error] if behavior_error else []) + (
+        compiled.errors if compiled is not None else []
+    )
     files = (render_fn or render)(laydown)
     # 验收与火力判定都要用换算后的绝对坐标，算一次复用
     routes = resolve_routes(laydown)
     fragment = ""
     behavior: dict = {}
-    if with_behavior:
+    controlled_channel = has_controlled_behavior(requirement)
+    if compiled is not None and not compiled.errors and not compiler_errors:
+        fragment = compiled.fragment
+        behavior = {
+            "mode": "controlled",
+            "edited_platforms": list(compiled.edited_platforms),
+            "macro_expansions": list(compiled.macro_expansions),
+            "unmapped": [item.model_dump() for item in laydown.unmapped_behaviors],
+        }
+    elif controlled_channel:
+        behavior = {"mode": "controlled", "error": "；".join(compiler_errors) or "未生成行为"}
+    elif with_behavior:
         fragment, behavior_error = generate_behavior(requirement, laydown)
         if fragment:
-            # 行为片段单独留痕，同时并进 main.txt 参与真正的编译
-            files["behavior.txt"] = fragment
-            files["main.txt"] = merge_behavior(files["main.txt"], fragment)
-            behavior = describe_behavior(laydown, fragment)
+            behavior = {"mode": "legacy", **describe_behavior(laydown, fragment)}
         else:
-            behavior = {"error": behavior_error}
+            behavior = {"mode": "legacy", "error": behavior_error}
+    if fragment:
+        files["behavior.txt"] = fragment
+        files["main.txt"] = merge_behavior(files["main.txt"], fragment)
+        if compiled is not None:
+            problem = check_fragment(fragment, laydown)
+            if problem:
+                compiler_errors.append(problem)
     for name, text in files.items():
         path = run_dir / name
         # 蓝图链路会把组件放到 components/ 下，父目录必须先建出来
@@ -1852,9 +1935,9 @@ def _attempt(
         + check_builtin_types(files)
         + check_instance_components(files)
     )
-    mission: dict = {"ok": False, "errors": static_errors}
+    mission: dict = {"ok": False, "errors": static_errors + compiler_errors}
     mission_output = ""
-    if not static_errors:
+    if not static_errors and not compiler_errors:
         result = run_mission(run_dir, timeout_sec=300)
         mission_output = result.output
         mission = {
@@ -1871,8 +1954,13 @@ def _attempt(
     summary = parse_evt(evt_path) if evt_path else None
     contract = _contract_of(laydown)
     checks, evidence = evaluate(contract, _files_text(files), summary)
-    # 卫星的星下点/高度/倾角只能从平台遥测里取：evt 里没有周期性的位置事件
+    # 卫星与空中机动都依赖周期性遥测；evt 本身没有连续轨迹事件
     evidence["orbit_samples"] = parse_orbit_states(mission_output)
+    evidence["air_samples"] = parse_air_states(mission_output)
+    if compiled is not None and not compiled.errors and not compiler_errors:
+        checks += evaluate_behaviors(
+            laydown, summary, _files_text(files), evidence.get("air_samples")
+        )
     checks += _function_checks(laydown, evidence, routes, requirement)
     # 逐段检查都通过、链路却可能是断的：这里按同一阵营把四段串起来验收
     checks += _chain_checks(laydown, evidence, routes, requirement)
@@ -1882,7 +1970,8 @@ def _attempt(
     checks += _physical_checks(laydown, routes)
     checks += _geometry_checks(requirement, laydown, routes)
     checks += _effect_checks(requirement, laydown, evidence)
-    checks += _sequence_checks(requirement, summary, laydown)
+    if compiled is None:
+        checks += _sequence_checks(requirement, summary, laydown)
     # 中途变速：目标速度要出现在需求时刻附近，不能只是“航路上有这个值”
     checks += _speed_event_checks(requirement, laydown)
     # 链接告警不阻塞引擎，但会让传感/通信静默失效，必须当成验收项
@@ -1896,22 +1985,35 @@ def _attempt(
     )
     if laydown.auto_notes:
         checks.append(_check("结构归一化", True, "；".join(laydown.auto_notes)))
-    if with_behavior:
+    if compiler_errors:
+        checks.append(_check("行为编译", False, "；".join(compiler_errors)))
+    if laydown.unmapped_behaviors:
         checks.append(
             _check(
-                "行为片段",
-                bool(fragment),
-                (
-                    "编辑平台：" + "、".join(behavior.get("edited_platforms", []))
-                    if fragment
-                    else behavior.get("error", "未生成")
+                "行为残差",
+                False,
+                "；".join(
+                    f"{item.source_quote}（{item.reason}）"
+                    for item in laydown.unmapped_behaviors
                 ),
             )
         )
-        if fragment:
+    if fragment:
+        checks.append(
+            _check(
+                "行为片段",
+                True,
+                "编辑平台：" + "、".join(behavior.get("edited_platforms", [])),
+            )
+        )
+        if compiled is None:
             checks += _behavior_checks(
                 fragment, files["main.txt"], evidence, requirement
             )
+    elif with_behavior and not controlled_channel:
+        checks.append(
+            _check("行为片段", False, behavior.get("error", "未生成行为片段"))
+        )
 
     if check_patch is not None:
         checks = check_patch(checks)
@@ -2086,7 +2188,23 @@ def deploy(
         )
         return report
 
-    attempt = _attempt(laydown, requirement, run_dir, with_behavior, render_fn, check_patch)
+    _behavior_payload, behavior_residual, behavior_error = (
+        _prepare_behaviors(requirement, laydown) if not parse_error else (None, None, "")
+    )
+    (run_dir / "laydown.json").write_text(
+        laydown.model_dump_json(indent=1), encoding="utf-8"
+    )
+    _write_decisions(run_dir, laydown)
+
+    attempt = _attempt(
+        laydown,
+        requirement,
+        run_dir,
+        with_behavior,
+        render_fn,
+        check_patch,
+        behavior_error,
+    )
     if capability.approximated:
         # 近似项仍允许生成工程用于查看，但不能判通过
         check = _capability_check(capability, capability.approximated)
@@ -2143,7 +2261,15 @@ def deploy(
         (run_dir / "laydown.json").write_text(
             laydown.model_dump_json(indent=1), encoding="utf-8"
         )
-        attempt = _attempt(laydown, requirement, run_dir, with_behavior, render_fn, check_patch)
+        attempt = _attempt(
+            laydown,
+            requirement,
+            run_dir,
+            with_behavior,
+            render_fn,
+            check_patch,
+            behavior_error,
+        )
         repairs.append(
             {
                 "attempt": round_no,
@@ -2173,6 +2299,11 @@ def deploy(
         "laydown": laydown.model_dump(),
         "decisions": _decisions(laydown),
         "behavior": attempt["behavior"],
+        "behavior_residual": (
+            behavior_residual.as_dict()
+            if behavior_residual is not None
+            else {"clauses": [], "unmapped": 0}
+        ),
         "contract": attempt["contract"].model_dump(),
         "mission": attempt["mission"],
         "checks": attempt["checks"],

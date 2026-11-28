@@ -152,6 +152,7 @@ def _mount_slot(
     laydown: Laydown,
     overrides: dict[str, CustomerComponent],
     collector: _Collector,
+    controls=None,
 ) -> list[str]:
     """挂载一个传感器/处理器槽位：有客户覆盖就换引用，否则走预设。"""
     override = overrides.get(slot)
@@ -167,7 +168,10 @@ def _mount_slot(
         return [f"   {keyword} {instance} {override.type_name}", f"   end_{keyword}"]
     if slot == "radar":
         component = catalog.radar(
-            _scene_radar_range(laydown, platform), laydown.radar_frequency_mhz
+            _scene_radar_range(laydown, platform),
+            laydown.radar_frequency_mhz,
+            reports_side=platform.name in getattr(controls, "reports_side", frozenset()),
+            initially_on=platform.name not in getattr(controls, "radar_off", frozenset()),
         )
     elif slot == "eoir":
         component = catalog.eoir()
@@ -192,6 +196,7 @@ def _platform_type_block(
     laydown: Laydown,
     overrides: dict[str, CustomerComponent],
     collector: _Collector,
+    controls=None,
 ) -> list[str]:
     """平台类型：mover 内联，传感器/处理器只写引用，武器与数据链写挂载。"""
     model = model_by_key(platform.model)
@@ -227,12 +232,15 @@ def _platform_type_block(
         lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     for slot in ("radar", "eoir", "esm", "jammer"):
         if slot in platform.equipment:
-            lines += _mount_slot(slot, platform, laydown, overrides, collector)
+            lines += _mount_slot(slot, platform, laydown, overrides, collector, controls)
     lines += catalog.weapon_mounts(platform)
-    if set(FIRE_ITEMS) & set(platform.equipment):
-        lines += _mount_slot("shooter", platform, laydown, overrides, collector)
+    if (
+        set(FIRE_ITEMS) & set(platform.equipment)
+        and platform.name not in getattr(controls, "skip_shooter", frozenset())
+    ):
+        lines += _mount_slot("shooter", platform, laydown, overrides, collector, controls)
     if "radar" in platform.equipment or "comm" in platform.equipment:
-        lines += _mount_slot("track_proc", platform, laydown, overrides, collector)
+        lines += _mount_slot("track_proc", platform, laydown, overrides, collector, controls)
     lines += catalog.comm_mounts(platform)
 
     lines.append("end_platform_type")
@@ -297,6 +305,11 @@ def compose(
     root = root or get_settings().project_root
     collector = _Collector()
     routes = resolve_routes(laydown)
+    controls = None
+    if getattr(laydown, "behaviors", None):
+        from afsim_lg.laydown.behavior_compiler import behavior_controls
+
+        controls = behavior_controls(laydown)
 
     # 同型平台共用一个 platform_type：与单文件链路的合并口径保持一致
     seen: dict[str, PlatformSpec] = {}
@@ -312,7 +325,7 @@ def compose(
 
     type_lines: list[str] = []
     for platform in seen.values():
-        type_lines += _platform_type_block(platform, laydown, overrides, collector)
+        type_lines += _platform_type_block(platform, laydown, overrides, collector, controls)
         type_lines.append("")
 
     customer_files, derived = (
@@ -345,9 +358,12 @@ def compose(
             )
             main.append("")
 
+    event_names = list(EVENT_ENABLES)
+    if getattr(laydown, "behaviors", None):
+        event_names += ["SENSOR_TURNED_OFF", "SENSOR_TURNED_ON"]
     main.append("event_output")
     main.append("   file output/events.evt")
-    main += [f"   enable {name}" for name in EVENT_ENABLES]
+    main += [f"   enable {name}" for name in event_names]
     main.append("end_event_output")
     main.append("")
     main.append(f"end_time {laydown.duration_sec:g} sec")

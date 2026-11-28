@@ -1,7 +1,7 @@
-"""需求路由：判断一次需求该走纯态势模板，还是要在态势之上追加行为层。
+"""需求路由：区分受控战术编译与旧自由行为片段通道。
 
-两条路径解决的问题不同：部署态是有限组合，模板能确定性渲染；带条件时序
-的需求组合开放，只能在渲染好的工程上追加 `edit platform` 片段。判定用可解释
+受控词库命中时走 Stage 2 → behavior_compiler；未覆盖的行为需求才保留旧
+`edit platform` 逃生舱。部署态模板与两条行为通道共用同一套渲染和验收。
 的模式匹配，理由随结果一起输出，避免使用者不知道为什么走了某条路。
 """
 
@@ -30,6 +30,10 @@ def detect_mode(requirement: str) -> tuple[str, str]:
         (模式, 理由)。模式为 `laydown`（纯态势）或 `laydown+behavior`
         （态势模板之上追加行为片段）。
     """
+    from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
+
+    if has_controlled_behavior(requirement):
+        return "laydown+behavior", "命中受控战术词库，走 Stage 2 确定性行为编译"
     hits = [
         (name, match.group(0))
         for pattern, name in BEHAVIOR_PATTERNS
