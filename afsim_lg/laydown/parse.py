@@ -1,0 +1,551 @@
+"""自然语言需求到部署结构的解析、清洗与语义校验。"""
+
+from afsim_lg.laydown.roles import catalog_text
+from afsim_lg.laydown.roles import role_mentioned
+from afsim_lg.domain.rules.equipment import _upgrade_declared_roles
+from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
+from afsim_lg.ports.model import ModelGateway
+from afsim_lg.laydown.schema import PlatformSpec
+from afsim_lg.domain.tactics import UnmappedBehavior
+from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT
+from afsim_lg.laydown.render import total_instances
+from afsim_lg.domain.rules.geometry import _complete_declared_units
+from afsim_lg.domain.rules.geometry import _order_by_anchors
+from afsim_lg.laydown.roles import ROLES
+from afsim_lg.domain.rules.quantities import _declared_role_counts
+from afsim_lg.laydown.capability import audit_residual
+from afsim_lg.domain.rules.equipment import RADAR_RANGE_RE
+from afsim_lg.laydown.roles import role_by_key
+from afsim_lg.laydown.roles import REQUIRED_ROLE_WORDS
+from afsim_lg.laydown.platforms import model_mentioned
+from afsim_lg.laydown.behavior_compiler import parse_behaviors
+from afsim_lg.laydown.behavior_compiler import apply_behavior_payload
+import re
+from afsim_lg.laydown.platforms import catalog_text as model_catalog_text
+import json
+from afsim_lg.laydown.schema import Laydown
+from afsim_lg.domain.rules.geometry import _normalize_anchors
+from afsim_lg.laydown.platforms import MODELS
+from afsim_lg.laydown.capability import split_clauses
+from afsim_lg.domain.rules.geometry import _break_anchor_cycles
+from afsim_lg.domain.rules.geometry import _relative_grants
+from afsim_lg.domain.rules.quantities import SIDE_WORDS
+from afsim_lg.domain.rules.geometry import _relative_granted
+from afsim_lg.laydown.roles import role_by_name
+from afsim_lg.acceptance.requirement_checks import _platform_count_hint
+
+
+LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解析成"初始部署态" JSON，只输出 JSON，不要解释。
+
+结构：
+{
+  "scenario": "一句话概括",
+  "duration_sec": 300,
+  "radar_frequency_mhz": 9000,
+  "radar_range_km": 120,
+  "platforms": [
+    {"name": "red_fighter", "side": "red", "domain": "air", "count": 2, "spacing_km": 5,
+     "role": "fighter", "model": "j20",
+     "equipment": ["radar", "comm"], "commander": false,
+     "wave_count": 1, "wave_interval_sec": 0, "wave_intervals": [],
+     "weapon_quantity": 4, "weapon_range_km": 80,
+     "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
+               {"lat": 30.3, "lon": 120.2, "alt_m": 8000}]},
+    {"name": "blue_awacs", "side": "blue", "domain": "air",
+     "relative": {"anchor": "red_fighter", "bearing_deg": 45, "distance_km": 100},
+     "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 10000, "speed_kts": 350}]}
+  ]
+}
+
+规则：
+- name 用英文小写加下划线，同一方内不重名；count 表示同型平台数量。
+- 需求里每提到一个阵营，就必须为该阵营单独输出至少一个平台对象。写“蓝方 1 架战斗机在对面空域”时，要输出一个 side 为 blue 的独立平台，不能并入红方。
+- 需求用“和/以及/、”并列多个平台时（如“2 架战斗机和 1 艘驱逐舰”），每个平台单独输出一个对象；水面舰艇、潜艇、地面雷达站同样是平台，不能因为它在句子里像背景描述就省略，也不要把两个不同角色合并成一个对象。
+- domain 只能是 air / ground / surface / subsurface（卫星用 space）。
+- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）、mortar（迫击炮）、spaa（自行高炮）、atgm（反坦克导弹）、arm（反辐射导弹）、tbm（弹道导弹）。
+- 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
+- 火箭炮挂 rocket，自行火炮/榴弹炮挂 artillery，坦克/步战车挂 gun，迫击炮挂 mortar，自行高炮挂 spaa，反坦克导弹发射车挂 atgm；这些由角色自动补齐，不用手写。迫击炮/火箭炮/管式炮的射程填 weapon_range_km。
+- 弹道导弹挂 tbm（只挂地面发射车），需求写“弹道导弹/战术弹道导弹”时才挂，射程 50–300 公里。
+- 反辐射导弹挂 arm（只挂空中平台），需求写“反辐射/压制防空/SEAD”时才挂；挂 arm 后不要再加 aam/sam。它只打雷达/传感器开机的目标，雷达关机的目标不会发射。
+- 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
+- 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
+- 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
+- 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
+- 需求写明“朝北/朝南/朝向 45 度/航向 090”这类绝对朝向时，给对应平台填 heading_deg（正北 0，顺时针 0-360）；只写“向东飞行/巡逻”时用 route 表达，不要填 heading_deg。
+- 需求写编制（“1 个装甲营下辖 3 个坦克连，每连 3 辆坦克”“2 个机步连，每连 4 辆步战车”）时，按**兵种**各输出一个平台对象即可（坦克→tank、机步/装步→ifv、炮兵→spg、火箭炮→mlrs），count 写需求里最后一个数字也行、写 1 也行——营/连/每连数量由系统按编制展开，不要自己乘出总数，也不要为每个连各写一个对象。
+- 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
+- 卫星（role 为 satellite / recon_satellite）：domain 填 space，route 只写**一个**星下点（lat/lon，不写 speed_kts、不写多点航路）。orbit_alt_km 是**轨道高度公里数**（如 550），不是纬度，别把“34 度北”填进来；orbit_incl_deg 是倾角度数。需求没写就不要填，系统会用默认值。
+- 卫星的椭圆轨道把**远地点**高度填进 orbit_apo_alt_km（orbit_alt_km 此时是近地点），偏心率填 orbit_ecc（0-0.9）；需求粘了两行根数就原样抄进 orbit_tle（两行各 69 字符，不要加序号和引号）。同步/静止卫星不用填高度与倾角，系统按 35786 km、倾角 0 处理。需求写了“某秒变轨 + 速度增量”就填 orbit_burn_sec 与 orbit_burn_dv_mps。
+- 卫星不做相对部署：写“在 34 度北 119 度东上空”就用绝对坐标，不要用 relative。
+- 每一方至少有一个平台 commander 为 true，作为指挥节点。
+- 没有相对关系时，红蓝双方坐标拉开 30-80 公里，保证雷达能互相探测到；需求没给经纬度就用任务区附近的合理坐标（如 30N/120E），绝不能写 0,0。
+- 相对关系优先：需求出现“东北/东南/西北/西南/正东/正西/正南/正北 + N 公里”“相距 N 公里”“N 公里外/处”时，被描述的平台必须写 relative，anchor 指向作为参照的平台名（必须已在前文声明），bearing_deg 取 0/45/90/135/180/225/270/315，distance_km 写需求里的数字。此时 route 只保留一个点，经纬度由系统覆盖，写参照平台的坐标即可，同样不要写 0,0。
+- 同型多平台要写 spacing_km：需求给了“间距/间隔 N 公里”就写 N，否则写 1-3；spacing_bearing_deg 默认 90，不要留 0，否则几架飞机会叠在一个点上。
+- 需求写了“探测/发现/作用距离 N 公里”时填 radar_range_km；没写就不要填。
+- 预警机 / 侦察机 / 反潜机这类平台要带 radar（必要时加 esm 或 eoir）。
+- 火力与电子战装备（aam / sam / gun / artillery / rocket / mortar / spaa / atgm / jammer）只在需求明确提到时挂载；radar 与 comm 可以按机型常识默认带上。水面舰艇与潜艇不要挂 jammer，除非需求写的是“干扰/压制”。坦克与步战车的 gun、自行火炮的 artillery、火箭炮的 rocket、迫击炮的 mortar、自行高炮的 spaa、反坦克导弹发射车的 atgm 由角色自动补齐，不用手写。
+- 不要虚构需求里没有的平台；潜艇不挂 radar、aam 与任何火炮，地面/水面平台不挂 aam，空中平台不挂 sam、gun、artillery 与 rocket。
+- 航母用 role carrier（surface 域，必备 radar/comm）；需求点名舰载机时按普通战斗机平台输出，甲板起降不建模，系统会把“舰载机/起降”标为近似。
+"""
+
+
+# 角色目录直接拼进 prompt：7B 对结构化参数的检索并不可靠，写死在提示里更稳
+LAYDOWN_SYSTEM += (
+    "\n每个平台必须填 role，取自下面的机型清单；role 决定 domain 与必备装备，"
+    "写错会被系统纠正并记入报告。\n" + catalog_text() + "\n"
+)
+
+
+# 机型目录同理：需求点名的型号必须能对上 key，否则渲染层只能退回通用平台
+LAYDOWN_SYSTEM += (
+    "\n选项（需求点名具体型号时填 model，只写类别时留空）：\n"
+    + model_catalog_text() + "\n"
+)
+
+
+def _sanitize_payload(data: dict) -> dict:
+    """清掉模型写在火力参数上的 0，避免整份想定被一个 0 否掉。
+
+    “只有雷达和干扰机、没有火力”的需求里，7B 模型偶尔会给干扰机补一个
+    `weapon_quantity: 0` / `weapon_range_km: 0`。这两个字段的模型侧约束是
+    ≥1 / >0，校验直接抛错；把错误原文回灌后，模型往往照抄同一个 0，三轮用完
+    整条需求就废了。0 的语义本来就是“没有”，删键让默认值（2 枚 / 12 km）生效
+    即可，不必再花一轮去求模型改。
+
+    Args:
+        data: 模型返回的 JSON 对象。
+
+    Returns:
+        就地清洗后的同一对象。
+    """
+    for platform in data.get("platforms") or []:
+        if not isinstance(platform, dict):
+            continue
+        for key in ("weapon_quantity", "weapon_range_km"):
+            value = platform.get(key)
+            # bool 是 int 的子类，显式排除，避免 True/False 落进来
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value <= 0:
+                platform.pop(key, None)
+        # model 只接受字符串 key；模型偶尔写成对象或 null，直接删键退回“无机型”
+        model = platform.get("model")
+        if model is not None and not isinstance(model, str):
+            platform.pop("model", None)
+        # 轨道参数越界多半是把纬度/高度写串了（实测“34 度北”被填进
+        # orbit_alt_km=34）：删键回到默认值，比让整条需求重试三次强
+        alt = platform.get("orbit_alt_km")
+        if isinstance(alt, (int, float)) and not isinstance(alt, bool):
+            if not 150.0 <= float(alt) <= 40000.0:
+                platform.pop("orbit_alt_km", None)
+        incl = platform.get("orbit_incl_deg")
+        if isinstance(incl, (int, float)) and not isinstance(incl, bool):
+            if not 0.0 <= float(incl) <= 180.0:
+                platform.pop("orbit_incl_deg", None)
+        # 椭圆与变轨参数同样按范围清掉：模型常把远地点写成 1200 却忘了
+        # 近地点比它低，反过来生成一条“负高度”的轨道
+        apo = platform.get("orbit_apo_alt_km")
+        if isinstance(apo, (int, float)) and not isinstance(apo, bool):
+            peri = platform.get("orbit_alt_km")
+            if not 150.0 <= float(apo) <= 40000.0 or (
+                isinstance(peri, (int, float)) and float(apo) <= float(peri)
+            ):
+                platform.pop("orbit_apo_alt_km", None)
+        ecc = platform.get("orbit_ecc")
+        if isinstance(ecc, (int, float)) and not isinstance(ecc, bool):
+            if not 0.0 <= float(ecc) <= 0.9:
+                platform.pop("orbit_ecc", None)
+        tle = platform.get("orbit_tle")
+        if isinstance(tle, list) and not all(
+            isinstance(line, str) and len(line) >= 65 for line in tle
+        ):
+            platform.pop("orbit_tle", None)
+        # 变轨参数同理：模型见过一次“变轨”就爱给 dv=0，两个字段必须成对且为正
+        burn_dv = platform.get("orbit_burn_dv_mps")
+        if not (
+            isinstance(burn_dv, (int, float))
+            and not isinstance(burn_dv, bool)
+            and 0 < float(burn_dv) <= 3000.0
+        ):
+            platform.pop("orbit_burn_dv_mps", None)
+        burn_sec = platform.get("orbit_burn_sec")
+        if not (
+            isinstance(burn_sec, (int, float))
+            and not isinstance(burn_sec, bool)
+            and 0 <= float(burn_sec) <= 86400.0
+        ):
+            platform.pop("orbit_burn_sec", None)
+    return data
+
+
+def _drop_unrequested_relative(laydown: Laydown, requirement: str) -> None:
+    """丢掉需求没授权的相对关系，让绝对坐标说话。
+
+    7B 在多群需求里会给已经带绝对坐标的平台再补一个 `relative`（实测三个蓝方
+    平台全部锚到同一架战斗机、统一 45°/100 km），而 `resolve_routes` 以相对
+    关系优先，需求给的坐标被整体覆盖成另一处位置。
+
+    授权按小句判定，不按整份需求判定：混写需求里“蓝方在东北 100 公里”是相对
+    事实，红方那几条绝对坐标不是，一刀切会同时错两头。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求。
+    """
+    grants = _relative_grants(requirement)
+    for platform in laydown.platforms:
+        # 没有航路时 relative 是唯一的位置来源，不能删
+        if not (platform.relative and platform.route):
+            continue
+        if _relative_granted(platform, grants):
+            continue
+        platform.relative = None
+        laydown.auto_notes.append(
+            f"{platform.name} 所在语句没有相对方位，忽略模型自填的 relative，"
+            "按绝对坐标部署"
+        )
+
+
+def _merge_sibling_declarations(laydown: Laydown) -> None:
+    """把“位置完全相同”的单实例声明合并成一条多实例声明。
+
+    7B 表达“4 辆主战坦克”有两种写法：一条 `count: 4`，或 `red_tank_1..4`
+    各 `count: 1`。后者实例数对得上，但四条声明停在同一坐标，渲染出的四辆车
+    完全重叠；合并成一条 `count: 4` 才会走 `spacing_km` 编队展开。
+
+    三种同位写法都要收：单点重合、同名航路重合、相对关系完全重合。判据是
+    **位置与航路形状都一致**——只重合起点但航路不同的平台会自己飞开，合并
+    反而丢掉其中一条航路。
+
+    编制展开的车辆不能合并：指挥链是按车建的（`org_per_unit > 0`）。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+
+    def merge(groups: dict[tuple, list[PlatformSpec]], order: list[tuple]) -> None:
+        """按分组结果合并，保留第一条声明作为载体。"""
+        for key in order:
+            items = groups[key]
+            if len(items) < 2:
+                continue
+            keeper = items[0]
+            for extra in items[1:]:
+                if extra not in laydown.platforms:
+                    continue
+                laydown.platforms.remove(extra)
+            keeper.count = len(items)
+            base = re.sub(r"_\d+$", "", keeper.name)
+            if all(re.sub(r"_\d+$", "", item.name) == base for item in items):
+                keeper.name = base
+            laydown.auto_notes.append(
+                f"{keeper.name} 同位置单实例声明 {len(items)} 次，"
+                f"合并为一条 count={len(items)}，按编队间隔展开"
+            )
+
+    # 第一类：绝对坐标相同（航路形状也相同）
+    route_groups: dict[tuple, list[PlatformSpec]] = {}
+    route_order: list[tuple] = []
+    for platform in laydown.platforms:
+        if platform.count != 1 or platform.org_per_unit or platform.relative:
+            continue
+        if not platform.route or not platform.role:
+            continue
+        shape = tuple(
+            (round(point.lat, 3), round(point.lon, 3), round(point.alt_m, 1))
+            for point in platform.route
+        )
+        key = (platform.side, platform.role, shape)
+        if key not in route_groups:
+            route_groups[key] = []
+            route_order.append(key)
+        route_groups[key].append(platform)
+    merge(route_groups, route_order)
+
+    # 第二类：相对关系相同（锚点、方位、距离一致）
+    rel_groups: dict[tuple, list[PlatformSpec]] = {}
+    rel_order: list[tuple] = []
+    for platform in laydown.platforms:
+        if platform.count != 1 or platform.org_per_unit or not platform.relative:
+            continue
+        if not platform.role:
+            continue
+        relative = platform.relative
+        key = (
+            platform.side,
+            platform.role,
+            relative.anchor,
+            round(relative.bearing_deg, 1),
+            round(relative.distance_km, 2),
+        )
+        if key not in rel_groups:
+            rel_groups[key] = []
+            rel_order.append(key)
+        rel_groups[key].append(platform)
+    merge(rel_groups, rel_order)
+
+
+def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
+    """把同名同阵营的重复声明合并成一个对象。
+
+    7B 有两种重复写法，语义完全不同，必须分开处理：
+
+    - **按实例重复**：同一份声明按“每架一个对象”写出来（“红方 4 架”写成 4 个
+      `count: 4` 的对象）。相加会变成 16 架，只能去重；
+    - **按批拆分**：把“4 架分 2 批”写成两个 `count: 2` 的对象。相加才是对的。
+
+    两者都表现为“同名”，区别在**相加后是否超过需求给的总数**：超过说明是重复
+    声明，取一份即可；不超过说明是拆分，相加。
+
+    上限优先取「阵营 + 角色」的数量（`_declared_role_counts`），取不到才回落到
+    全场景平台总数（`_platform_count_hint`）。多域需求里全场景总数远大于单型
+    数量，拿它当上限会把“红方 2 架战斗机”的两条重复声明判成分批相加成 4 架。
+
+    同名但**不同阵营**无法合并（两侧各有各的“战斗机”），保留并改名。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        requirement: 用户原始需求，用于判断重复还是拆分。
+    """
+    hint = _platform_count_hint(requirement)
+    role_hints = _declared_role_counts(requirement)
+    groups: dict[tuple[str, str], list[PlatformSpec]] = {}
+    order: list[tuple[str, str]] = []
+    for platform in laydown.platforms:
+        key = (platform.side, platform.name)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(platform)
+
+    kept: list[PlatformSpec] = []
+    for key in order:
+        items = groups[key]
+        first = items[0]
+        if len(items) > 1:
+            counts = [item.count for item in items]
+            total = sum(counts)
+            # 角色名在模型漏填时为空，此时只能退回全场景总数
+            role_limit = role_hints.get((first.side, first.role), 0) if first.role else 0
+            limit = role_limit or hint
+            repeat = limit and total > limit and len(set(counts)) == 1
+            kept_count = counts[0] if repeat else total
+            capped = min(kept_count, MAX_PLATFORM_COUNT)
+            suffix = (
+                ""
+                if capped == kept_count
+                else f"（原 {kept_count}，超过单平台上限 {MAX_PLATFORM_COUNT} 已截断）"
+            )
+            laydown.auto_notes.append(
+                f"{first.name}（{first.side}）重复声明 {len(items)} 次，"
+                f"按{'同一份声明去重' if repeat else '分批相加'}合并为 {capped}{suffix}"
+            )
+            # 合并后仍受单平台实例上限约束；超过时截断并留痕，不能把非法值带进渲染
+            first.count = capped
+        kept.append(first)
+
+    # 同名不同阵营：后者改名，避免实例名与 platform_type 撞车
+    seen: dict[str, int] = {}
+    for platform in kept:
+        index = seen.get(platform.name, 0)
+        seen[platform.name] = index + 1
+        if index:
+            old = platform.name
+            platform.name = f"{old}_{index + 1}"
+            laydown.auto_notes.append(f"{old} 在多个阵营同名，已改名为 {platform.name}")
+    laydown.platforms = kept
+
+
+def parse_laydown(
+    requirement: str, *, gateway: ModelGateway | None = None
+) -> tuple[Laydown, str]:
+    """把自然语言解析成部署态，失败或兵力残缺时最多重试三次。
+
+    Args:
+        requirement: 用户原始需求。
+        gateway: 可选模型网关；默认按配置选择。
+
+    Returns:
+        部署态与错误信息；成功时错误为空字符串。
+    """
+    # 保留既有调用方对 build.get_gateway / build._normalize 的替换点。
+    from afsim_lg.laydown import build
+
+    prompt = f"【用户想定】\n{requirement}"
+    model = gateway or build.get_gateway()
+    error = ""
+    for _ in range(3):
+        try:
+            payload = model.structured(
+                LAYDOWN_SYSTEM + (f"\n上一次校验失败：{error}" if error else ""),
+                prompt,
+                schema=Laydown,
+            )
+            laydown = Laydown.model_validate(_sanitize_payload(payload))
+            # 需求没写探测距离时清掉模型自填的值，避免把默认参数当成需求
+            if not RADAR_RANGE_RE.search(requirement):
+                laydown.radar_range_km = None
+            _merge_duplicate_names(laydown, requirement)
+            # 绝对坐标优先于模型自造的相对关系，必须在解析航路之前清
+            _drop_unrequested_relative(laydown, requirement)
+            # 同坐标的单实例声明合并成一条，否则编队间隔无从展开
+            _merge_sibling_declarations(laydown)
+            # 先把互相引用解开，再按依赖重排；两者都是书写顺序问题，不是语义
+            _break_anchor_cycles(laydown, requirement)
+            # 锚点写成实例名（red_destroyer_1）时先归一：count>1 的声明在结构里
+            # 只叫 red_destroyer，照抄实例名会让整份结构判“锚点不存在”
+            _normalize_anchors(laydown)
+            # 需求点名具体角色（侦察卫星）而平台只写了上位角色（卫星）时升级，
+            # 否则语义检查每轮都判“没有对应 role”，重试永远过不去
+            _upgrade_declared_roles(laydown, requirement)
+            # 补平台必须早于语义检查：模型把两个型号并成一条声明时，
+            # 语义检查直接报“只解析出 N 个”，根本轮不到后面的归一化
+            _complete_declared_units(laydown, requirement)
+            problem = _order_by_anchors(laydown)
+            if problem:
+                error = problem
+                continue
+        except (json.JSONDecodeError, ValueError) as exc:
+            # 模型 JSON/结构与 pydantic ValidationError 都按解析失败处理
+            error = str(exc)[:500]
+            continue
+        problem = _semantic_problem(laydown, requirement)
+        if not problem:
+            build._normalize(laydown, requirement)
+            return laydown, ""
+        error = problem
+    return Laydown(scenario=requirement.strip()[:100]), error
+
+
+def _prepare_behaviors(requirement: str, laydown: Laydown):
+    """Stage 2：抽取受控行为、残差审计并回填 Laydown。"""
+    if laydown.behaviors or not has_controlled_behavior(requirement):
+        return None, None, ""
+    payload, error = parse_behaviors(requirement, laydown)
+    if error or payload is None:
+        return None, None, error or "行为抽取未返回结果"
+    apply_behavior_payload(laydown, payload, requirement)
+
+    clauses = split_clauses(requirement)
+    quotes = [item.source_quote for item in payload.behaviors]
+    quotes += [item.source_quote for item in payload.altitude_profiles]
+    quotes += [item.source_quote for item in payload.unmapped_behaviors]
+    consumed: list[tuple[int, int]] = []
+    for quote in quotes:
+        start = requirement.find(quote)
+        if start < 0:
+            continue
+        end = start + len(quote)
+        for clause in clauses:
+            if start < clause.span[1] and end > clause.span[0]:
+                consumed.append(clause.span)
+
+    residual = audit_residual(requirement, consumed)
+    known = {item.source_quote for item in laydown.unmapped_behaviors}
+    for clause in residual.unmapped:
+        if clause.text in known:
+            continue
+        laydown.unmapped_behaviors.append(
+            UnmappedBehavior(
+                source_quote=clause.text,
+                reason="子句级残差审计未发现已映射的受控行为或显式 unsupported 说明",
+                category="tactic_unmapped",
+            )
+        )
+        known.add(clause.text)
+        consumed.append(clause.span)
+    residual = audit_residual(requirement, consumed)
+    if laydown._decision_log is not None:
+        laydown._decision_log.record_note(
+            "parse_behaviors",
+            f"受控行为 {len(laydown.behaviors)} 条，未映射残差 {len(laydown.unmapped_behaviors)} 条",
+        )
+    return payload, residual, ""
+
+
+def _semantic_problem(laydown: Laydown, requirement: str) -> str:
+    """检查解析结果是否漏了需求里点名的阵营或平台。
+
+    7B 常把“蓝方在同一空域接近”这类描述整段丢掉，只输出红方平台。
+    结构本身合法，但兵力残缺，必须在重试阶段就发现。
+
+    Args:
+        laydown: 解析出的部署态。
+        requirement: 用户原始需求。
+
+    Returns:
+        问题描述；没有问题时为空字符串。
+    """
+    for side, word in SIDE_WORDS.items():
+        if word in requirement and not laydown.of_side(side):
+            return f"需求提到{word}，但 platforms 里没有任何 {side} 平台"
+    if not laydown.platforms:
+        return "platforms 为空，至少要为需求里提到的每一方输出一个平台"
+    names = [platform.name for platform in laydown.platforms]
+    duplicated = {name for name in names if names.count(name) > 1}
+    if duplicated:
+        return (
+            f"平台名重复：{'、'.join(sorted(duplicated))}；"
+            "同型多平台请用一个对象配 count，不要重复声明"
+        )
+    # 相对部署的锚点必须在前文声明过，否则渲染时拿不到坐标
+    declared: set[str] = set()
+    for platform in laydown.platforms:
+        relative = platform.relative
+        if relative and relative.anchor not in declared:
+            return (
+                f"{platform.name} 的 relative.anchor「{relative.anchor}」"
+                "不在它之前声明的平台里"
+            )
+        declared.add(platform.name)
+    # 0,0 是几内亚湾，不是任何需求会指定的位置，出现即是占位符没替换
+    for platform in laydown.platforms:
+        route = platform.route
+        if platform.relative or not route:
+            continue
+        if abs(route[0].lat) < 1e-9 and abs(route[0].lon) < 1e-9:
+            return (
+                f"{platform.name} 没有 relative 却把坐标写成 0,0；"
+                "请填需求给出的经纬度，或任务区附近的合理坐标"
+            )
+    # 需求并列列出的平台被合并时（雷达站 + 干扰机写成一台），重试要求拆开
+    hint = _platform_count_hint(requirement)
+    actual = sum(total_instances(platform) for platform in laydown.platforms)
+    if hint and actual < hint:
+        return (
+            f"需求列出 {hint} 个平台，只解析出 {actual} 个；"
+            "并列的平台（如雷达站与干扰机）要各自输出，不要合并"
+        )
+    # 火力不在这里拦：需求要求导弹时由 _apply_fire_equipment 确定性补齐
+    # 需求点名的机型至少要有一个平台认领，否则“反潜机”会被静默丢掉
+    effective = {
+        role.key
+        for platform in laydown.platforms
+        if (role := role_by_key(platform.role) or role_by_name(platform.name))
+    }
+    # 具体角色可以顶替上位角色：写了“侦察卫星”就不必再有一条“卫星”
+    for role in ROLES:
+        if any(key in effective for key in role.covers):
+            effective.add(role.key)
+    missing_roles = [
+        role
+        for role in REQUIRED_ROLE_WORDS
+        if role_mentioned(requirement, role) and role.key not in effective
+    ]
+    if missing_roles:
+        keys = "、".join(role.key for role in missing_roles)
+        labels = "、".join(role.label for role in missing_roles)
+        return f"需求提到{labels}，但没有平台声明对应 role（应写 {keys}）"
+    # 机型同理：需求写“歼-20”却没有任何平台填 model=j20，渲染出来只是通用战斗机，
+    # 雷达特征与包线全丢——这种“看起来生成了、实则没对上型号”的情况要早退
+    declared_models = {platform.model for platform in laydown.platforms if platform.model}
+    missing_models = [
+        model for model in MODELS
+        if model_mentioned(requirement, model) and model.key not in declared_models
+    ]
+    if missing_models:
+        labels = "、".join(model.label for model in missing_models)
+        keys = "、".join(model.key for model in missing_models)
+        return (
+            f"需求点名{labels}，但没有平台的 model 是 {keys}；"
+            "点名的机型要填到对应平台的 model 字段"
+        )
+    return ""
