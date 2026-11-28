@@ -4,7 +4,7 @@
 - **引擎**：本机 `afsim2.9en/bin/mission.exe`，WSF 2.9.0
 - **运行方式**：各探针目录内执行 `mission.exe -es main.txt`
 - **范围**：只新增 `workspace/experiments/s46_probe/` 探针工程与本结论文档；未修改 `afsim_lg/` 生产代码。
-- **总结果**：6 个探针最终全部 `exit code 0`，均产生真实 `output/events.evt`；前 5 项支撑 S46-2/S46-3，探针 6 追加验证动态 SEAD 的 ESM→StartJamming→Noise_J/N 链路。
+- **总结果**：7 个探针最终全部 `exit code 0`，均产生真实 `output/events.evt`；前 5 项支撑 S46-2/S46-3，探针 6 验证动态 SEAD，探针 7 验证 A射B导中段上行制导与命中。
 
 ## 1. 探针总表
 
@@ -16,6 +16,7 @@
 | 4 | 定向目标过滤与交战 | 0 | 按 `TargetName` 可只打指定目标，`CueToTarget → Fire` 成功并命中 | 只对 `blue_fighter_1` 发射；27.7 s `WEAPON_HIT Result: KILLED` |
 | 5 | 空中平台动态机动 | 0 | `GoToLocation` 与 `TurnToHeading` 都真实改变运动状态 | 遥测显示转向、偏离原航路；`events.evt` 无连续轨迹事件 |
 | 6 | 动态 SEAD 频率驱动闭环 | 0 | ESM 航迹 `SignalFrequency()` 可驱动四参 `StartJamming`；最大 `Noise_J/N=47.3555 dB` | `mission.log` 的 `SEAD_SIGNAL/SEAD_START`；31 条 `JAMMING_ATTEMPT` |
+| 7 | A射B导中段上行制导与命中 | 0 | A 雷达全程关闭、B 真实雷达持续跟踪、显式 `WSF_UPLINK_PROCESSOR` 上行、导弹无完美跟踪器并命中 | 30 次上行；40.83604 s `WEAPON_HIT`；`Miss_Distance=1.82969 m` |
 
 ## 2. 探针 1：真实航迹字段
 
@@ -223,6 +224,7 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 | S46-3 航迹共享 | **可进入实现** | 探针 3 通过；消息与航迹关联证据完整 |
 | S46-3 僚机机动掩护 | **可进入简单原型** | 探针 5 通过；但复杂队形保持、任务下发仍未验证 |
 | 动态 SEAD | **频率驱动闭环已证实；S46-5 已生产实现为 approximated** | 探针 6 读取 900 MHz 航迹频率并触发 `StartJamming`，最大 `Noise_J/N=47.3555 dB`；生产实现使用 ESM 原始航迹测频、固定/手动带宽与 J/N 验收，真实带宽读取仍未实现 |
+| A射B导 | **硬门禁已通过，可进入生产实现** | 探针 7 证明 A 雷达全程关闭、B 真实雷达持续跟踪、显式 uplink processor、无完美跟踪器、30 次中段更新与真实命中；生产代码仍未实现 |
 | `AssignTask` 强协同 | **仍需独立探针** | 本 S46-0 未测试任务消息格式与接收端执行 |
 | 动态速度剖面 | **仍需独立探针** | 已验证航路点速度语法，未验证运行中切换 |
 | 航迹关联、通信干扰、卫星中继、轨道机动 | **保持 unsupported** | 本 S46-0 未覆盖，不能凭类型存在升级 |
@@ -243,7 +245,7 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 
 - 探针 1、2、4 的本地 `WSF_TRACK_PROCESSOR` 会提示 `Track processor will not report tracks as it has no external communication links`。这些探针只读取本机 `MasterTrackList`，不需要对外上报，告警属于预期，不影响航迹字段与交战验证。
 - 探针 4 的导弹 `WSF_GUIDED_MOVER` 会提示未选择 `compute_all_forces_each_substep` 的积分精度告警；本次仍完成真实导引、命中和毁伤，不影响本探针结论。
-- 6 个探针均没有 `Platform part unable to link` 断链告警；探针 6 最终日志无 ERROR/WARNING。
+- 7 个探针均没有 `Platform part unable to link` 断链告警；探针 6、7 最终日志无 ERROR/FATAL。
 
 ## 9. 产物清单
 
@@ -253,7 +255,10 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 - `workspace/experiments/s46_probe/04_targeted_engagement/main.txt`
 - `workspace/experiments/s46_probe/05_air_maneuver/main.txt`
 - `workspace/experiments/s46_probe/06_dynamic_sead/main.txt`
-- 各目录下的 `mission.log` 与 `output/events.evt`
+- `workspace/experiments/s46_probe/07_cooperative_engagement/main.txt`
+- `workspace/experiments/s46_probe/07_cooperative_engagement/analyze.py`
+- `workspace/experiments/s46_probe/07_cooperative_engagement/summary.json`
+- 各目录下的运行日志与 `output/events.evt`
 - 本结论文档
 
 ---
@@ -321,3 +326,70 @@ first_jamming_time=0.0
 - 混合雷达 + ESM 的真实引擎测试通过：雷达航迹先出现也不会触发动态 SEAD，只有 ESM 原始航迹进入 `SignalFrequency()` → `StartJamming` 路径。
 - NLU gold `g135-dynamic-sead` 生产运行：`mission.ok=true`，31 次 `JAMMING_ATTEMPT`，最大 `Noise_J/N=94.0487 dB`，带宽 3 MHz（固定默认），行为干扰验收通过。
 - 报告：`workspace/nlu/20261128-231448/report.md`；运行产物：`workspace/runs/nlu-g135-dynamic-sead/`。
+
+## 12. 探针 7：A射B导中段上行制导与命中（S46-6）
+
+### 12.1 构型
+
+- A / `shooter`：保留雷达对象但初始 `off`；无任何 `TurnOn` 脚本，91 个审计样本均为 `on=0`，且没有 A 雷达探测或开机事件。
+- B / `tracker`：真实 `WSF_RADAR_SENSOR` 持续开机，1 s 帧周期，向 A 与导弹提供目标航迹。
+- B 显式声明 `WSF_UPLINK_PROCESSOR`，脚本在导弹出现后用本机雷达航迹调用 `StartUplinking(weapon, track)`。
+- 导弹使用 `WSF_STRAIGHT_LINE_MOVER`、`guidance_mode lead_pursuit`、`guide_to_truth false` 与 `WSF_WEAPON_TRACK_PROCESSOR.uplink_required true`；没有 `WSF_PERFECT_TRACKER`。
+- 导弹 comm 同时接入 `track_mgr`、消息审计 processor 与 `weapon_manager`，确保上行消息进入制导处理器。
+- 目标在发射后转弯，用于验证持续中段更新场景下仍能完成命中；本探针不做无上行对照，不据此单独证明每次机动响应的因果贡献。
+
+### 12.2 真实时间线
+
+```text
+10.03604 s  A 发射，WEAPON_FIRED shooter -> target
+10.5     s  B 的 WSF_UPLINK_PROCESSOR 建立上行
+11.0     s  导弹收到第 1 次上行，originator=tracker
+40.0     s  导弹收到第 30 次上行，update_count=41
+40.836   s  UPLINK_DROPPED
+40.83604 s  WEAPON_HIT，Result: KILLED，Extended_Result: Target_proximity
+```
+
+`events.evt` 关键行：
+
+```text
+10.03604 WEAPON_FIRED shooter target shooter_wpn-1_1 Engagement: 1 ...
+40.83604 WEAPON_HIT shooter target shooter_wpn-1_1 Engagement: 1 ...
+  Result: KILLED Extended_Result: Target_proximity Miss_Distance: 1.82969 m
+```
+
+`mission_stdout.log` 关键行：
+
+```text
+COOP_UPLINK_INIT 10.5 sender=tracker receiver=shooter_wpn-1_1 target=target originator=tracker
+MSL_UPLINK 11 missile=shooter_wpn-1_1 target=target originator=tracker update_time=11 update_count=12
+MSL_UPLINK 40 missile=shooter_wpn-1_1 target=target originator=tracker update_time=40 update_count=41
+MSL_TARGET 40.036 missile=shooter_wpn-1_1 target=target update_time=40 update_count=30
+COOP_UPLINK_DROP 40.836 sender=tracker receiver=shooter_wpn-1_1 target_valid=1
+COOP_UPLINK_PASS
+```
+
+### 12.3 因果验收
+
+`analyze.py` 的 21 项检查全部通过：
+
+- A 雷达 91/91 样本关闭，A 雷达探测与开机事件均为 0；
+- B 雷达 91/91 样本开机，产生 40 次 `SENSOR_TRACK_UPDATED`；
+- 上行消息收发各 30 次，导弹本地航迹更新 30 次；
+- `WSF_WEAPON_TRACK_PROCESSOR` debug 记录 30 次完整来源块：`Platform=shooter_wpn-1_1`、`Processor=weapon_manager`、`Update track=tracker.*`、`Originator=tracker`；
+- 导弹 `CurrentTargetTrack.UpdateTime/UpdateCount` 从 11 s 到 40 s 持续递增；
+- 命中发生在最后一次上行之后，`Result: KILLED`、`Target_proximity`、`Miss_Distance=1.82969 m`。
+
+### 12.4 结论与边界
+
+1. **硬门禁已通过**：A 无雷达照射、B 真实雷达持续探测、显式 `WSF_UPLINK_PROCESSOR`、无 `WSF_PERFECT_TRACKER`、中段上行持续更新并最终命中，均在同一真实运行中成立。
+2. **生产状态不变**：本探针只证明 AFSIM 构型可行；`cooperative_engagement` 生产宏、编译器、渲染与验收尚未实现，当前继续 hard block。
+3. **溯源限制**：融合后的 `CurrentTargetTrack.OriginatorName()` 保留发射时来源，但 `UpdateTime/UpdateCount` 随上行递增；制导处理器 debug 与 `LOCAL_TRACK_UPDATED.Source_TrackId=tracker.*` 共同证明更新来源为 B。
+4. **未覆盖**：多目标、通信丢包、干扰、相控阵扫描/视场限制、不同弹种、复杂任务下发与多平台协同；不得据本探针声明这些场景已支持。
+
+### 12.5 产物
+
+- `workspace/experiments/s46_probe/07_cooperative_engagement/main.txt`
+- `workspace/experiments/s46_probe/07_cooperative_engagement/mission_stdout.log`
+- `workspace/experiments/s46_probe/07_cooperative_engagement/output/events.evt`
+- `workspace/experiments/s46_probe/07_cooperative_engagement/analyze.py`
+- `workspace/experiments/s46_probe/07_cooperative_engagement/summary.json`
