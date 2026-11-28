@@ -4,7 +4,7 @@
 - **引擎**：本机 `afsim2.9en/bin/mission.exe`，WSF 2.9.0
 - **运行方式**：各探针目录内执行 `mission.exe -es main.txt`
 - **范围**：只新增 `workspace/experiments/s46_probe/` 探针工程与本结论文档；未修改 `afsim_lg/` 生产代码。
-- **总结果**：5 个探针最终全部 `exit code 0`，均产生真实 `output/events.evt`；其中 4 项直接支撑 S46-2/S46-3，EMCON 项额外发现了初始化时机陷阱并给出可靠构型。
+- **总结果**：6 个探针最终全部 `exit code 0`，均产生真实 `output/events.evt`；前 5 项支撑 S46-2/S46-3，探针 6 追加验证动态 SEAD 的 ESM→StartJamming→Noise_J/N 链路。
 
 ## 1. 探针总表
 
@@ -15,6 +15,7 @@
 | 3 | 长僚数据链航迹共享 | 0 | `BASIC_COMM + report_to_group + internal_link` 可共享航迹，`TargetName` 保留 | 0.85795 s 成对收发；僚机 1 s 时读到 `blue_fighter_1` |
 | 4 | 定向目标过滤与交战 | 0 | 按 `TargetName` 可只打指定目标，`CueToTarget → Fire` 成功并命中 | 只对 `blue_fighter_1` 发射；27.7 s `WEAPON_HIT Result: KILLED` |
 | 5 | 空中平台动态机动 | 0 | `GoToLocation` 与 `TurnToHeading` 都真实改变运动状态 | 遥测显示转向、偏离原航路；`events.evt` 无连续轨迹事件 |
+| 6 | 动态 SEAD 频率驱动闭环 | 0 | ESM 航迹 `SignalFrequency()` 可驱动四参 `StartJamming`；最大 `Noise_J/N=47.3555 dB` | `mission.log` 的 `SEAD_SIGNAL/SEAD_START`；31 条 `JAMMING_ATTEMPT` |
 
 ## 2. 探针 1：真实航迹字段
 
@@ -221,6 +222,7 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 | S46-2 EMCON | **可进入实现，但必须采用可靠构型** | 探针 2 通过；初始 `off` + 更新期开关，禁止依赖 `on_initialize2 TurnOff` |
 | S46-3 航迹共享 | **可进入实现** | 探针 3 通过；消息与航迹关联证据完整 |
 | S46-3 僚机机动掩护 | **可进入简单原型** | 探针 5 通过；但复杂队形保持、任务下发仍未验证 |
+| 动态 SEAD | **频率驱动闭环已证实，带宽读取未证实** | 探针 6 读取 900 MHz 航迹频率并触发 `StartJamming`，最大 `Noise_J/N=47.3555 dB`；`WsfTrack` 无带宽接口，当前使用固定 3 MHz，暂不解除 hard block |
 | `AssignTask` 强协同 | **仍需独立探针** | 本 S46-0 未测试任务消息格式与接收端执行 |
 | 动态速度剖面 | **仍需独立探针** | 已验证航路点速度语法，未验证运行中切换 |
 | 航迹关联、通信干扰、卫星中继、轨道机动 | **保持 unsupported** | 本 S46-0 未覆盖，不能凭类型存在升级 |
@@ -232,6 +234,8 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 1. 雷达探针缺少 `SEARCH_ANTENNA` 定义，引擎报 `Bad value for: antenna_pattern`。
 2. 长僚共享探针缺少 `comm BASIC_COMM WSF_COMM_TRANSCEIVER` 定义，引擎报 `Could not find comm BASIC_COMM`。
 3. 空中机动探针最初在平台实例上直接写 `mover`，引擎报 `Unknown mover: mover`；改为从 `platform_type RED_AIR_RC` 继承 mover。
+4. 动态 SEAD 探针最初在 `technique` 内加入 `mitigation_class_name/default_on`，引擎报 `Unknown command: end_technique`；移除这两行后按项目现有 `WSF_JAMMER_POWER_EFFECT` 块加载成功。
+5. 动态 SEAD 探针首次运行因缺少 `output/` 目录报 `Unable to open event_output file`；创建目录后 exit=0。
 
 这些修正只涉及探针工程，不改生产代码。
 
@@ -239,7 +243,7 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 
 - 探针 1、2、4 的本地 `WSF_TRACK_PROCESSOR` 会提示 `Track processor will not report tracks as it has no external communication links`。这些探针只读取本机 `MasterTrackList`，不需要对外上报，告警属于预期，不影响航迹字段与交战验证。
 - 探针 4 的导弹 `WSF_GUIDED_MOVER` 会提示未选择 `compute_all_forces_each_substep` 的积分精度告警；本次仍完成真实导引、命中和毁伤，不影响本探针结论。
-- 5 个探针均没有 `Platform part unable to link` 断链告警。
+- 6 个探针均没有 `Platform part unable to link` 断链告警；探针 6 最终日志无 ERROR/WARNING。
 
 ## 9. 产物清单
 
@@ -248,5 +252,65 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 - `workspace/experiments/s46_probe/03_wingman_track_share/main.txt`
 - `workspace/experiments/s46_probe/04_targeted_engagement/main.txt`
 - `workspace/experiments/s46_probe/05_air_maneuver/main.txt`
+- `workspace/experiments/s46_probe/06_dynamic_sead/main.txt`
 - 各目录下的 `mission.log` 与 `output/events.evt`
 - 本结论文档
+
+---
+
+## 10. 探针 6：动态 SEAD 频率驱动闭环（S46-4 追加）
+
+### 10.1 构型
+
+- 红方 `jammer`：`WSF_ESM_SENSOR` + `WSF_TRACK_PROCESSOR` + `WSF_RF_JAMMER`，与蓝方雷达相距约 4.824 km。
+- 蓝方 `ew_radar`：`WSF_RADAR_SENSOR`，发射频率 900 MHz。
+- 脚本每秒遍历 `PLATFORM.MasterTrackList()`，读取 `trk.SignalFrequency(0)`，首次调用：
+  `jammer.StartJamming(freq, 3.e6, "noise_jamming", trk)`。
+- 带宽使用固定 3 MHz；本机 `WsfTrack` 脚本接口没有 `Bandwidth()` 或 `SignalBandwidth()`。
+
+### 10.2 真实日志
+
+`mission.log`：
+
+```text
+SEAD_TRACKS 0 count=1
+SEAD_SIGNAL 0 target=ew_radar index=0 freq=9e+08
+SEAD_START 0 ok=1 target=ew_radar freq=9e+08 bw=3e+06
+```
+
+`output/events.evt`：
+
+```text
+0.00000 SENSOR_TRACK_INITIATED jammer ew_radar Sensor: esm TrackId: jammer.1 \
+  Start_Time: 0.00000 Update_Time: 0.00000 Update_Count: 0 Quality: 0.5 Domain: land Type: M \
+  Target_Truth: Name: ew_radar Type: EW_RADAR_PLATFORM Side: blue \
+  ...
+  Frequency: [ (900 MHz 900 MHz) ]
+0.00000 JAMMING_ATTEMPT jammer ew_radar Xmtr: jammer BeamNumber: 1 Rcvr: radar \
+  ...
+  Noise_J/N: 47.3555 dB
+```
+
+项目 `parse_evt()` 复核结果：
+
+```text
+detections=1
+jamming_attempts=31
+max_noise_jn_db=47.3555
+first_detection_time=0.0
+first_jamming_time=0.0
+```
+
+### 10.3 结论与准入边界
+
+1. **已证实**：ESM 建立的 `WsfTrack` 能通过 `SignalFrequency()` 读出 900 MHz，脚本把该频率传入四参 `StartJamming` 后返回 `1`，引擎持续产生 `JAMMING_ATTEMPT`。
+2. **已证实**：真实 `Noise_J/N` 可解析，31 条事件均为 **47.3555 dB**，超过 10 dB 门槛。
+3. **未证实**：`WsfTrack` 没有脚本带宽接口；本次带宽是固定常量，不是从航迹读取或推算所得。
+4. **时序边界**：探测、读取频率、启动干扰都发生在 0 s 同一更新 tick；`mission.log` 证明读取先于调用，但 `events.evt` 时间戳无法再细分 tick 内顺序。
+5. **准入决定**：频率驱动与 J/N 证据已满足原方案的核心探针要求，但按当前 `TIER3_GATES` 的“频率/带宽”严格口径仍差带宽证据，因此 `dynamic_sead_jamming` 继续保持 `unsupported` / hard block，等待带宽来源策略确认。
+
+### 10.4 产物
+
+- `workspace/experiments/s46_probe/06_dynamic_sead/main.txt`
+- `workspace/experiments/s46_probe/06_dynamic_sead/mission.log`
+- `workspace/experiments/s46_probe/06_dynamic_sead/output/events.evt`
