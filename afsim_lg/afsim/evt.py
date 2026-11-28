@@ -98,6 +98,7 @@ class EvtSummary:
     counts: Counter = field(default_factory=Counter)
     platform_sides: dict[str, str] = field(default_factory=dict)
     detections: list[dict] = field(default_factory=list)
+    sensor_detections: list[dict] = field(default_factory=list)
     fires: list[dict] = field(default_factory=list)
     hits: list[dict] = field(default_factory=list)
     kills: list[dict] = field(default_factory=list)
@@ -128,6 +129,7 @@ class EvtSummary:
             "counts": dict(self.counts),
             "platform_sides": self.platform_sides,
             "detections": self.detections,
+            "sensor_detections": self.sensor_detections,
             "fires": self.fires,
             "hits": self.hits,
             "kills": self.kills,
@@ -198,8 +200,8 @@ def read_records(text: str) -> tuple[list[str], int]:
 def parse_evt(path: Path) -> EvtSummary:
     """解析 evt 文件并统计关键事件。
 
-    探测按 (传感器平台, 目标) 去重，毁伤按被毁平台去重，避免同一交战的
-    重复上报把计数抬高。
+    探测按 (传感器平台, 目标) 去重以保持既有计数口径；`sensor_detections`
+    另按 (传感器平台, 目标, 传感器) 保留证据，供传感器专属验收使用。
 
     Args:
         path: evt 文件路径。
@@ -211,8 +213,9 @@ def parse_evt(path: Path) -> EvtSummary:
     text = path.read_text(encoding="utf-8", errors="replace")
     records, errors = read_records(text)
     summary.parse_errors = errors
-    # 去重键：探测按 (平台, 目标)，毁伤按被毁平台；同一交战会被反复上报
+    # 去重键：detections 按 (平台, 目标)，sensor_detections 再加传感器；毁伤按被毁平台
     seen_detections: set[tuple[str, str]] = set()
+    seen_sensor_detections: set[tuple[str, str, str]] = set()
     killed: set[str] = set()
 
     for record in records:
@@ -234,22 +237,30 @@ def parse_evt(path: Path) -> EvtSummary:
             if side:
                 summary.platform_sides[tokens[0]] = side.group(1).lower()
         elif event == "SENSOR_TRACK_INITIATED" and len(tokens) >= 2:
-            # 前两个 token 依次是传感器平台与目标平台
+            # 旧 detections 仍按 (平台, 目标) 去重，保持既有检测计数口径；
+            # sensor_detections 额外保留传感器维度，供 ESM 专属因果验收使用。
+            sensor_match = SENSOR_RE.search(rest)
+            sensor = sensor_match.group(1) if sensor_match else ""
+            sensor_key = (tokens[0], tokens[1], sensor)
+            if sensor_key in seen_sensor_detections:
+                continue
+            seen_sensor_detections.add(sensor_key)
+            record = {
+                "time": timestamp,
+                "actor": tokens[0],
+                "target": tokens[1],
+                "sensor": sensor,
+                "track_id": (
+                    MESSAGE_TRACK_ID_RE.search(rest).group(1)
+                    if MESSAGE_TRACK_ID_RE.search(rest)
+                    else ""
+                ),
+            }
+            summary.sensor_detections.append(record)
             pair = (tokens[0], tokens[1])
             if pair not in seen_detections:
                 seen_detections.add(pair)
-                summary.detections.append(
-                    {
-                        "time": timestamp,
-                        "actor": tokens[0],
-                        "target": tokens[1],
-                        "track_id": (
-                            MESSAGE_TRACK_ID_RE.search(rest).group(1)
-                            if MESSAGE_TRACK_ID_RE.search(rest)
-                            else ""
-                        ),
-                    }
-                )
+                summary.detections.append(record.copy())
         elif event in {"SENSOR_TURNED_ON", "SENSOR_TURNED_OFF"}:
             sensor = SENSOR_RE.search(rest)
             summary.sensor_events.append(

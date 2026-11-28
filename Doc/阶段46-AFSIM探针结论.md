@@ -222,7 +222,7 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 | S46-2 EMCON | **可进入实现，但必须采用可靠构型** | 探针 2 通过；初始 `off` + 更新期开关，禁止依赖 `on_initialize2 TurnOff` |
 | S46-3 航迹共享 | **可进入实现** | 探针 3 通过；消息与航迹关联证据完整 |
 | S46-3 僚机机动掩护 | **可进入简单原型** | 探针 5 通过；但复杂队形保持、任务下发仍未验证 |
-| 动态 SEAD | **频率驱动闭环已证实；固定 3 MHz 带宽已接受为工程近似** | 探针 6 读取 900 MHz 航迹频率并触发 `StartJamming`，最大 `Noise_J/N=47.3555 dB`；`WsfTrack` 无带宽接口，用户已接受固定 3 MHz，生产实现待办 |
+| 动态 SEAD | **频率驱动闭环已证实；S46-5 已生产实现为 approximated** | 探针 6 读取 900 MHz 航迹频率并触发 `StartJamming`，最大 `Noise_J/N=47.3555 dB`；生产实现使用 ESM 原始航迹测频、固定/手动带宽与 J/N 验收，真实带宽读取仍未实现 |
 | `AssignTask` 强协同 | **仍需独立探针** | 本 S46-0 未测试任务消息格式与接收端执行 |
 | 动态速度剖面 | **仍需独立探针** | 已验证航路点速度语法，未验证运行中切换 |
 | 航迹关联、通信干扰、卫星中继、轨道机动 | **保持 unsupported** | 本 S46-0 未覆盖，不能凭类型存在升级 |
@@ -307,10 +307,17 @@ first_jamming_time=0.0
 2. **已证实**：真实 `Noise_J/N` 可解析，31 条事件均为 **47.3555 dB**，超过 10 dB 门槛。
 3. **未证实**：`WsfTrack` 没有脚本带宽接口；本次带宽是固定常量，不是从航迹读取或推算所得。
 4. **时序边界**：探测、读取频率、启动干扰都发生在 0 s 同一更新 tick；`mission.log` 证明读取先于调用，但 `events.evt` 时间戳无法再细分 tick 内顺序。
-5. **准入决定**：用户已明确接受固定 3 MHz 作为当前阶段的工程近似，记录在根目录 `遗留问题.md` 的 LEG-001；未来支持按干扰机配置或手动设置带宽。生产实现尚未完成，因此 `dynamic_sead_jamming` 当前继续 hard block，但不能把阻塞原因表述为“带宽策略未决定”。
+5. **准入决定**：用户已明确接受固定 3 MHz 作为当前阶段的工程近似，记录在根目录 `遗留问题.md` 的 LEG-001；S46-5 已完成生产实现并准入为 `approximated`，支持固定默认与手动带宽来源披露，未来再按干扰机型号配置或从航迹读取真实带宽。
 
 ### 10.4 产物
 
 - `workspace/experiments/s46_probe/06_dynamic_sead/main.txt`
 - `workspace/experiments/s46_probe/06_dynamic_sead/mission.log`
 - `workspace/experiments/s46_probe/06_dynamic_sead/output/events.evt`
+
+## 11. S46-5 生产回归补充
+
+- 生产编译器使用 `PLATFORM.MasterRawTrackList()`，只读取 `SensorType()=="WSF_ESM_SENSOR"` 的原始航迹；`MasterTrackList()` 的融合航迹会丢失传感器名称/类型，不能用于证明频率来自 ESM。
+- 混合雷达 + ESM 的真实引擎测试通过：雷达航迹先出现也不会触发动态 SEAD，只有 ESM 原始航迹进入 `SignalFrequency()` → `StartJamming` 路径。
+- NLU gold `g135-dynamic-sead` 生产运行：`mission.ok=true`，31 次 `JAMMING_ATTEMPT`，最大 `Noise_J/N=94.0487 dB`，带宽 3 MHz（固定默认），行为干扰验收通过。
+- 报告：`workspace/nlu/20261128-231448/report.md`；运行产物：`workspace/runs/nlu-g135-dynamic-sead/`。

@@ -198,3 +198,93 @@ def test_compose_is_deterministic() -> None:
     second = compose(_laydown())
     assert first.files == second.files
     assert first.components == second.components
+
+
+def test_compose_dynamic_sead_uses_behavior_jammer_component() -> None:
+    from afsim_lg.domain.tactics import BehaviorRule, Selector, TriggerSpec
+
+    laydown = _laydown(equipment=["esm", "jammer"])
+    laydown.behaviors = [
+        BehaviorRule(
+            id="red_dynamic_sead",
+            source_quote="红方截获即干扰",
+            actor=Selector(kind="group", platform_name="red_j20"),
+            trigger=TriggerSpec(
+                type="on_detect", target=Selector(kind="nearest_hostile", side="blue")
+            ),
+            macro_key="dynamic_sead_jamming",
+            resolution="approximated",
+        )
+    ]
+
+    blueprint = compose(laydown)
+
+    jammer_text = "\n".join(
+        text for name, text in blueprint.files.items() if "jammer_" in name
+    )
+    esm_text = "\n".join(text for name, text in blueprint.files.items() if "esm_" in name)
+    assert "JAMMER_9000MHZ_BEHAVIOR" in blueprint.components
+    assert "StartJamming" not in jammer_text
+    assert "processor" not in jammer_text
+    assert "reports_side" in esm_text
+
+
+def test_compose_esm_only_without_behavior_keeps_legacy_mounts() -> None:
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_ew",
+                side="red",
+                domain="ground",
+                equipment=["esm"],
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=6)],
+            )
+        ]
+    )
+
+    blueprint = compose(laydown)
+
+    assert not [key for key in blueprint.components if key.startswith("TRACK_PROC")]
+    assert "processor track_proc" not in blueprint.files["main.txt"]
+
+
+def test_compose_splits_same_type_static_and_dynamic_jammers() -> None:
+    from afsim_lg.domain.tactics import BehaviorRule, Selector, TriggerSpec
+
+    laydown = _laydown(equipment=["esm", "jammer"])
+    static_ew = laydown.platforms[0].model_copy(deep=True)
+    static_ew.name = "red_j20_static"
+    laydown.platforms.insert(0, static_ew)
+    laydown.behaviors = [
+        BehaviorRule(
+            id="red_dynamic_sead",
+            source_quote="红方截获即干扰",
+            actor=Selector(kind="group", platform_name="red_j20"),
+            trigger=TriggerSpec(
+                type="on_detect", target=Selector(kind="nearest_hostile", side="blue")
+            ),
+            macro_key="dynamic_sead_jamming",
+            resolution="approximated",
+        )
+    ]
+
+    blueprint = compose(laydown)
+
+    assert "JAMMER_9000MHZ" in blueprint.components
+    assert "JAMMER_9000MHZ_BEHAVIOR" in blueprint.components
+    static_text = blueprint.files["components/jammer_9000mhz.txt"]
+    dynamic_text = blueprint.files["components/jammer_9000mhz_behavior.txt"]
+    assert "StartJamming" in static_text
+    assert "StartJamming" not in dynamic_text
+    dynamic_instance = next(
+        line
+        for line in blueprint.files["main.txt"].splitlines()
+        if line.startswith("platform red_j20 ")
+    )
+    static_instance = next(
+        line
+        for line in blueprint.files["main.txt"].splitlines()
+        if line.startswith("platform red_j20_static ")
+    )
+    assert "_BRJ" in dynamic_instance
+    assert "_B" not in static_instance

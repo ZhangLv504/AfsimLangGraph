@@ -203,6 +203,19 @@ def test_behavior_tab_exposes_rules_expansion_residual_and_evidence(qapp, tmp_pa
                 "actions": ["share_track", "maneuver_escort", "engage_target"],
                 "resolution": "approximated",
                 "approximation_note": "共享航迹后伴随占位",
+            },
+            {
+                "rule_id": "dynamic_sead_1",
+                "macro_key": "dynamic_sead_jamming",
+                "tier": 3,
+                "actions": ["jam_on"],
+                "resolution": "approximated",
+                "approximation_note": "带宽不是从航迹读取",
+                "parameters": {
+                    "frequency_source": "esm_track",
+                    "bandwidth_mhz": 3.0,
+                    "bandwidth_source": "固定默认",
+                },
             }
         ],
         "unmapped": [
@@ -262,6 +275,9 @@ def test_behavior_tab_exposes_rules_expansion_residual_and_evidence(qapp, tmp_pa
         "A射B导",
         "Noise_J/N >= 10 dB",
         "WSF_UPLINK_PROCESSOR",
+        "带宽=3 MHz（固定默认）",
+        "频率来源=esm_track",
+        "已准入",
     ):
         assert fragment in text
     window.close()

@@ -359,6 +359,250 @@ def test_emcon_reports_insufficient_initial_and_trigger_evidence():
     assert "证据不足" in checks[0]["detail"]
 
 
+def dynamic_sead_rule(*, bandwidth_mhz=None):
+    return rule(
+        rule_id="red_dynamic_sead",
+        macro="dynamic_sead_jamming",
+        actor=selector(kind="group", platform_name="red_ew"),
+        trigger_type="on_detect",
+        trigger_time=None,
+        actions=[
+            SimpleNamespace(
+                op="jam_on", weapon="jammer", bandwidth_mhz=bandwidth_mhz, target=None
+            )
+        ],
+    )
+
+
+def dynamic_sead_laydown():
+    return SimpleNamespace(
+        platforms=[
+            PlatformSpec(
+                name="red_ew",
+                side="red",
+                equipment=["esm", "jammer"],
+                route=[Waypoint(lat=30.0, lon=120.05, alt_m=6)],
+            ),
+            PlatformSpec(
+                name="blue_radar",
+                side="blue",
+                equipment=["radar"],
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=6)],
+            ),
+        ],
+        behaviors=[dynamic_sead_rule()],
+    )
+
+
+def test_dynamic_sead_accepts_detection_before_jamming_and_high_jn():
+    evt = EvtSummary(
+        platform_sides={"red_ew": "red", "blue_radar": "blue"},
+        sensor_detections=[
+            {"time": 2.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"}
+        ],
+        jammings=[
+            {"time": 2.0, "jammer": "red_ew", "victim": "blue_radar", "js_db": 47.3555}
+        ],
+    )
+
+    checks = evaluate_behaviors(dynamic_sead_laydown(), evt, "")
+
+    assert checks == [
+        {
+            "name": "行为干扰",
+            "ok": True,
+            "detail": "red_dynamic_sead：首次截获 2s，首次干扰 2s，最大 Noise_J/N 47.3555 dB，带宽 3 MHz（固定默认）",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("detections", "jammings", "fragment"),
+    [
+        ([], [{"time": 2.0, "jammer": "red_ew", "victim": "blue_radar", "js_db": 47.0}], "缺少 ESM"),
+        ([{"time": 2.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"}], [], "缺少 JAMMING_ATTEMPT"),
+        (
+            [{"time": 3.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"}],
+            [{"time": 2.0, "jammer": "red_ew", "victim": "blue_radar", "js_db": 47.0}],
+            "前没有对应 ESM 截获事件",
+        ),
+        (
+            [{"time": 2.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"}],
+            [{"time": 2.0, "jammer": "red_ew", "victim": "other_radar", "js_db": 47.0}],
+            "前没有对应 ESM 截获事件",
+        ),
+        (
+            [{"time": 2.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"}],
+            [{"time": 2.0, "jammer": "red_ew", "victim": "blue_radar", "js_db": 9.9}],
+            "< 10 dB",
+        ),
+    ],
+)
+def test_dynamic_sead_rejects_missing_or_wrong_causal_evidence(
+    detections, jammings, fragment
+):
+    evt = EvtSummary(
+        platform_sides={
+            "red_ew": "red",
+            "blue_radar": "blue",
+            "other_radar": "blue",
+        },
+        sensor_detections=detections,
+        jammings=jammings,
+    )
+
+    checks = evaluate_behaviors(dynamic_sead_laydown(), evt, "")
+
+    assert checks[0]["ok"] is False
+    assert fragment in checks[0]["detail"]
+
+
+def test_dynamic_sead_reports_manual_bandwidth_source():
+    laydown = dynamic_sead_laydown()
+    laydown.behaviors = [dynamic_sead_rule(bandwidth_mhz=5.0)]
+    evt = EvtSummary(
+        platform_sides={"red_ew": "red", "blue_radar": "blue"},
+        sensor_detections=[
+            {"time": 2.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"}
+        ],
+        jammings=[
+            {"time": 2.0, "jammer": "red_ew", "victim": "blue_radar", "js_db": 47.0}
+        ],
+    )
+
+    checks = evaluate_behaviors(laydown, evt, "")
+
+    assert checks[0]["ok"] is True
+    assert "带宽 5 MHz（手动配置）" in checks[0]["detail"]
+
+
+def test_dynamic_sead_rejects_target_outside_rule_selector():
+    laydown = dynamic_sead_laydown()
+    laydown.behaviors[0].trigger.target = selector(
+        kind="group", platform_name="blue_radar"
+    )
+    evt = EvtSummary(
+        platform_sides={"red_ew": "red", "other_radar": "blue"},
+        sensor_detections=[
+            {"time": 1.0, "actor": "red_ew", "target": "other_radar", "sensor": "esm"}
+        ],
+        jammings=[
+            {"time": 2.0, "jammer": "red_ew", "victim": "other_radar", "js_db": 47.0}
+        ],
+    )
+
+    checks = evaluate_behaviors(laydown, evt, "")
+
+    assert checks[0]["ok"] is False
+    assert "不匹配规则选择器" in checks[0]["detail"]
+
+
+def test_dynamic_sead_jn_ignores_unrelated_jammer_events():
+    evt = EvtSummary(
+        platform_sides={"red_ew": "red", "blue_radar": "blue", "other_jammer": "red"},
+        sensor_detections=[
+            {"time": 1.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"}
+        ],
+        jammings=[
+            {"time": 2.0, "jammer": "red_ew", "victim": "blue_radar", "js_db": 5.0},
+            {"time": 2.0, "jammer": "other_jammer", "victim": "blue_radar", "js_db": 50.0},
+        ],
+    )
+
+    checks = evaluate_behaviors(dynamic_sead_laydown(), evt, "")
+
+    assert checks[0]["ok"] is False
+    assert "5 dB < 10 dB" in checks[0]["detail"]
+
+
+def test_dynamic_sead_accepts_external_esm_observer():
+    laydown = dynamic_sead_laydown()
+    laydown.platforms.append(
+        PlatformSpec(
+            name="red_observer",
+            side="red",
+            equipment=["esm"],
+            route=[Waypoint(lat=30.0, lon=120.05, alt_m=6)],
+        )
+    )
+    laydown.behaviors[0].trigger.observer = selector(
+        kind="group", platform_name="red_observer"
+    )
+    evt = EvtSummary(
+        platform_sides={
+            "red_ew": "red",
+            "red_observer": "red",
+            "blue_radar": "blue",
+        },
+        sensor_detections=[
+            {"time": 1.0, "actor": "red_observer", "target": "blue_radar", "sensor": "esm"}
+        ],
+        jammings=[
+            {"time": 2.0, "jammer": "red_ew", "victim": "blue_radar", "js_db": 47.0}
+        ],
+    )
+
+    checks = evaluate_behaviors(laydown, evt, "")
+
+    assert checks[0]["ok"] is True
+
+
+def test_dynamic_sead_rejects_non_hostile_target_without_explicit_side():
+    laydown = dynamic_sead_laydown()
+    laydown.platforms.append(
+        PlatformSpec(
+            name="red_friendly",
+            side="red",
+            equipment=["radar"],
+            route=[Waypoint(lat=30.0, lon=120.04, alt_m=6)],
+        )
+    )
+    laydown.behaviors[0].trigger.target = selector(kind="nearest_hostile")
+    evt = EvtSummary(
+        platform_sides={"red_ew": "red", "red_friendly": "red"},
+        sensor_detections=[
+            {"time": 1.0, "actor": "red_ew", "target": "red_friendly", "sensor": "esm"}
+        ],
+        jammings=[
+            {"time": 2.0, "jammer": "red_ew", "victim": "red_friendly", "js_db": 47.0}
+        ],
+    )
+
+    checks = evaluate_behaviors(laydown, evt, "")
+
+    assert checks[0]["ok"] is False
+    assert "不是可确认的敌方目标" in checks[0]["detail"]
+
+
+def test_dynamic_sead_requires_each_actor_to_reach_jn_threshold():
+    laydown = dynamic_sead_laydown()
+    laydown.platforms.append(
+        PlatformSpec(
+            name="red_ew_2",
+            side="red",
+            equipment=["esm", "jammer"],
+            route=[Waypoint(lat=30.0, lon=120.06, alt_m=6)],
+        )
+    )
+    laydown.behaviors[0].actor = selector(kind="side", side="red")
+    evt = EvtSummary(
+        platform_sides={"red_ew": "red", "red_ew_2": "red", "blue_radar": "blue"},
+        sensor_detections=[
+            {"time": 1.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"},
+            {"time": 1.0, "actor": "red_ew_2", "target": "blue_radar", "sensor": "esm"},
+        ],
+        jammings=[
+            {"time": 2.0, "jammer": "red_ew", "victim": "blue_radar", "js_db": 5.0},
+            {"time": 2.0, "jammer": "red_ew_2", "victim": "blue_radar", "js_db": 50.0},
+        ],
+    )
+
+    checks = evaluate_behaviors(laydown, evt, "")
+
+    assert checks[0]["ok"] is False
+    assert "red_ew 最大 Noise_J/N 5 dB < 10 dB" in checks[0]["detail"]
+
+
 def low_altitude_rule():
     return rule(
         macro="low_alt_penetration",
@@ -417,6 +661,7 @@ def test_low_altitude_rejects_wrong_platform_or_height(text, fragment):
         ("行为低空", "BEHAVIOR_CAUSALITY", "repair"),
         ("行为协同", "BEHAVIOR_CAUSALITY", "repair"),
         ("行为机动", "BEHAVIOR_CAUSALITY", "repair"),
+        ("行为干扰", "BEHAVIOR_CAUSALITY", "repair"),
         ("行为片段", "BEHAVIOR_FRAGMENT", "skip"),
     ],
 )

@@ -122,26 +122,28 @@ def eoir() -> Component:
     )
 
 
-def esm(frequency_mhz: float) -> Component:
+def esm(frequency_mhz: float, reports_side: bool = False) -> Component:
     """被动电子侦察预设：频段随场景雷达频率走。"""
-    key = f"ESM_{frequency_mhz:g}MHZ"
+    key = f"ESM_{frequency_mhz:g}MHZ" + ("_SIDE" if reports_side else "")
     return Component(
         key=key,
         text=_rehead(
-            _esm_block(frequency_mhz), "sensor esm WSF_ESM_SENSOR", f"sensor {key} WSF_ESM_SENSOR"
+            _esm_block(frequency_mhz, reports_side=reports_side),
+            "sensor esm WSF_ESM_SENSOR",
+            f"sensor {key} WSF_ESM_SENSOR",
         ),
         mounts=(f"sensor esm {key}",),
     )
 
 
-def jammer(frequency_mhz: float) -> Component:
-    """噪声干扰预设：干扰武器 + 到点开机的控制处理器两件套。
+def jammer(frequency_mhz: float, auto_start: bool = True) -> Component:
+    """噪声干扰预设；行为接管时不生成静态开机处理器。
 
     脚本里 `PLATFORM.Weapon("jammer")` 认的是**实例名**，所以挂载行固定写
     `weapon jammer ...`，只有组件类型名带参数指纹。
     """
-    key = f"JAMMER_{frequency_mhz:g}MHZ"
-    text = "\n".join(_dedent(_jammer_block(frequency_mhz)))
+    key = f"JAMMER_{frequency_mhz:g}MHZ" + ("" if auto_start else "_BEHAVIOR")
+    text = "\n".join(_dedent(_jammer_block(frequency_mhz, auto_start=auto_start)))
     text = text.replace(
         "weapon jammer WSF_RF_JAMMER", f"weapon {key}_RF WSF_RF_JAMMER", 1
     ).replace(
@@ -149,10 +151,13 @@ def jammer(frequency_mhz: float) -> Component:
         f"processor {key}_CTRL WSF_SCRIPT_PROCESSOR",
         1,
     )
+    mounts = [f"weapon jammer {key}_RF"]
+    if auto_start:
+        mounts.append(f"processor ecm {key}_CTRL")
     return Component(
         key=key,
         text=text + "\n",
-        mounts=(f"weapon jammer {key}_RF", f"processor ecm {key}_CTRL"),
+        mounts=tuple(mounts),
     )
 
 

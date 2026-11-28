@@ -47,14 +47,6 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         TIER3_GATES["cooperative_engagement"] + "；当前未开放",
     ),
     (
-        re.compile(
-            r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
-            re.IGNORECASE,
-        ),
-        "dynamic_sead_jamming",
-        TIER3_GATES["dynamic_sead_jamming"] + "；当前未开放",
-    ),
-    (
         re.compile(r"(箔条|红外诱饵|有源诱饵)"),
         "countermeasure",
         "当前装备目录不含箔条/诱饵弹等消耗性对抗器材",
@@ -166,6 +158,14 @@ _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         re.compile(r"(地形掩蔽|地形屏蔽|贴地飞行|NOE|利用地形遮挡)", re.IGNORECASE),
         "terrain_masking",
         "无 DTED 地形数据，不能生成真实地形掩蔽/贴地飞行",
+    ),
+    (
+        re.compile(
+            r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
+            re.IGNORECASE,
+        ),
+        "dynamic_sead_jamming",
+        TIER3_GATES["dynamic_sead_jamming"],
     ),
 )
 

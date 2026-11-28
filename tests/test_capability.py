@@ -291,12 +291,14 @@ def test_scan_cooperative_engagement_is_hard_unsupported():
         assert [item.category for item in report.hard] == ["cooperative_engagement"]
 
 
-def test_scan_dynamic_sead_is_hard_unsupported_until_probe_evidence():
+def test_scan_dynamic_sead_is_approximated_after_probe_evidence():
     report = scan("红方电子战飞机发现辐射源后实施动态电子压制，仿真 120 秒")
-    assert [item.category for item in report.hard] == ["dynamic_sead_jamming"]
-    reason = report.hard[0].reason
+    assert report.hard == ()
+    assert [item.category for item in report.approximated] == ["dynamic_sead_jamming"]
+    reason = report.approximated[0].reason
     assert "StartJamming" in reason
     assert "Noise_J/N >= 10 dB" in reason
+    assert "3 MHz" in reason
 
 
 def test_scan_terrain_masking_is_approximated():

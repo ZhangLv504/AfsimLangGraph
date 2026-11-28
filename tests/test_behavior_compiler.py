@@ -55,6 +55,49 @@ def make_laydown(*, red_range: float | None = 80.0) -> Laydown:
     )
 
 
+def make_dynamic_sead_laydown() -> Laydown:
+    return Laydown(
+        scenario="动态 SEAD",
+        duration_sec=30,
+        radar_frequency_mhz=900.0,
+        platforms=[
+            PlatformSpec(
+                name="red_ew",
+                side="red",
+                domain="ground",
+                equipment=["esm", "jammer"],
+                route=[Waypoint(lat=30.0, lon=120.05, alt_m=6, speed_kts=1)],
+            ),
+            PlatformSpec(
+                name="blue_radar",
+                side="blue",
+                domain="ground",
+                equipment=["radar"],
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=6, speed_kts=1)],
+            ),
+        ],
+    )
+
+
+def dynamic_sead_rule(*, bandwidth_mhz: float | None = None) -> BehaviorRule:
+    actions = (
+        [ActionSpec(op="jam_on", weapon="jammer", bandwidth_mhz=bandwidth_mhz)]
+        if bandwidth_mhz is not None
+        else None
+    )
+    return BehaviorRule(
+        id="red_dynamic_sead",
+        source_quote="红方电子战飞机截获即干扰",
+        actor=Selector(kind="group", platform_name="red_ew"),
+        trigger=TriggerSpec(
+            type="on_detect", target=Selector(kind="nearest_hostile", side="blue")
+        ),
+        macro_key="dynamic_sead_jamming",
+        actions=actions,
+        resolution="approximated",
+    )
+
+
 def valid_payload() -> dict:
     return {
         "altitude_profiles": [
@@ -171,6 +214,9 @@ def wingman_rule(*, rule_id: str = "red_wingman_cover") -> BehaviorRule:
         "二号机护航",
         "僚机护航",
         "由僚机前出掩护并反击",
+        "红方电子战飞机截获即干扰",
+        "实施动态 SEAD",
+        "按需压制",
     ],
 )
 def test_has_controlled_behavior_accepts_controlled_phrases(phrase):
@@ -423,6 +469,192 @@ def test_behavior_controls_returns_declaration_names_and_emcon_state():
     )
 
 
+def test_dynamic_sead_controls_disable_static_jammer_and_request_side_reports():
+    laydown = make_dynamic_sead_laydown()
+    laydown.behaviors = [dynamic_sead_rule()]
+
+    controls = behavior_controls(laydown)
+
+    assert controls.skip_static_jammer == {"red_ew"}
+    assert controls.reports_side == {"red_ew"}
+    assert controls.skip_shooter == set()
+
+
+def test_compile_dynamic_sead_reads_esm_frequency_and_uses_default_bandwidth():
+    laydown = make_dynamic_sead_laydown()
+    laydown.behaviors = [dynamic_sead_rule()]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert result.edited_platforms == ["red_ew"]
+    assert "PLATFORM.MasterRawTrackList()" in result.fragment
+    assert 'trk.SensorType() == "WSF_ESM_SENSOR"' in result.fragment
+    assert "trk.SignalFrequency(signal_index)" in result.fragment
+    assert 'jam.StartJamming(freq_hz, 3000000.0, "noise_jamming", trk)' in result.fragment
+    assert "source=固定默认" in result.fragment
+    assert result.macro_expansions[0]["parameters"] == {
+        "frequency_source": "esm_track",
+        "bandwidth_mhz": 3.0,
+        "bandwidth_source": "固定默认",
+    }
+    assert check_fragment(result.fragment, laydown) == ""
+    assert check_builtin_types({"behavior.txt": result.fragment}) == []
+
+
+def test_compile_dynamic_sead_actor_observer_keeps_raw_track_list():
+    laydown = make_dynamic_sead_laydown()
+    rule = dynamic_sead_rule()
+    rule.trigger.observer = Selector(kind="group", platform_name="red_ew")
+    laydown.behaviors = [rule]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert "PLATFORM.MasterRawTrackList()" in result.fragment
+    assert "PLATFORM.MasterTrackList()" not in result.fragment
+
+
+def test_compile_dynamic_sead_preserves_manual_bandwidth_source():
+    laydown = make_dynamic_sead_laydown()
+    laydown.behaviors = [dynamic_sead_rule(bandwidth_mhz=5.0)]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert "jam.StartJamming(freq_hz, 5000000.0" in result.fragment
+    assert "source=手动配置" in result.fragment
+    assert result.macro_expansions[0]["parameters"]["bandwidth_source"] == "手动配置"
+
+
+def test_dynamic_sead_rejects_non_detect_trigger_and_exact_resolution():
+    laydown = make_dynamic_sead_laydown()
+    rule = dynamic_sead_rule()
+    rule.trigger.type = "on_start"
+    rule.resolution = "exact"
+    laydown.behaviors = [rule]
+
+    result = compile_behaviors(laydown)
+
+    assert result.fragment == ""
+    assert any("on_detect" in error for error in result.errors)
+    assert any("approximated" in error for error in result.errors)
+
+
+def test_parse_dynamic_sead_uses_controlled_tier3_catalog():
+    requirement = "红方电子战飞机发现蓝方雷达后截获即干扰，仿真 30 秒"
+    raw = {
+        "behaviors": [
+            {
+                "id": "red_dynamic_sead",
+                "source_quote": "截获即干扰",
+                "actor": {"kind": "group", "platform_name": "red_ew"},
+                "trigger": {
+                    "type": "on_detect",
+                    "target": {"kind": "nearest_hostile", "side": "blue"},
+                },
+                "macro_key": "dynamic_sead_jamming",
+                "resolution": "approximated",
+            }
+        ],
+        "unmapped_behaviors": [],
+    }
+    gateway = FakeGateway(structured=[raw])
+
+    payload, error = parse_behaviors(requirement, make_dynamic_sead_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert payload.behaviors[0].macro_key == "dynamic_sead_jamming"
+    assert "dynamic_sead_jamming: tier=3" in gateway.structured_calls[0]["user"]
+
+
+def test_dynamic_sead_fallback_selects_esm_jammer_declaration():
+    requirement = "红方电子战飞机发现蓝方雷达后截获即干扰，仿真 30 秒"
+    gateway = FakeGateway(structured=[{}, {}, {}])
+
+    payload, error = parse_behaviors(requirement, make_dynamic_sead_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert payload.behaviors[0].actor.platform_name == "red_ew"
+    assert payload.behaviors[0].resolution == "approximated"
+    assert payload.behaviors[0].actions[0].bandwidth_mhz is None
+
+
+def test_dynamic_sead_fallback_preserves_explicit_bandwidth():
+    requirement = "红方电子战飞机截获即干扰，带宽 5 MHz，仿真 30 秒"
+    gateway = FakeGateway(structured=[{}, {}, {}])
+
+    payload, error = parse_behaviors(requirement, make_dynamic_sead_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert payload.behaviors[0].actions[0].bandwidth_mhz == 5.0
+
+
+def test_dynamic_sead_fallback_does_not_cross_clauses_for_bandwidth():
+    requirement = "红方截获即干扰，仿真 30 秒，蓝方雷达带宽 5 MHz"
+    gateway = FakeGateway(structured=[{}, {}, {}])
+
+    payload, error = parse_behaviors(requirement, make_dynamic_sead_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert payload.behaviors[0].actions[0].bandwidth_mhz is None
+
+
+def test_dynamic_sead_fallback_adds_required_esm_to_jammer_platform():
+    requirement = "红方电子战飞机发现蓝方雷达后截获即干扰，仿真 30 秒"
+    laydown = make_dynamic_sead_laydown()
+    laydown.platforms[0].equipment = ["jammer"]
+    gateway = FakeGateway(structured=[{}, {}, {}])
+
+    payload, error = parse_behaviors(requirement, laydown, gateway)
+    assert error == ""
+    assert payload is not None
+    apply_behavior_payload(laydown, payload, requirement)
+
+    assert laydown.platforms[0].equipment == ["jammer", "esm"]
+    assert compile_behaviors(laydown).errors == []
+
+
+def test_render_dynamic_sead_omits_static_ecm_processor():
+    from afsim_lg.laydown.render import render
+
+    laydown = make_dynamic_sead_laydown()
+    laydown.behaviors = [dynamic_sead_rule()]
+
+    main = render(laydown)["main.txt"]
+
+    assert "weapon jammer WSF_RF_JAMMER" in main
+    assert "processor ecm WSF_SCRIPT_PROCESSOR" not in main
+    assert "reports_side" in main
+
+
+def test_render_splits_same_type_static_and_dynamic_jammers():
+    from afsim_lg.laydown.render import render
+
+    laydown = make_dynamic_sead_laydown()
+    static_ew = laydown.platforms[0].model_copy(deep=True)
+    static_ew.name = "red_ew_static"
+    laydown.platforms.insert(0, static_ew)
+    laydown.behaviors = [dynamic_sead_rule()]
+
+    main = render(laydown)["main.txt"]
+
+    assert main.count("platform_type ") == 3
+    assert main.count("processor ecm WSF_SCRIPT_PROCESSOR") == 1
+    dynamic_instance = next(
+        line for line in main.splitlines() if line.startswith("platform red_ew ")
+    )
+    static_instance = next(
+        line for line in main.splitlines() if line.startswith("platform red_ew_static ")
+    )
+    assert "_BRJ" in dynamic_instance
+    assert "_B" not in static_instance
+
+
 def test_compile_targeted_attack_uses_slot_target_filter_and_cue_before_fire():
     laydown = make_laydown()
     laydown.behaviors = [targeted_rule()]
@@ -628,7 +860,6 @@ def test_low_altitude_macro_is_field_only_but_recorded_as_expansion():
     "op",
     [
         "maneuver_evade",
-        "jam_on",
         "jam_off",
         "cease_fire",
         "assign_task",

@@ -112,12 +112,14 @@ class BehaviorRule(BaseModel):
         macro = TACTIC_MACRO_BY_KEY.get(macro_key)
         if macro is None:
             raise ValueError(f"未知战术宏：{macro_key}")
-        if not value.get("actions"):
-            return {
-                **value,
-                "actions": [action.model_dump() for action in macro.actions],
-            }
-        return value
+        result = {**value}
+        if not result.get("actions"):
+            result["actions"] = [action.model_dump() for action in macro.actions]
+        if "resolution" not in value and macro.grounding_level == "approximated":
+            result["resolution"] = "approximated"
+        if not result.get("approximation_note") and macro.grounding_level == "approximated":
+            result["approximation_note"] = macro.approximation_note
+        return result
 
 
 class UnmappedBehavior(BaseModel):
@@ -208,6 +210,20 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
             ActionSpec(op="engage_target", target=Selector(kind="trigger_target")),
         ),
     ),
+    TacticMacro(
+        key="dynamic_sead_jamming",
+        tier=3,
+        aliases=("动态电子压制", "动态SEAD", "截获即干扰", "按需压制", "按需干扰"),
+        requires_equipment=("esm", "jammer"),
+        requires_comm=False,
+        grounding_level="approximated",
+        approximation_note=(
+            "频率来自 ESM 航迹；带宽未指定时固定为 3 MHz，"
+            "不是从航迹读取的真实带宽"
+        ),
+        verifier_kind="dynamic_sead_jamming",
+        actions=(ActionSpec(op="jam_on", weapon="jammer"),),
+    ),
 )
 
 TACTIC_MACRO_BY_KEY: dict[str, TacticMacro] = {
@@ -217,7 +233,7 @@ TACTIC_MACRO_BY_KEY: dict[str, TacticMacro] = {
 TIER3_GATES: dict[str, str] = {
     "dynamic_sead_jamming": (
         "探针 6 已证实 ESM SignalFrequency → StartJamming 且 Noise_J/N >= 10 dB；"
-        "固定 3 MHz 带宽作为已接受的工程近似，未来按干扰机配置或手动设置"
+        "已准入为 approximated，频率读取自航迹，带宽默认固定 3 MHz 并显式披露来源"
     ),
     "cooperative_engagement": (
         "需先证明脱离 WSF_PERFECT_TRACKER 后，使用 WSF_UPLINK_PROCESSOR "

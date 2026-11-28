@@ -136,3 +136,27 @@ def test_jam_and_comm_expectations_are_counted():
     assert by_name["事件:comm"]["ok"] is True
     assert evidence["jammings"] == 2
     assert evidence["comm_delivery_ratio"] == 0.5
+
+
+def test_detect_expectation_counts_unique_actor_target_pairs():
+    contract = ScenarioContract.model_validate(
+        {
+            "summary": "探测计数不因多传感器重复放大",
+            "expectations": [
+                {"kind": "detect", "actor_side": "red", "target_side": "blue", "min_count": 2}
+            ],
+        }
+    )
+    evt = EvtSummary(
+        platform_sides={"red_ew": "red", "blue_radar": "blue"},
+        detections=[{"time": 0.0, "actor": "red_ew", "target": "blue_radar"}],
+        sensor_detections=[
+            {"time": 0.0, "actor": "red_ew", "target": "blue_radar", "sensor": "radar"},
+            {"time": 0.0, "actor": "red_ew", "target": "blue_radar", "sensor": "esm"},
+        ],
+    )
+
+    checks, evidence = evaluate(contract, "", evt)
+
+    assert next(check for check in checks if check["name"] == "事件:detect")["ok"] is False
+    assert evidence["detections"] == 1

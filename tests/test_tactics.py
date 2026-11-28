@@ -301,7 +301,7 @@ def test_tactic_macro_registry_metadata_and_immutability():
     assert len(TACTIC_MACROS) >= 5
     assert len({macro.key for macro in TACTIC_MACROS}) == len(TACTIC_MACROS)
     for macro in TACTIC_MACROS:
-        assert macro.tier in {1, 2}
+        assert macro.tier in {1, 2, 3}
         assert macro.aliases
         assert isinstance(macro.requires_equipment, tuple)
         assert isinstance(macro.requires_comm, bool)
@@ -329,8 +329,20 @@ def test_tier3_gates_require_explicit_engine_evidence():
     }
     assert "StartJamming" in TIER3_GATES["dynamic_sead_jamming"]
     assert "Noise_J/N >= 10 dB" in TIER3_GATES["dynamic_sead_jamming"]
+    assert "approximated" in TIER3_GATES["dynamic_sead_jamming"]
     assert "WSF_PERFECT_TRACKER" in TIER3_GATES["cooperative_engagement"]
     assert "WSF_UPLINK_PROCESSOR" in TIER3_GATES["cooperative_engagement"]
+
+
+def test_dynamic_sead_is_an_approximated_tier3_macro_with_explicit_bandwidth():
+    macro = TACTIC_MACRO_BY_KEY["dynamic_sead_jamming"]
+
+    assert macro.tier == 3
+    assert macro.requires_equipment == ("esm", "jammer")
+    assert macro.requires_comm is False
+    assert macro.grounding_level == "approximated"
+    assert "3 MHz" in macro.approximation_note
+    assert macro.actions == (ActionSpec(op="jam_on", weapon="jammer"),)
 
 
 def test_wingman_cover_is_an_approximated_communication_macro():

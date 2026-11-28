@@ -39,6 +39,7 @@ SUPPORTED_ACTIONS = frozenset(
         "share_track",
         "maneuver_intercept",
         "maneuver_escort",
+        "jam_on",
     }
 )
 _RULE_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -50,7 +51,7 @@ _CONTROLLED_PHRASES = tuple(
         {
             alias
             for macro in TACTIC_MACROS
-            if macro.tier <= 2
+            if macro.tier <= 2 or macro.key == "dynamic_sead_jamming"
             for alias in macro.aliases
         },
         key=len,
@@ -68,6 +69,14 @@ _COUNTERATTACK_RE = re.compile(
 _WINGMAN_COVER_RE = re.compile(
     r"(?:僚机掩护|由僚机[^。；;\n]{0,40}?掩护[^。；;\n]{0,40}?反击)"
 )
+_DYNAMIC_SEAD_RE = re.compile(
+    r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
+    re.IGNORECASE,
+)
+_DYNAMIC_BANDWIDTH_RE = re.compile(
+    r"(?:带宽|bandwidth)\s*(?:为|是|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:MHz|Mhz|mhz|兆赫)",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -77,6 +86,7 @@ class BehaviorControls:
     skip_shooter: set[str] = field(default_factory=set)
     reports_side: set[str] = field(default_factory=set)
     radar_off: set[str] = field(default_factory=set)
+    skip_static_jammer: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -90,7 +100,7 @@ class CompileResult:
 
 
 BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不解释。
-只抽取第 1/2 梯队明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护。
+只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD。
 普通“攻击/交战/搜索”不是行为指令，不要凭空扩展。
 
 输出结构：
@@ -124,7 +134,9 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
 - wingman_cover 的 actor 必须绑定红方双机声明的 wingman 槽位，trigger 用 on_track_received，
   target 用 nearest_hostile(side="blue")，initial_state=["hold_fire"]，resolution="approximated"。
 - share_track 只声明航迹共享意图，实际共享由渲染侧 comm/track_proc 实现。
-- 不能输出第 3 梯队机动、协同交战或干扰原语。
+- dynamic_sead_jamming 的 actor 必须绑定同时具有 esm 和 jammer 的平台声明，trigger 用 on_detect，
+  target 用 nearest_hostile，resolution 必须为 approximated；不要输出其他第 3 梯队原语。
+- dynamic_sead_jamming 未指定带宽时使用固定 3 MHz；只有用户明确给出带宽时才在 jam_on 动作上写 bandwidth_mhz。
 """
 
 
@@ -139,11 +151,13 @@ def has_controlled_behavior(requirement: str) -> bool:
         _TARGETED_ATTACK_RE.search(requirement)
         or _COUNTERATTACK_RE.search(requirement)
         or _WINGMAN_COVER_RE.search(requirement)
+        or _DYNAMIC_SEAD_RE.search(requirement)
         or re.search(r"\bEMCON\b", requirement, re.IGNORECASE)
     )
 
 
 _SIDE_WORDS = {"红方": "red", "蓝方": "blue", "绿方": "green", "白方": "white"}
+_SIDE_NAMES = {value: key for key, value in _SIDE_WORDS.items()}
 _LOW_ALT_RE = re.compile(r"(超低空突防|低空突防|低空渗透|低空接近)")
 _EMCON_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达|EMCON)", re.IGNORECASE)
 _EMCON_TIME_RE = re.compile(
@@ -304,6 +318,63 @@ def _fallback_payload(
             )
         )
 
+    for index, match in enumerate(_DYNAMIC_SEAD_RE.finditer(requirement), start=1):
+        candidates = [
+            platform
+            for platform in laydown.platforms
+            if "jammer" in platform.equipment
+        ]
+        if not candidates:
+            continue
+        declaration = max(
+            candidates,
+            key=lambda platform: (
+                "esm" in platform.equipment,
+                requirement.rfind(_SIDE_NAMES[platform.side], 0, match.start()),
+            ),
+        )
+        side = declaration.side
+        clause_end = min(
+            (
+                position
+                for separator in "。；;\n"
+                if (position := requirement.find(separator, match.end())) >= 0
+            ),
+            default=len(requirement),
+        )
+        bandwidth_match = None
+        for piece in requirement[match.end() : clause_end].split("，"):
+            bandwidth_match = _DYNAMIC_BANDWIDTH_RE.search(piece)
+            if bandwidth_match is not None or piece.strip():
+                break
+        actions = (
+            [
+                ActionSpec(
+                    op="jam_on",
+                    weapon="jammer",
+                    bandwidth_mhz=float(bandwidth_match.group(1)),
+                )
+            ]
+            if bandwidth_match is not None
+            else None
+        )
+        rules.append(
+            BehaviorRule(
+                id=f"dynamic_sead_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="group", platform_name=declaration.name),
+                trigger=TriggerSpec(
+                    type="on_detect",
+                    target=Selector(
+                        kind="nearest_hostile", side=_opposite_side(side)
+                    ),
+                ),
+                macro_key="dynamic_sead_jamming",
+                actions=actions,
+                resolution="approximated",
+            )
+        )
+
     if not profiles and not rules:
         return None
     return BehaviorSpecPayload(
@@ -348,7 +419,7 @@ def _platform_catalog(laydown: Laydown) -> str:
 def _macro_catalog() -> str:
     lines: list[str] = []
     for macro in TACTIC_MACROS:
-        if macro.tier > 2:
+        if macro.tier > 2 and macro.key != "dynamic_sead_jamming":
             continue
         actions = ",".join(action.op for action in macro.actions)
         lines.append(
@@ -507,6 +578,16 @@ def _payload_problem(
                 )
             if rule.trigger.type == "on_time" and rule.trigger.time_sec is None:
                 raise ValueError(f"{rule.id}: on_time 缺少 time_sec")
+            if rule.macro_key == "dynamic_sead_jamming":
+                if rule.trigger.type != "on_detect":
+                    raise ValueError(f"{rule.id}: dynamic_sead_jamming 必须使用 on_detect")
+                if rule.resolution != "approximated":
+                    raise ValueError(f"{rule.id}: dynamic_sead_jamming 必须标为 approximated")
+                for platform in _actor_declarations(rule, laydown):
+                    if "jammer" not in platform.equipment:
+                        raise ValueError(
+                            f"{rule.id}: {platform.name} 缺少动态 SEAD 必需装备 jammer"
+                        )
             for action in rule.actions:
                 if action.target is not None:
                     _validate_selector(
@@ -611,11 +692,13 @@ def apply_behavior_payload(
         if rule.macro_key is None:
             continue
         macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
-        if macro is None or not macro.requires_comm:
+        if macro is None:
             continue
         for platform in _actor_declarations(rule, laydown):
-            if "comm" not in platform.equipment:
+            if macro.requires_comm and "comm" not in platform.equipment:
                 platform.equipment.append("comm")
+            if macro.key == "dynamic_sead_jamming" and "esm" not in platform.equipment:
+                platform.equipment.append("esm")
 
     for profile in payload.altitude_profiles:
         for platform in _selector_declarations(profile.actor, laydown):
@@ -694,6 +777,8 @@ def behavior_controls(laydown: Laydown) -> BehaviorControls:
             controls.skip_shooter.update(names)
         if track_driven:
             controls.reports_side.update(names)
+        if any(action.op == "jam_on" for action in actions):
+            controls.skip_static_jammer.update(names)
         initial_radar_off = _rule_initially_radar_off(rule, actions)
         if initial_radar_off or rule.macro_key == "wingman_cover":
             controls.radar_off.update(names)
@@ -765,22 +850,23 @@ def _leader_instance(actor_instance: str, laydown: Laydown) -> str:
 
 
 def _observer_track_list(
-    rule: BehaviorRule, laydown: Laydown, actor_instance: str
+    rule: BehaviorRule, laydown: Laydown, actor_instance: str, *, raw: bool = False
 ) -> str:
+    method = "MasterRawTrackList" if raw else "MasterTrackList"
     if rule.trigger.observer is None:
-        return "PLATFORM.MasterTrackList()"
+        return f"PLATFORM.{method}()"
     names = _resolve_selector(
         rule.trigger.observer,
         laydown,
         actor_names={actor_instance},
     )
     if actor_instance in names:
-        return "PLATFORM.MasterTrackList()"
+        return f"PLATFORM.{method}()"
     if len(names) != 1:
         raise ValueError(
             f"{rule.id}: observer 必须唯一或包含 actor 自身；解析为 {names}"
         )
-    return f'WsfSimulation.FindPlatform("{names[0]}").MasterTrackList()'
+    return f'WsfSimulation.FindPlatform("{names[0]}").{method}()'
 
 
 def _comment(text: str, indent: str) -> str:
@@ -795,6 +881,62 @@ def _sensor_lines(action: ActionSpec, indent: str) -> list[str]:
         f"{indent}if (PLATFORM.Sensor(\"{sensor}\").IsValid())",
         f"{indent}{{",
         f"{indent}   PLATFORM.Sensor(\"{sensor}\").{method}();",
+        f"{indent}}}",
+    ]
+
+
+def _jam_bandwidth(action: ActionSpec) -> tuple[float, str]:
+    if action.bandwidth_mhz is not None:
+        return action.bandwidth_mhz, "手动配置"
+    return 3.0, "固定默认"
+
+
+def _jam_on_lines(
+    rule: BehaviorRule,
+    action: ActionSpec,
+    laydown: Laydown,
+    actor_instance: str,
+    indent: str,
+) -> list[str]:
+    target = _effective_target(rule, action)
+    condition = _target_condition(target, laydown, {actor_instance})
+    track_list = _observer_track_list(rule, laydown, actor_instance, raw=True)
+    bandwidth_mhz, bandwidth_source = _jam_bandwidth(action)
+    bandwidth_hz = bandwidth_mhz * 1e6
+    return [
+        f"{indent}if (!jamming_started)",
+        f"{indent}{{",
+        f"{indent}   int track_count = {track_list}.TrackCount();",
+        f"{indent}   for (int i = 0; i < track_count; i = i + 1)",
+        f"{indent}   {{",
+        f"{indent}      WsfTrack trk = {track_list}.TrackEntry(i);",
+        f'{indent}      string target_name = trk.TargetName();',
+        f'{indent}      string target_type = trk.TargetType();',
+        f'{indent}      if (({condition}) && trk.SensorType() == "WSF_ESM_SENSOR" && trk.SignalCount() > 0)',
+        f"{indent}      {{",
+        f"{indent}         int signal_count = trk.SignalCount();",
+        f"{indent}         for (int signal_index = 0; signal_index < signal_count; signal_index = signal_index + 1)",
+        f"{indent}         {{",
+        f"{indent}            double freq_hz = trk.SignalFrequency(signal_index);",
+        f'{indent}            WsfWeapon jam = PLATFORM.Weapon("jammer");',
+        f"{indent}            if (!jamming_started && jam.IsValid())",
+        f"{indent}            {{",
+        f"{indent}               bool ok = jam.StartJamming(freq_hz, {bandwidth_hz:.1f}, "
+        f'"noise_jamming", trk);',
+        f'{indent}               writeln("DYNAMIC_SEAD_START ", TIME_NOW,',
+        f'{indent}                       " target=", target_name,',
+        f'{indent}                       " freq_hz=", freq_hz,',
+        f'{indent}                       " bandwidth_hz=", {bandwidth_hz:.1f},',
+        f'{indent}                       " source={bandwidth_source}",',
+        f'{indent}                       " ok=", ok);',
+        f"{indent}               if (ok)",
+        f"{indent}               {{",
+        f"{indent}                  jamming_started = true;",
+        f"{indent}               }}",
+        f"{indent}            }}",
+        f"{indent}         }}",
+        f"{indent}      }}",
+        f"{indent}   }}",
         f"{indent}}}",
     ]
 
@@ -970,6 +1112,7 @@ def _rule_block(
         for index, action in enumerate(actions)
         if action.op == "engage_target"
     ]
+    jam_actions = [(index, action) for index, action in enumerate(actions) if action.op == "jam_on"]
     once_lines: list[str] = []
     skipped_initial_off = False
     for action in actions:
@@ -987,6 +1130,8 @@ def _rule_block(
                     rule, action, laydown, actor_instance, actor_names
                 )
             )
+        elif action.op == "jam_on":
+            continue
         elif action.op in {"sensor_off", "sensor_on"}:
             sensor = action.sensor or "radar"
             if (
@@ -1004,7 +1149,11 @@ def _rule_block(
                 once_lines.extend(_sensor_lines(action, "         "))
                 skipped_initial_off = True
 
-    variables = ["         bool triggered = false;"]
+    variables = (
+        ["         bool jamming_started = false;"]
+        if jam_actions
+        else ["         bool triggered = false;"]
+    )
     for index, action in engage_actions:
         variables.extend(
             [
@@ -1032,16 +1181,28 @@ def _rule_block(
             "      on_update",
         ]
     )
-    lines.extend(
-        _trigger_lines(
-            rule,
-            laydown,
-            actor_instance,
-            actor_names,
-            once_lines,
-            "         ",
+    if jam_actions:
+        for _, action in jam_actions:
+            lines.extend(
+                _jam_on_lines(
+                    rule,
+                    action,
+                    laydown,
+                    actor_instance,
+                    "         ",
+                )
+            )
+    else:
+        lines.extend(
+            _trigger_lines(
+                rule,
+                laydown,
+                actor_instance,
+                actor_names,
+                once_lines,
+                "         ",
+            )
         )
-    )
     for index, action in engage_actions:
         lines.extend(
             _engage_lines(
@@ -1161,9 +1322,9 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
         macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
         if macro is None:
             problems.append(f"{prefix}: unknown macro {rule.macro_key!r}")
-        elif macro.tier > 2:
+        elif macro.tier > 2 and macro.key != "dynamic_sead_jamming":
             problems.append(
-                f"{prefix}: unsupported macro tier {macro.tier}；S46-3 只编译第 1/2 梯队"
+                f"{prefix}: unsupported macro tier {macro.tier}；当前只额外准入 dynamic_sead_jamming"
             )
         elif macro.grounding_level == "unsupported":
             problems.append(f"{prefix}: unsupported macro grounding level")
@@ -1182,12 +1343,22 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
     actions = _expanded_actions(rule)
     if not actions:
         problems.append(f"{prefix}: 没有可编译动作")
+    jam_actions = [action for action in actions if action.op == "jam_on"]
+    if jam_actions:
+        if rule.macro_key != "dynamic_sead_jamming":
+            problems.append(f"{prefix}: jam_on 只允许用于 dynamic_sead_jamming")
+        if rule.trigger.type != "on_detect":
+            problems.append(f"{prefix}: dynamic_sead_jamming 必须使用 on_detect 触发")
+        if rule.resolution != "approximated":
+            problems.append(f"{prefix}: dynamic_sead_jamming 必须标为 approximated")
+        if len(actions) != 1 or len(jam_actions) != 1:
+            problems.append(f"{prefix}: dynamic_sead_jamming 当前只编译单个 jam_on 动作")
     for action in actions:
         if action.op not in SUPPORTED_ACTIONS:
             problems.append(
                 f"{prefix}: unsupported action {action.op!r}；S46-3 只支持 "
                 "set_altitude_profile/sensor_off/sensor_on/hold_fire/engage_target/"
-                "share_track/maneuver_intercept/maneuver_escort"
+                "share_track/maneuver_intercept/maneuver_escort/jam_on"
             )
             continue
         if action.op in {"sensor_off", "sensor_on"}:
@@ -1202,6 +1373,13 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
                 _profile_for_action(action)
             except ValueError as exc:
                 problems.append(f"{prefix}: {exc}")
+        if action.op == "jam_on":
+            weapon = action.weapon or "jammer"
+            if weapon != "jammer":
+                problems.append(f"{prefix}: jam_on 只支持 weapon=jammer")
+            for platform in _actor_declarations(rule, laydown):
+                if weapon not in platform.equipment:
+                    problems.append(f"{prefix}: {platform.name} 未配置 {weapon}")
         if action.op == "engage_target":
             try:
                 _effective_target(rule, action)
@@ -1256,17 +1434,25 @@ def compile_behaviors(laydown: Laydown) -> CompileResult:
         seen_ids.add(rule.id)
         if rule.macro_key is not None:
             macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
-            expansions.append(
-                {
-                    "rule_id": rule.id,
-                    "macro_key": rule.macro_key,
-                    "tier": macro.tier if macro is not None else None,
-                    "actions": [action.op for action in _expanded_actions(rule)],
-                    "resolution": rule.resolution,
-                    "approximation_note": rule.approximation_note
-                    or (macro.approximation_note if macro is not None else None),
+            actions = _expanded_actions(rule)
+            expansion = {
+                "rule_id": rule.id,
+                "macro_key": rule.macro_key,
+                "tier": macro.tier if macro is not None else None,
+                "actions": [action.op for action in actions],
+                "resolution": rule.resolution,
+                "approximation_note": rule.approximation_note
+                or (macro.approximation_note if macro is not None else None),
+            }
+            jam_action = next((action for action in actions if action.op == "jam_on"), None)
+            if jam_action is not None:
+                bandwidth_mhz, bandwidth_source = _jam_bandwidth(jam_action)
+                expansion["parameters"] = {
+                    "frequency_source": "esm_track",
+                    "bandwidth_mhz": bandwidth_mhz,
+                    "bandwidth_source": bandwidth_source,
                 }
-            )
+            expansions.append(expansion)
         errors.extend(_rule_problems(rule, laydown))
     if errors:
         return CompileResult(macro_expansions=expansions, errors=list(dict.fromkeys(errors)))

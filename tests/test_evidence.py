@@ -8,7 +8,12 @@ from afsim_lg.afsim.evt import find_evt, parse_evt
 from afsim_lg.afsim.runner import run_mission
 from afsim_lg.config import get_settings
 from afsim_lg.contract import ScenarioContract
-from afsim_lg.acceptance.checks import evaluate
+from afsim_lg.acceptance.checks import evaluate, evaluate_behaviors
+from afsim_lg.domain.tactics import BehaviorRule, Selector, TriggerSpec
+from afsim_lg.laydown.behavior import merge as merge_behavior
+from afsim_lg.laydown.behavior_compiler import compile_behaviors
+from afsim_lg.laydown.render import render
+from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 SCENARIO = """platform_type BLUE_AIR WSF_PLATFORM
    side blue
@@ -86,3 +91,67 @@ def test_detection_evidence_pipeline(tmp_path: Path):
     checks, evidence = evaluate(contract, SCENARIO, evt)
     assert all(c["ok"] for c in checks), checks
     assert evidence["detections"] == 1
+
+
+@pytest.mark.engine
+@pytest.mark.skipif(
+    not get_settings().mission_exe.is_file(), reason="mission.exe not installed"
+)
+def test_dynamic_sead_production_pipeline(tmp_path: Path):
+    laydown = Laydown(
+        scenario="动态 SEAD 生产闭环",
+        duration_sec=30,
+        radar_frequency_mhz=900.0,
+        platforms=[
+            PlatformSpec(
+                name="red_ew",
+                side="red",
+                domain="ground",
+                equipment=["radar", "esm", "jammer"],
+                route=[Waypoint(lat=30.0, lon=120.05, alt_m=6, speed_kts=1)],
+            ),
+            PlatformSpec(
+                name="blue_radar",
+                side="blue",
+                domain="ground",
+                equipment=["radar"],
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=6, speed_kts=1)],
+            ),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="red_dynamic_sead",
+                source_quote="红方电子战飞机截获即干扰",
+                actor=Selector(kind="group", platform_name="red_ew"),
+                trigger=TriggerSpec(
+                    type="on_detect",
+                    target=Selector(kind="nearest_hostile", side="blue"),
+                ),
+                macro_key="dynamic_sead_jamming",
+                resolution="approximated",
+            )
+        ],
+    )
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    files = render(laydown)
+    assert "processor ecm WSF_SCRIPT_PROCESSOR" not in files["main.txt"]
+    files["behavior.txt"] = compiled.fragment
+    files["main.txt"] = merge_behavior(files["main.txt"], compiled.fragment)
+    (tmp_path / "output").mkdir()
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    result = run_mission(tmp_path)
+    assert result.ok, result.errors
+
+    evt_path = find_evt(tmp_path)
+    assert evt_path is not None
+    evt = parse_evt(evt_path)
+    checks = evaluate_behaviors(laydown, evt, files["main.txt"])
+    assert any(row["actor"] == "red_ew" for row in evt.detections)
+    assert any(row["jammer"] == "red_ew" for row in evt.jammings)
+    assert max(row["js_db"] or 0.0 for row in evt.jammings) >= 10.0
+    assert "DYNAMIC_SEAD_START" in result.output
+    assert "bandwidth_hz=" in result.output
+    assert all(check["ok"] for check in checks), checks

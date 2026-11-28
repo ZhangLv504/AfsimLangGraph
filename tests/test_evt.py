@@ -37,11 +37,37 @@ def test_parse_evt(tmp_path: Path):
     assert len(summary.detections) == 1
     assert summary.detections[0]["actor"] == "RedRadar"
     assert summary.detections[0]["target"] == "BlueJet"
+    assert summary.detections[0]["sensor"] == "radar"
     assert summary.fires[0]["weapon"] == "Missile_1"
     assert summary.hits[0]["result"] == "KILLED"
     assert summary.kills == [{"time": 381.7, "victim": "BlueJet", "killer": "RedRadar"}]
     assert summary.last_time_sec == 381.7
     assert summary.counts["WEAPON_FIRED"] == 1
+
+
+def test_detection_dedup_keeps_distinct_sensors(tmp_path: Path):
+    path = tmp_path / "events.evt"
+    path.write_text(
+        "\n".join(
+            [
+                "0.0 SENSOR_TRACK_INITIATED red_ew blue_radar Sensor: radar TrackId: red_ew.1",
+                "0.0 SENSOR_TRACK_INITIATED red_ew blue_radar Sensor: esm TrackId: red_ew.2",
+                "1.0 SENSOR_TRACK_INITIATED red_ew blue_radar Sensor: esm TrackId: red_ew.2",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    summary = parse_evt(path)
+
+    assert [(row["target"], row["sensor"]) for row in summary.detections] == [
+        ("blue_radar", "radar")
+    ]
+    assert [(row["target"], row["sensor"]) for row in summary.sensor_detections] == [
+        ("blue_radar", "radar"),
+        ("blue_radar", "esm"),
+    ]
+    assert summary.to_dict()["sensor_detections"] == summary.sensor_detections
 
 
 def test_parses_jamming_message_and_detection_metrics():

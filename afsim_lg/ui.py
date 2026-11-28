@@ -482,6 +482,14 @@ class MainWindow(QMainWindow):
                 )
                 if expansion.get("approximation_note"):
                     detail += f"；{expansion['approximation_note']}"
+                parameters = expansion.get("parameters") or {}
+                if parameters.get("bandwidth_mhz") is not None:
+                    detail += (
+                        f"；带宽={parameters['bandwidth_mhz']:g} MHz"
+                        f"（{parameters.get('bandwidth_source') or '来源未知'}）"
+                    )
+                if parameters.get("frequency_source"):
+                    detail += f"；频率来源={parameters['frequency_source']}"
                 self._add_behavior_item(
                     expansion_group,
                     str(expansion.get("macro_key") or expansion.get("rule_id") or ""),
@@ -540,7 +548,7 @@ class MainWindow(QMainWindow):
                 )
 
         gate_group = self._add_behavior_item(
-            None, "第 3 梯队准入门禁", "未开放", "未通过探针前保持 unsupported / hard block"
+            None, "第 3 梯队准入门禁", "分级", "仅已过探针且明确准入的能力开放"
         )
         gate_group.setExpanded(True)
         gate_labels = {
@@ -548,11 +556,12 @@ class MainWindow(QMainWindow):
             "cooperative_engagement": "A射B导",
         }
         for key, reason in TIER3_GATES.items():
+            opened = key == "dynamic_sead_jamming"
             self._add_behavior_item(
                 gate_group,
                 f"{gate_labels[key]}（{key}）",
-                "unsupported",
-                reason + "；当前未开放",
+                "approximated" if opened else "unsupported",
+                reason + ("；已准入" if opened else "；当前未开放"),
             )
 
     def _open_run_dir(self) -> None:

@@ -3865,23 +3865,29 @@
     },
     {
       "id": "g135-dynamic-sead",
-      "requirement": "红方 1 架电子战飞机发现辐射源后实施动态电子压制，仿真 120 秒",
-      "expected_status": "unsupported",
+      "requirement": "红方 1 架电子战飞机发现蓝方 1 部雷达后截获即干扰，仿真 120 秒",
+      "expected_status": "approximated",
       "sides": [
-        "red"
+        "red",
+        "blue"
       ],
       "entities": [
         {
           "side": "red",
           "role": "ew_aircraft",
           "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "radar_site",
+          "count": 1
         }
       ],
       "unsupported_items": [
-        "动态 SEAD：探针 6 已证实 ESM SignalFrequency → StartJamming 且 Noise_J/N >= 10 dB；固定 3 MHz 带宽作为已接受的工程近似，生产实现待办；当前未开放"
+        "动态 SEAD：探针 6 已证实 ESM SignalFrequency → StartJamming 且 Noise_J/N >= 10 dB；已准入为 approximated，频率读取自航迹，带宽默认固定 3 MHz 并显式披露来源"
       ],
       "duration_sec": 120,
-      "note": "S46-4：动态 ESM→Jamming 闭环在独立探针前硬拦"
+      "note": "S46-5：动态 ESM→Jamming 生产闭环，固定 3 MHz 带宽必须作为近似披露"
     }
   ]
 }

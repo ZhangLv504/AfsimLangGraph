@@ -873,6 +873,119 @@ def _wingman_cover_checks(
     return [coordination, _check("行为机动", ok, detail)]
 
 
+def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+    actions = _behavior_field(rule, "actions", []) or []
+    if _behavior_field(rule, "macro_key") != "dynamic_sead_jamming" and not any(
+        _behavior_field(action, "op") == "jam_on" for action in actions
+    ):
+        return None
+    label = _rule_label(rule)
+    actors, _ = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if evt is None:
+        return _check("行为干扰", False, f"{label}：证据不足，缺少 events.evt")
+
+    jam_action = next(
+        (action for action in actions if _behavior_field(action, "op") == "jam_on"),
+        None,
+    )
+    trigger = _behavior_field(rule, "trigger")
+    target_selector = _behavior_field(jam_action, "target") or _behavior_field(
+        trigger, "target"
+    )
+    expected_targets, dynamic_kind = _selector_names(laydown, target_selector)
+    expected_side = _behavior_field(target_selector, "side")
+    observer_selector = _behavior_field(trigger, "observer")
+    sensor_detections = getattr(evt, "sensor_detections", None)
+    if sensor_detections is None:
+        sensor_detections = evt.detections
+
+    problems: list[str] = []
+    first_detections: list[float] = []
+    first_jammings: list[float] = []
+    valid_jammings: list[dict] = []
+    for actor in sorted(actors):
+        if observer_selector is None:
+            observer = actor
+        else:
+            observer_names, _ = _selector_names(laydown, observer_selector)
+            if actor in observer_names:
+                observer = actor
+            elif len(observer_names) == 1:
+                observer = next(iter(observer_names))
+            else:
+                problems.append(f"{actor} observer 必须唯一或包含 actor 自身")
+                continue
+        detections = [
+            row
+            for row in sensor_detections
+            if row.get("actor") == observer and row.get("sensor") == "esm"
+        ]
+        jammings = [row for row in evt.jammings if row.get("jammer") == actor]
+        if not detections:
+            problems.append(f"{actor} 缺少 ESM 截获事件")
+            continue
+        if not jammings:
+            problems.append(f"{actor} 缺少 JAMMING_ATTEMPT")
+            continue
+        actor_valid_jammings: list[dict] = []
+        for jam in jammings:
+            victim = jam.get("victim")
+            if expected_targets and victim not in expected_targets:
+                problems.append(f"{actor} 干扰目标 {victim} 不匹配规则选择器")
+                continue
+            victim_side = _side_of(evt, victim)
+            actor_side = _side_of(evt, actor)
+            if expected_side and victim_side != expected_side.lower():
+                problems.append(f"{actor} 干扰目标 {victim} 阵营不匹配")
+                continue
+            if (
+                not expected_targets
+                and dynamic_kind in {"nearest_hostile", "trigger_target"}
+                and (not victim_side or not actor_side or victim_side == actor_side)
+            ):
+                problems.append(f"{actor} 干扰目标 {victim} 不是可确认的敌方目标")
+                continue
+            prior = [
+                row
+                for row in detections
+                if row.get("target") == victim and row.get("time", 0.0) <= jam["time"]
+            ]
+            if not prior:
+                problems.append(
+                    f"{actor} 干扰 {victim} 前没有对应 ESM 截获事件"
+                )
+                continue
+            actor_valid_jammings.append(jam)
+            valid_jammings.append(jam)
+            first_detections.append(min(row["time"] for row in prior))
+            first_jammings.append(jam["time"])
+        if actor_valid_jammings:
+            actor_max_js = max(
+                (row.get("js_db") or 0.0 for row in actor_valid_jammings),
+                default=0.0,
+            )
+            if actor_max_js < 10.0:
+                problems.append(f"{actor} 最大 Noise_J/N {actor_max_js:g} dB < 10 dB")
+
+    max_js = max((row.get("js_db") or 0.0 for row in valid_jammings), default=0.0)
+    if not valid_jammings:
+        problems.append("没有满足 ESM→干扰因果链的 JAMMING_ATTEMPT")
+    bandwidth = _behavior_field(jam_action, "bandwidth_mhz") if jam_action else None
+    bandwidth_mhz = float(bandwidth) if bandwidth is not None else 3.0
+    bandwidth_source = "手动配置" if bandwidth is not None else "固定默认"
+    ok = not problems
+    if ok:
+        detail = (
+            f"{label}：首次截获 {min(first_detections):g}s，"
+            f"首次干扰 {min(first_jammings):g}s，"
+            f"最大 Noise_J/N {max_js:g} dB，"
+            f"带宽 {bandwidth_mhz:g} MHz（{bandwidth_source}）"
+        )
+    else:
+        detail = f"{label}：" + "；".join(dict.fromkeys(problems))
+    return _check("行为干扰", ok, detail)
+
+
 def evaluate_behaviors(
     laydown,
     evt: EvtSummary | None,
@@ -891,6 +1004,7 @@ def evaluate_behaviors(
             _counterattack_check(laydown, rule, evt),
             _emcon_check(laydown, rule, evt, files_text),
             _low_altitude_check(laydown, rule, files_text),
+            _dynamic_sead_check(laydown, rule, evt),
             *_wingman_cover_checks(laydown, rule, evt, air_samples),
         ):
             if check is not None:

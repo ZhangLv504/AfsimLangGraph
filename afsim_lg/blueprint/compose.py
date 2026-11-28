@@ -42,6 +42,7 @@ from afsim_lg.laydown.render import (
     _globals,
     _model_signature_name,
     _platform_instance,
+    render_type_name,
     instance_creation_sec,
     instance_names,
     instances_per_wave,
@@ -176,9 +177,16 @@ def _mount_slot(
     elif slot == "eoir":
         component = catalog.eoir()
     elif slot == "esm":
-        component = catalog.esm(laydown.radar_frequency_mhz)
+        component = catalog.esm(
+            laydown.radar_frequency_mhz,
+            reports_side=platform.name in getattr(controls, "reports_side", frozenset()),
+        )
     elif slot == "jammer":
-        component = catalog.jammer(laydown.radar_frequency_mhz)
+        component = catalog.jammer(
+            laydown.radar_frequency_mhz,
+            auto_start=platform.name
+            not in getattr(controls, "skip_static_jammer", frozenset()),
+        )
     elif slot == "track_proc":
         component = catalog.track_proc(platform)
     elif slot == "shooter":
@@ -197,10 +205,11 @@ def _platform_type_block(
     overrides: dict[str, CustomerComponent],
     collector: _Collector,
     controls=None,
+    type_label: str | None = None,
 ) -> list[str]:
     """平台类型：mover 内联，传感器/处理器只写引用，武器与数据链写挂载。"""
     model = model_by_key(platform.model)
-    lines = [f"platform_type {type_name(platform)} WSF_PLATFORM"]
+    lines = [f"platform_type {type_label or type_name(platform)} WSF_PLATFORM"]
     if model and model.radar_rcs_m2 is not None:
         # 签名块名只有 render 一处定义，蓝图链路复用它，避免两边各写一份
         lines.append(f"   radar_signature {_model_signature_name(model)}")
@@ -239,7 +248,14 @@ def _platform_type_block(
         and platform.name not in getattr(controls, "skip_shooter", frozenset())
     ):
         lines += _mount_slot("shooter", platform, laydown, overrides, collector, controls)
-    if "radar" in platform.equipment or "comm" in platform.equipment:
+    if (
+        "radar" in platform.equipment
+        or "comm" in platform.equipment
+        or (
+            "esm" in platform.equipment
+            and platform.name in getattr(controls, "reports_side", frozenset())
+        )
+    ):
         lines += _mount_slot("track_proc", platform, laydown, overrides, collector, controls)
     lines += catalog.comm_mounts(platform)
 
@@ -311,10 +327,10 @@ def compose(
 
         controls = behavior_controls(laydown)
 
-    # 同型平台共用一个 platform_type：与单文件链路的合并口径保持一致
+    # 同型且行为控制一致的平台共用 platform_type；控制不同必须拆分类型。
     seen: dict[str, PlatformSpec] = {}
     for platform in laydown.platforms:
-        seen.setdefault(type_name(platform), platform)
+        seen.setdefault(render_type_name(platform, controls), platform)
 
     main: list[str] = [
         f"# 想定：{laydown.scenario}",
@@ -325,7 +341,14 @@ def compose(
 
     type_lines: list[str] = []
     for platform in seen.values():
-        type_lines += _platform_type_block(platform, laydown, overrides, collector, controls)
+        type_lines += _platform_type_block(
+            platform,
+            laydown,
+            overrides,
+            collector,
+            controls,
+            type_label=render_type_name(platform, controls),
+        )
         type_lines.append("")
 
     customer_files, derived = (
@@ -354,7 +377,12 @@ def compose(
                 (index % instances_per_wave(platform)) * platform.spacing_km,
             )
             main += _platform_instance(
-                platform, name, placed, instance_creation_sec(platform, index), index=index
+                platform,
+                name,
+                placed,
+                instance_creation_sec(platform, index),
+                index=index,
+                type_label=render_type_name(platform, controls),
             )
             main.append("")
 

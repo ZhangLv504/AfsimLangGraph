@@ -345,7 +345,7 @@
 | `radar` | `sensor radar WSF_RADAR_SENSOR` | `frame_time 4 sec`、`one_m2_detect_range 80 nm`（有 `radar_range_km` 时按 km→nm 换算）、`maximum_range 150 nm`（有值时取 1.3 倍）、`reports_location/velocity/bearing`、`internal_link track_proc`、transmitter `power 200 kw` + `frequency <radar_frequency_mhz> mhz`、receiver `bandwidth 1.0 mhz` |
 | `eoir` | `sensor eoir WSF_EOIR_SENSOR` | `frame_time 2 sec`、`maximum_range 40 nm`、**`angular_resolution 0.1 degrees`（必填，缺了引擎初始化即报错）** |
 | `esm` | `sensor esm WSF_ESM_SENSOR` | `frame_time 2 sec`、`maximum_range 200 nm`、`reports_bearing/frequency`、`frequency_band <f-1000> mhz <f+1000> mhz`（被动侦察必须声明频段） |
-| `jammer` | `weapon jammer WSF_RF_JAMMER` + `processor ecm WSF_SCRIPT_PROCESSOR` | 发射机 `power 2000 w`、`frequency_band <f-500> mhz <f+500> mhz`、`JAMMER_ANTENNA`、`electronic_attack → noise_jamming → power_effect WSF_JAMMER_POWER_EFFECT`；脚本处理器在首个 `on_update` 调 `jam.StartJamming(<f*1e6>, 10000000.0, "noise_jamming")` 后置 `started = true` |
+| `jammer` | `weapon jammer WSF_RF_JAMMER`；普通平台追加 `processor ecm WSF_SCRIPT_PROCESSOR`，动态 SEAD 行为平台只保留武器本体 | 发射机 `power 2000 w`、`frequency_band <f-500> mhz <f+500> mhz`、`JAMMER_ANTENNA`、`electronic_attack → noise_jamming → power_effect WSF_JAMMER_POWER_EFFECT`；普通平台在首个 `on_update` 调 `jam.StartJamming(<f*1e6>, 10000000.0, "noise_jamming")` 后置 `started = true`；动态 SEAD 由行为编译器从 ESM 原始航迹测频并调用四参 `StartJamming` |
 | `comm` | `comm datalink BASIC_COMM` | `group_join <SIDE>_NET`、`internal_link track_proc` |
 | `aam` / `sam` | `weapon AAM` / `weapon SAM WSF_EXPLICIT_WEAPON` + `processor shooter WSF_SCRIPT_PROCESSOR` | 全局追加 `MISSILE` 平台类型（`WSF_GUIDED_MOVER` + `WSF_GUIDANCE_COMPUTER` + `WSF_PERFECT_TRACKER` + `WSF_AIR_TARGET_FUSE`、`category WEAPON`）、`aero MISSILE_AERO`、`weapon_effects MISSILE_EFFECT`（`radius_and_pk 20 m 0.8`）；总弹量按 `magazine_depth` 拆成挂架 `quantity` 与备弹 `reload_inventory`/`reload_increment`（`reload_threshold 0`、`reload_time 15 sec`、`inhibit_while_reloading true`），弹量超过挂架深度时可多轮装填；脚本每 3 s 找 `FIRE_RANGE`（= `min(需求射程, 40 km)`）内、离轴 ≤45°（静止平台放宽到 180°）的最近敌方 `CueToTarget` + `Fire`，打空后等装填 |
 | `gun` | `weapon gun GUN WSF_EXPLICIT_WEAPON` + 同一个 `shooter` 脚本 | 全局追加 `GUN_SHELL` 平台类型（`WSF_STRAIGHT_LINE_MOVER` `average_speed 1200 m/s` + `WSF_WEAPON_FUSE` 近炸引信 + `category WEAPON`）与 `weapon_effects GUN_EFFECT`（`radius_and_pk 10 m 0.9`）；武器带 `ignore_launch_platform_velocity`；发射门限 `min(需求射程, 3 km)`，炮塔全向（`OMNI=true`，不套机头离轴角）；目标选择跳过 `category WEAPON` 的在飞弹丸 |
@@ -354,7 +354,7 @@
 | `arm` | `weapon arm ARM` + `processor shooter`（`EMITTER_ONLY`） | 全局追加 `ARM_MISSILE`（`WSF_GUIDED_MOVER` + `WSF_PASSIVE_SENSOR` 8–10 GHz/-180 dBw + `WSF_TRACK_PROCESSOR` + cue 脚本 + `WSF_GROUND_TARGET_FUSE`）与 `ARM_EFFECT`（20 m/0.8）；脚本只对 `SensorEntry(s).IsTurnedOn()` 的敌方平台发射；同平台挂 `arm` 时移除 aam/sam |
 | `rocket` | 同 `artillery`，但用 `fires_elevation_angle_table` | 四张火箭表（`ROCKET_107` / `122` / `220` / `300`，覆盖 2–52 km），每行“射程 射角 飞行时间”；战斗部是官方分级杀伤（250 m/0.5、65 m/0.9、40 m/0.99）；`salvo_interval` 0.5/2 s；脚本每 30 s 齐射 4 发（`FireSalvo(trk,4)`），同一目标通常只有第 1 发命中（目标已被摧毁） |
 | `space`（固定） | `spatial_domain space` + `mover WSF_SPACE_MOVER`（`epoch_date_time`）+ `sensor geo WSF_GEOMETRIC_SENSOR` | `tilt -90 deg`、`frame_time 10 s`、`maximum_range 2000 km`、`field_of_view circular half_angle 60 deg`、显式 `on`；实例写 `initial_state_lla <lat> <lon> <alt> <velN> <velE> 0`，不写 route/position |
-| （派生） | `processor track_proc WSF_TRACK_PROCESSOR` | 有 `radar` 或 `comm` 才挂；`report_interval/update_interval 4 sec`、`purge_interval 60 sec`；有 `comm` 或 `commander` 再写 `report_to_group <SIDE>_NET via datalink` |
+| （派生） | `processor track_proc WSF_TRACK_PROCESSOR` | 有 `radar` 或 `comm` 才挂；行为控制需要 ESM 航迹时也挂；`report_interval/update_interval 4 sec`、`purge_interval 60 sec`；有 `comm` 或 `commander` 再写 `report_to_group <SIDE>_NET via datalink` |
 
 ### 3.3 空间域 → mover
 
@@ -408,7 +408,7 @@
 | `status` | `str` | `passed` / `failed` / `unsupported`；`passed` 要求 `parse_error` 为空、`mission.ok` 且所有检查通过；硬拦与软拦均可为 `unsupported`，但硬拦不生成工程，软拦保留降级工程 |
 | `parse_error` | `str` | 模型解析/语义校验最终失败时的错误文本；成功为 `""` |
 | `laydown` | `object` | 第 1 节的完整结构 |
-| `behavior` | `object` | 行为通道审计：`mode`、`edited_platforms`、`rules`、`altitude_profiles`、`macro_expansions`、`unmapped`；编译失败时有 `error` |
+| `behavior` | `object` | 行为通道审计：`mode`、`edited_platforms`、`rules`、`altitude_profiles`、`macro_expansions`、`unmapped`；动态 SEAD 的宏展开 `parameters` 含 `frequency_source/bandwidth_mhz/bandwidth_source`；编译失败时有 `error` |
 | `behavior_residual` | `object` | 子句级残差审计：`clauses[]`（`text/span/kind/consumed/source`）与未映射数量 `unmapped` |
 | `contract` | `object` | 第 2 节的契约 |
 | `mission` | `object` | 见 4.2 |
@@ -599,7 +599,7 @@
 
 ### 5.1 GUI 审计展示
 
-PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，直接展示 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 中既有信息，不在 UI 内重算结论。第 3 梯队门禁显示 `dynamic_sead_jamming` 与 `cooperative_engagement` 当前均为 `unsupported`，并列出开放前必须提供的真引擎证据。
+PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，直接展示 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 中既有信息，不在 UI 内重算结论。第 3 梯队门禁显示 `dynamic_sead_jamming` 已准入为 `approximated`，并展示频率来源、带宽值与带宽来源；`cooperative_engagement` 仍为 `unsupported`。
 
 ---
 

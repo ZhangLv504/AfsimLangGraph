@@ -760,6 +760,24 @@ def type_name(platform: PlatformSpec) -> str:
     return name
 
 
+def render_type_name(platform: PlatformSpec, controls=None) -> str:
+    """把行为控制纳入类型指纹，避免同型平台共享错误的静态组件。"""
+    name = type_name(platform)
+    if controls is None:
+        return name
+    flags = "".join(
+        code
+        for code, enabled in (
+            ("S", platform.name in getattr(controls, "skip_shooter", frozenset())),
+            ("R", platform.name in getattr(controls, "reports_side", frozenset())),
+            ("O", platform.name in getattr(controls, "radar_off", frozenset())),
+            ("J", platform.name in getattr(controls, "skip_static_jammer", frozenset())),
+        )
+        if enabled
+    )
+    return f"{name}_B{flags}" if flags else name
+
+
 def _route_block(route: list[Waypoint], indent: str) -> list[str]:
     """渲染 route 块；首点必须以 speed 结尾，否则飞机会从静止起步。"""
     lines = [f"{indent}route"]
@@ -1550,7 +1568,7 @@ def _eoir_block() -> list[str]:
     ]
 
 
-def _esm_block(frequency_mhz: float) -> list[str]:
+def _esm_block(frequency_mhz: float, reports_side: bool = False) -> list[str]:
     """被动电子侦察：只收不发，必须声明频段，否则初始化阶段直接失败。"""
     return [
         "   sensor esm WSF_ESM_SENSOR",
@@ -1559,6 +1577,7 @@ def _esm_block(frequency_mhz: float) -> list[str]:
         "      ignore_same_side",
         "      reports_bearing",
         "      reports_frequency",
+        *(["      reports_side"] if reports_side else []),
         f"      frequency_band {max(frequency_mhz - 1000.0, 1.0):g} mhz "
         f"{frequency_mhz + 1000.0:g} mhz",
         "      internal_link track_proc",
@@ -1567,11 +1586,11 @@ def _esm_block(frequency_mhz: float) -> list[str]:
     ]
 
 
-def _jammer_block(frequency_mhz: float) -> list[str]:
-    """RF 噪声干扰机：武器本体 + 到点开机的脚本处理器。"""
+def _jammer_block(frequency_mhz: float, auto_start: bool = True) -> list[str]:
+    """RF 噪声干扰机；行为接管时只渲染武器本体。"""
     low = max(frequency_mhz - 500.0, 1.0)
     high = frequency_mhz + 500.0
-    return [
+    lines = [
         "   weapon jammer WSF_RF_JAMMER",
         "      transmitter",
         "         power 2000 w",
@@ -1585,6 +1604,10 @@ def _jammer_block(frequency_mhz: float) -> list[str]:
         "         end_electronic_attack",
         "      end_transmitter",
         "   end_weapon",
+    ]
+    if not auto_start:
+        return lines
+    return lines + [
         "   processor ecm WSF_SCRIPT_PROCESSOR",
         "      script_variables",
         "         bool started = false;",
@@ -1882,10 +1905,11 @@ def _platform_type_block(
     frequency_mhz: float,
     range_km: float | None,
     controls=None,
+    type_label: str | None = None,
 ) -> list[str]:
     """渲染一个 platform_type：mover + 装备组件。"""
     model = model_by_key(platform.model)
-    lines = [f"platform_type {type_name(platform)} WSF_PLATFORM"]
+    lines = [f"platform_type {type_label or type_name(platform)} WSF_PLATFORM"]
     # 机型自带雷达特征时才挂签名；需求给了全局探测距离时仍以需求为准
     if model and model.radar_rcs_m2 is not None:
         lines.append(f"   radar_signature {_model_signature_name(model)}")
@@ -1911,9 +1935,16 @@ def _platform_type_block(
     if "eoir" in platform.equipment:
         lines += _eoir_block()
     if "esm" in platform.equipment:
-        lines += _esm_block(frequency_mhz)
+        lines += _esm_block(
+            frequency_mhz,
+            reports_side=platform.name in getattr(controls, "reports_side", frozenset()),
+        )
     if "jammer" in platform.equipment:
-        lines += _jammer_block(frequency_mhz)
+        lines += _jammer_block(
+            frequency_mhz,
+            auto_start=platform.name
+            not in getattr(controls, "skip_static_jammer", frozenset()),
+        )
     # arm 优先：同一平台挂了反辐射弹时，shooter 必须先按 arm 组脚本
     fire_items = sorted(
         (item for item in FIRE_ITEMS if item in platform.equipment),
@@ -2072,6 +2103,7 @@ def _platform_instance(
     route: list[Waypoint],
     creation_sec: float = 0.0,
     index: int = 0,
+    type_label: str | None = None,
 ) -> list[str]:
     """渲染一个平台实例：阵营 + 入场时刻 + 航路或定点。
 
@@ -2092,7 +2124,7 @@ def _platform_instance(
         point = route[0] if route else Waypoint(lat=30.0, lon=120.0)
         return _space_instance_block(platform, name, point, creation_sec)
     route = _route_with_profile(platform, route)
-    lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
+    lines = [f"platform {name} {type_label or type_name(platform)}", f"   side {platform.side}"]
     # 编成：链根报自己（`SELF`），其余报上级；没有编成时整行不输出
     if platform.org_per_unit > 0 and total_instances(platform) > 1:
         target = command_chain_target(platform, index)
@@ -2234,21 +2266,22 @@ def render(laydown: Laydown) -> dict[str, str]:
     # 相对部署先换算成绝对航路，后面的类型与实例都基于它
     routes = resolve_routes(laydown)
 
-    # 同型平台共用一个 platform_type，避免重复定义撑大工程
-    seen: dict[str, PlatformSpec] = {}
-    for platform in laydown.platforms:
-        seen.setdefault(type_name(platform), platform)
     controls = None
     if getattr(laydown, "behaviors", None):
         from afsim_lg.laydown.behavior_compiler import behavior_controls
 
         controls = behavior_controls(laydown)
+    # 同型且行为控制一致的平台共用 platform_type；控制不同必须拆分类型。
+    seen: dict[str, PlatformSpec] = {}
+    for platform in laydown.platforms:
+        seen.setdefault(render_type_name(platform, controls), platform)
     for platform in seen.values():
         lines += _platform_type_block(
             platform,
             laydown.radar_frequency_mhz,
             laydown.radar_range_km,
             controls,
+            type_label=render_type_name(platform, controls),
         )
         lines.append("")
 
@@ -2263,7 +2296,12 @@ def render(laydown: Laydown) -> dict[str, str]:
                 (index % instances_per_wave(platform)) * platform.spacing_km,
             )
             lines += _platform_instance(
-                platform, name, placed, instance_creation_sec(platform, index), index=index
+                platform,
+                name,
+                placed,
+                instance_creation_sec(platform, index),
+                index=index,
+                type_label=render_type_name(platform, controls),
             )
             lines.append("")
 
