@@ -1070,3 +1070,84 @@ def test_wingman_cover_reports_insufficient_air_evidence(samples):
     assert checks[1]["name"] == "行为机动"
     assert checks[1]["ok"] is False
     assert "证据不足" in checks[1]["detail"]
+
+
+def cooperative_laydown_and_rule():
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="shooter", side="blue", equipment=["radar", "comm", "aam"]),
+            PlatformSpec(name="tracker", side="blue", equipment=["radar", "comm"]),
+            PlatformSpec(name="target", side="red"),
+        ]
+    )
+    coop_rule = rule(
+        rule_id="coop",
+        macro="cooperative_engagement",
+        actor=selector(kind="group", platform_name="shooter"),
+        trigger_type="on_in_range",
+        trigger_time=None,
+        actions=[SimpleNamespace(op="engage_target", target=None)],
+    )
+    coop_rule.trigger.observer = selector(kind="group", platform_name="tracker")
+    coop_rule.trigger.target = selector(kind="nearest_hostile", side="red")
+    laydown.behaviors = [coop_rule]
+    return laydown, coop_rule
+
+
+def test_cooperative_engagement_accepts_full_uplink_chain():
+    laydown, coop_rule = cooperative_laydown_and_rule()
+    evt = EvtSummary(
+        platform_types={"shooter_aam_1": "COOP_MISSILE"},
+        detections=[{"time": 0.0, "actor": "tracker", "target": "target"}],
+        fires=[{"time": 1.0, "actor": "shooter", "target": "target"}],
+        hits=[{"time": 20.0, "actor": "shooter", "target": "target", "result": "KILLED"}],
+        track_updates=[
+            {"time": 2.0, "actor": "shooter_aam_1", "target": "target", "source_track_id": "tracker.1", "event": "LOCAL_TRACK_UPDATED"},
+            {"time": 19.0, "actor": "shooter_aam_1", "target": "target", "source_track_id": "tracker.1", "event": "LOCAL_TRACK_UPDATED"},
+        ],
+    )
+
+    checks = evaluate_behaviors(
+        laydown, evt, "guide_to_truth false uplink_required true"
+    )
+
+    coop_check = next(check for check in checks if check["name"] == "行为协同")
+    assert coop_check["ok"] is True
+    assert "2 次上行更新" in coop_check["detail"]
+
+
+def test_cooperative_engagement_rejects_shooter_radar_and_short_uplink_chain():
+    laydown, coop_rule = cooperative_laydown_and_rule()
+    evt = EvtSummary(
+        platform_types={"shooter_aam_1": "COOP_MISSILE"},
+        detections=[{"time": 0.0, "actor": "tracker", "target": "target"}],
+        detect_attempts=[{"time": 0.0, "actor": "shooter", "target": "target"}],
+        fires=[{"time": 1.0, "actor": "shooter", "target": "target"}],
+        hits=[{"time": 20.0, "actor": "shooter", "target": "target", "result": "KILLED"}],
+        track_updates=[
+            {"time": 19.0, "actor": "shooter_aam_1", "target": "target", "source_track_id": "tracker.1", "event": "LOCAL_TRACK_UPDATED"},
+        ],
+    )
+
+    checks = evaluate_behaviors(
+        laydown, evt, "guide_to_truth false uplink_required true"
+    )
+
+    coop_check = next(check for check in checks if check["name"] == "行为协同")
+    assert coop_check["ok"] is False
+    assert "A 机出现雷达" in coop_check["detail"]
+    assert "至少需要 2 次" in coop_check["detail"]
+
+
+def test_parse_cooperative_track_updates_preserves_source(tmp_path):
+    path = tmp_path / "coop.evt"
+    path.write_text(
+        "0.00000 PLATFORM_ADDED shooter_aam_1 Type: COOP_MISSILE Side: blue\n"
+        "2.00000 LOCAL_TRACK_UPDATED shooter_aam_1 target TrackId: shooter_aam_1.1 Source_TrackId: tracker.1\n",
+        encoding="utf-8",
+    )
+
+    summary = parse_evt(path)
+
+    assert summary.platform_types == {"shooter_aam_1": "COOP_MISSILE"}
+    assert summary.track_updates[0]["source_track_id"] == "tracker.1"

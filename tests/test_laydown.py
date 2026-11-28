@@ -746,6 +746,47 @@ def test_equipment_checks_flag_unrequested_jammer():
     assert "jammer" in by_name["装备超出需求"]["detail"]
 
 
+def test_equipment_checks_allow_macro_required_aam_for_cooperative_engagement():
+    from afsim_lg.domain.tactics import BehaviorRule, Selector, TriggerSpec
+
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                equipment=["radar", "comm", "aam"],
+                route=[W(lat=30.0, lon=120.0)],
+            ),
+            P(
+                name="red_awacs",
+                side="red",
+                equipment=["radar", "comm"],
+                route=[W(lat=30.0, lon=120.05)],
+            ),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="red_coop",
+                source_quote="红方A射B导",
+                actor=Selector(kind="group", platform_name="red_fighter"),
+                trigger=TriggerSpec(
+                    type="on_in_range",
+                    observer=Selector(kind="group", platform_name="red_awacs"),
+                    target=Selector(kind="nearest_hostile", side="blue"),
+                ),
+                macro_key="cooperative_engagement",
+                resolution="exact",
+            )
+        ],
+    )
+
+    by_name = {
+        check["name"]: check for check in _equipment_checks("红方A射B导", laydown)
+    }
+
+    assert "装备超出需求" not in by_name
+
+
 def test_fire_words_match_requested_equipment_terms():
     """火力补齐词与装备验收词必须一致，不能补齐后再判超出需求。"""
     from afsim_lg.domain.rules.equipment import EQUIPMENT_TERMS

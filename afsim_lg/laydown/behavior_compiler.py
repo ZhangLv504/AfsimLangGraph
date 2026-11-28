@@ -51,7 +51,7 @@ _CONTROLLED_PHRASES = tuple(
         {
             alias
             for macro in TACTIC_MACROS
-            if macro.tier <= 2 or macro.key == "dynamic_sead_jamming"
+            if macro.tier <= 2 or macro.key in {"dynamic_sead_jamming", "cooperative_engagement"}
             for alias in macro.aliases
         },
         key=len,
@@ -77,6 +77,10 @@ _DYNAMIC_BANDWIDTH_RE = re.compile(
     r"(?:带宽|bandwidth)\s*(?:为|是|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:MHz|Mhz|mhz|兆赫)",
     re.IGNORECASE,
 )
+_COOPERATIVE_RE = re.compile(
+    r"A\s*射\s*B\s*导|协同制导|协同接战|协同交战|中继制导|\bCEC\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -87,6 +91,8 @@ class BehaviorControls:
     reports_side: set[str] = field(default_factory=set)
     radar_off: set[str] = field(default_factory=set)
     skip_static_jammer: set[str] = field(default_factory=set)
+    coop_shooters: set[str] = field(default_factory=set)
+    coop_trackers: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -100,7 +106,7 @@ class CompileResult:
 
 
 BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不解释。
-只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD。
+只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD、A射B导。
 普通“攻击/交战/搜索”不是行为指令，不要凭空扩展。
 
 输出结构：
@@ -137,6 +143,7 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
 - dynamic_sead_jamming 的 actor 必须绑定同时具有 esm 和 jammer 的平台声明，trigger 用 on_detect，
   target 用 nearest_hostile，resolution 必须为 approximated；不要输出其他第 3 梯队原语。
 - dynamic_sead_jamming 未指定带宽时使用固定 3 MHz；只有用户明确给出带宽时才在 jam_on 动作上写 bandwidth_mhz。
+- cooperative_engagement 的 actor 是唯一 A 机发射平台，trigger.observer 是唯一 B 机跟踪平台；两者同阵营、不同实例，trigger 用 on_in_range，target 用 nearest_hostile，resolution 必须为 exact。不要输出其他第 3 梯队原语。
 """
 
 
@@ -152,6 +159,7 @@ def has_controlled_behavior(requirement: str) -> bool:
         or _COUNTERATTACK_RE.search(requirement)
         or _WINGMAN_COVER_RE.search(requirement)
         or _DYNAMIC_SEAD_RE.search(requirement)
+        or _COOPERATIVE_RE.search(requirement)
         or re.search(r"\bEMCON\b", requirement, re.IGNORECASE)
     )
 
@@ -375,6 +383,64 @@ def _fallback_payload(
             )
         )
 
+    for index, match in enumerate(_COOPERATIVE_RE.finditer(requirement), start=1):
+        candidates = [
+            platform
+            for platform in laydown.platforms
+            if platform.domain == "air" and len(_instance_names(platform)) == 1
+        ]
+        shooter = next(
+            (platform for platform in candidates if "aam" in platform.equipment),
+            next((platform for platform in candidates if platform.role == "fighter"), None),
+        )
+        if shooter is None:
+            continue
+        tracker = next(
+            (
+                platform
+                for platform in candidates
+                if platform.name != shooter.name
+                and platform.side == shooter.side
+                and platform.role == "awacs"
+            ),
+            next(
+                (
+                    platform
+                    for platform in candidates
+                    if platform.name != shooter.name
+                    and platform.side == shooter.side
+                    and "radar" in platform.equipment
+                ),
+                next(
+                    (
+                        platform
+                        for platform in candidates
+                        if platform.name != shooter.name
+                        and platform.side == shooter.side
+                    ),
+                    None,
+                ),
+            ),
+        )
+        if tracker is None:
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"cooperative_engagement_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="group", platform_name=shooter.name),
+                trigger=TriggerSpec(
+                    type="on_in_range",
+                    observer=Selector(kind="group", platform_name=tracker.name),
+                    target=Selector(
+                        kind="nearest_hostile", side=_opposite_side(shooter.side)
+                    ),
+                ),
+                macro_key="cooperative_engagement",
+                resolution="exact",
+            )
+        )
+
     if not profiles and not rules:
         return None
     return BehaviorSpecPayload(
@@ -419,7 +485,7 @@ def _platform_catalog(laydown: Laydown) -> str:
 def _macro_catalog() -> str:
     lines: list[str] = []
     for macro in TACTIC_MACROS:
-        if macro.tier > 2 and macro.key != "dynamic_sead_jamming":
+        if macro.tier > 2 and macro.key not in {"dynamic_sead_jamming", "cooperative_engagement"}:
             continue
         actions = ",".join(action.op for action in macro.actions)
         lines.append(
@@ -588,6 +654,22 @@ def _payload_problem(
                         raise ValueError(
                             f"{rule.id}: {platform.name} 缺少动态 SEAD 必需装备 jammer"
                         )
+            if rule.macro_key == "cooperative_engagement":
+                if rule.trigger.type != "on_in_range" or rule.trigger.observer is None:
+                    raise ValueError(f"{rule.id}: A射B导必须使用 on_in_range 和唯一 observer")
+                if rule.resolution != "exact":
+                    raise ValueError(f"{rule.id}: cooperative_engagement 必须标为 exact")
+                actors = _actor_names(rule.actor, laydown)
+                observers = _resolve_selector(
+                    rule.trigger.observer, laydown, actor_names=set(actors)
+                )
+                if len(actors) != 1 or len(observers) != 1 or actors[0] == observers[0]:
+                    raise ValueError(f"{rule.id}: A射B导需要唯一且不同的 shooter/tracker")
+                by_instance = _declaration_map(laydown)
+                shooter = by_instance[actors[0]]
+                tracker = by_instance[observers[0]]
+                if shooter.side != tracker.side or shooter.domain != "air" or tracker.domain != "air":
+                    raise ValueError(f"{rule.id}: shooter/tracker 必须同阵营且均为空中平台")
             for action in rule.actions:
                 if action.target is not None:
                     _validate_selector(
@@ -699,6 +781,15 @@ def apply_behavior_payload(
                 platform.equipment.append("comm")
             if macro.key == "dynamic_sead_jamming" and "esm" not in platform.equipment:
                 platform.equipment.append("esm")
+            if macro.key == "cooperative_engagement":
+                for item in macro.requires_equipment:
+                    if item not in platform.equipment:
+                        platform.equipment.append(item)
+                if rule.trigger.observer is not None:
+                    for tracker in _selector_declarations(rule.trigger.observer, laydown):
+                        for item in ("radar", "comm"):
+                            if item not in tracker.equipment:
+                                tracker.equipment.append(item)
 
     for profile in payload.altitude_profiles:
         for platform in _selector_declarations(profile.actor, laydown):
@@ -794,6 +885,13 @@ def behavior_controls(laydown: Laydown) -> BehaviorControls:
                 )
             except ValueError:
                 pass
+        if rule.macro_key == "cooperative_engagement" and rule.trigger.observer is not None:
+            controls.coop_shooters.update(names)
+            controls.radar_off.update(names)
+            controls.coop_trackers.update(
+                platform.name
+                for platform in _selector_declarations(rule.trigger.observer, laydown)
+            )
     return controls
 
 
@@ -1322,9 +1420,10 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
         macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
         if macro is None:
             problems.append(f"{prefix}: unknown macro {rule.macro_key!r}")
-        elif macro.tier > 2 and macro.key != "dynamic_sead_jamming":
+        elif macro.tier > 2 and macro.key not in {"dynamic_sead_jamming", "cooperative_engagement"}:
             problems.append(
-                f"{prefix}: unsupported macro tier {macro.tier}；当前只额外准入 dynamic_sead_jamming"
+                f"{prefix}: unsupported macro tier {macro.tier}；当前只额外准入 "
+                "dynamic_sead_jamming/cooperative_engagement"
             )
         elif macro.grounding_level == "unsupported":
             problems.append(f"{prefix}: unsupported macro grounding level")
@@ -1339,6 +1438,27 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
                     )
                 if macro.requires_comm and "comm" not in platform.equipment and "comm" not in missing:
                     problems.append(f"{prefix}: {platform.name} 缺少 requires_comm 所需 comm")
+
+    if rule.macro_key == "cooperative_engagement":
+        if rule.trigger.type != "on_in_range" or rule.trigger.observer is None:
+            problems.append(f"{prefix}: A射B导必须使用 on_in_range 和唯一 observer")
+        else:
+            try:
+                actor = actor_names[0] if len(actor_names) == 1 else ""
+                observers = _resolve_selector(
+                    rule.trigger.observer, laydown, actor_names=actor_set
+                )
+                if not actor or len(observers) != 1 or actor == observers[0]:
+                    raise ValueError("需要唯一且不同的 shooter/tracker")
+                shooter = _declaration_map(laydown)[actor]
+                tracker = _declaration_map(laydown)[observers[0]]
+                if shooter.side != tracker.side or shooter.domain != "air" or tracker.domain != "air":
+                    raise ValueError("shooter/tracker 必须同阵营且均为空中平台")
+                _weapon_for(shooter, ActionSpec(op="engage_target", weapon="aam"))
+            except ValueError as exc:
+                problems.append(f"{prefix}: cooperative_engagement {exc}")
+        if rule.resolution != "exact":
+            problems.append(f"{prefix}: cooperative_engagement 必须标为 exact")
 
     actions = _expanded_actions(rule)
     if not actions:
@@ -1423,6 +1543,98 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
     return problems
 
 
+def _cooperative_pair(rule: BehaviorRule, laydown: Laydown) -> tuple[str, str]:
+    actors = _actor_names(rule.actor, laydown)
+    if rule.trigger.observer is None or len(actors) != 1:
+        raise ValueError("A射B导需要唯一 shooter 与 observer")
+    observers = _resolve_selector(rule.trigger.observer, laydown, actor_names=set(actors))
+    if len(observers) != 1 or observers[0] == actors[0]:
+        raise ValueError("A射B导需要唯一且不同的 shooter/tracker")
+    return actors[0], observers[0]
+
+
+def _cooperative_blocks(rule: BehaviorRule, laydown: Laydown) -> list[str]:
+    shooter, tracker = _cooperative_pair(rule, laydown)
+    target = _effective_target(rule, rule.actions[-1])
+    condition = _target_condition(target, laydown, {shooter})
+    range_m = _range_km(rule, _declaration_map(laydown)[shooter]) * 1000.0
+    shooter_block = "\n".join(
+        [
+            f"edit platform {shooter}",
+            f"   add processor tactic_{rule.id} WSF_SCRIPT_PROCESSOR",
+            "      script_variables",
+            "         bool fired = false;",
+            "      end_script_variables",
+            "      update_interval 0.5 sec",
+            "      on_update",
+            "         if (!fired)",
+            "         {",
+            f'            WsfLocalTrackList tracks = WsfSimulation.FindPlatform("{tracker}").MasterTrackList();',
+            "            int count = tracks.Count();",
+            "            for (int i = 0; i < count; i = i + 1)",
+            "            {",
+            "               WsfTrack trk = tracks.Entry(i);",
+            '               string target_name = trk.TargetName();',
+            '               string target_type = trk.TargetType();',
+            f"               if (({condition}) && PLATFORM.SlantRangeTo(trk) <= {range_m:g})",
+            "               {",
+            '                  WsfWeapon wpn = PLATFORM.Weapon("aam");',
+            "                  if (wpn.IsValid())",
+            "                  {",
+            "                     wpn.CueToTarget(trk);",
+            "                     if (wpn.Fire(trk))",
+            "                     {",
+            "                        fired = true;",
+            f'                        writeln("COOP_FIRE ", TIME_NOW, " shooter={shooter}", " tracker={tracker}", " target=", target_name);',
+            "                        break;",
+            "                     }",
+            "                  }",
+            "               }",
+            "            }",
+            "         }",
+            "      end_on_update",
+            "   end_processor",
+            "end_platform",
+        ]
+    )
+    tracker_block = "\n".join(
+        [
+            f"edit platform {tracker}",
+            "   add comm coop_wpn COOP_COMM",
+            "   end_comm",
+            f"   add processor tactic_{rule.id}_uplink WSF_UPLINK_PROCESSOR",
+            "      update_interval 0.5 sec",
+            "      script_variables",
+            "         WsfUplinkProcessor uplinkProc = (WsfUplinkProcessor)PROCESSOR;",
+            "      end_script_variables",
+            "      on_update",
+            "         for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)",
+            "         {",
+            "            WsfPlatform weapon = WsfSimulation.PlatformEntry(i);",
+            '            if (weapon.IsValid() && weapon.Type() == "COOP_MISSILE" && weapon.Side() == PLATFORM.Side() && !uplinkProc.IsUplinkingTo(weapon))',
+            "            {",
+            "               WsfLocalTrackList tracks = PLATFORM.MasterTrackList();",
+            "               for (int j = 0; j < tracks.Count(); j = j + 1)",
+            "               {",
+            "                  WsfLocalTrack trk = tracks.Entry(j);",
+            '                  string target_name = trk.TargetName();',
+            '                  string target_type = trk.TargetType();',
+            f"                  if (({condition}) && target_type != \"MISSILE\")",
+            "                  {",
+            "                     bool ok = uplinkProc.StartUplinking(weapon, trk);",
+            f'                     writeln("COOP_UPLINK_START ", TIME_NOW, " tracker={tracker}", " missile=", weapon.Name(), " target=", target_name, " ok=", ok);',
+            "                  }",
+            "               }",
+            "            }",
+            "         }",
+            "      end_on_update",
+            "   end_processor",
+            "end_platform",
+        ]
+    )
+    return [shooter_block, tracker_block]
+
+
 def compile_behaviors(laydown: Laydown) -> CompileResult:
     """把第 1/2 梯队 IR 确定性编译为 ``edit platform`` 片段。"""
     expansions: list[dict[str, Any]] = []
@@ -1452,6 +1664,18 @@ def compile_behaviors(laydown: Laydown) -> CompileResult:
                     "bandwidth_mhz": bandwidth_mhz,
                     "bandwidth_source": bandwidth_source,
                 }
+            if rule.macro_key == "cooperative_engagement":
+                try:
+                    shooter, tracker = _cooperative_pair(rule, laydown)
+                    expansion["parameters"] = {
+                        "shooter": shooter,
+                        "tracker": tracker,
+                        "frequency_source": "tracker_radar",
+                        "uplink_required": True,
+                        "perfect_tracker": False,
+                    }
+                except ValueError:
+                    pass
             expansions.append(expansion)
         errors.extend(_rule_problems(rule, laydown))
     if errors:
@@ -1461,6 +1685,10 @@ def compile_behaviors(laydown: Laydown) -> CompileResult:
     edited: list[str] = []
     for rule in laydown.behaviors:
         actions = _expanded_actions(rule)
+        if rule.macro_key == "cooperative_engagement":
+            blocks.extend(_cooperative_blocks(rule, laydown))
+            edited.extend(_cooperative_pair(rule, laydown))
+            continue
         if all(action.op == "set_altitude_profile" for action in actions):
             continue
         for actor_instance in _actor_names(rule.actor, laydown):

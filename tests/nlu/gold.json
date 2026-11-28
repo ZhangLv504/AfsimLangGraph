@@ -3661,10 +3661,11 @@
     },
     {
       "id": "g128-cooperative-engagement",
-      "requirement": "红方 1 架战斗机和 1 架预警机实施 A射B导，仿真 120 秒",
-      "expected_status": "unsupported",
+      "requirement": "红方 1 架携带空对空导弹的战斗机和 1 架预警机实施 A射B导，蓝方 1 架战斗机位于红方东南 10 公里处迎战，仿真 120 秒",
+      "expected_status": "supported",
       "sides": [
-        "red"
+        "red",
+        "blue"
       ],
       "entities": [
         {
@@ -3676,13 +3677,16 @@
           "side": "red",
           "role": "awacs",
           "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "fighter",
+          "count": 1
         }
       ],
-      "unsupported_items": [
-        "A射B导：需先证明脱离 WSF_PERFECT_TRACKER 后，使用 WSF_UPLINK_PROCESSOR 完成无发射雷达照射的中段制导并命中；当前未开放"
-      ],
+      "unsupported_items": [],
       "duration_sec": 120,
-      "note": "S46-1：协同制导在独立探针前硬拦"
+      "note": "S46-7：A射B导显式上行制导生产闭环"
     },
     {
       "id": "g129-air-refueling",

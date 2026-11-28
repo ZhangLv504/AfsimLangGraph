@@ -27,6 +27,7 @@ MESSAGE_NUMBER_RE = re.compile(r"Number:\s*(\d+)")
 # 才证明这条链路共享的是航迹而不是其他数据
 MESSAGE_TYPE_RE = re.compile(r"Type:\s*(\S+)")
 MESSAGE_TRACK_ID_RE = re.compile(r"TrackId:\s*(\S+)")
+SOURCE_TRACK_ID_RE = re.compile(r"Source_TrackId:\s*(\S+)")
 # 传感器开关机：事件形如 `<平台> Sensor: radar Type: ...`
 SENSOR_RE = re.compile(r"Sensor:\s*([A-Za-z_][A-Za-z0-9_]*)")
 # 检测尝试：距离、信噪比、检测概率三项合起来才能判断雷达性能
@@ -73,6 +74,7 @@ PROJECTILE_TYPES = frozenset(
         "ATGM_MISSILE",
         "ARM_MISSILE",
         "TBM_MISSILE",
+        "COOP_MISSILE",
     }
 )
 
@@ -97,6 +99,8 @@ class EvtSummary:
     last_time_sec: float = 0.0
     counts: Counter = field(default_factory=Counter)
     platform_sides: dict[str, str] = field(default_factory=dict)
+    platform_types: dict[str, str] = field(default_factory=dict)
+    track_updates: list[dict] = field(default_factory=list)
     detections: list[dict] = field(default_factory=list)
     sensor_detections: list[dict] = field(default_factory=list)
     fires: list[dict] = field(default_factory=list)
@@ -128,6 +132,8 @@ class EvtSummary:
             "last_time_sec": self.last_time_sec,
             "counts": dict(self.counts),
             "platform_sides": self.platform_sides,
+            "platform_types": self.platform_types,
+            "track_updates": self.track_updates,
             "detections": self.detections,
             "sensor_detections": self.sensor_detections,
             "fires": self.fires,
@@ -236,6 +242,21 @@ def parse_evt(path: Path) -> EvtSummary:
             side = SIDE_RE.search(rest)
             if side:
                 summary.platform_sides[tokens[0]] = side.group(1).lower()
+            platform_type = BROKEN_TYPE_RE.search(rest)
+            if platform_type:
+                summary.platform_types[tokens[0]] = platform_type.group(1)
+        elif event in {"LOCAL_TRACK_INITIATED", "LOCAL_TRACK_UPDATED"} and len(tokens) >= 2:
+            source = SOURCE_TRACK_ID_RE.search(rest)
+            if len(summary.track_updates) < MAX_DETAILS:
+                summary.track_updates.append(
+                    {
+                        "time": timestamp,
+                        "actor": tokens[0],
+                        "target": tokens[1],
+                        "source_track_id": source.group(1) if source else "",
+                        "event": event,
+                    }
+                )
         elif event == "SENSOR_TRACK_INITIATED" and len(tokens) >= 2:
             # 旧 detections 仍按 (平台, 目标) 去重，保持既有检测计数口径；
             # sensor_detections 额外保留传感器维度，供 ESM 专属因果验收使用。

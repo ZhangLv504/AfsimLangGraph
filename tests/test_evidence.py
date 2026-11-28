@@ -155,3 +155,82 @@ def test_dynamic_sead_production_pipeline(tmp_path: Path):
     assert "DYNAMIC_SEAD_START" in result.output
     assert "bandwidth_hz=" in result.output
     assert all(check["ok"] for check in checks), checks
+
+
+@pytest.mark.engine
+@pytest.mark.skipif(
+    not get_settings().mission_exe.is_file(), reason="mission.exe not installed"
+)
+def test_cooperative_engagement_production_pipeline(tmp_path: Path):
+    laydown = Laydown(
+        scenario="A射B导生产闭环",
+        duration_sec=90,
+        platforms=[
+            PlatformSpec(
+                name="shooter",
+                side="blue",
+                equipment=["radar", "comm", "aam"],
+                route=[
+                    Waypoint(lat=30.0, lon=120.0, alt_m=8000, speed_kts=300),
+                    Waypoint(lat=30.0, lon=120.2, alt_m=8000, speed_kts=300),
+                ],
+            ),
+            PlatformSpec(
+                name="tracker",
+                side="blue",
+                equipment=["radar", "comm"],
+                route=[
+                    Waypoint(lat=30.0, lon=120.05, alt_m=8000, speed_kts=300),
+                    Waypoint(lat=30.0, lon=120.25, alt_m=8000, speed_kts=300),
+                ],
+            ),
+            PlatformSpec(
+                name="target",
+                side="red",
+                route=[
+                    Waypoint(lat=30.05, lon=120.1, alt_m=8000, speed_kts=300),
+                    Waypoint(lat=30.05, lon=120.3, alt_m=8000, speed_kts=300),
+                ],
+            ),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="blue_coop",
+                source_quote="蓝方A射B导",
+                actor=Selector(kind="group", platform_name="shooter"),
+                trigger=TriggerSpec(
+                    type="on_in_range",
+                    observer=Selector(kind="group", platform_name="tracker"),
+                    target=Selector(kind="nearest_hostile", side="red"),
+                ),
+                macro_key="cooperative_engagement",
+                resolution="exact",
+            )
+        ],
+    )
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    files = render(laydown)
+    assert "platform_type COOP_MISSILE" in files["main.txt"]
+    assert "guide_to_truth false" in files["main.txt"]
+    assert "uplink_required true" in files["main.txt"]
+    files["behavior.txt"] = compiled.fragment
+    files["main.txt"] = merge_behavior(files["main.txt"], compiled.fragment)
+    (tmp_path / "output").mkdir()
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    result = run_mission(tmp_path)
+    assert result.ok, result.errors
+
+    evt_path = find_evt(tmp_path)
+    assert evt_path is not None
+    evt = parse_evt(evt_path)
+    checks = evaluate_behaviors(laydown, evt, files["main.txt"])
+    assert not [row for row in evt.detect_attempts if row["actor"] == "shooter"]
+    assert any(row["actor"] == "tracker" for row in evt.detections)
+    assert any(row["actor"] == "shooter" for row in evt.fires)
+    assert any(row["actor"] == "shooter" for row in evt.hits)
+    assert "COOP_FIRE" in result.output
+    assert "COOP_UPLINK_START" in result.output
+    assert all(check["ok"] for check in checks), checks

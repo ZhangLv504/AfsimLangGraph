@@ -288,3 +288,45 @@ def test_compose_splits_same_type_static_and_dynamic_jammers() -> None:
     )
     assert "_BRJ" in dynamic_instance
     assert "_B" not in static_instance
+
+
+def test_compose_cooperative_engagement_uses_dedicated_weapon_and_closed_radar():
+    from afsim_lg.domain.tactics import BehaviorRule, Selector, TriggerSpec
+
+    laydown = _laydown(equipment=["radar", "comm", "aam"])
+    tracker = laydown.platforms[0].model_copy(deep=True)
+    tracker.name = "blue_tracker"
+    tracker.equipment = ["radar", "comm"]
+    laydown.platforms.append(tracker)
+    laydown.behaviors = [
+        BehaviorRule(
+            id="blue_coop",
+            source_quote="蓝方A射B导",
+            actor=Selector(kind="group", platform_name="red_j20"),
+            trigger=TriggerSpec(
+                type="on_in_range",
+                observer=Selector(kind="group", platform_name="blue_tracker"),
+                target=Selector(kind="nearest_hostile", side="blue"),
+            ),
+            macro_key="cooperative_engagement",
+            resolution="exact",
+        )
+    ]
+
+    blueprint = compose(laydown)
+
+    globals_text = blueprint.files["globals.txt"]
+    assert "platform_type COOP_MISSILE" in globals_text
+    assert "guide_to_truth false" in globals_text
+    assert "uplink_required true" in globals_text
+    assert "weapon aam COOP_AAM" in blueprint.files["main.txt"]
+    shooter_instance = next(
+        line for line in blueprint.files["main.txt"].splitlines()
+        if line.startswith("platform red_j20 ")
+    )
+    tracker_instance = next(
+        line for line in blueprint.files["main.txt"].splitlines()
+        if line.startswith("platform blue_tracker ")
+    )
+    assert "_BSROC" in shooter_instance
+    assert "_BRT" in tracker_instance

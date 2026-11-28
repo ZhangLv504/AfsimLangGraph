@@ -772,6 +772,8 @@ def render_type_name(platform: PlatformSpec, controls=None) -> str:
             ("R", platform.name in getattr(controls, "reports_side", frozenset())),
             ("O", platform.name in getattr(controls, "radar_off", frozenset())),
             ("J", platform.name in getattr(controls, "skip_static_jammer", frozenset())),
+            ("C", platform.name in getattr(controls, "coop_shooters", frozenset())),
+            ("T", platform.name in getattr(controls, "coop_trackers", frozenset())),
         )
         if enabled
     )
@@ -883,6 +885,65 @@ def _missile_globals(equipment: set[str]) -> list[str]:
             "",
         ]
     return lines
+
+
+def _cooperative_globals() -> list[str]:
+    return [
+        "comm COOP_COMM WSF_COMM_TRANSCEIVER",
+        "   network_name coop-msl-net",
+        "end_comm",
+        "",
+        "platform_type COOP_MISSILE WSF_PLATFORM",
+        "   category missile",
+        "   category WEAPON",
+        "   radar_signature MISSILE_RADAR_SIG",
+        "   mover WSF_STRAIGHT_LINE_MOVER",
+        "      average_speed 1000 kts",
+        "      update_interval 0.05 sec",
+        "      maximum_lateral_acceleration 15.0 g",
+        "      guidance_mode lead_pursuit",
+        "      guide_to_truth false",
+        "   end_mover",
+        "   processor fuse WSF_AIR_TARGET_FUSE",
+        "      time_of_flight_to_arm 2.0 sec",
+        "      max_time_of_flight_to_detonate 100.0 sec",
+        "   end_processor",
+        "   comm com-1 COOP_COMM",
+        "      internal_link track_mgr",
+        "      internal_link tester",
+        "      internal_link weapon_manager",
+        "   end_comm",
+        "   processor track_mgr WSF_TRACK_PROCESSOR",
+        "      master_track_processor",
+        "   end_processor",
+        "   processor weapon_manager WSF_WEAPON_TRACK_PROCESSOR",
+        "      coast_time 100 sec",
+        "      ignore_uplink_target_change",
+        "      uplink_required true",
+        "   end_processor",
+        "   processor tester WSF_SCRIPT_PROCESSOR",
+        "      on_message",
+        "         type WSF_TRACK_MESSAGE",
+        "            script",
+        "               WsfTrackMessage msg = (WsfTrackMessage)MESSAGE;",
+        "               WsfTrack trk = msg.Track();",
+        '               writeln("COOP_MSL_UPLINK ", TIME_NOW, " target=", trk.TargetName(), " source=", trk.OriginatorName());',
+        "            end_script",
+        "      end_on_message",
+        "   end_processor",
+        "end_platform_type",
+        "",
+        "weapon_effects COOP_EFFECT WSF_GRADUATED_LETHALITY",
+        "   radius_and_pk 20.0 m 1.0",
+        "end_weapon_effects",
+        "",
+        "weapon COOP_AAM WSF_EXPLICIT_WEAPON",
+        "   launched_platform_type COOP_MISSILE",
+        "   launch_delta_v 10.0 0.0 0.0 m/s",
+        "   weapon_effects COOP_EFFECT",
+        "end_weapon",
+        "",
+    ]
 
 
 def _arm_globals() -> list[str]:
@@ -1341,7 +1402,12 @@ def _artillery_block(
 
 
 def _weapon_block(
-    item: str, quantity: int, depth: int, increment: int | None = None
+    item: str,
+    quantity: int,
+    depth: int,
+    increment: int | None = None,
+    *,
+    cooperative: bool = False,
 ) -> list[str]:
     """挂载火力武器，并把总弹量分成“挂架 + 多轮装填”。
 
@@ -1362,7 +1428,7 @@ def _weapon_block(
     loaded = min(quantity, depth)
     reserve = quantity - loaded
     lines = [
-        f"   weapon {item} {MISSILE_WEAPON[item]}",
+        f"   weapon {item} {'COOP_AAM' if cooperative else MISSILE_WEAPON[item]}",
         f"      quantity {loaded}",
     ]
     if reserve > 0:
@@ -1988,6 +2054,7 @@ def _platform_type_block(
             platform.weapon_quantity,
             platform.magazine_depth,
             platform.reload_increment,
+            cooperative=platform.name in getattr(controls, "coop_shooters", frozenset()),
         )
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
     if fire_items and platform.name not in getattr(controls, "skip_shooter", frozenset()):
@@ -2200,6 +2267,11 @@ def _globals(laydown: Laydown) -> list[str]:
     # 火力构件只在真的挂载时输出，避免空工程里塞一堆没用的导弹定义
     equipment = {item for platform in laydown.platforms for item in platform.equipment}
     lines += _missile_globals(equipment)
+    if any(
+        rule.macro_key == "cooperative_engagement"
+        for rule in getattr(laydown, "behaviors", [])
+    ):
+        lines += _cooperative_globals()
     # 反辐射导弹有独立导引头与引信，不能复用 MISSILE 模板
     if "arm" in equipment:
         lines += _arm_globals()
@@ -2308,6 +2380,16 @@ def render(laydown: Laydown) -> dict[str, str]:
     event_names = list(EVENT_ENABLES)
     if getattr(laydown, "behaviors", None):
         event_names += ["SENSOR_TURNED_OFF", "SENSOR_TURNED_ON"]
+    if any(
+        rule.macro_key == "cooperative_engagement"
+        for rule in getattr(laydown, "behaviors", [])
+    ):
+        event_names += [
+            "SENSOR_TRACK_UPDATED",
+            "LOCAL_TRACK_INITIATED",
+            "LOCAL_TRACK_UPDATED",
+            "LOCAL_TRACK_DROPPED",
+        ]
     lines.append("event_output")
     lines.append("   file output/events.evt")
     lines += [f"   enable {name}" for name in event_names]

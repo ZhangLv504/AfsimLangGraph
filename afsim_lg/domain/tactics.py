@@ -224,6 +224,20 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
         verifier_kind="dynamic_sead_jamming",
         actions=(ActionSpec(op="jam_on", weapon="jammer"),),
     ),
+    TacticMacro(
+        key="cooperative_engagement",
+        tier=3,
+        aliases=("A射B导", "A 射 B 导", "协同制导", "协同接战", "协同交战", "中继制导", "CEC"),
+        requires_equipment=("radar", "comm", "aam"),
+        requires_comm=True,
+        grounding_level="exact",
+        approximation_note="A 机雷达保持关闭，B 机真实雷达持续跟踪并通过显式 uplink 更新导弹。",
+        verifier_kind="cooperative_engagement",
+        actions=(
+            ActionSpec(op="hold_fire"),
+            ActionSpec(op="engage_target", target=Selector(kind="trigger_target")),
+        ),
+    ),
 )
 
 TACTIC_MACRO_BY_KEY: dict[str, TacticMacro] = {
@@ -236,8 +250,9 @@ TIER3_GATES: dict[str, str] = {
         "已准入为 approximated，频率读取自航迹，带宽默认固定 3 MHz 并显式披露来源"
     ),
     "cooperative_engagement": (
-        "需先证明脱离 WSF_PERFECT_TRACKER 后，使用 WSF_UPLINK_PROCESSOR "
-        "完成无发射雷达照射的中段制导并命中"
+        "探针 7 已证实 A 雷达全程关闭、B 真实雷达持续跟踪、显式 "
+        "WSF_UPLINK_PROCESSOR、无 WSF_PERFECT_TRACKER、30 次中段更新并命中；"
+        "已准入为 exact，生产验收要求多次上行先于命中"
     ),
 }
 

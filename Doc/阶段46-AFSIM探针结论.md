@@ -224,7 +224,7 @@ AIR_TELEM 30 name=red_turn lat=29.9833 lon=120.035 alt=8000 speed=205.778 headin
 | S46-3 航迹共享 | **可进入实现** | 探针 3 通过；消息与航迹关联证据完整 |
 | S46-3 僚机机动掩护 | **可进入简单原型** | 探针 5 通过；但复杂队形保持、任务下发仍未验证 |
 | 动态 SEAD | **频率驱动闭环已证实；S46-5 已生产实现为 approximated** | 探针 6 读取 900 MHz 航迹频率并触发 `StartJamming`，最大 `Noise_J/N=47.3555 dB`；生产实现使用 ESM 原始航迹测频、固定/手动带宽与 J/N 验收，真实带宽读取仍未实现 |
-| A射B导 | **硬门禁已通过，可进入生产实现** | 探针 7 证明 A 雷达全程关闭、B 真实雷达持续跟踪、显式 uplink processor、无完美跟踪器、30 次中段更新与真实命中；生产代码仍未实现 |
+| A射B导 | **硬门禁已通过；S46-7 已生产实现为 exact** | 探针 7 证明 A 雷达全程关闭、B 真实雷达持续跟踪、显式 uplink processor、无完美跟踪器、30 次中段更新与真实命中；生产代码要求至少两次上行更新先于命中 |
 | `AssignTask` 强协同 | **仍需独立探针** | 本 S46-0 未测试任务消息格式与接收端执行 |
 | 动态速度剖面 | **仍需独立探针** | 已验证航路点速度语法，未验证运行中切换 |
 | 航迹关联、通信干扰、卫星中继、轨道机动 | **保持 unsupported** | 本 S46-0 未覆盖，不能凭类型存在升级 |
@@ -382,7 +382,7 @@ COOP_UPLINK_PASS
 ### 12.4 结论与边界
 
 1. **硬门禁已通过**：A 无雷达照射、B 真实雷达持续探测、显式 `WSF_UPLINK_PROCESSOR`、无 `WSF_PERFECT_TRACKER`、中段上行持续更新并最终命中，均在同一真实运行中成立。
-2. **生产状态不变**：本探针只证明 AFSIM 构型可行；`cooperative_engagement` 生产宏、编译器、渲染与验收尚未实现，当前继续 hard block。
+2. **生产状态**：S46-7 已实现 `cooperative_engagement` 生产宏、编译器、渲染与验收，当前准入为 `exact`；仅覆盖单 shooter/tracker 与单目标。
 3. **溯源限制**：融合后的 `CurrentTargetTrack.OriginatorName()` 保留发射时来源，但 `UpdateTime/UpdateCount` 随上行递增；制导处理器 debug 与 `LOCAL_TRACK_UPDATED.Source_TrackId=tracker.*` 共同证明更新来源为 B。
 4. **未覆盖**：多目标、通信丢包、干扰、相控阵扫描/视场限制、不同弹种、复杂任务下发与多平台协同；不得据本探针声明这些场景已支持。
 

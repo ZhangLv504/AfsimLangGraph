@@ -242,7 +242,7 @@ def _platform_type_block(
     for slot in ("radar", "eoir", "esm", "jammer"):
         if slot in platform.equipment:
             lines += _mount_slot(slot, platform, laydown, overrides, collector, controls)
-    lines += catalog.weapon_mounts(platform)
+    lines += catalog.weapon_mounts(platform, controls)
     if (
         set(FIRE_ITEMS) & set(platform.equipment)
         and platform.name not in getattr(controls, "skip_shooter", frozenset())
@@ -389,6 +389,16 @@ def compose(
     event_names = list(EVENT_ENABLES)
     if getattr(laydown, "behaviors", None):
         event_names += ["SENSOR_TURNED_OFF", "SENSOR_TURNED_ON"]
+    if any(
+        rule.macro_key == "cooperative_engagement"
+        for rule in getattr(laydown, "behaviors", [])
+    ):
+        event_names += [
+            "SENSOR_TRACK_UPDATED",
+            "LOCAL_TRACK_INITIATED",
+            "LOCAL_TRACK_UPDATED",
+            "LOCAL_TRACK_DROPPED",
+        ]
     main.append("event_output")
     main.append("   file output/events.evt")
     main += [f"   enable {name}" for name in event_names]

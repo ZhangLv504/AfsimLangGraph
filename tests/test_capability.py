@@ -281,14 +281,20 @@ def test_scan_emcon_requires_explicit_exit_trigger():
     assert scan("蓝方 1 艘驱逐舰关闭雷达后接近，仿真 120 秒").approximated
 
 
-def test_scan_cooperative_engagement_is_hard_unsupported():
-    """A射B导/协同制导没有中段上行探针，必须硬拦。"""
-    for requirement in (
-        "红方 1 架战斗机和 1 架预警机实施 A射B导，仿真 120 秒",
-        "蓝方 2 艘驱逐舰协同制导攻击，仿真 120 秒",
-    ):
-        report = scan(requirement)
-        assert [item.category for item in report.hard] == ["cooperative_engagement"]
+def test_scan_cooperative_engagement_is_supported_after_probe_evidence():
+    requirement = "红方 1 架战斗机和 1 架预警机实施 A射B导，仿真 120 秒"
+    report = scan(requirement)
+    assert report.hard == ()
+    assert "cooperative_engagement" not in {
+        item.category for item in report.approximated
+    }
+
+
+def test_scan_surface_cooperative_engagement_remains_hard_unsupported():
+    report = scan("蓝方 2 艘驱逐舰协同制导攻击，仿真 120 秒")
+    assert [item.category for item in report.hard] == [
+        "cooperative_engagement_domain"
+    ]
 
 
 def test_scan_dynamic_sead_is_approximated_after_probe_evidence():

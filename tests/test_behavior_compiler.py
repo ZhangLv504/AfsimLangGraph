@@ -98,6 +98,47 @@ def dynamic_sead_rule(*, bandwidth_mhz: float | None = None) -> BehaviorRule:
     )
 
 
+def make_cooperative_laydown() -> Laydown:
+    return Laydown(
+        scenario="A射B导",
+        duration_sec=90,
+        platforms=[
+            PlatformSpec(
+                name="shooter",
+                side="blue",
+                equipment=["radar", "comm", "aam"],
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=8000, speed_kts=300)],
+            ),
+            PlatformSpec(
+                name="tracker",
+                side="blue",
+                equipment=["radar", "comm"],
+                route=[Waypoint(lat=30.0, lon=120.05, alt_m=8000, speed_kts=300)],
+            ),
+            PlatformSpec(
+                name="target",
+                side="red",
+                route=[Waypoint(lat=30.05, lon=120.1, alt_m=8000, speed_kts=300)],
+            ),
+        ],
+    )
+
+
+def cooperative_rule() -> BehaviorRule:
+    return BehaviorRule(
+        id="blue_coop",
+        source_quote="蓝方A射B导",
+        actor=Selector(kind="group", platform_name="shooter"),
+        trigger=TriggerSpec(
+            type="on_in_range",
+            observer=Selector(kind="group", platform_name="tracker"),
+            target=Selector(kind="nearest_hostile", side="red"),
+        ),
+        macro_key="cooperative_engagement",
+        resolution="exact",
+    )
+
+
 def valid_payload() -> dict:
     return {
         "altitude_profiles": [
@@ -653,6 +694,87 @@ def test_render_splits_same_type_static_and_dynamic_jammers():
     )
     assert "_BRJ" in dynamic_instance
     assert "_B" not in static_instance
+
+
+def test_cooperative_controls_keep_shooter_radar_off_and_tracker_on():
+    laydown = make_cooperative_laydown()
+    laydown.behaviors = [cooperative_rule()]
+
+    controls = behavior_controls(laydown)
+
+    assert controls.coop_shooters == {"shooter"}
+    assert controls.coop_trackers == {"tracker"}
+    assert controls.radar_off == {"shooter"}
+    assert controls.skip_shooter == {"shooter"}
+    assert controls.reports_side == {"shooter", "tracker"}
+
+
+def test_compile_cooperative_engagement_uses_remote_tracks_and_uplink():
+    laydown = make_cooperative_laydown()
+    laydown.behaviors = [cooperative_rule()]
+
+    result = compile_behaviors(laydown)
+
+    assert result.errors == []
+    assert result.edited_platforms == ["shooter", "tracker"]
+    assert 'WsfSimulation.FindPlatform("tracker").MasterTrackList()' in result.fragment
+    assert "wpn.CueToTarget(trk)" in result.fragment
+    assert "wpn.Fire(trk)" in result.fragment
+    assert "WSF_UPLINK_PROCESSOR" in result.fragment
+    assert "StartUplinking(weapon, trk)" in result.fragment
+    assert result.macro_expansions[0]["parameters"] == {
+        "shooter": "shooter",
+        "tracker": "tracker",
+        "frequency_source": "tracker_radar",
+        "uplink_required": True,
+        "perfect_tracker": False,
+    }
+
+
+def test_compile_cooperative_engagement_rejects_same_actor_and_observer():
+    laydown = make_cooperative_laydown()
+    rule = cooperative_rule()
+    rule.trigger.observer = Selector(kind="group", platform_name="shooter")
+    laydown.behaviors = [rule]
+
+    result = compile_behaviors(laydown)
+
+    assert result.fragment == ""
+    assert any("唯一且不同" in error for error in result.errors)
+
+
+def test_cooperative_fallback_and_payload_add_required_equipment():
+    requirement = "蓝方A射B导攻击红方目标，仿真 90 秒"
+    laydown = make_cooperative_laydown()
+    laydown.platforms[0].equipment = ["aam"]
+    laydown.platforms[1].equipment = []
+    gateway = FakeGateway(structured=[{}, {}, {}])
+
+    payload, error = parse_behaviors(requirement, laydown, gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert payload.behaviors[0].macro_key == "cooperative_engagement"
+    apply_behavior_payload(laydown, payload, requirement)
+    assert laydown.platforms[0].equipment == ["aam", "comm", "radar"]
+    assert laydown.platforms[1].equipment == ["radar", "comm"]
+    assert compile_behaviors(laydown).errors == []
+
+
+def test_render_cooperative_engagement_uses_dedicated_missile_and_closed_radar():
+    from afsim_lg.laydown.render import render
+
+    laydown = make_cooperative_laydown()
+    laydown.behaviors = [cooperative_rule()]
+
+    main = render(laydown)["main.txt"]
+
+    assert "platform_type COOP_MISSILE" in main
+    assert "guide_to_truth false" in main
+    assert "uplink_required true" in main
+    assert "weapon aam COOP_AAM" in main
+    assert "processor shooter WSF_SCRIPT_PROCESSOR" not in main
+    assert "LOCAL_TRACK_UPDATED" in main
 
 
 def test_compile_targeted_attack_uses_slot_target_filter_and_cue_before_fire():

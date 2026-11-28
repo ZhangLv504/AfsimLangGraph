@@ -228,7 +228,7 @@ def track_proc(platform: PlatformSpec) -> Component:
     )
 
 
-def weapon_mounts(platform: PlatformSpec) -> list[str]:
+def weapon_mounts(platform: PlatformSpec, controls=None) -> list[str]:
     """武器挂载：弹量与装填是**挂载参数**，留在平台类型里，不进组件。
 
     武器类型（`weapon AAM WSF_EXPLICIT_WEAPON`）本来就在全局定义里，这条
@@ -242,6 +242,8 @@ def weapon_mounts(platform: PlatformSpec) -> list[str]:
                 platform.weapon_quantity,
                 platform.magazine_depth,
                 platform.reload_increment,
+                cooperative=platform.name
+                in getattr(controls, "coop_shooters", frozenset()),
             )
     return lines
 

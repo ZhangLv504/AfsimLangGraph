@@ -25,7 +25,7 @@ from afsim_lg.contract import ScenarioContract
 from afsim_lg.acceptance.checks import evaluate, evaluate_behaviors
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.requirement import extract_requirement_spec, write_requirement_spec
-from afsim_lg.domain.tactics import UnmappedBehavior
+from afsim_lg.domain.tactics import TACTIC_MACROS, UnmappedBehavior
 from afsim_lg.issues import (
     Issue,
     annotate_checks,
@@ -934,11 +934,28 @@ def _equipment_checks(requirement: str, laydown: Laydown) -> list[dict]:
         )
     )
 
+    required_by_behavior: dict[str, set[str]] = {}
+    for rule in laydown.behaviors:
+        macro = next(
+            (item for item in TACTIC_MACROS if item.key == rule.macro_key), None
+        )
+        if macro is None:
+            continue
+        for platform in laydown.platforms:
+            if (
+                rule.actor.platform_name == platform.name
+                or (rule.actor.kind == "side" and rule.actor.side == platform.side)
+            ):
+                required_by_behavior.setdefault(platform.name, set()).update(
+                    macro.requires_equipment
+                )
+
     invented = [
         f"{platform.name} 挂了 {item}"
         for platform in laydown.platforms
         for item in platform.equipment
         if item in EQUIPMENT_TERMS
+        and item not in required_by_behavior.get(platform.name, set())
         and not any(word in requirement for word in EQUIPMENT_TERMS[item])
     ]
     if invented:

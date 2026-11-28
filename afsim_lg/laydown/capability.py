@@ -42,9 +42,12 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "交会对接/在轨编队不在当前目录，当前只支持单星轨道与一次切向变轨",
     ),
     (
-        re.compile(r"A\s*射\s*B\s*导|协同制导|中继制导|协同交战|CEC", re.IGNORECASE),
-        "cooperative_engagement",
-        TIER3_GATES["cooperative_engagement"] + "；当前未开放",
+        re.compile(
+            r"(?:驱逐舰|舰艇|军舰|潜艇).{0,24}(?:A\s*射\s*B\s*导|协同制导|协同接战|协同交战|中继制导|CEC)",
+            re.IGNORECASE,
+        ),
+        "cooperative_engagement_domain",
+        "当前 A射B导 生产闭环只支持空中 shooter/tracker 与 aam；水面/水下协同制导未实现",
     ),
     (
         re.compile(r"(箔条|红外诱饵|有源诱饵)"),

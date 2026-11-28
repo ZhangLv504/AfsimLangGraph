@@ -986,6 +986,88 @@ def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     return _check("行为干扰", ok, detail)
 
 
+def _cooperative_engagement_check(laydown, rule, evt: EvtSummary | None, files_text: str) -> dict | None:
+    if _behavior_field(rule, "macro_key") != "cooperative_engagement":
+        return None
+    label = _rule_label(rule)
+    actors, _ = _selector_names(laydown, _behavior_field(rule, "actor"))
+    trigger = _behavior_field(rule, "trigger") or {}
+    observers, _ = _selector_names(laydown, _behavior_field(trigger, "observer"))
+    if len(actors) != 1 or len(observers) != 1 or actors == observers:
+        return _check("行为协同", False, f"{label}：shooter/tracker 必须唯一且不同")
+    shooter = next(iter(actors))
+    tracker = next(iter(observers))
+    if evt is None:
+        return _check("行为协同", False, f"{label}：证据不足，缺少 events.evt")
+
+    problems: list[str] = []
+    if "guide_to_truth false" not in files_text or "uplink_required true" not in files_text:
+        problems.append("工程缺少无完美跟踪器且 uplink_required 的 COOP_MISSILE 构型")
+    shooter_radar = [
+        row for row in evt.detect_attempts if row.get("actor") == shooter
+    ] + [
+        row for row in evt.sensor_events if row.get("actor") == shooter
+    ]
+    if shooter_radar:
+        problems.append("A 机出现雷达探测或开关机事件，未满足全程静默")
+    tracker_detections = [
+        row for row in evt.detections if row.get("actor") == tracker
+    ]
+    if not tracker_detections:
+        problems.append("B 机没有真实传感器航迹")
+
+    fires = [row for row in evt.fires if row.get("actor") == shooter]
+    if not fires:
+        problems.append("A 机没有 WEAPON_FIRED")
+        return _check("行为协同", False, f"{label}：" + "；".join(problems))
+    first_fire = min(fires, key=lambda row: row["time"])
+    if not any(row["time"] <= first_fire["time"] for row in tracker_detections):
+        problems.append("A 机发射早于 B 机首次探测")
+
+    missiles = {
+        name
+        for name, type_name in getattr(evt, "platform_types", {}).items()
+        if type_name.upper() == "COOP_MISSILE"
+    }
+    updates = [
+        row
+        for row in getattr(evt, "track_updates", [])
+        if row.get("actor") in missiles
+        and str(row.get("source_track_id") or "").startswith(f"{tracker}.")
+        and row.get("event") == "LOCAL_TRACK_UPDATED"
+    ]
+    if len(updates) < 2:
+        problems.append(f"导弹仅收到 {len(updates)} 次 B 机上行航迹更新，至少需要 2 次")
+    if updates and min(row["time"] for row in updates) < first_fire["time"]:
+        problems.append("导弹上行更新早于 A 机发射")
+
+    hits = [
+        row
+        for row in evt.hits
+        if row.get("actor") == shooter
+        and row.get("target") == first_fire.get("target")
+        and str(row.get("result") or "").upper() in {"KILLED", "DESTROYED"}
+    ]
+    if not hits:
+        problems.append("没有 A 机对发射目标的命中/毁伤事件")
+    else:
+        hit_time = min(row["time"] for row in hits)
+        if updates and max(row["time"] for row in updates) > hit_time:
+            problems.append("命中早于最后一次中段上行更新")
+
+    ok = not problems
+    if ok:
+        detail = (
+            f"{label}：{shooter} 雷达静默，{tracker} 首次探测 "
+            f"{min(row['time'] for row in tracker_detections):g}s，"
+            f"发射 {first_fire['time']:g}s，导弹收到 {len(updates)} 次上行更新，"
+            f"命中 {min(row['time'] for row in hits):g}s"
+        )
+    else:
+        detail = f"{label}：" + "；".join(dict.fromkeys(problems))
+    return _check("行为协同", ok, detail)
+
+
 def evaluate_behaviors(
     laydown,
     evt: EvtSummary | None,
@@ -1005,6 +1087,7 @@ def evaluate_behaviors(
             _emcon_check(laydown, rule, evt, files_text),
             _low_altitude_check(laydown, rule, files_text),
             _dynamic_sead_check(laydown, rule, evt),
+            _cooperative_engagement_check(laydown, rule, evt, files_text),
             *_wingman_cover_checks(laydown, rule, evt, air_samples),
         ):
             if check is not None:
