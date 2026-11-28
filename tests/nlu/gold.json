@@ -3878,7 +3878,7 @@
         }
       ],
       "unsupported_items": [
-        "动态 SEAD：需先证明 ESM 发现辐射源后能读取频率/带宽并触发 StartJamming，且 events.evt 出现 Noise_J/N >= 10 dB；当前未开放"
+        "动态 SEAD：探针 6 已证实 ESM SignalFrequency → StartJamming 且 Noise_J/N >= 10 dB；固定 3 MHz 带宽作为已接受的工程近似，生产实现待办；当前未开放"
       ],
       "duration_sec": 120,
       "note": "S46-4：动态 ESM→Jamming 闭环在独立探针前硬拦"

@@ -216,8 +216,8 @@ TACTIC_MACRO_BY_KEY: dict[str, TacticMacro] = {
 
 TIER3_GATES: dict[str, str] = {
     "dynamic_sead_jamming": (
-        "需先证明 ESM 发现辐射源后能读取频率/带宽并触发 StartJamming，"
-        "且 events.evt 出现 Noise_J/N >= 10 dB"
+        "探针 6 已证实 ESM SignalFrequency → StartJamming 且 Noise_J/N >= 10 dB；"
+        "固定 3 MHz 带宽作为已接受的工程近似，未来按干扰机配置或手动设置"
     ),
     "cooperative_engagement": (
         "需先证明脱离 WSF_PERFECT_TRACKER 后，使用 WSF_UPLINK_PROCESSOR "
