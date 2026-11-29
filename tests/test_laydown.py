@@ -23,6 +23,7 @@ from afsim_lg.laydown.pipeline import (
     validate_pipeline,
 )
 from afsim_lg.domain.rules.organization import _apply_organization_spec
+from afsim_lg.domain.rules.orbit import _apply_orbits_spec
 from afsim_lg.domain.rules.equipment import (
     _apply_fire_equipment_spec,
     _apply_indirect_range_spec,
@@ -2594,6 +2595,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
         "apply_roles": {"role", "model", "route"},
         "apply_declared_sides": {"spec.units", "spec.sides"},
         "apply_commander_hint": {"spec.units"},
+        "apply_orbits": {"spec.orbit"},
         "prune_equipment": {"spec.equipment", "role", "equipment"},
         "apply_fire_equipment": {
             "spec.equipment", "equipment", "role", "domain"
@@ -2606,6 +2608,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
         assert PASSES[name].reads == frozenset(reads), name
     assert PASSES["apply_models"].run is _apply_models_spec
     assert PASSES["apply_organization"].run is _apply_organization_spec
+    assert PASSES["apply_orbits"].run is _apply_orbits_spec
     assert PASSES["prune_equipment"].run is _prune_equipment_spec
     assert PASSES["apply_fire_equipment"].run is _apply_fire_equipment_spec
     assert PASSES["apply_negations"].run is _apply_negations_spec
@@ -3441,6 +3444,199 @@ def test_apply_orbits_uses_requirement_and_defaults():
     assert abs(platform.route[0].lat - 20.0) < 1e-6
     assert platform.orbit_alt_km == 700.0
     assert platform.orbit_incl_deg == 60.0
+
+
+_TLE_LINES = [
+    "1 20580U 90037B   20216.30423610  .00000333  00000-0  92680-5 0  9996",
+    "2 20580  28.4681 168.2117 0002666 190.3324 294.3699 15.09238375401891",
+]
+
+
+@pytest.mark.parametrize(
+    ("requirement", "base", "expected", "expected_notes"),
+    [
+        (
+            "红方 1 颗侦察卫星在轨运行，仿真 600 秒",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              orbit_alt_km=800.0, orbit_incl_deg=0.0),
+            {"point": (30.0, 120.0), "alt": 550.0, "incl": 90.0},
+            [
+                "s 未给星下点坐标，按默认任务区 30N/120E 生成",
+                "s 轨道高度取 550 km（默认值，模型给 800）",
+                "s 轨道倾角取 90 度（默认值，模型给 0）",
+            ],
+        ),
+        (
+            "红方 1 颗侦察卫星在 34 度北 119 度东上空运行，仿真 600 秒",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=30.0, lon=120.0)],
+              orbit_alt_km=800.0, orbit_incl_deg=0.0),
+            {"point": (34.0, 119.0), "alt": 550.0, "incl": 90.0},
+            [
+                "s 星下点按需求取 34N/119E（模型给 30/120）",
+                "s 轨道高度取 550 km（默认值，模型给 800）",
+                "s 轨道倾角取 90 度（默认值，模型给 0）",
+            ],
+        ),
+        (
+            "红方 1 颗侦察卫星在北纬 20 度 东经 110 度上空，"
+            "轨道高度 700 公里，倾角 60 度，仿真 600 秒",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=34.0, lon=119.0)],
+              orbit_alt_km=800.0, orbit_incl_deg=0.0),
+            {"point": (20.0, 110.0), "alt": 700.0, "incl": 60.0},
+            [
+                "s 星下点按需求取 20N/110E（模型给 34/119）",
+                "s 轨道高度取 700 km（需求给定，模型给 800）",
+                "s 轨道倾角取 60 度（需求给定，模型给 0）",
+            ],
+        ),
+        (
+            "红方 1 颗侦察卫星在 30 度北 120 度东上空，"
+            "近地点 500 公里，远地点 2000 公里，倾角 30 度",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=30.0, lon=120.0)]),
+            {"point": (30.0, 120.0), "alt": 500.0, "incl": 30.0,
+             "apo": 2000.0, "ecc": 0.0984},
+            [
+                "s 轨道高度取 500 km（需求给定，模型给 550）",
+                "s 轨道倾角取 30 度（需求给定，模型给 90）",
+                "s 椭圆轨道：近地点 500 km、远地点 2000 km（偏心率 0.0984）",
+            ],
+        ),
+        (
+            "红方 1 颗侦察卫星在 30 度北 120 度东上空，"
+            "高度 2000 到 500 公里，偏心率 0.1，倾角 30 度",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=30.0, lon=120.0)]),
+            {"point": (30.0, 120.0), "alt": 500.0, "incl": 30.0,
+             "apo": 2000.0, "ecc": 0.0984},
+            [
+                "s 轨道高度取 500 km（需求给定，模型给 550）",
+                "s 轨道倾角取 30 度（需求给定，模型给 90）",
+                "s 椭圆轨道：近地点 500 km、远地点 2000 km（偏心率 0.0984）",
+            ],
+        ),
+        (
+            "偏心率 0.1",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=30.0, lon=120.0)],
+              orbit_alt_km=500.0, orbit_incl_deg=90.0),
+            {"point": (30.0, 120.0), "alt": 550.0, "incl": 90.0, "ecc": 0.1},
+            [
+                "s 轨道高度取 550 km（默认值，模型给 500）",
+                "s 椭圆轨道：偏心率 0.1、近地点 550 km",
+            ],
+        ),
+        (
+            "红方 1 颗 GEO 定点在 110 度东上空，仿真 3600 秒",
+            P(name="s", side="red", role="satellite", domain="space",
+              route=[W(lat=34.0, lon=119.0)],
+              orbit_alt_km=800.0, orbit_incl_deg=60.0),
+            {"point": (0.0, 110.0), "alt": 35786.0, "incl": 0.0},
+            [
+                "s 按地球同步轨道部署，定点 110E",
+                "s 轨道高度取 35786 km（同步轨道，模型给 800）",
+                "s 轨道倾角取 0 度（需求给定，模型给 60）",
+            ],
+        ),
+        (
+            "红方 1 颗侦察卫星使用两行根数：\n"
+            f"{_TLE_LINES[0]}\n{_TLE_LINES[1]}\n"
+            "在 34 度北 119 度东上空，高度 700 公里，倾角 60 度，"
+            "近地点 500 公里，远地点 2000 公里，在 600 秒时变轨，速度增量 200 米每秒",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=30.0, lon=120.0), W(lat=31.0, lon=121.0)],
+              orbit_alt_km=800.0, orbit_incl_deg=0.0,
+              orbit_apo_alt_km=2000.0, orbit_ecc=0.2,
+              orbit_burn_sec=600.0, orbit_burn_dv_mps=200.0),
+            {"point": (30.0, 120.0), "alt": 800.0, "incl": 28.4681,
+             "apo": None, "ecc": 0.0, "tle": _TLE_LINES,
+             "burn": (None, None), "route_len": 2},
+            [
+                "s 按两行根数部署（20580），星下点由根数与历元决定，倾角 28.4681 度"
+            ],
+        ),
+        (
+            f"{_TLE_LINES[0]}\n{_TLE_LINES[1]}",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=30.0, lon=120.0)]),
+            {"point": (30.0, 120.0), "alt": 550.0, "incl": 28.4681,
+             "apo": None, "ecc": 0.0, "tle": _TLE_LINES,
+             "burn": (None, None)},
+            [
+                "s 按两行根数部署（20580），星下点由根数与历元决定，倾角 28.4681 度"
+            ],
+        ),
+        (
+            "红方 1 颗侦察卫星在 30 度北 120 度东上空，轨道高度 500 公里，"
+            "在 600 秒时变轨，速度增量 200 米每秒",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              route=[W(lat=30.0, lon=120.0)],
+              orbit_alt_km=550.0, orbit_incl_deg=30.0),
+            {"point": (30.0, 120.0), "alt": 500.0, "incl": 90.0,
+             "burn": (600.0, 200.0)},
+            [
+                "s 轨道高度取 500 km（需求给定，模型给 550）",
+                "s 轨道倾角取 90 度（默认值，模型给 30）",
+                "s 在 600 s 沿速度方向变轨，Δv 200 m/s",
+            ],
+        ),
+        (
+            "红方 3 颗侦察卫星在 60 度北 119 度东上空，高度 550 公里，倾角 90 度",
+            P(name="s", side="red", role="recon_satellite", domain="space",
+              count=3, route=[W(lat=30.0, lon=120.0)]),
+            {"point": (60.0, 119.0), "alt": 550.0, "incl": 90.0,
+             "spacing": 278.3, "bearing": 90.0},
+            [
+                "s 星下点按需求取 60N/119E（模型给 30/120）",
+                "s 共 3 颗，按经度 5 度均布（近似星座）",
+            ],
+        ),
+    ],
+    ids=[
+        "defaults", "subpoint", "altitude-inclination", "ellipse-perigee-apogee",
+        "ellipse-range-priority", "ellipse-eccentricity", "geo", "tle-priority",
+        "tle-standalone", "burn", "multi-satellite",
+    ],
+)
+def test_apply_orbits_spec_ignores_raw_and_matches_legacy(
+    requirement, base, expected, expected_notes
+):
+    """全部轨道分支只读 Spec，完整 Laydown（含 notes）与 legacy 逐字段一致。"""
+    spec = _spec(requirement).model_copy(
+        update={
+            "raw": (
+                "卫星 GEO 定点在 5 度西，高度 999 公里，倾角 1 度，偏心率 0.5，"
+                "在 1 秒时变轨，速度增量 1 米每秒\n"
+                f"{_TLE_LINES[0]}\n{_TLE_LINES[1]}"
+            )
+        }
+    )
+    legacy = Laydown(platforms=[base.model_copy(deep=True)])
+    actual = Laydown(platforms=[base.model_copy(deep=True)])
+
+    build._apply_orbits(legacy, requirement)
+    _apply_orbits_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    platform = actual.platforms[0]
+    assert (platform.route[0].lat, platform.route[0].lon) == expected["point"]
+    assert len(platform.route) == expected.get("route_len", 1)
+    assert platform.orbit_alt_km == expected["alt"]
+    assert platform.orbit_incl_deg == expected["incl"]
+    if "apo" in expected:
+        assert platform.orbit_apo_alt_km == expected["apo"]
+    if "ecc" in expected:
+        assert platform.orbit_ecc == expected["ecc"]
+    if "tle" in expected:
+        assert platform.orbit_tle == expected["tle"]
+    if "burn" in expected:
+        assert (platform.orbit_burn_sec, platform.orbit_burn_dv_mps) == expected["burn"]
+    if "spacing" in expected:
+        assert platform.spacing_km == expected["spacing"]
+        assert platform.spacing_bearing_deg == expected["bearing"]
+    assert actual.auto_notes == expected_notes
 
 
 def test_sanitize_drops_out_of_range_orbit_values():

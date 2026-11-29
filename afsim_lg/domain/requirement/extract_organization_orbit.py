@@ -61,7 +61,17 @@ def extract_organization(raw: str) -> list[OrganizationFact]:
 
 def extract_orbit(raw: str) -> list[OrbitFact]:
     """抽取卫星轨道参数，不补默认值。"""
-    if not any(word in raw for word in ("卫星", "空间", "轨道", "TLE", "地球同步", "近地点", "远地点", "倾角", "变轨")):
+    if (
+        not any(
+            word in raw
+            for word in (
+                "卫星", "空间", "轨道", "TLE", "地球同步", "近地点", "远地点",
+                "倾角", "变轨", "偏心率",
+            )
+        )
+        and not SPACE_GEO_RE.search(raw)
+        and not SPACE_TLE_RE.search(raw)
+    ):
         return []
     facts: list[OrbitFact] = []
     point = SPACE_POINT_RE.search(raw) or SPACE_POINT_CJK_RE.search(raw)

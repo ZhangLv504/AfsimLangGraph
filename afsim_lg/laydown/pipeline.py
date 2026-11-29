@@ -39,7 +39,7 @@ from afsim_lg.domain.rules.geometry import (
     _shift_scenario_to_water,
 )
 from afsim_lg.domain.rules.organization import _apply_organization_spec
-from afsim_lg.domain.rules.orbit import _apply_orbits
+from afsim_lg.domain.rules.orbit import _apply_orbits_spec
 from afsim_lg.domain.rules.quantities import (
     _apply_commander_hint_spec,
     _apply_declared_counts_spec,
@@ -265,7 +265,8 @@ PASSES: dict[str, Pass] = {
         writes=("route",), after=("apply_roles",),
     ),
     "apply_orbits": _pass(
-        "apply_orbits", "FIELD", _raw_adapter(_apply_orbits),
+        "apply_orbits", "FIELD", _apply_orbits_spec,
+        reads=("spec.orbit",),
         writes=("route", "orbit"), after=("fill_missing_positions",),
     ),
     "apply_declared_positions": _pass(
@@ -403,7 +404,7 @@ PIPELINE: tuple[str, ...] = tuple(PASSES)
 SEED_FIELDS = frozenset(
     {
         "spec.raw", "spec.units", "spec.sides", "spec.organization",
-        "spec.equipment", "spec.weapon_params", "platforms", "role", "model", "domain", "equipment",
+        "spec.equipment", "spec.weapon_params", "spec.orbit", "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",
         "member_roles", "altitude_profile", "behaviors", "unmapped_behaviors",
