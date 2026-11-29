@@ -45,7 +45,7 @@
 - `parse.py` 的相对关系清理、锚点环修复和漏平台补全同步改读 Spec。
 - 区域坐标只用于补位；`compare_spec.py` 的位置指标只统计 `kind=point`。
 
-### R3.7 tactics 与门禁（未提交）
+### R3.7 tactics 与门禁（`63f200c5`）
 
 - 新增 `domain/rules/tactics.py`，长僚槽位和低空剖面改读 `spec.tactics`。
 - 删除 Pipeline 最后一个原文适配器；`SEED_FIELDS` 不再包含 `spec.raw`。
@@ -90,7 +90,7 @@ R3.0–R3.7 按批提交，可逐批 `git revert`。Spec 模型变更为纯加�
 - R3.4：`9bdcfaf1`
 - R3.5：`ca5d87ad`
 - R3.6：`9c9601f8`
-- R3.7：未提交（gold 全量未完成）
+- R3.7：`63f200c5`
 
 ## 附录：`架构.md` R3 增量 diff
 
