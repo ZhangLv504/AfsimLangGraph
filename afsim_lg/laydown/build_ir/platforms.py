@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+from afsim_lg.catalog import build as build_component
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
-from afsim_lg.laydown.platforms import PlatformModel, model_by_key
+from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.build_ir.common import DEFAULT_ARM_RANGE_KM, DEFAULT_ATGM_RANGE_KM, DEFAULT_FIRE_GAP_SEC, DEFAULT_GUN_RANGE_KM, DEFAULT_SPAA_RANGE_KM, DEFAULT_TBM_RANGE_KM, DEFAULT_WEAPON_RANGE_KM, FIRE_ITEMS, MISSILE_LAUNCH_ENVELOPE_KM, ROCKET_SALVO, _route_block, _route_with_profile, artillery_table, instance_names, mortar_table, mover_of, rocket_table, to_dms, total_instances, type_name
 from afsim_lg.laydown.build_ir.globals import _model_signature_name
-from afsim_lg.laydown.build_ir.weapons import _artillery_block, _artillery_weapon_block, _shooter_block, _weapon_block
-from afsim_lg.laydown.build_ir.sensors import _comm_block, _eoir_block, _esm_block, _jammer_block, _radar_block, _track_processor
+from afsim_lg.laydown.build_ir.weapons import _artillery_block
 from afsim_lg.laydown.build_ir.space import _space_instance_block, _space_type_block
 
 
@@ -37,25 +37,34 @@ def _platform_type_block(
 
     if "radar" in platform.equipment:
         # 探测距离优先级：需求全局 > 机型指标 > 模板默认 80 nm
-        lines += _radar_block(
-            frequency_mhz,
-            range_km or (model.radar_range_km if model else None),
-            reports_side=platform.name in getattr(controls, "reports_side", frozenset()),
-            initially_on=platform.name not in getattr(controls, "radar_off", frozenset()),
-        )
+        lines += build_component(
+            "radar",
+            {
+                "range_km": range_km or (model.radar_range_km if model else None),
+                "frequency_mhz": frequency_mhz,
+                "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+                "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
+            },
+        ).lines
     if "eoir" in platform.equipment:
-        lines += _eoir_block()
+        lines += build_component("eoir").lines
     if "esm" in platform.equipment:
-        lines += _esm_block(
-            frequency_mhz,
-            reports_side=platform.name in getattr(controls, "reports_side", frozenset()),
-        )
+        lines += build_component(
+            "esm",
+            {
+                "frequency_mhz": frequency_mhz,
+                "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+            },
+        ).lines
     if "jammer" in platform.equipment:
-        lines += _jammer_block(
-            frequency_mhz,
-            auto_start=platform.name
-            not in getattr(controls, "skip_static_jammer", frozenset()),
-        )
+        lines += build_component(
+            "jammer",
+            {
+                "frequency_mhz": frequency_mhz,
+                "auto_start": platform.name
+                not in getattr(controls, "skip_static_jammer", frozenset()),
+            },
+        ).lines
     # arm 优先：同一平台挂了反辐射弹时，shooter 必须先按 arm 组脚本
     fire_items = sorted(
         (item for item in FIRE_ITEMS if item in platform.equipment),
@@ -64,19 +73,25 @@ def _platform_type_block(
     if "mortar" in platform.equipment:
         # 迫击炮走隐式武器 + 按坐标射击，与榴弹炮同链路但射表族不同
         table = mortar_table(platform.weapon_range_km)
-        lines += _artillery_weapon_block(table)
+        lines += build_component(
+            "mortar", {"weapon_range_km": platform.weapon_range_km}
+        ).lines
         lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     if "rocket" in platform.equipment:
         # 火箭炮与管式炮共用隐式武器链路，但表是 elevation 三列、且要齐射
         table = rocket_table(platform.weapon_range_km)
-        lines += _artillery_weapon_block(table)
+        lines += build_component(
+            "rocket", {"weapon_range_km": platform.weapon_range_km}
+        ).lines
         lines += _artillery_block(
             table, platform.weapon_range_km or table.max_km, ROCKET_SALVO
         )
     if "artillery" in platform.equipment:
         # 间瞄与直瞄/导弹是两套武器模型：射表 + 隐式武器 + 按坐标齐射
         table = artillery_table(platform.weapon_range_km)
-        lines += _artillery_weapon_block(table)
+        lines += build_component(
+            "artillery", {"weapon_range_km": platform.weapon_range_km}
+        ).lines
         lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     # 直瞄火炮的交战距离由炮口决定，不能沿用导弹的 12 km 默认值
     default_range_km = (
@@ -94,13 +109,16 @@ def _platform_type_block(
     )
     weapon_range_m = (platform.weapon_range_km or default_range_km) * 1000.0
     for item in fire_items:
-        lines += _weapon_block(
+        lines += build_component(
             item,
-            platform.weapon_quantity,
-            platform.magazine_depth,
-            platform.reload_increment,
-            cooperative=platform.name in getattr(controls, "coop_shooters", frozenset()),
-        )
+            {
+                "quantity": platform.weapon_quantity,
+                "depth": platform.magazine_depth,
+                "increment": platform.reload_increment,
+                "cooperative": platform.name in getattr(controls, "coop_shooters", frozenset()),
+                "weapon_range_km": platform.weapon_range_km,
+            },
+        ).lines
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
     if fire_items and platform.name not in getattr(controls, "skip_shooter", frozenset()):
         primary = fire_items[0]
@@ -127,14 +145,17 @@ def _platform_type_block(
             if primary == "atgm"
             else DEFAULT_FIRE_GAP_SEC
         )
-        lines += _shooter_block(
-            primary,
-            weapon_range_m,
-            envelope_km,
-            omni=direct or primary == "atgm",
-            emitter_only=anti_radiation,
-            fire_gap_sec=fire_gap_sec,
-        )
+        lines += build_component(
+            "shooter",
+            {
+                "item": primary,
+                "range_m": weapon_range_m,
+                "envelope_km": envelope_km,
+                "omni": direct or primary == "atgm",
+                "emitter_only": anti_radiation,
+                "fire_gap_sec": fire_gap_sec,
+            },
+        ).lines
     # 所有会产生航迹的传感器都要挂处理器：esm/eoir 的 internal_link 直接指向
     # track_proc，只按 radar/comm 判断会让“只挂电子侦察的对抗站”报
     # `Platform part unable to link`，检测结果进不了航迹。
@@ -143,9 +164,18 @@ def _platform_type_block(
     if platform.commander or {"radar", "comm", "esm", "eoir"} & set(
         platform.equipment
     ):
-        lines += _track_processor(platform)
+        lines += build_component(
+            "track_proc",
+            {
+                "side": platform.side,
+                "reporting": platform.commander or "comm" in platform.equipment,
+            },
+        ).lines
     if "comm" in platform.equipment or platform.commander:
-        lines += _comm_block(platform)
+        lines += build_component(
+            "comm",
+            {"side": platform.side, "commander": platform.commander},
+        ).lines
 
     lines.append("end_platform_type")
     return lines

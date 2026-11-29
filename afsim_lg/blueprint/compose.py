@@ -29,6 +29,8 @@ from afsim_lg.afsim_ir import (
     parse_type_components,
     serialize_blueprint,
 )
+from afsim_lg.catalog import build as build_component
+from afsim_lg.catalog import default_for, get as get_component
 from afsim_lg.blueprint import catalog
 from afsim_lg.blueprint.customer import CustomerComponent
 from afsim_lg.config import get_settings, render_mode
@@ -104,6 +106,44 @@ def _scene_weapon_range(platform: PlatformSpec) -> float:
     return (DEFAULT_GUN_RANGE_KM if direct else DEFAULT_WEAPON_RANGE_KM) * 1000.0
 
 
+def _component_for_slot(slot: str, platform: PlatformSpec, laydown: Laydown, controls=None) -> IRComponent:
+    if slot in {"radar", "eoir", "esm", "jammer"}:
+        definition = default_for(slot, platform.domain)
+    else:
+        definition = get_component(slot)
+    if slot == "radar":
+        params = {
+            "range_km": _scene_radar_range(laydown, platform),
+            "frequency_mhz": laydown.radar_frequency_mhz,
+            "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+            "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
+        }
+    elif slot == "esm":
+        params = {
+            "frequency_mhz": laydown.radar_frequency_mhz,
+            "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+        }
+    elif slot == "jammer":
+        params = {
+            "frequency_mhz": laydown.radar_frequency_mhz,
+            "auto_start": platform.name
+            not in getattr(controls, "skip_static_jammer", frozenset()),
+        }
+    elif slot == "track_proc":
+        params = {
+            "side": platform.side,
+            "reporting": "comm" in platform.equipment or platform.commander,
+        }
+    elif slot == "shooter":
+        params = {
+            "item": next(item for item in FIRE_ITEMS if item in platform.equipment),
+            "range_m": _scene_weapon_range(platform),
+        }
+    else:
+        params = {}
+    return build_component(definition.key, params).component
+
+
 class _Collector:
     """组件收集器：同 key 必须同文本，否则是参数指纹漏了字段。"""
 
@@ -144,18 +184,11 @@ def _resolve_base(
                 f"可用 {DEFAULT_BASE} 或已生成的组件：{collector.keys()}"
             )
         return override.base or ""
-    if slot == "radar":
-        component = catalog.radar(
-            _scene_radar_range(laydown, template), laydown.radar_frequency_mhz
-        )
-    elif slot == "eoir":
-        component = catalog.eoir()
-    elif slot == "esm":
-        component = catalog.esm(laydown.radar_frequency_mhz)
-    else:
+    if slot not in {"radar", "eoir", "esm"}:
         raise ValueError(
             f"槽位「{slot}」不支持 base=default，请写明确的组件类型名"
         )
+    component = _component_for_slot(slot, template, laydown)
     collector(component)
     return component.key
 
@@ -180,35 +213,7 @@ def _mount_slot(
         }[slot]
         keyword = "sensor" if slot in {"radar", "eoir", "esm"} else "processor"
         return [f"   {keyword} {instance} {override.type_name}", f"   end_{keyword}"]
-    if slot == "radar":
-        component = catalog.radar(
-            _scene_radar_range(laydown, platform),
-            laydown.radar_frequency_mhz,
-            reports_side=platform.name in getattr(controls, "reports_side", frozenset()),
-            initially_on=platform.name not in getattr(controls, "radar_off", frozenset()),
-        )
-    elif slot == "eoir":
-        component = catalog.eoir()
-    elif slot == "esm":
-        component = catalog.esm(
-            laydown.radar_frequency_mhz,
-            reports_side=platform.name in getattr(controls, "reports_side", frozenset()),
-        )
-    elif slot == "jammer":
-        component = catalog.jammer(
-            laydown.radar_frequency_mhz,
-            auto_start=platform.name
-            not in getattr(controls, "skip_static_jammer", frozenset()),
-        )
-    elif slot == "track_proc":
-        component = catalog.track_proc(platform)
-    elif slot == "shooter":
-        item = next(
-            item for item in FIRE_ITEMS if item in platform.equipment
-        )
-        component = catalog.shooter(item, _scene_weapon_range(platform))
-    else:  # pragma: no cover - 槽位是常量集合，走不到这里
-        raise ValueError(f"未知槽位 {slot}")
+    component = _component_for_slot(slot, platform, laydown, controls)
     return collector(component)
 
 
