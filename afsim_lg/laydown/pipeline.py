@@ -20,22 +20,22 @@ from afsim_lg.domain.rules.equipment import (
     _resolve_tbm_mix,
 )
 from afsim_lg.domain.rules.geometry import (
-    _apply_declared_positions,
-    _apply_detour,
-    _apply_engagement_geometry,
+    _apply_declared_positions_spec,
+    _apply_detour_spec,
+    _apply_engagement_geometry_spec,
     _apply_explicit_heading,
-    _apply_formation_spacing,
-    _apply_ordinal_relative,
-    _apply_patrol,
-    _apply_requirement_geometry,
-    _apply_turns,
-    _avoid_formation_overlap,
+    _apply_formation_spacing_spec,
+    _apply_ordinal_relative_spec,
+    _apply_patrol_spec,
+    _apply_requirement_geometry_spec,
+    _apply_turns_spec,
+    _avoid_formation_overlap_spec,
     _clean_routes,
-    _fill_missing_positions,
-    _normalize_headings,
+    _fill_missing_positions_spec,
+    _normalize_headings_spec,
     _nudge_route_off_land,
-    _prune_heading,
-    _separate_coincident,
+    _prune_heading_spec,
+    _separate_coincident_spec,
     _shift_scenario_to_water,
 )
 from afsim_lg.domain.rules.organization import _apply_organization_spec
@@ -260,7 +260,8 @@ PASSES: dict[str, Pass] = {
         writes=("commander",), after=("apply_declared_sides",),
     ),
     "fill_missing_positions": _pass(
-        "fill_missing_positions", "FIELD", _raw_adapter(_fill_missing_positions),
+        "fill_missing_positions", "FIELD", _fill_missing_positions_spec,
+        reads=("spec.positions",),
         writes=("route",), after=("apply_roles",),
     ),
     "apply_orbits": _pass(
@@ -269,11 +270,13 @@ PASSES: dict[str, Pass] = {
         writes=("route", "orbit"), after=("fill_missing_positions",),
     ),
     "apply_declared_positions": _pass(
-        "apply_declared_positions", "FIELD", _raw_adapter(_apply_declared_positions),
+        "apply_declared_positions", "FIELD", _apply_declared_positions_spec,
+        reads=("spec.positions",),
         writes=("route", "relative"), after=("apply_orbits",),
     ),
     "prune_heading": _pass(
-        "prune_heading", "FIELD", _raw_adapter(_prune_heading),
+        "prune_heading", "FIELD", _prune_heading_spec,
+        reads=("spec.motion",),
         writes=("heading", "route"), after=("apply_declared_positions",),
     ),
     "prune_equipment": _pass(
@@ -315,7 +318,8 @@ PASSES: dict[str, Pass] = {
         after=("apply_fire_equipment",),
     ),
     "apply_formation_spacing": _pass(
-        "apply_formation_spacing", "FIELD", _raw_adapter(_apply_formation_spacing),
+        "apply_formation_spacing", "FIELD", _apply_formation_spacing_spec,
+        reads=("spec.relations",),
         writes=("formation",), after=("apply_waves",),
     ),
     "clean_routes": _pass(
@@ -323,27 +327,28 @@ PASSES: dict[str, Pass] = {
         reads=("route",), writes=("route",), after=("apply_formation_spacing",),
     ),
     "separate_coincident": _pass(
-        "separate_coincident", "FIELD", _raw_adapter(_separate_coincident),
-        reads=("route",), writes=("route",), after=("clean_routes",),
+        "separate_coincident", "FIELD", _separate_coincident_spec,
+        reads=("spec.relations", "route"), writes=("route",), after=("clean_routes",),
     ),
     "apply_requirement_geometry": _pass(
-        "apply_requirement_geometry", "FIELD", _raw_adapter(_apply_requirement_geometry),
-        reads=("route", "relative"), writes=("route", "relative"),
+        "apply_requirement_geometry", "FIELD", _apply_requirement_geometry_spec,
+        reads=("spec.relations", "route", "relative"), writes=("route", "relative"),
         after=("separate_coincident",),
     ),
     "avoid_formation_overlap": _pass(
-        "avoid_formation_overlap", "FIELD", _raw_adapter(_avoid_formation_overlap),
-        reads=("route", "formation"), writes=("route",),
+        "avoid_formation_overlap", "FIELD", _avoid_formation_overlap_spec,
+        reads=("spec.relations", "route", "formation"), writes=("route",),
         after=("apply_requirement_geometry",),
     ),
     "apply_engagement_geometry": _pass(
-        "apply_engagement_geometry", "FIELD", _raw_adapter(_apply_engagement_geometry),
-        reads=("route", "relative", "weapon"), writes=("route", "heading"),
+        "apply_engagement_geometry", "FIELD", _apply_engagement_geometry_spec,
+        reads=("spec.relations", "spec.equipment", "spec.motion", "route", "relative", "weapon"),
+        writes=("route", "heading"),
         after=("avoid_formation_overlap",),
     ),
     "apply_ordinal_relative": _pass(
-        "apply_ordinal_relative", "FIELD", _raw_adapter(_apply_ordinal_relative),
-        reads=("route", "relative"), writes=("route", "relative"),
+        "apply_ordinal_relative", "FIELD", _apply_ordinal_relative_spec,
+        reads=("spec.relations", "route", "relative"), writes=("route", "relative"),
         after=("apply_engagement_geometry",),
     ),
     "apply_indirect_range": _pass(
@@ -361,23 +366,23 @@ PASSES: dict[str, Pass] = {
         after=("shift_scenario_to_water",),
     ),
     "normalize_headings": _pass(
-        "normalize_headings", "FIELD", _raw_adapter(_normalize_headings),
-        reads=("route", "heading"), writes=("heading",),
+        "normalize_headings", "FIELD", _normalize_headings_spec,
+        reads=("spec.relations", "route", "heading"), writes=("heading",),
         after=("apply_explicit_heading",),
     ),
     "apply_turns": _pass(
-        "apply_turns", "FIELD", _raw_adapter(_apply_turns),
-        reads=("route", "heading"), writes=("route",),
+        "apply_turns", "FIELD", _apply_turns_spec,
+        reads=("spec.motion", "route", "heading"), writes=("route",),
         after=("normalize_headings",),
     ),
     "apply_patrol": _pass(
-        "apply_patrol", "FIELD", _raw_adapter(_apply_patrol),
-        reads=("route", "heading", "speed"), writes=("route",),
+        "apply_patrol", "FIELD", _apply_patrol_spec,
+        reads=("spec.motion", "route", "heading", "speed"), writes=("route",),
         after=("apply_turns",),
     ),
     "apply_detour": _pass(
-        "apply_detour", "FIELD", _raw_adapter(_apply_detour),
-        reads=("route", "heading"), writes=("route",), after=("apply_patrol",),
+        "apply_detour", "FIELD", _apply_detour_spec,
+        reads=("spec.motion", "route", "heading"), writes=("route",), after=("apply_patrol",),
     ),
     "nudge_route_off_land": _pass(
         "nudge_route_off_land", "FIELD", _layout_only(_nudge_route_off_land),
@@ -405,6 +410,7 @@ SEED_FIELDS = frozenset(
     {
         "spec.raw", "spec.units", "spec.sides", "spec.organization",
         "spec.equipment", "spec.weapon_params", "spec.orbit", "spec.timing", "spec.motion",
+        "spec.positions", "spec.relations",
         "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",

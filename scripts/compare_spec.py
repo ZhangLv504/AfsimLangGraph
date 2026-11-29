@@ -301,6 +301,7 @@ def _category_metrics(case: dict, spec: RequirementSpec, spec_counts: dict, rule
         spec_positions = [
             {**item.model_dump(), "role": item.role_key}
             for item in spec.positions
+            if item.kind == "point"
         ]
         metrics["positions"] = {
             "spec": _position_metric(spec_positions, gold_positions),

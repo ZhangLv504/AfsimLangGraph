@@ -103,6 +103,8 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                         "requested_items": requested_items,
                         "ground_attack": ground_attack,
                         "fire": fire,
+                        "phrase": term,
+                        "fire_position": start + position if fire else None,
                     },
                     ref=(
                         source_ref(raw, start, end)
@@ -138,6 +140,8 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                         "requested_items": requested_items,
                         "ground_attack": ground_attack,
                         "fire": fire,
+                        "phrase": term,
+                        "fire_position": start + position if fire else None,
                     },
                     ref=source_ref(raw, start + position, start + position + len(term)),
                     side_ref=side_ref(raw, start + position),
@@ -182,6 +186,8 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                             "requested_items": requested_items,
                             "ground_attack": ground_attack,
                             "fire": True,
+                            "phrase": term,
+                            "fire_position": absolute,
                         },
                         ref=source_ref(raw, start, end),
                         side_ref=side_ref(raw, absolute),

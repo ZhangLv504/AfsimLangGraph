@@ -3,10 +3,12 @@
 import math
 import re
 
+from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.rules.orbit import SPACE_POINT_CJK_RE, SPACE_POINT_RE
 from afsim_lg.domain.rules.quantities import (
     SIDE_WORDS,
     _declared_units,
+    _declared_units_from_spec,
     _role_of_platform,
     _side_before,
 )
@@ -239,7 +241,13 @@ def _break_anchor_cycles(laydown: Laydown, requirement: str) -> None:
     side = _side_before(requirement, match.start())
     if not side:
         return
-    lat, lon = float(match.group(1)), float(match.group(2))
+    _break_anchor_cycles_at(laydown, side, float(match.group(1)), float(match.group(2)))
+
+
+def _break_anchor_cycles_at(
+    laydown: Laydown, side: str, lat: float, lon: float
+) -> None:
+    """用已抽取的绝对坐标解开互为锚点的两方。"""
     by_name = {platform.name: platform for platform in laydown.platforms}
     for platform in laydown.platforms:
         relative = platform.relative
@@ -259,6 +267,29 @@ def _break_anchor_cycles(laydown: Laydown, requirement: str) -> None:
         )
 
 
+def _break_anchor_cycles_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版锚点环修复；只消费坐标事实的结构化字段。"""
+    fact = next(
+        (
+            item
+            for item in sorted(spec.positions, key=lambda fact: fact.ref.start)
+            if item.value.get("source_pattern") == "space_point"
+        ),
+        None,
+    ) or next(
+        (
+            item
+            for item in sorted(spec.positions, key=lambda fact: fact.ref.start)
+            if item.value.get("source_pattern") == "space_point_cjk"
+        ),
+        None,
+    )
+    if fact is None or fact.side is None:
+        return
+    value = fact.value
+    _break_anchor_cycles_at(laydown, fact.side, value["lat"], value["lon"])
+
+
 def _add_declared_platform(
     laydown: Laydown,
     side: str,
@@ -267,6 +298,8 @@ def _add_declared_platform(
     count: int,
     reference: PlatformSpec | None,
     requirement: str = "",
+    *,
+    point: tuple[float, float] | None = None,
 ) -> PlatformSpec:
     """按需求补一台模型漏掉的平台，位置对齐同方参考平台。
 
@@ -297,6 +330,8 @@ def _add_declared_platform(
     route: list[Waypoint] = []
     if reference is not None and reference.route:
         route = [point.model_copy() for point in reference.route]
+    elif point is not None:
+        route = [Waypoint(lat=point[0], lon=point[1])]
     else:
         match = DECLARED_POINT_RE.search(requirement or laydown.scenario)
         if match:
@@ -351,7 +386,24 @@ def _complete_declared_units(laydown: Laydown, requirement: str) -> None:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
-    units = _declared_units(requirement)
+    match = DECLARED_POINT_RE.search(requirement or laydown.scenario)
+    point = (
+        (
+            float(match.group(1)) * (1.0 if match.group(2) == "北" else -1.0),
+            float(match.group(3)) * (1.0 if match.group(4) == "东" else -1.0),
+        )
+        if match
+        else None
+    )
+    _complete_declared_units_core(laydown, _declared_units(requirement), point)
+
+
+def _complete_declared_units_core(
+    laydown: Laydown,
+    units: list[tuple[str, str, str | None, int]],
+    point: tuple[float, float] | None,
+) -> None:
+    """按已抽取单位与坐标补齐声明，legacy 与 Spec 共用应用核心。"""
     if not units:
         return
     for side, role_key, model_key, count in units:
@@ -392,7 +444,7 @@ def _complete_declared_units(laydown: Laydown, requirement: str) -> None:
                 spare = over.count - count
                 over.count = count
                 _add_declared_platform(
-                    laydown, side, role, None, spare, over, requirement
+                    laydown, side, role, None, spare, over, point=point
                 )
                 laydown.auto_notes.append(
                     f"{over.name} 声明了 {count + spare} 个{model_key}，"
@@ -422,7 +474,7 @@ def _complete_declared_units(laydown: Laydown, requirement: str) -> None:
                 split.count = count
                 split.model = model_key
                 _add_declared_platform(
-                    laydown, side, role, None, spare, split, requirement
+                    laydown, side, role, None, spare, split, point=point
                 )
                 laydown.auto_notes.append(
                     f"{split.name} 一条声明合并了多个型号，按需求拆为 "
@@ -450,7 +502,7 @@ def _complete_declared_units(laydown: Laydown, requirement: str) -> None:
                 model_key,
                 count,
                 members[0] if members else None,
-                requirement,
+                point=point,
             )
             continue
         # 只到角色：已经有这个角色的声明时，数量由 `_apply_declared_counts` 负责
@@ -458,8 +510,21 @@ def _complete_declared_units(laydown: Laydown, requirement: str) -> None:
             continue
         peers = laydown.of_side(side)
         _add_declared_platform(
-            laydown, side, role, None, count, peers[0] if peers else None, requirement
+            laydown, side, role, None, count, peers[0] if peers else None, point=point
         )
+
+
+def _complete_declared_units_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版声明补全；单位与兜底坐标均来自结构化事实。"""
+    fact = next(
+        (item for item in sorted(spec.positions, key=lambda fact: fact.ref.start)
+         if item.kind == "point"),
+        None,
+    )
+    point = (fact.value["lat"], fact.value["lon"]) if fact is not None else None
+    _complete_declared_units_core(
+        laydown, _declared_units_from_spec(spec), point
+    )
 
 
 def _normalize_anchors(laydown: Laydown) -> None:
@@ -558,6 +623,11 @@ def _separate_coincident(laydown: Laydown, requirement: str) -> None:
     """
     if _separation_targets(requirement):
         return
+    _separate_coincident_core(laydown)
+
+
+def _separate_coincident_core(laydown: Laydown) -> None:
+    """无显式几何关系时的默认重合分离。"""
     placed = resolve_routes(laydown)
     for index, platform in enumerate(laydown.platforms):
         if platform.relative or platform.domain == "space":
@@ -588,6 +658,22 @@ def _separate_coincident(laydown: Laydown, requirement: str) -> None:
                 f"{platform.name} 与 {other.name} 初始重合，"
                 f"已按 {DEFAULT_SEPARATION_KM:g} km 默认间隔分开"
             )
+
+
+def _separation_facts(spec: RequirementSpec) -> list:
+    """按 legacy 距离扫描顺序返回显式部署间距事实。"""
+    return [
+        fact
+        for fact in sorted(spec.relations, key=lambda item: item.ref.start)
+        if fact.value.get("separation_target") is True
+    ]
+
+
+def _separate_coincident_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版重合分离；显式间距只读关系事实。"""
+    if _separation_facts(spec):
+        return
+    _separate_coincident_core(laydown)
 
 
 # 重建航路时的航段长度：只要方向对，长度够 AFSIM 算出速度矢量即可
@@ -633,7 +719,11 @@ def _fill_missing_positions(laydown: Laydown, requirement: str) -> None:
     match = SPACE_POINT_RE.search(requirement) or SPACE_POINT_CJK_RE.search(requirement)
     if not match:
         return
-    lat, lon = float(match.group(1)), float(match.group(2))
+    _fill_missing_positions_at(laydown, float(match.group(1)), float(match.group(2)))
+
+
+def _fill_missing_positions_at(laydown: Laydown, lat: float, lon: float) -> None:
+    """把无位置、无相对关系的非卫星平台落到给定区域。"""
     for platform in laydown.platforms:
         if platform.domain == "space" or platform.route or platform.relative:
             continue
@@ -641,6 +731,20 @@ def _fill_missing_positions(laydown: Laydown, requirement: str) -> None:
         laydown.auto_notes.append(
             f"{platform.name} 未给位置，按需求区域 {lat:g}N/{lon:g}E 落位"
         )
+
+
+def _fill_missing_positions_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版区域补位；保持标准坐标先于中文坐标的 legacy 口径。"""
+    positions = sorted(spec.positions, key=lambda fact: fact.ref.start)
+    fact = next(
+        (item for item in positions if item.value.get("source_pattern") == "space_point"),
+        None,
+    ) or next(
+        (item for item in positions if item.value.get("source_pattern") == "space_point_cjk"),
+        None,
+    )
+    if fact is not None:
+        _fill_missing_positions_at(laydown, fact.value["lat"], fact.value["lon"])
 
 
 def _enemy_bearing(
@@ -722,7 +826,11 @@ def _prune_heading(laydown: Laydown, requirement: str) -> None:
     ]
     if len(phrases) != 1:
         return
-    side = _side_before(requirement, phrases[0].start())
+    _prune_heading_side(laydown, _side_before(requirement, phrases[0].start()))
+
+
+def _prune_heading_side(laydown: Laydown, side: str | None) -> None:
+    """清掉非点名阵营模型自填的绝对朝向。"""
     if not side:
         return
     for platform in laydown.platforms:
@@ -731,6 +839,16 @@ def _prune_heading(laydown: Laydown, requirement: str) -> None:
             laydown.auto_notes.append(
                 f"{platform.name} 不是需求点名朝向的一方，已清空 heading_deg"
             )
+
+
+def _prune_heading_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版朝向裁剪；只统计绝对朝向事实，不计路线提示。"""
+    headings = [
+        fact for fact in spec.motion
+        if fact.kind == "heading" and fact.value.get("route_only") is not True
+    ]
+    if len(headings) == 1:
+        _prune_heading_side(laydown, headings[0].side)
 
 
 def _apply_explicit_heading(laydown: Laydown) -> None:
@@ -770,7 +888,13 @@ def _normalize_headings(laydown: Laydown, requirement: str) -> None:
     )
     if not relation or len(laydown.sides) < 2:
         return
-    word, kind = relation
+    _normalize_headings_core(laydown, *relation)
+
+
+def _normalize_headings_core(
+    laydown: Laydown, word: str, kind: str
+) -> None:
+    """按相对运动种类与当前实例位置重建双方航路。"""
     routes = resolve_routes(laydown)
     starts: dict[str, Waypoint] = {}
     for platform in laydown.platforms:
@@ -802,6 +926,21 @@ def _normalize_headings(laydown: Laydown, requirement: str) -> None:
         laydown.auto_notes.append(
             f"{platform.name} 按“{word}”设定航向 {heading:.0f}°"
         )
+
+
+def _normalize_headings_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版相对航向；运动词、种类与优先级均来自关系 value。"""
+    fact = min(
+        (item for item in spec.relations if item.value.get("motion") is not None),
+        key=lambda item: item.value["heading_rank"],
+        default=None,
+    )
+    if fact is not None and len(laydown.sides) >= 2:
+        value = fact.value
+        kind = {"head_on": "opposite", "pursuit": "same", "diverge": "diverge"}[
+            value["motion"]
+        ]
+        _normalize_headings_core(laydown, value["phrase"], kind)
 
 
 # “前者/后者”是顺序指代：指代对象由前一小句的并列顺序决定，不由模型猜
@@ -863,44 +1002,88 @@ def _apply_ordinal_relative(laydown: Laydown, requirement: str) -> None:
         position = 0 if word == "前者" else 1
         if position >= len(entities):
             continue
-        target_role = role_by_key(entities[position])
-        other_role = role_by_key(entities[1 - position]) if len(entities) > 1 else None
-        if target_role is None:
+        distance = DISTANCE_RE.search(clause)
+        direction = next((item for item in ORDINAL_BEARING if item in clause), None)
+        if distance is None or direction is None:
             continue
-        target = next(
+        _apply_ordinal_relative_core(
+            laydown,
+            word,
+            entities[position],
+            entities[1 - position] if len(entities) > 1 else None,
+            ORDINAL_BEARING[direction],
+            float(distance.group(1)),
+            distance.group(1),
+        )
+
+
+def _apply_ordinal_relative_core(
+    laydown: Laydown,
+    word: str,
+    target_role_key: str,
+    anchor_role_key: str | None,
+    relative_bearing: float,
+    distance_km: float,
+    distance_text: str,
+) -> None:
+    """把已解析的 ordinal 指代与相对方位落到部署结构。"""
+    target_role = role_by_key(target_role_key)
+    other_role = role_by_key(anchor_role_key) if anchor_role_key else None
+    if target_role is None:
+        return
+    target = next(
+        (
+            platform
+            for platform in laydown.platforms
+            if (role_by_key(platform.role) or role_by_name(platform.name)) is target_role
+        ),
+        None,
+    )
+    anchor = (
+        next(
             (
                 platform
                 for platform in laydown.platforms
-                if (role_by_key(platform.role) or role_by_name(platform.name)) is target_role
+                if (role_by_key(platform.role) or role_by_name(platform.name)) is other_role
             ),
             None,
         )
-        anchor = (
-            next(
-                (
-                    platform
-                    for platform in laydown.platforms
-                    if (role_by_key(platform.role) or role_by_name(platform.name)) is other_role
-                ),
-                None,
-            )
-            if other_role
-            else None
-        )
-        distance = DISTANCE_RE.search(clause)
-        direction = next((item for item in ORDINAL_BEARING if item in clause), None)
-        if not target or not anchor or not distance or direction is None:
+        if other_role
+        else None
+    )
+    if not target or not anchor:
+        return
+    heading = _platform_heading(anchor)
+    bearing = (heading + relative_bearing) % 360.0
+    target.relative = RelativePlacement(
+        anchor=anchor.name,
+        bearing_deg=bearing,
+        distance_km=distance_km,
+    )
+    laydown.auto_notes.append(
+        f"{target.name} 按“{word}”绑定到 {anchor.name} 的 "
+        f"{bearing:.0f}° / {distance_text} km"
+    )
+
+
+def _apply_ordinal_relative_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版 ordinal 相对部署；指代、方位与距离只读关系 value。"""
+    for fact in sorted(spec.relations, key=lambda item: item.ref.start):
+        if fact.relation != "ordinal":
             continue
-        heading = _platform_heading(anchor)
-        bearing = (heading + ORDINAL_BEARING[direction]) % 360.0
-        target.relative = RelativePlacement(
-            anchor=anchor.name,
-            bearing_deg=bearing,
-            distance_km=float(distance.group(1)),
-        )
-        laydown.auto_notes.append(
-            f"{target.name} 按“{word}”绑定到 {anchor.name} 的 "
-            f"{bearing:.0f}° / {distance.group(1)} km"
+        value = fact.value
+        distance = value.get("distance_km")
+        bearing = value.get("bearing_deg")
+        if distance is None or bearing is None or not value.get("subject_role"):
+            continue
+        _apply_ordinal_relative_core(
+            laydown,
+            value["phrase"],
+            value["subject_role"],
+            value.get("anchor_role"),
+            bearing,
+            distance,
+            value.get("distance_text") or f"{distance:g}",
         )
 
 
@@ -946,10 +1129,17 @@ def _avoid_formation_overlap(laydown: Laydown, requirement: str) -> None:
         requirement: 用户原始需求。
     """
     targets = _separation_targets(requirement)
-    required = targets[0][0] if targets else MIN_ENGAGEMENT_GAP_KM
-    # 需求给了方位就沿该方位外推：「需求方位」检查按方位角核对，
-    # 沿“到最近实例的连线”外推会把 90° 推成 30°（踩过）
-    bearing_hint = targets[0][1] if targets else None
+    _avoid_formation_overlap_core(
+        laydown,
+        targets[0][0] if targets else MIN_ENGAGEMENT_GAP_KM,
+        targets[0][1] if targets else None,
+    )
+
+
+def _avoid_formation_overlap_core(
+    laydown: Laydown, required: float, bearing_hint: float | None
+) -> None:
+    """按最近跨阵营实例对整体外推，避免编队宽度压到目标。"""
     logged: set[str] = set()
     for _ in range(4):
         routes = resolve_routes(laydown)
@@ -1015,6 +1205,17 @@ def _avoid_formation_overlap(laydown: Laydown, requirement: str) -> None:
             )
 
 
+def _avoid_formation_overlap_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版编队重叠修复；需求间距与方位来自关系 value。"""
+    fact = next(iter(_separation_facts(spec)), None)
+    value = fact.value if fact is not None else {}
+    _avoid_formation_overlap_core(
+        laydown,
+        value.get("distance_km", MIN_ENGAGEMENT_GAP_KM),
+        value.get("bearing_deg"),
+    )
+
+
 def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
     """需求写明“相距/某方向 N 公里”时，把敌对平台按该距离摆到位。
 
@@ -1029,7 +1230,15 @@ def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
     targets = _separation_targets(requirement)
     if not targets:
         return
-    distance_target, bearing_target = targets[0]
+    _apply_requirement_geometry_core(laydown, *targets[0])
+
+
+def _apply_requirement_geometry_core(
+    laydown: Laydown,
+    distance_target: float,
+    bearing_target: float | None,
+) -> None:
+    """按显式距离与可选方位重算后声明阵营的位置。"""
     sides = laydown.sides
     if len(sides) < 2:
         return
@@ -1098,6 +1307,15 @@ def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
         )
 
 
+def _apply_requirement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版需求几何；只消费关系事实中的距离与方位。"""
+    fact = next(iter(_separation_facts(spec)), None)
+    if fact is not None:
+        _apply_requirement_geometry_core(
+            laydown, fact.value["distance_km"], fact.value.get("bearing_deg")
+        )
+
+
 # 巡逻/盘旋：按速度与时长生成闭环跑道航路，避免飞出任务区
 PATROL_WORDS = ("巡逻", "盘旋", "警戒", "巡航", "待机")
 
@@ -1159,13 +1377,43 @@ def _apply_turns(laydown: Laydown, requirement: str) -> None:
         return
     if abs_match:
         anchor = abs_match.start()
+        turn_kind = "absolute"
+        heading_target = COMPASS[abs_match.group(1)]
+        delta = 0.0
+        action = f"转向{abs_match.group(1)}"
     elif rel_match:
         anchor = rel_match.start()
+        turn_kind = "relative"
+        heading_target = 0.0
+        delta = float(rel_match.group(2))
+        if rel_match.group(1) in ("左转", "向左"):
+            delta = -delta
+        action = f"{rel_match.group(1)} {abs(delta):g} 度"
     else:
         anchor = requirement.find(uturn)
+        turn_kind = "uturn"
+        heading_target = 0.0
+        delta = 180.0
+        action = "掉头"
     side = _side_before(requirement, anchor)
     # “120 秒后转向” → 先沿当前航向飞 120 秒对应的距离
     hold = re.search(r"(\d+(?:\.\d+)?)\s*秒", requirement[max(0, anchor - 14) : anchor])
+    _apply_turns_core(
+        laydown, side, turn_kind, heading_target, delta, action,
+        float(hold.group(1)) if hold else None,
+    )
+
+
+def _apply_turns_core(
+    laydown: Laydown,
+    side: str | None,
+    turn_kind: str,
+    heading_target: float,
+    delta: float,
+    action: str,
+    delay_sec: float | None,
+) -> None:
+    """把已解析转向动作应用到符合条件的航路。"""
     for platform in laydown.platforms:
         if side and platform.side != side:
             continue
@@ -1174,19 +1422,15 @@ def _apply_turns(laydown: Laydown, requirement: str) -> None:
         # 多于三点说明已经是闭环巡逻航路，改末段会把闭环掰歪
         if heading is None or len(route) > 3:
             continue
-        if abs_match:
-            new_heading = COMPASS[abs_match.group(1)]
-            action = f"转向{abs_match.group(1)}"
-        elif rel_match:
-            delta = float(rel_match.group(2))
-            new_heading = (heading + (-delta if rel_match.group(1) in ("左转", "向左") else delta)) % 360
-            action = f"{rel_match.group(1)} {delta:g} 度"
+        if turn_kind == "absolute":
+            new_heading = heading_target
+        elif turn_kind == "relative":
+            new_heading = (heading + delta) % 360
         else:
             new_heading = (heading + 180) % 360
-            action = "掉头"
         speed = route[0].speed_kts or 0.0
-        if hold and speed > 0 and len(route) == 2:
-            seconds = float(hold.group(1))
+        if delay_sec is not None and speed > 0 and len(route) == 2:
+            seconds = delay_sec
             hold_km = speed * 0.514444 * seconds / 1000.0
             if hold_km >= 1.0:
                 start = route[0]
@@ -1216,6 +1460,33 @@ def _apply_turns(laydown: Laydown, requirement: str) -> None:
         )
 
 
+def _apply_turns_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版转向；绝对、相对、掉头与延时均读取 MotionFact.value。"""
+    turns = [fact for fact in spec.motion if fact.kind == "turn"]
+    fact = next(
+        (item for item in turns if item.value.get("kind") == "absolute"),
+        None,
+    ) or next(
+        (item for item in turns if item.value.get("kind") == "relative"),
+        None,
+    ) or next(
+        (item for item in turns if item.value.get("kind") == "uturn"),
+        None,
+    )
+    if fact is None:
+        return
+    value = fact.value
+    _apply_turns_core(
+        laydown,
+        fact.side,
+        value["kind"],
+        value.get("heading_deg", 0.0),
+        value.get("delta_deg", 0.0),
+        value["phrase"],
+        value.get("delay_sec"),
+    )
+
+
 def _apply_patrol(laydown: Laydown, requirement: str) -> None:
     """需求写“巡逻/盘旋/警戒”时，生成闭环跑道航路。
 
@@ -1233,13 +1504,18 @@ def _apply_patrol(laydown: Laydown, requirement: str) -> None:
     if not hit:
         return
     # “巡逻，120 秒后转向”已经由分段航路表达时序，再套闭环会把转向抹掉
-    if re.search(r"\d+(?:\.\d+)?\s*秒", requirement) and (
+    suppress_turn = bool(re.search(r"\d+(?:\.\d+)?\s*秒", requirement)) and bool(
         TURN_ABS_RE.search(requirement)
         or TURN_REL_RE.search(requirement)
         or any(word in requirement for word in UTURN_WORDS)
-    ):
+    )
+    if suppress_turn:
         return
-    side = _side_before(requirement, hit[1])
+    _apply_patrol_core(laydown, _side_before(requirement, hit[1]))
+
+
+def _apply_patrol_core(laydown: Laydown, side: str | None) -> None:
+    """按当前速度与想定时长生成闭环巡逻航路。"""
     duration = laydown.duration_sec
     for platform in laydown.platforms:
         if side and platform.side != side:
@@ -1289,6 +1565,14 @@ def _apply_patrol(laydown: Laydown, requirement: str) -> None:
         )
 
 
+def _apply_patrol_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版巡逻；只读动作事实与结构化抑制标记。"""
+    fact = next((item for item in spec.motion if item.kind == "patrol"), None)
+    if fact is None or fact.value.get("suppress_turn") is True:
+        return
+    _apply_patrol_core(laydown, fact.side)
+
+
 def _apply_detour(laydown: Laydown, requirement: str) -> None:
     """需求写“绕过/绕开”时，给航路加一个横向让开的折线。
 
@@ -1302,7 +1586,13 @@ def _apply_detour(laydown: Laydown, requirement: str) -> None:
     word, pos = hit
     clearance_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)", requirement[pos:pos + 24])
     clearance = float(clearance_match.group(1)) if clearance_match else DEFAULT_DETOUR_KM
-    side = _side_before(requirement, pos)
+    _apply_detour_core(laydown, _side_before(requirement, pos), word, clearance)
+
+
+def _apply_detour_core(
+    laydown: Laydown, side: str | None, word: str, clearance: float
+) -> None:
+    """给原始直线航路插入横向让开点。"""
     obstacle = next(
         (
             platform
@@ -1344,6 +1634,21 @@ def _apply_detour(laydown: Laydown, requirement: str) -> None:
         platform.route = [start, legs[0], legs[1], *route[1:]]
         laydown.auto_notes.append(
             f"{platform.name} 按“{word}”横向让开 {clearance:g} km"
+        )
+
+
+def _apply_detour_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版绕飞；动作、净空与巡逻互斥只读 MotionFact.value。"""
+    if any(item.kind == "patrol" for item in spec.motion):
+        return
+    fact = next((item for item in spec.motion if item.kind == "detour"), None)
+    if fact is not None:
+        value = fact.value
+        _apply_detour_core(
+            laydown,
+            fact.side,
+            value["phrase"],
+            value.get("clearance_km", DEFAULT_DETOUR_KM),
         )
 
 
@@ -1563,6 +1868,20 @@ def _apply_engagement_geometry(laydown: Laydown, requirement: str) -> None:
     # 交战方：火力词所在小句的阵营；认不出时按先声明的一方
     positions = [requirement.find(word) for word in FIRE_WORDS if word in requirement]
     attacker = _side_before(requirement, min(positions)) if positions else None
+    has_relation = any(word in requirement for word, _ in HEADING_RELATIONS)
+    has_heading = EXPLICIT_HEADING_RE.search(requirement) is not None
+    _apply_engagement_geometry_core(
+        laydown, attacker, has_relation, has_heading
+    )
+
+
+def _apply_engagement_geometry_core(
+    laydown: Laydown,
+    attacker: str | None,
+    has_relation: bool,
+    has_heading: bool,
+) -> None:
+    """把交战双方摆入射程，并在未指定航向时构造成相向。"""
     sides = list(laydown.sides)
     if attacker not in sides:
         attacker = sides[0]
@@ -1614,8 +1933,6 @@ def _apply_engagement_geometry(laydown: Laydown, requirement: str) -> None:
     # 航向：需求既没写相对运动、也没写绝对航向时才按相向重建。
     # `HEADING_WORDS` 是方位表（正东/西南…），需求写“朝东飞行”时航向是
     # 需求事实，不能被我们改成相向
-    has_relation = any(word in requirement for word, _ in HEADING_RELATIONS)
-    has_heading = EXPLICIT_HEADING_RE.search(requirement) is not None
     if not has_relation and not has_heading:
         # 相向 = 双方都朝对方飞：交战方沿 bearing（指向目标），
         # 目标方沿 bearing+180（指回交战方）。写反会变成互相飞离，
@@ -1646,6 +1963,31 @@ def _apply_engagement_geometry(laydown: Laydown, requirement: str) -> None:
                 else "，并按相向设定航向"
             )
         )
+
+
+def _apply_engagement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版交战几何；火力、相对运动和显式航向均来自事实字段。"""
+    if len(laydown.sides) < 2 or _separation_facts(spec):
+        return
+    fire_facts = [fact for fact in spec.equipment if fact.item == "fire"]
+    if not fire_facts:
+        return
+    first_fire = min(
+        fire_facts,
+        key=lambda fact: (
+            fact.value["fire_position"]
+            if fact.value.get("fire_position") is not None
+            else fact.ref.start
+        ),
+    )
+    has_relation = any(fact.value.get("motion") is not None for fact in spec.relations)
+    has_heading = any(
+        fact.kind == "heading" and fact.value.get("engagement_heading") is True
+        for fact in spec.motion
+    )
+    _apply_engagement_geometry_core(
+        laydown, first_fire.side, has_relation, has_heading
+    )
 
 
 # 需求里表达“相对部署”的词。距离之外还要有方位词，否则“飞行 100 公里”也会被当成相对关系
@@ -1758,6 +2100,13 @@ def _apply_formation_spacing(laydown: Laydown, requirement: str) -> None:
     want, side = _formation_target(requirement)
     if not want:
         return
+    _apply_formation_spacing_core(laydown, want, side)
+
+
+def _apply_formation_spacing_core(
+    laydown: Laydown, want: float, side: str | None
+) -> None:
+    """把已抽取的编队间距写到多实例平台。"""
     for platform in laydown.platforms:
         if side and platform.side != side:
             continue
@@ -1769,16 +2118,43 @@ def _apply_formation_spacing(laydown: Laydown, requirement: str) -> None:
         platform.spacing_km = want
 
 
+def _apply_formation_spacing_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版编队间距；只取首条 formation_spacing 事实。"""
+    fact = next(
+        (item for item in sorted(spec.relations, key=lambda fact: fact.ref.start)
+         if item.relation == "formation_spacing"),
+        None,
+    )
+    if fact is not None:
+        _apply_formation_spacing_core(
+            laydown, fact.value["distance_km"], fact.value.get("subject_side")
+        )
+
+
 def _apply_declared_positions(laydown: Laydown, requirement: str) -> None:
     """需求写了绝对坐标时，按子句把对应平台落到需求坐标。"""
+    positions: list[tuple[float, float, str | None, str | None]] = []
     for match in DECLARED_POINT_RE.finditer(requirement):
         lat = float(match.group(1)) * (1.0 if match.group(2) == "北" else -1.0)
         lon = float(match.group(3)) * (1.0 if match.group(4) == "东" else -1.0)
         window = requirement[max(0, match.start() - 30) : match.start()]
         role = _last_role_in(window)
+        positions.append((
+            lat, lon, role.key if role else None,
+            _side_before(requirement, match.start()),
+        ))
+    _apply_declared_positions_core(laydown, positions)
+
+
+def _apply_declared_positions_core(
+    laydown: Laydown,
+    positions: list[tuple[float, float, str | None, str | None]],
+) -> None:
+    """把已抽取坐标按角色与阵营落到平台航路。"""
+    for lat, lon, role_key, side in positions:
+        role = role_by_key(role_key) if role_key else None
         if role is None or role.domain == "space":
             continue
-        side = _side_before(requirement, match.start())
         targets = [
             platform
             for platform in laydown.platforms
@@ -1804,6 +2180,22 @@ def _apply_declared_positions(laydown: Laydown, requirement: str) -> None:
             laydown.auto_notes.append(
                 f"{platform.name} 按需求坐标 {lat:g}N/{lon:g}E 落位"
             )
+
+
+def _apply_declared_positions_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版绝对坐标落位；坐标、角色和阵营只读 PositionFact.value。"""
+    positions: list[tuple[float, float, str | None, str | None]] = []
+    seen: set[tuple[int, int]] = set()
+    for fact in sorted(spec.positions, key=lambda item: item.ref.start):
+        span = (fact.ref.start, fact.ref.end)
+        if fact.kind != "point" or span in seen:
+            continue
+        seen.add(span)
+        value = fact.value
+        positions.append((
+            value["lat"], value["lon"], value.get("role_key"), value.get("side")
+        ))
+    _apply_declared_positions_core(laydown, positions)
 
 
 WEAPON_ITEMS = frozenset(

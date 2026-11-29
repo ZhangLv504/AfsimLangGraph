@@ -7,8 +7,10 @@ from afsim_lg.domain.requirement.raw import (
     DIRECTIONS,
     DISTANCE_RE,
     FORMATION_RE,
+    HEADING_RELATIONS,
     ORDINAL_BEARING,
     ORDINAL_WORDS,
+    ROLES,
     SIDE_WORDS,
     SPACE_POINT_CJK_RE,
     SPACE_POINT_RE,
@@ -69,12 +71,6 @@ def extract_positions(raw: str, units: list) -> list[PositionFact]:
         key=lambda item: item.start(),
     )
     matches = list(DECLARED_POINT_RE.finditer(raw))
-    point_spans = [item.span() for item in matches]
-    region_matches = [
-        item
-        for item in region_matches
-        if not any(item.start() < end and start < item.end() for start, end in point_spans)
-    ]
     facts: list[PositionFact] = []
     for platform in laydown.platforms:
         if not platform.route:
@@ -91,19 +87,40 @@ def extract_positions(raw: str, units: list) -> list[PositionFact]:
         )
         if match is None:
             continue
+        source_pattern = (
+            "space_point"
+            if any(item.span() == match.span() for item in SPACE_POINT_RE.finditer(raw))
+            else "space_point_cjk"
+            if any(item.span() == match.span() for item in SPACE_POINT_CJK_RE.finditer(raw))
+            else "declared_point"
+        )
         facts.append(
             PositionFact(
-                side=platform.side,
+                side=side_at(raw, match.start()),
                 role_key=platform.role,
                 model_key=units_by_name[platform.name].model_key,
                 lat=point.lat,
                 lon=point.lon,
                 kind="point",
+                value={
+                    "side": side_at(raw, match.start()),
+                    "role_key": platform.role,
+                    "model_key": units_by_name[platform.name].model_key,
+                    "lat": point.lat,
+                    "lon": point.lon,
+                    "kind": "point",
+                    "source_pattern": source_pattern,
+                },
                 ref=source_ref(raw, match.start(), match.end()),
                 side_ref=side_ref(raw, match.start()),
             )
         )
     for match in region_matches:
+        if any(
+            (fact.ref.start, fact.ref.end) == match.span()
+            for fact in facts
+        ):
+            continue
         role = _last_role_in(raw[max(0, match.start() - 30) : match.start()])
         side = side_at(raw, match.start())
         candidates = (
@@ -126,6 +143,19 @@ def extract_positions(raw: str, units: list) -> list[PositionFact]:
                     lat=float(match.group(1)),
                     lon=float(match.group(2)),
                     kind="region",
+                    value={
+                        "side": side,
+                        "role_key": role.key if role else None,
+                        "model_key": unit.model_key if unit else None,
+                        "lat": float(match.group(1)),
+                        "lon": float(match.group(2)),
+                        "kind": "region",
+                        "source_pattern": (
+                            "space_point"
+                            if match.re is SPACE_POINT_RE
+                            else "space_point_cjk"
+                        ),
+                    },
                     ref=source_ref(raw, match.start(), match.end()),
                     side_ref=side_ref(raw, match.start()),
                 )
@@ -138,6 +168,47 @@ def _bearing(clause: str) -> float | None:
         if word in clause:
             return bearing
     return None
+
+
+def _relative_value(raw: str, start: int, end: int) -> dict:
+    """小句级相对部署授权信息，供解析预处理不读原文。"""
+    clause = raw[start:end]
+    relative_words = (
+        "相距", "距离", "间隔", "方向", "方位",
+        "后方", "前方", "侧翼", "外侧", "内侧", "前出", "背后",
+        "东北", "东南", "西北", "西南", "正东", "正西", "正南", "正北",
+    )
+    return {
+        "relative_authorized": bool(
+            DISTANCE_RE.search(clause)
+            and any(word in clause for word in relative_words)
+            and not any(word in clause for word in ("探测", "发现", "搜索", "作用"))
+            and not any(
+                word in clause
+                for word in ("射程", "半径", "范围", "作用距离", "探测距离", "最大距离")
+            )
+        ),
+        "relative_side": side_at(raw, end),
+        "relative_roles": [
+            role.key
+            for role in ROLES
+            if any(alias in clause for alias in role.aliases if not alias.isascii())
+        ],
+    }
+
+
+def _motion_value(word: str | None, kind: str | None) -> dict:
+    """相对运动的结构化文案、种类与 legacy 优先级。"""
+    if word is None or kind is None:
+        return {}
+    return {
+        "phrase": word,
+        "motion": kind,
+        "heading_rank": next(
+            index for index, (candidate, _) in enumerate(HEADING_RELATIONS)
+            if candidate == word
+        ),
+    }
 
 
 def extract_relations(raw: str) -> list[RelationFact]:
@@ -171,6 +242,18 @@ def extract_relations(raw: str) -> list[RelationFact]:
                         bearing_deg=bearing,
                         distance_km=float(distance.group(1)) if distance else None,
                         motion=motion_kind,
+                        value={
+                            "phrase": ordinal_word,
+                            "subject_side": side,
+                            "subject_role": target_role,
+                            "anchor_role": anchor_role,
+                            "bearing_deg": bearing,
+                            "distance_km": float(distance.group(1)) if distance else None,
+                            "distance_text": distance.group(1) if distance else None,
+                            "separation_target": False,
+                            **_relative_value(raw, start, end),
+                            **_motion_value(motion[0] if motion else None, motion_kind),
+                        },
                         ref=source_ref(raw, start, end),
                         side_ref=side_ref(raw, end),
                     )
@@ -179,13 +262,23 @@ def extract_relations(raw: str) -> list[RelationFact]:
                     motion_covered.add(index)
         spacing = FORMATION_RE.search(clause)
         if spacing:
+            spacing_side = side_at(raw, start + spacing.start())
             facts.append(
                 RelationFact(
                     relation="formation_spacing",
-                    subject_side=side,
+                    subject_side=spacing_side,
                     subject_role=role.key if role else None,
                     distance_km=float(spacing.group(1)),
                     motion=motion_kind,
+                    value={
+                        "phrase": spacing.group(0),
+                        "subject_side": spacing_side,
+                        "subject_role": role.key if role else None,
+                        "distance_km": float(spacing.group(1)),
+                        "separation_target": False,
+                        **_relative_value(raw, start, end),
+                        **_motion_value(motion[0] if motion else None, motion_kind),
+                    },
                     ref=source_ref(raw, spacing.start(), spacing.end()),
                     side_ref=side_ref(raw, spacing.start()),
                 )
@@ -252,6 +345,16 @@ def extract_relations(raw: str) -> list[RelationFact]:
                 bearing_deg=bearing,
                 distance_km=distance,
                 motion=motion_kind,
+                value={
+                    "phrase": motion[0] if motion else None,
+                    "subject_side": side_at(raw, end),
+                    "subject_role": role.key if role else None,
+                    "bearing_deg": bearing,
+                    "distance_km": distance,
+                    "separation_target": True,
+                    **_relative_value(raw, start, end),
+                    **_motion_value(motion[0] if motion else None, motion_kind),
+                },
                 ref=source_ref(raw, ref_start, ref_end),
                 side_ref=side_ref(raw, match.start()),
             )
@@ -272,6 +375,14 @@ def extract_relations(raw: str) -> list[RelationFact]:
                 subject_side=side_at(raw, end),
                 subject_role=role.key if role else None,
                 motion=motion_kind,
+                value={
+                    "phrase": word,
+                    "subject_side": side_at(raw, end),
+                    "subject_role": role.key if role else None,
+                    "separation_target": False,
+                    **_relative_value(raw, start, end),
+                    **_motion_value(word, motion_kind),
+                },
                 ref=source_ref(raw, position, position + len(word)),
                 side_ref=side_ref(raw, position),
             )

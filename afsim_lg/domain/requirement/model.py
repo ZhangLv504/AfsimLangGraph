@@ -71,6 +71,7 @@ class PositionFact(SourcedFact):
     lon: float
     alt_m: float | None = None
     kind: Literal["point", "region"] = "point"
+    value: dict = Field(default_factory=dict)
 
 
 class RelationFact(SourcedFact):
@@ -84,6 +85,7 @@ class RelationFact(SourcedFact):
     bearing_deg: float | None = None
     distance_km: float | None = Field(default=None, gt=0)
     motion: Literal["head_on", "pursuit", "diverge"] | None = None
+    value: dict = Field(default_factory=dict)
 
 
 class EquipmentFact(SourcedFact):

@@ -3,10 +3,13 @@
 from afsim_lg.domain.requirement.common import side_at, side_ref, source_ref
 from afsim_lg.domain.requirement.model import MotionFact, TimingFact
 from afsim_lg.domain.requirement.raw import (
+    COMPASS,
     DETOUR_WORDS,
     DURATION_RE,
+    EXPLICIT_HEADING_RE,
     HEADING_DEGREE_RE,
     HEADING_PHRASE_RE,
+    HEADING_WORDS,
     MACH_TO_KTS,
     PATROL_WORDS,
     PER_WAVE_RE,
@@ -19,7 +22,6 @@ from afsim_lg.domain.requirement.raw import (
     WAVE_RE,
     WAVE_TIME_RE,
     _duration_target,
-    _heading_target,
     _per_wave,
     _speed_events,
     _to_seconds,
@@ -48,28 +50,62 @@ def _turn_delay(raw: str, position: int) -> tuple[float, int] | None:
 def extract_motion(raw: str) -> list[MotionFact]:
     """抽取航向、速度、巡逻、绕飞、转向与中途变速。"""
     facts: list[MotionFact] = []
-    heading = _heading_target(raw)
-    if heading:
-        value, position = heading
-        match = HEADING_DEGREE_RE.search(raw) or HEADING_PHRASE_RE.search(raw, position)
-        if match:
-            facts.append(
-                MotionFact(
-                    side=side_at(raw, match.start()),
-                    kind="heading",
-                    value={"heading_deg": value},
-                    ref=source_ref(raw, match.start(), match.end()),
-                    side_ref=side_ref(raw, match.start()),
-                )
+    engagement_heading = EXPLICIT_HEADING_RE.search(raw) is not None
+    heading_matches = sorted(
+        [*HEADING_DEGREE_RE.finditer(raw), *HEADING_PHRASE_RE.finditer(raw)],
+        key=lambda item: item.start(),
+    )
+    for match in heading_matches:
+        value = (
+            float(match.group(1)) % 360.0
+            if match.re is HEADING_DEGREE_RE
+            else HEADING_WORDS[match.group(1)]
+        )
+        facts.append(
+            MotionFact(
+                side=side_at(raw, match.start()),
+                kind="heading",
+                value={
+                    "phrase": match.group(0),
+                    "heading_deg": value,
+                    "route_only": False,
+                    "engagement_heading": engagement_heading,
+                },
+                ref=source_ref(raw, match.start(), match.end()),
+                side_ref=side_ref(raw, match.start()),
             )
+        )
     for match in ROUTE_HEADING_RE.finditer(raw):
         facts.append(
             MotionFact(
                 side=side_at(raw, match.start()),
                 kind="heading",
                 value={
+                    "phrase": match.group(0),
                     "heading_deg": 90.0 if match.group(1) == "向东" else 270.0,
                     "route_only": True,
+                    "engagement_heading": engagement_heading,
+                },
+                ref=source_ref(raw, match.start(), match.end()),
+                side_ref=side_ref(raw, match.start()),
+            )
+        )
+    if engagement_heading and not any(fact.kind == "heading" for fact in facts):
+        match = EXPLICIT_HEADING_RE.search(raw)
+        phrase = match.group(0)
+        heading_deg = next(
+            value for word, value in COMPASS.items()
+            if word in phrase and len(word) == 1
+        )
+        facts.append(
+            MotionFact(
+                side=side_at(raw, match.start()),
+                kind="heading",
+                value={
+                    "phrase": phrase,
+                    "heading_deg": heading_deg,
+                    "route_only": True,
+                    "engagement_heading": True,
                 },
                 ref=source_ref(raw, match.start(), match.end()),
                 side_ref=side_ref(raw, match.start()),
@@ -115,6 +151,7 @@ def extract_motion(raw: str) -> list[MotionFact]:
                     value["clearance_km"] = float(clearance.group(1))
                     ref_end = start + clearance.end()
             else:
+                value.update({"kind": "uturn", "delta_deg": 180.0})
                 delay = _turn_delay(raw, start)
                 if delay:
                     value["delay_sec"] = delay[0]
@@ -131,6 +168,18 @@ def extract_motion(raw: str) -> list[MotionFact]:
     for pattern in (TURN_ABS_RE, TURN_REL_RE):
         for match in pattern.finditer(raw):
             value = {"phrase": match.group(0)}
+            if pattern is TURN_ABS_RE:
+                value.update({
+                    "kind": "absolute",
+                    "heading_deg": COMPASS[match.group(1)],
+                })
+            else:
+                delta = float(match.group(2))
+                value.update({
+                    "kind": "relative",
+                    "turn_side": "left" if match.group(1) in ("左转", "向左") else "right",
+                    "delta_deg": -delta if match.group(1) in ("左转", "向左") else delta,
+                })
             ref_start = match.start()
             delay = _turn_delay(raw, match.start())
             if delay:

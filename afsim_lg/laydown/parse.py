@@ -10,7 +10,7 @@ from afsim_lg.laydown.schema import PlatformSpec
 from afsim_lg.domain.tactics import UnmappedBehavior
 from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT
 from afsim_lg.laydown.render import total_instances
-from afsim_lg.domain.rules.geometry import _complete_declared_units
+from afsim_lg.domain.rules.geometry import _complete_declared_units_spec
 from afsim_lg.domain.rules.geometry import _order_by_anchors
 from afsim_lg.laydown.roles import ROLES
 from afsim_lg.domain.rules.quantities import _declared_role_counts
@@ -29,7 +29,7 @@ from afsim_lg.laydown.schema import Laydown
 from afsim_lg.domain.rules.geometry import _normalize_anchors
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.capability import split_clauses
-from afsim_lg.domain.rules.geometry import _break_anchor_cycles
+from afsim_lg.domain.rules.geometry import _break_anchor_cycles_spec
 from afsim_lg.domain.rules.geometry import _relative_grants
 from afsim_lg.domain.rules.quantities import SIDE_WORDS
 from afsim_lg.domain.rules.geometry import _relative_granted
@@ -191,7 +191,13 @@ def _drop_unrequested_relative(laydown: Laydown, requirement: str) -> None:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
-    grants = _relative_grants(requirement)
+    _drop_unrequested_relative_core(laydown, _relative_grants(requirement))
+
+
+def _drop_unrequested_relative_core(
+    laydown: Laydown, grants: list[tuple[str | None, str | None]]
+) -> None:
+    """按已抽取的小句授权列表清理模型自造的相对关系。"""
     for platform in laydown.platforms:
         # 没有航路时 relative 是唯一的位置来源，不能删
         if not (platform.relative and platform.route):
@@ -203,6 +209,22 @@ def _drop_unrequested_relative(laydown: Laydown, requirement: str) -> None:
             f"{platform.name} 所在语句没有相对方位，忽略模型自填的 relative，"
             "按绝对坐标部署"
         )
+
+
+def _drop_unrequested_relative_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版相对关系清理；授权范围只读关系事实 value。"""
+    grants: list[tuple[str | None, str | None]] = []
+    for fact in spec.relations:
+        value = fact.value
+        if value.get("relative_authorized") is not True:
+            continue
+        side = value.get("relative_side")
+        roles = value.get("relative_roles") or []
+        if roles:
+            grants.extend((side, role) for role in roles)
+        else:
+            grants.append((side, None))
+    _drop_unrequested_relative_core(laydown, grants)
 
 
 def _merge_sibling_declarations(laydown: Laydown) -> None:
@@ -390,11 +412,11 @@ def parse_laydown(
                 laydown.radar_range_km = None
             _merge_duplicate_names(laydown, requirement)
             # 绝对坐标优先于模型自造的相对关系，必须在解析航路之前清
-            _drop_unrequested_relative(laydown, requirement)
+            _drop_unrequested_relative_spec(laydown, spec)
             # 同坐标的单实例声明合并成一条，否则编队间隔无从展开
             _merge_sibling_declarations(laydown)
             # 先把互相引用解开，再按依赖重排；两者都是书写顺序问题，不是语义
-            _break_anchor_cycles(laydown, requirement)
+            _break_anchor_cycles_spec(laydown, spec)
             # 锚点写成实例名（red_destroyer_1）时先归一：count>1 的声明在结构里
             # 只叫 red_destroyer，照抄实例名会让整份结构判“锚点不存在”
             _normalize_anchors(laydown)
@@ -403,7 +425,7 @@ def parse_laydown(
             _upgrade_declared_roles_spec(laydown, spec)
             # 补平台必须早于语义检查：模型把两个型号并成一条声明时，
             # 语义检查直接报“只解析出 N 个”，根本轮不到后面的归一化
-            _complete_declared_units(laydown, requirement)
+            _complete_declared_units_spec(laydown, spec)
             problem = _order_by_anchors(laydown)
             if problem:
                 error = problem

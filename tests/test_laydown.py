@@ -11,9 +11,11 @@ from pydantic import ValidationError
 from afsim_lg import SCHEMA_VERSION
 from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement import extract_requirement_spec
+from afsim_lg.domain.rules import geometry as geometry_rules
 from afsim_lg.issues import Issue
 from afsim_lg.laydown import Laydown, PlatformSpec, render
 from afsim_lg.laydown import build
+from afsim_lg.laydown import parse as parse_module
 from afsim_lg.laydown.pipeline import (
     PIPELINE,
     PASSES,
@@ -101,6 +103,63 @@ from afsim_lg.laydown.schema import RelativePlacement, Waypoint as W
 
 def _spec(requirement: str):
     return extract_requirement_spec(requirement)[0]
+
+
+class _GuardedRef:
+    """只允许读取 span 位置，读取 quote 立即失败。"""
+
+    def __init__(self, start: int, end: int):
+        self.start = start
+        self.end = end
+
+    def __getattr__(self, name):
+        raise AssertionError(f"Spec 规则不得读取 ref.{name}")
+
+
+class _GuardedFact:
+    """屏蔽原文来源字段，只暴露规则所需的结构化事实。"""
+
+    def __init__(self, fact):
+        if hasattr(fact, "value"):
+            self.value = fact.value
+        self.ref = _GuardedRef(fact.ref.start, fact.ref.end)
+        for name in (
+            "side", "role_key", "kind", "relation", "item", "polarity",
+            "count", "model_key", "per_unit", "commander",
+        ):
+            if hasattr(fact, name):
+                setattr(self, name, getattr(fact, name))
+
+    def __getattr__(self, name):
+        raise AssertionError(f"Spec 规则不得读取 fact.{name}")
+
+
+class _GuardedSpec:
+    """raw 与来源 quote/clause/text 全部设为读取即失败。"""
+
+    _FIELDS = (
+        "units", "sides", "positions", "relations", "equipment", "weapon_params",
+        "motion", "timing", "organization", "orbit", "sensing", "tactics",
+        "capability_flags", "residual", "platform_count_hint",
+    )
+
+    def __init__(self, spec):
+        for name in self._FIELDS:
+            value = getattr(spec, name)
+            setattr(self, name, [_GuardedFact(fact) for fact in value] if isinstance(value, list) else value)
+
+    def __getattr__(self, name):
+        raise AssertionError(f"Spec 规则不得读取 spec.{name}")
+
+
+def _assert_geometry_spec_matches_legacy(requirement, base, legacy, spec_rule):
+    """在禁止原文访问的 Spec 代理上逐字段比较 legacy 结果。"""
+    expected = base.model_copy(deep=True)
+    actual = base.model_copy(deep=True)
+    legacy(expected, requirement)
+    spec_rule(actual, _GuardedSpec(_spec(requirement)))
+    assert actual.model_dump() == expected.model_dump()
+    return actual
 
 
 def make_laydown() -> Laydown:
@@ -2709,7 +2768,22 @@ def test_pipeline_order_and_spec_reads_are_stable():
         "apply_roles": {"role", "model", "route"},
         "apply_declared_sides": {"spec.units", "spec.sides"},
         "apply_commander_hint": {"spec.units"},
+        "fill_missing_positions": {"spec.positions"},
         "apply_orbits": {"spec.orbit"},
+        "apply_declared_positions": {"spec.positions"},
+        "prune_heading": {"spec.motion"},
+        "apply_formation_spacing": {"spec.relations"},
+        "separate_coincident": {"spec.relations", "route"},
+        "apply_requirement_geometry": {"spec.relations", "route", "relative"},
+        "avoid_formation_overlap": {"spec.relations", "route", "formation"},
+        "apply_engagement_geometry": {
+            "spec.relations", "spec.equipment", "spec.motion", "route", "relative", "weapon"
+        },
+        "apply_ordinal_relative": {"spec.relations", "route", "relative"},
+        "normalize_headings": {"spec.relations", "route", "heading"},
+        "apply_turns": {"spec.motion", "route", "heading"},
+        "apply_patrol": {"spec.motion", "route", "heading", "speed"},
+        "apply_detour": {"spec.motion", "route", "heading"},
         "apply_waves": {"spec.timing"},
         "apply_speed": {"spec.motion"},
         "apply_speed_events": {"spec.motion"},
@@ -2734,8 +2808,348 @@ def test_pipeline_order_and_spec_reads_are_stable():
     assert PASSES["apply_negations"].run is _apply_negations_spec
     assert PASSES["apply_weapon_params"].run is _apply_weapon_params_spec
     assert PASSES["apply_indirect_range"].run is _apply_indirect_range_spec
+    geometry_bindings = {
+        "fill_missing_positions": "_fill_missing_positions_spec",
+        "apply_declared_positions": "_apply_declared_positions_spec",
+        "prune_heading": "_prune_heading_spec",
+        "apply_formation_spacing": "_apply_formation_spacing_spec",
+        "separate_coincident": "_separate_coincident_spec",
+        "apply_requirement_geometry": "_apply_requirement_geometry_spec",
+        "avoid_formation_overlap": "_avoid_formation_overlap_spec",
+        "apply_engagement_geometry": "_apply_engagement_geometry_spec",
+        "apply_ordinal_relative": "_apply_ordinal_relative_spec",
+        "normalize_headings": "_normalize_headings_spec",
+        "apply_turns": "_apply_turns_spec",
+        "apply_patrol": "_apply_patrol_spec",
+        "apply_detour": "_apply_detour_spec",
+    }
+    for name, function in geometry_bindings.items():
+        assert PASSES[name].run is getattr(geometry_rules, function), name
     assert all("requirement" not in pass_.reads for pass_ in PASSES.values())
     assert validate_pipeline(PASSES, SEED_FIELDS) == []
+
+
+def _geometry_air_pair() -> Laydown:
+    return Laydown(
+        platforms=[
+            P(
+                name="red_fighter", side="red", role="fighter", domain="air",
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                       W(lat=30.0, lon=120.5, alt_m=8000)],
+            ),
+            P(
+                name="blue_fighter", side="blue", role="fighter", domain="air",
+                route=[W(lat=30.0, lon=121.0, alt_m=8000, speed_kts=420),
+                       W(lat=30.0, lon=121.5, alt_m=8000)],
+            ),
+        ]
+    )
+
+
+def test_geometry_position_spec_rules_ignore_raw_and_match_legacy():
+    """区域补位与绝对坐标落位均只读 PositionFact.value。"""
+    region = Laydown(platforms=[
+        P(name="red_sat", side="red", role="satellite", domain="space"),
+        P(name="blue_radar", side="blue", role="radar_site", domain="surface"),
+    ])
+    actual = _assert_geometry_spec_matches_legacy(
+        "红方 1 颗侦察卫星在 34 度北 119 度东上空，蓝方 1 个雷达站在同处",
+        region,
+        geometry_rules._fill_missing_positions,
+        geometry_rules._fill_missing_positions_spec,
+    )
+    assert (actual.platforms[1].route[0].lat, actual.platforms[1].route[0].lon) == (34.0, 119.0)
+
+    requirement = (
+        "红方 1 架战斗机在 30 度南 120 度西部署，"
+        "蓝方 1 架战斗机在 34 度北 119 度东巡逻"
+    )
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement,
+        _geometry_air_pair(),
+        geometry_rules._apply_declared_positions,
+        geometry_rules._apply_declared_positions_spec,
+    )
+    assert (actual.platforms[0].route[0].lat, actual.platforms[0].route[0].lon) == (-30.0, -120.0)
+    assert (actual.platforms[1].route[0].lat, actual.platforms[1].route[0].lon) == (34.0, 119.0)
+
+
+def test_geometry_prune_heading_spec_keeps_side_scope_and_ignores_raw():
+    requirement = "红方 1 架战斗机朝北飞行，蓝方 1 架战斗机巡逻"
+    base = _geometry_air_pair()
+    base.platforms[0].heading_deg = 0.0
+    base.platforms[1].heading_deg = 180.0
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, geometry_rules._prune_heading, geometry_rules._prune_heading_spec
+    )
+    assert actual.platforms[0].heading_deg == 0.0
+    assert actual.platforms[1].heading_deg is None
+
+
+@pytest.mark.parametrize(
+    "requirement,separated",
+    [
+        ("红蓝战斗机在同一空域对抗", True),
+        ("蓝方 1 架战斗机从 100 公里外接近红方", False),
+    ],
+    ids=["default-gap", "explicit-gap"],
+)
+def test_separate_coincident_spec_ignores_raw_and_matches_legacy(requirement, separated):
+    base = _geometry_air_pair()
+    base.platforms[1].route = [W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)]
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, geometry_rules._separate_coincident, geometry_rules._separate_coincident_spec
+    )
+    assert bool(actual.auto_notes) is separated
+
+
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_requirement_geometry_spec_keeps_distance_bearing_and_ignores_raw(relative):
+    requirement = "蓝方 1 架战斗机在正东 100 公里外接近红方"
+    base = _geometry_air_pair()
+    if relative:
+        base.platforms[1].relative = RelativePlacement(
+            anchor="red_fighter", bearing_deg=270.0, distance_km=10.0
+        )
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, geometry_rules._apply_requirement_geometry,
+        geometry_rules._apply_requirement_geometry_spec,
+    )
+    points = _instance_points(actual, resolve_routes(actual))
+    assert abs(_point_distance(points[0][2], points[0][3], points[1][2], points[1][3]) - 100.0) < 1.0
+    assert abs(_point_bearing(points[0][2], points[0][3], points[1][2], points[1][3]) - 90.0) < 2.0
+
+
+def test_avoid_formation_overlap_spec_uses_structured_gap_and_ignores_raw():
+    base = Laydown(platforms=[
+        P(name="red_tank", side="red", role="tank", domain="ground", count=8,
+          spacing_km=5.0, route=[W(lat=30.0, lon=120.0)]),
+        P(name="blue_tank", side="blue", role="tank", domain="ground",
+          route=[W(lat=30.0, lon=120.0)]),
+    ])
+    actual = _assert_geometry_spec_matches_legacy(
+        "红方 8 辆坦克，蓝方 1 辆坦克在正东 3 公里外",
+        base, geometry_rules._avoid_formation_overlap, geometry_rules._avoid_formation_overlap_spec,
+    )
+    points = _instance_points(actual, resolve_routes(actual))
+    closest = min(
+        _point_distance(first[2], first[3], second[2], second[3])
+        for first in points for second in points if first[0] != second[0]
+    )
+    assert closest >= 1.99
+    assert any("整体外推" in note for note in actual.auto_notes)
+
+
+def test_engagement_geometry_spec_uses_equipment_motion_and_ignores_raw():
+    base = _geometry_air_pair()
+    base.platforms[0].equipment = ["radar", "aam"]
+    base.platforms[0].weapon_range_km = 50.0
+    actual = _assert_geometry_spec_matches_legacy(
+        "红方 1 架战斗机攻击蓝方 1 架战斗机",
+        base, geometry_rules._apply_engagement_geometry, geometry_rules._apply_engagement_geometry_spec,
+    )
+    points = _instance_points(actual, resolve_routes(actual))
+    assert abs(_point_distance(points[0][2], points[0][3], points[1][2], points[1][3]) - 30.0) < 1.0
+    assert any("按相向设定航向" in note for note in actual.auto_notes)
+
+
+def test_ordinal_relative_spec_keeps_decimal_text_and_ignores_raw():
+    base = Laydown(platforms=[
+        P(name="red_awacs", side="red", role="awacs", domain="air",
+          route=[W(lat=30.0, lon=120.0, alt_m=9000, speed_kts=350)]),
+        P(name="red_fighter", side="red", role="fighter", domain="air",
+          route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                 W(lat=30.0, lon=120.5, alt_m=8000)]),
+    ])
+    actual = _assert_geometry_spec_matches_legacy(
+        "红方 1 架预警机和 1 架战斗机，前者在后方 100.0 公里警戒",
+        base, geometry_rules._apply_ordinal_relative, geometry_rules._apply_ordinal_relative_spec,
+    )
+    assert actual.platforms[0].relative.anchor == "red_fighter"
+    assert actual.platforms[0].relative.distance_km == 100.0
+    assert any("100.0 km" in note for note in actual.auto_notes)
+
+
+@pytest.mark.parametrize(
+    "phrase", ["迎面接近", "追击", "背向"], ids=["head-on", "pursuit", "diverge"]
+)
+def test_normalize_headings_spec_maps_all_motion_kinds_and_ignores_raw(phrase):
+    actual = _assert_geometry_spec_matches_legacy(
+        f"红方战斗机与蓝方战斗机{phrase}",
+        _geometry_air_pair(), geometry_rules._normalize_headings, geometry_rules._normalize_headings_spec,
+    )
+    red = _point_bearing(actual.platforms[0].route[0].lat, actual.platforms[0].route[0].lon,
+                         actual.platforms[0].route[1].lat, actual.platforms[0].route[1].lon)
+    blue = _point_bearing(actual.platforms[1].route[0].lat, actual.platforms[1].route[0].lon,
+                          actual.platforms[1].route[1].lat, actual.platforms[1].route[1].lon)
+    expected = {"迎面接近": 180.0, "追击": 0.0, "背向": 180.0}[phrase]
+    assert abs(abs(red - blue) - expected) < 2.0
+
+
+def test_formation_spacing_spec_keeps_side_scope_and_ignores_raw():
+    base = _geometry_air_pair()
+    base.platforms[0].count = 4
+    base.platforms[0].spacing_km = 1.0
+    base.platforms[1].count = 2
+    base.platforms[1].spacing_km = 2.0
+    actual = _assert_geometry_spec_matches_legacy(
+        "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机编队飞行",
+        base, geometry_rules._apply_formation_spacing, geometry_rules._apply_formation_spacing_spec,
+    )
+    assert [item.spacing_km for item in actual.platforms] == [5.0, 2.0]
+
+
+@pytest.mark.parametrize(
+    "turn",
+    ["转向正北", "右转 30 度", "左转 30 度", "掉头", "向东飞行，120 秒后转向正北撤离"],
+    ids=["absolute", "right", "left", "u-turn", "delayed"],
+)
+def test_turns_spec_keeps_all_action_kinds_and_ignores_raw(turn):
+    base = Laydown(platforms=[P(
+        name="red_fighter", side="red", role="fighter", domain="air",
+        route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+               W(lat=30.0, lon=120.5, alt_m=8000)],
+    )])
+    actual = _assert_geometry_spec_matches_legacy(
+        f"红方战斗机{turn}", base, geometry_rules._apply_turns, geometry_rules._apply_turns_spec
+    )
+    assert len(actual.platforms[0].route) == (3 if "120 秒" in turn else 2)
+
+
+@pytest.mark.parametrize("suppress", [False, True], ids=["patrol", "timed-turn"])
+def test_patrol_spec_keeps_loop_and_turn_suppression_and_ignores_raw(suppress):
+    base = Laydown(duration_sec=300.0, platforms=[P(
+        name="red_fighter", side="red", role="fighter", domain="air",
+        route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+               W(lat=30.0, lon=120.5, alt_m=8000)],
+    )])
+    requirement = "红方战斗机巡逻" + ("，120 秒后转向正北" if suppress else "")
+    if suppress:
+        geometry_rules._apply_turns(base, requirement)
+        # 对齐 Pipeline：转向已经执行后，巡逻 Spec 必须保持三段航路。
+        expected = base.model_copy(deep=True)
+        geometry_rules._apply_patrol(expected, requirement)
+        actual = base.model_copy(deep=True)
+        geometry_rules._apply_patrol_spec(actual, _GuardedSpec(_spec(requirement)))
+        assert actual.model_dump() == expected.model_dump()
+    else:
+        actual = _assert_geometry_spec_matches_legacy(
+            requirement, base, geometry_rules._apply_patrol, geometry_rules._apply_patrol_spec
+        )
+    assert len(actual.platforms[0].route) == (3 if suppress else 5)
+
+
+@pytest.mark.parametrize(
+    "requirement,length",
+    [("红方战斗机绕过蓝方雷达站 50 公里接近", 4),
+     ("红方战斗机绕开蓝方雷达站接近", 4),
+     ("红方战斗机巡逻，绕过蓝方雷达站 50 公里", 2)],
+    ids=["clearance", "default", "patrol-mutual-exclusion"],
+)
+def test_detour_spec_keeps_clearance_and_mutual_exclusion_and_ignores_raw(requirement, length):
+    base = Laydown(platforms=[
+        P(name="red_fighter", side="red", role="fighter", domain="air",
+          route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
+                 W(lat=30.0, lon=121.0, alt_m=8000)]),
+        P(name="blue_radar", side="blue", role="radar_site", domain="surface",
+          route=[W(lat=30.2, lon=120.5)]),
+    ])
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, geometry_rules._apply_detour, geometry_rules._apply_detour_spec
+    )
+    assert len(actual.platforms[0].route) == length
+
+
+def test_parse_geometry_spec_helpers_ignore_raw_and_match_legacy():
+    """解析预处理的相对授权、锚点环和声明补全统一改读同一 Spec。"""
+    requirement = (
+        "红方 1 架战斗机在 30 度北 120 度东部署，"
+        "蓝方 1 架战斗机在东北 100 公里处警戒"
+    )
+    base = _geometry_air_pair()
+    base.platforms[0].relative = RelativePlacement(
+        anchor="blue_fighter", bearing_deg=90.0, distance_km=100.0
+    )
+    base.platforms[1].relative = RelativePlacement(
+        anchor="red_fighter", bearing_deg=45.0, distance_km=100.0
+    )
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, parse_module._drop_unrequested_relative,
+        parse_module._drop_unrequested_relative_spec,
+    )
+    assert actual.platforms[0].relative is None
+    assert actual.platforms[1].relative is not None
+
+    requirement = "红方战斗机在 34 度北 119 度东，蓝方战斗机在正东 280 公里外"
+    base = _geometry_air_pair()
+    base.platforms[0].relative = RelativePlacement(
+        anchor="blue_fighter", bearing_deg=90.0, distance_km=280.0
+    )
+    base.platforms[1].relative = RelativePlacement(
+        anchor="red_fighter", bearing_deg=270.0, distance_km=280.0
+    )
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, geometry_rules._break_anchor_cycles,
+        geometry_rules._break_anchor_cycles_spec,
+    )
+    assert actual.platforms[0].relative is None
+    assert (actual.platforms[0].route[0].lat, actual.platforms[0].route[0].lon) == (34.0, 119.0)
+
+
+def test_complete_declared_units_spec_ignores_raw_and_matches_legacy():
+    requirement = (
+        "红方 2 架歼-20 和 2 架歼-16 在 34 度北 119.6 度东空域巡逻，"
+        "蓝方 2 架 F-35A 从 40 公里外接近，仿真 240 秒"
+    )
+    base = Laydown(platforms=[
+        P(name="red_fighter", side="red", role="fighter", count=4,
+          route=[W(lat=34.0, lon=119.6)]),
+        P(name="blue_fighter", side="blue", role="fighter", model="f35a", count=2,
+          route=[W(lat=34.0, lon=120.2)]),
+    ])
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, geometry_rules._complete_declared_units,
+        geometry_rules._complete_declared_units_spec,
+    )
+    assert sorted((item.model, item.count) for item in actual.platforms if item.side == "red") == [
+        ("j16", 2), ("j20", 2)
+    ]
+
+
+def test_geometry_extraction_exposes_structured_turn_and_relation_values():
+    spec = _spec(
+        "红方 1 架预警机和 1 架战斗机，前者在后方 100 公里警戒，"
+        "右转 30 度，120 秒后掉头"
+    )
+    ordinal = next(fact for fact in spec.relations if fact.relation == "ordinal")
+    assert ordinal.value["anchor_role"] == "fighter"
+    assert ordinal.value["distance_km"] == 100.0
+    relative_turn = next(
+        fact for fact in spec.motion
+        if fact.kind == "turn" and fact.value.get("kind") == "relative"
+    )
+    assert relative_turn.value["delta_deg"] == 30.0
+    assert relative_turn.value["turn_side"] == "right"
+    uturn = next(
+        fact for fact in spec.motion
+        if fact.kind == "turn" and fact.value.get("kind") == "uturn"
+    )
+    assert uturn.value["delta_deg"] == 180.0
+    assert uturn.value["delay_sec"] == 120.0
+
+
+def test_complete_declared_units_spec_uses_structured_fallback_coordinate():
+    requirement = "红方 1 架战斗机在 34 度北 119 度东部署"
+    base = Laydown(platforms=[P(
+        name="blue_fighter", side="blue", role="fighter", domain="air",
+        route=[W(lat=30.0, lon=122.0)],
+    )])
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, geometry_rules._complete_declared_units,
+        geometry_rules._complete_declared_units_spec,
+    )
+    red = next(item for item in actual.platforms if item.side == "red")
+    assert red.route and abs(red.route[0].lat - 34.0) < 0.1
 
 
 def test_equipment_models_spec_keeps_model_priority_and_ignores_raw():

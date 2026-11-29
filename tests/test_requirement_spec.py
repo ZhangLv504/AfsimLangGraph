@@ -921,6 +921,23 @@ def test_position_metric_does_not_match_wrong_model():
     assert result["category_metrics"]["positions"]["spec"]["recall"] == 0.0
 
 
+def test_position_metric_ignores_region_fallback_facts():
+    requirement = "红方 1 架战斗机在 30 度北 120 度东巡逻；蓝方 1 架战斗机在北纬 35 度 东经 125 度警戒"
+    case = {
+        "id": "position-region",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "fighter", "count": 1}],
+        "positions": [{"side": "red", "role": "fighter", "lat": 30.0, "lon": 120.0}],
+    }
+    spec, error = extract_requirement_spec(requirement)
+
+    result = compare_case(case, spec, error)
+
+    assert any(fact.kind == "region" for fact in spec.positions)
+    assert result["category_metrics"]["positions"]["spec"]["precision"] == 1.0
+    assert result["category_metrics"]["positions"]["spec"]["recall"] == 1.0
+
+
 def test_r3_fact_fields_have_backward_compatible_defaults():
     from afsim_lg.domain.requirement.model import (
         PositionFact,
