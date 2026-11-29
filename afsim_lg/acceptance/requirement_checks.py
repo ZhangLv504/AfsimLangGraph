@@ -382,7 +382,15 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
             )
         )
 
-    heading = next((fact for fact in spec.motion if fact.kind == "heading"), None)
+    # “向东/向西飞行”由航路表达，不能按绝对 heading_deg 强制验收。
+    heading = next(
+        (
+            fact
+            for fact in spec.motion
+            if fact.kind == "heading" and not fact.value.get("route_only", False)
+        ),
+        None,
+    )
     if heading:
         target = heading.value["heading_deg"]
         candidates = laydown.of_side(heading.side) if heading.side else laydown.platforms

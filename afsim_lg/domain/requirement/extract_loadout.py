@@ -4,28 +4,23 @@ import re
 
 from afsim_lg.domain.requirement.common import role_at, side_at, side_ref, source_ref
 from afsim_lg.domain.requirement.model import EquipmentFact, SensingFact, WeaponParamFact
-from afsim_lg.domain.rules.equipment import (
+from afsim_lg.domain.requirement.raw import (
+    CN_NUMBERS,
     EQUIPMENT_TERMS,
     EQUIPMENT_WORDS,
+    FIRE_WORDS,
+    MISSILE_QTY_RE,
     NEGATION_WORDS,
     NEGATABLE_TERMS,
     ONLY_WORDS,
     RADAR_RANGE_RE,
-    _negatable_in,
-)
-from afsim_lg.domain.rules.geometry import FIRE_WORDS, _clause_spans
-from afsim_lg.domain.rules.quantities import (
-    MISSILE_QTY_RE,
     WEAPON_RANGE_RE,
-    _missile_quantity,
-    _side_quantities,
-    _weapon_range,
+    _clause_spans,
+    _negatable_in,
 )
 
 
 def _number(raw: str) -> int:
-    from afsim_lg.domain.rules.quantities import CN_NUMBERS
-
     return int(raw) if raw.isdigit() else CN_NUMBERS.get(raw, 0)
 
 

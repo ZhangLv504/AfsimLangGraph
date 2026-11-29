@@ -1,7 +1,9 @@
 """影子 RequirementSpec 的来源绑定、数量解析与只写盘测试。"""
 
+import ast
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -829,3 +831,177 @@ def test_position_metric_does_not_match_wrong_model():
     result = compare_case(case, spec)
 
     assert result["category_metrics"]["positions"]["spec"]["recall"] == 0.0
+
+
+def test_r3_fact_fields_have_backward_compatible_defaults():
+    from afsim_lg.domain.requirement.model import (
+        PositionFact,
+        RelationFact,
+        TacticFact,
+        UnitFact,
+    )
+
+    ref = {"quote": "红方", "start": 0, "end": 2}
+    unit = UnitFact(side="red", role_key="fighter", role_word="战斗机", ref=ref)
+    tactic = TacticFact(key="low_alt_penetration", alias="低空突防", tier=1, grounding_level="approximated", ref=ref)
+    relation = RelationFact(relation="separation", ref=ref)
+    position = PositionFact(lat=30.0, lon=120.0, ref=ref)
+
+    assert unit.commander is None
+    assert tactic.side is None and tactic.role_key is None and tactic.value == {}
+    assert relation.motion is None
+    assert position.kind == "point"
+    tactic.value["actor_slot"] = "wingman"
+    assert TacticFact(key="wingman_cover", alias="僚机掩护", tier=2, grounding_level="approximated", ref=ref).value == {}
+
+
+def test_r3_commander_is_bound_to_unit_and_command_span():
+    requirement = "红方 2 架战斗机和 1 架预警机巡逻，其中一架预警机负责指挥，仿真 240 秒"
+
+    spec, error = extract_requirement_spec(requirement)
+
+    assert error == ""
+    commander = next(unit for unit in spec.units if unit.role_key == "awacs")
+    assert commander.commander is True
+    assert commander.side_ref.quote == "红方"
+    assert "负责指挥" in commander.ref.quote
+    assert requirement[commander.ref.start : commander.ref.end] == commander.ref.quote
+    assert all(unit.commander is None for unit in spec.units if unit.role_key != "awacs")
+
+
+def test_r3_tactics_bind_side_role_slots_and_low_altitude_suppression():
+    requirement = (
+        "红方 2 架战斗机巡逻；蓝方 2 架战斗机低空突防接近，"
+        "红方发现目标后由僚机掩护并反击，仿真 240 秒"
+    )
+    spec, error = extract_requirement_spec(requirement)
+    low = next(fact for fact in spec.tactics if fact.key == "low_alt_penetration")
+    cover = next(fact for fact in spec.tactics if fact.key == "wingman_cover")
+
+    assert error == ""
+    assert (low.side, low.role_key) == ("blue", "fighter")
+    assert low.value == {"altitude_profile": "low", "suppressed": False}
+    assert low.side_ref.quote == "蓝方"
+    assert (cover.side, cover.role_key) == ("red", "fighter")
+    assert cover.value["member_roles"] == ["leader", "wingman"]
+    assert cover.value["actor_slot"] == "wingman"
+    assert cover.side_ref.quote == "红方"
+    for fact in (low, cover):
+        assert requirement[fact.ref.start : fact.ref.end] == fact.ref.quote
+        assert requirement[fact.side_ref.start : fact.side_ref.end] == fact.side_ref.quote
+
+    suppressed, error = extract_requirement_spec(
+        "红方 2 架战斗机低空突防，高度 8000 米，仿真 120 秒"
+    )
+    low = next(fact for fact in suppressed.tactics if fact.key == "low_alt_penetration")
+    assert error == ""
+    assert low.value["suppressed"] is True
+    assert low.value["suppression_reason"] == "explicit_altitude"
+    assert low.value["altitude_m"] == 8000.0
+
+
+def test_r3_ordinal_binds_subject_anchor_and_distance():
+    requirement = "红方 1 架预警机和 1 架战斗机，前者在后方 100 公里警戒"
+
+    spec, error = extract_requirement_spec(requirement)
+    relation = next(fact for fact in spec.relations if fact.relation == "ordinal")
+
+    assert error == ""
+    assert relation.subject_side == "red"
+    assert relation.subject_role == "awacs"
+    assert relation.anchor_role == "fighter"
+    assert relation.bearing_deg == 180.0
+    assert relation.distance_km == 100.0
+    assert requirement[relation.ref.start : relation.ref.end] == relation.ref.quote
+
+
+def test_r3_positions_distinguish_point_and_region_sources():
+    requirement = (
+        "红方 1 架战斗机在 30 度南 120 度西部署；"
+        "蓝方 1 架战斗机在 34 度北 119 度东巡逻；"
+        "绿方 1 架战斗机在北纬 35 度 东经 120 度巡逻"
+    )
+
+    spec, error = extract_requirement_spec(requirement)
+    positions = {(fact.side, fact.kind): fact for fact in spec.positions}
+
+    assert error == ""
+    assert positions[("red", "point")].lat == -30.0
+    assert positions[("red", "point")].lon == -120.0
+    assert positions[("blue", "point")].lat == 34.0
+    assert positions[("blue", "point")].lon == 119.0
+    assert positions[("green", "region")].lat == 35.0
+    assert positions[("green", "region")].lon == 120.0
+    for fact in spec.positions:
+        assert requirement[fact.ref.start : fact.ref.end] == fact.ref.quote
+        assert requirement[fact.side_ref.start : fact.side_ref.end] == fact.side_ref.quote
+
+
+@pytest.mark.parametrize(
+    ("requirement", "motion"),
+    [
+        ("红方战斗机与蓝方战斗机相距 100 公里，双方相向飞行", "head_on"),
+        ("红方战斗机追击蓝方战斗机", "pursuit"),
+        ("红方战斗机与蓝方战斗机背向飞行", "diverge"),
+    ],
+)
+def test_r3_relations_capture_relative_motion(requirement, motion):
+    spec, error = extract_requirement_spec(requirement)
+    relation = next(fact for fact in spec.relations if fact.motion == motion)
+
+    assert error == ""
+    assert relation.motion == motion
+    assert requirement[relation.ref.start : relation.ref.end] == relation.ref.quote
+    if "100 公里" in requirement:
+        assert relation.distance_km == 100.0
+        assert "相向" in relation.ref.quote
+
+
+def test_r3_motion_captures_route_headings_delay_clearance_and_patrol_guard():
+    requirement = (
+        "红方 2 架战斗机向东飞行，120 秒后转向正北，绕过 30 公里处的禁飞区；"
+        "蓝方 2 架战斗机向西飞行，仿真 300 秒"
+    )
+    spec, error = extract_requirement_spec(requirement)
+    headings = {(fact.side, fact.value["heading_deg"]) for fact in spec.motion if fact.kind == "heading"}
+    turn = next(fact for fact in spec.motion if fact.kind == "turn")
+    detour = next(fact for fact in spec.motion if fact.kind == "detour")
+
+    assert error == ""
+    assert headings == {("red", 90.0), ("blue", 270.0)}
+    assert all(fact.value["route_only"] is True for fact in spec.motion if fact.kind == "heading")
+    assert turn.value["delay_sec"] == 120.0
+    assert "120 秒" in turn.ref.quote and "转向正北" in turn.ref.quote
+    assert detour.value["clearance_km"] == 30.0
+    assert "30 公里" in detour.ref.quote
+    for fact in spec.motion:
+        assert requirement[fact.ref.start : fact.ref.end] == fact.ref.quote
+        if fact.side_ref is not None:
+            assert requirement[fact.side_ref.start : fact.side_ref.end] == fact.side_ref.quote
+
+    patrol_spec, error = extract_requirement_spec(
+        "红方 2 架战斗机巡逻，120 秒后转向正北，仿真 300 秒"
+    )
+    patrol = next(fact for fact in patrol_spec.motion if fact.kind == "patrol")
+    assert error == ""
+    assert patrol.value["suppress_turn"] is True
+    assert patrol.value["suppressed"] is True
+    assert patrol.value["suppression_reason"] == "timed_turn"
+
+
+def test_r3_requirement_package_has_no_rules_imports():
+    package = Path(__file__).resolve().parents[1] / "afsim_lg" / "domain" / "requirement"
+    violations = []
+    for path in package.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith(
+                "afsim_lg.domain.rules"
+            ):
+                violations.append(f"{path.name}:{node.lineno}")
+            elif isinstance(node, ast.Import):
+                violations.extend(
+                    f"{path.name}:{node.lineno}"
+                    for alias in node.names
+                    if alias.name.startswith("afsim_lg.domain.rules")
+                )
+    assert violations == []

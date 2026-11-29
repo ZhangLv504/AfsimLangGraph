@@ -2,8 +2,8 @@
 
 import re
 
-from afsim_lg.domain.rules.quantities import SIDE_WORDS, _side_before
 from afsim_lg.domain.requirement.model import SourceRef
+from afsim_lg.domain.requirement.raw import SIDE_WORDS, _side_before
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.roles import ROLES, role_by_key
 

@@ -2,8 +2,7 @@
 
 from afsim_lg.domain.requirement.common import source_ref
 from afsim_lg.domain.requirement.model import OrganizationFact, OrbitFact
-from afsim_lg.domain.rules.geometry import SPACE_POINT_CJK_RE, SPACE_POINT_RE
-from afsim_lg.domain.rules.orbit import (
+from afsim_lg.domain.requirement.raw import (
     SPACE_ALT_AFTER_RE,
     SPACE_ALT_BEFORE_RE,
     SPACE_ALT_RANGE_RE,
@@ -15,9 +14,11 @@ from afsim_lg.domain.rules.orbit import (
     SPACE_GEO_RE,
     SPACE_INCL_RE,
     SPACE_PERIGEE_RE,
+    SPACE_POINT_CJK_RE,
+    SPACE_POINT_RE,
     SPACE_TLE_RE,
+    _side_before,
 )
-from afsim_lg.domain.rules.quantities import _side_before
 from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
 
 

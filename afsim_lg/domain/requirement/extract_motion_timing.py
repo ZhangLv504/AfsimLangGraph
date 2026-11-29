@@ -2,28 +2,24 @@
 
 from afsim_lg.domain.requirement.common import side_at, side_ref, source_ref
 from afsim_lg.domain.requirement.model import MotionFact, TimingFact
-from afsim_lg.domain.rules.geometry import (
+from afsim_lg.domain.requirement.raw import (
     DETOUR_WORDS,
+    DURATION_RE,
     HEADING_DEGREE_RE,
     HEADING_PHRASE_RE,
+    MACH_TO_KTS,
     PATROL_WORDS,
+    PER_WAVE_RE,
+    SPEED_EVENT_RE,
+    SPEED_KMH_RE,
     TURN_ABS_RE,
     TURN_REL_RE,
     UTURN_WORDS,
-    _heading_target,
-)
-from afsim_lg.domain.rules.timing import (
-    DURATION_RE,
-    MACH_TO_KTS,
-    SPEED_EVENT_RE,
-    SPEED_KMH_RE,
-    TIME_UNITS,
     WAVE_INTERVAL_RE,
-    WAVE_INTERVALS_RE,
     WAVE_RE,
     WAVE_TIME_RE,
-    PER_WAVE_RE,
     _duration_target,
+    _heading_target,
     _per_wave,
     _speed_events,
     _to_seconds,
@@ -31,6 +27,21 @@ from afsim_lg.domain.rules.timing import (
     _wave_interval_list,
     _wave_plan,
 )
+from afsim_lg.domain.requirement.vocab import (
+    DETOUR_CLEARANCE_RE,
+    ROUTE_HEADING_RE,
+    TIMED_TURN_SECONDS_RE,
+    TURN_DELAY_RE,
+)
+
+
+def _turn_delay(raw: str, position: int) -> tuple[float, int] | None:
+    """按现行转向规则取动作前 14 字内的秒数延迟。"""
+    window_start = max(0, position - 14)
+    match = TURN_DELAY_RE.search(raw[window_start:position])
+    if match is None:
+        return None
+    return float(match.group(1)), window_start + match.start()
 
 
 def extract_motion(raw: str) -> list[MotionFact]:
@@ -50,6 +61,19 @@ def extract_motion(raw: str) -> list[MotionFact]:
                     side_ref=side_ref(raw, match.start()),
                 )
             )
+    for match in ROUTE_HEADING_RE.finditer(raw):
+        facts.append(
+            MotionFact(
+                side=side_at(raw, match.start()),
+                kind="heading",
+                value={
+                    "heading_deg": 90.0 if match.group(1) == "向东" else 270.0,
+                    "route_only": True,
+                },
+                ref=source_ref(raw, match.start(), match.end()),
+                side_ref=side_ref(raw, match.start()),
+            )
+        )
     for match in SPEED_KMH_RE.finditer(raw):
         facts.append(
             MotionFact(
@@ -60,27 +84,59 @@ def extract_motion(raw: str) -> list[MotionFact]:
                 side_ref=side_ref(raw, match.start()),
             )
         )
+    has_timed_turn = bool(
+        TIMED_TURN_SECONDS_RE.search(raw)
+        and (
+            TURN_ABS_RE.search(raw)
+            or TURN_REL_RE.search(raw)
+            or any(word in raw for word in UTURN_WORDS)
+        )
+    )
     for kind, words in (("patrol", PATROL_WORDS), ("detour", DETOUR_WORDS), ("turn", UTURN_WORDS)):
         for word in words:
             start = raw.find(word)
-            if start >= 0:
-                facts.append(
-                    MotionFact(
-                        side=side_at(raw, start),
-                        kind=kind,
-                        value={"phrase": word},
-                        ref=source_ref(raw, start, start + len(word)),
-                        side_ref=side_ref(raw, start),
-                    )
+            if start < 0:
+                continue
+            value: dict = {"phrase": word}
+            ref_start, ref_end = start, start + len(word)
+            if kind == "patrol":
+                value["suppress_turn"] = has_timed_turn
+                if has_timed_turn:
+                    value["suppressed"] = True
+                    value["suppression_reason"] = "timed_turn"
+            elif kind == "detour":
+                clearance = DETOUR_CLEARANCE_RE.search(raw[start : start + 24])
+                if clearance:
+                    value["clearance_km"] = float(clearance.group(1))
+                    ref_end = start + clearance.end()
+            else:
+                delay = _turn_delay(raw, start)
+                if delay:
+                    value["delay_sec"] = delay[0]
+                    ref_start = delay[1]
+            facts.append(
+                MotionFact(
+                    side=side_at(raw, start),
+                    kind=kind,
+                    value=value,
+                    ref=source_ref(raw, ref_start, ref_end),
+                    side_ref=side_ref(raw, start),
                 )
+            )
     for pattern in (TURN_ABS_RE, TURN_REL_RE):
         for match in pattern.finditer(raw):
+            value = {"phrase": match.group(0)}
+            ref_start = match.start()
+            delay = _turn_delay(raw, match.start())
+            if delay:
+                value["delay_sec"] = delay[0]
+                ref_start = delay[1]
             facts.append(
                 MotionFact(
                     side=side_at(raw, match.start()),
                     kind="turn",
-                    value={"phrase": match.group(0)},
-                    ref=source_ref(raw, match.start(), match.end()),
+                    value=value,
+                    ref=source_ref(raw, ref_start, match.end()),
                     side_ref=side_ref(raw, match.start()),
                 )
             )

@@ -47,3 +47,9 @@ name = "验收层不得依赖领域规则"
 type = "forbidden"
 source_modules = ["afsim_lg.acceptance"]
 forbidden_modules = ["afsim_lg.domain.rules"]
+
+[[tool.importlinter.contracts]]
+name = "需求抽取层不得依赖领域规则"
+type = "forbidden"
+source_modules = ["afsim_lg.domain.requirement"]
+forbidden_modules = ["afsim_lg.domain.rules"]

@@ -1,25 +1,54 @@
 """受控战术词条与能力边界事实抽取。"""
 
-from afsim_lg.domain.requirement.common import source_ref
+from afsim_lg.domain.requirement.common import role_at, source_ref
 from afsim_lg.domain.requirement.model import CapabilityFlagFact, TacticFact
+from afsim_lg.domain.requirement.vocab import EXPLICIT_ALTITUDE_RE, nearest_side
 from afsim_lg.domain.tactics import TACTIC_MACROS
 from afsim_lg.laydown.capability import scan
 
 
+def _tactic_value(raw: str, macro_key: str, alias: str, start: int) -> dict:
+    """把现行战术归一化所需的槽位、高度剖面与抑制事实绑定到词条。"""
+    if macro_key == "low_alt_penetration":
+        altitude = EXPLICIT_ALTITUDE_RE.search(raw)
+        if altitude is None:
+            return {"altitude_profile": "low", "suppressed": False}
+        return {
+            "altitude_profile": "low",
+            "suppressed": True,
+            "suppression_reason": "explicit_altitude",
+            "altitude_m": float(altitude.group(1)),
+        }
+    value: dict = {}
+    context = raw[max(0, start - 12) : start + len(alias) + 12]
+    if macro_key == "wingman_cover" or "僚机" in context:
+        value["member_roles"] = ["leader", "wingman"]
+        value["actor_slot"] = "wingman"
+    if "长机" in context:
+        value["target_slot"] = "leader"
+    return value
+
+
 def extract_tactics(raw: str) -> list[TacticFact]:
-    """按受控词表记录战术短语。"""
+    """按受控词表记录战术短语，并补足后续 Pass 所需的确定事实。"""
     facts: list[TacticFact] = []
     for macro in TACTIC_MACROS:
         for alias in macro.aliases:
             start = raw.lower().find(alias.lower())
             if start >= 0:
+                side, side_span = nearest_side(raw, start)
+                role = role_at(raw, start)
                 facts.append(
                     TacticFact(
                         key=macro.key,
                         alias=alias,
                         tier=macro.tier,
                         grounding_level=macro.grounding_level,
+                        side=side,
+                        role_key=role.key if role else None,
+                        value=_tactic_value(raw, macro.key, alias, start),
                         ref=source_ref(raw, start, start + len(alias)),
+                        side_ref=source_ref(raw, *side_span) if side_span else None,
                     )
                 )
     return sorted(facts, key=lambda fact: fact.ref.start)

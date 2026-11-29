@@ -45,6 +45,7 @@ class UnitFact(SourcedFact):
     model_word: str | None = None
     model_key: str | None = None
     per_unit: int | None = Field(default=None, gt=0)
+    commander: bool | None = None
 
 
 class RequirementSpecPayload(BaseModel):
@@ -69,6 +70,7 @@ class PositionFact(SourcedFact):
     lat: float
     lon: float
     alt_m: float | None = None
+    kind: Literal["point", "region"] = "point"
 
 
 class RelationFact(SourcedFact):
@@ -81,6 +83,7 @@ class RelationFact(SourcedFact):
     anchor_role: str | None = None
     bearing_deg: float | None = None
     distance_km: float | None = Field(default=None, gt=0)
+    motion: Literal["head_on", "pursuit", "diverge"] | None = None
 
 
 class EquipmentFact(SourcedFact):
@@ -157,6 +160,9 @@ class TacticFact(SourcedFact):
     alias: str
     tier: int
     grounding_level: Literal["exact", "approximated", "unsupported"]
+    side: Side | None = None
+    role_key: str | None = None
+    value: dict = Field(default_factory=dict)
 
 
 class CapabilityFlagFact(SourcedFact):

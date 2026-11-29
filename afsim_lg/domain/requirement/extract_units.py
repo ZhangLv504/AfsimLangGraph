@@ -11,12 +11,13 @@ from afsim_lg.domain.requirement.model import (
     UnitFact,
     UnitFactPayload,
 )
-from afsim_lg.domain.rules.quantities import (
+from afsim_lg.domain.requirement.raw import (
     ROLE_COUNT_EXCLUDES,
     _MODEL_COUNT_PATTERNS,
     _ROLE_COUNT_PATTERNS,
     _side_before,
 )
+from afsim_lg.domain.requirement.vocab import COMMANDER_RE
 from afsim_lg.laydown.platforms import MODELS, model_by_name
 from afsim_lg.laydown.roles import ROLES, role_by_key
 from afsim_lg.ports.model import ModelGateway
@@ -294,6 +295,39 @@ def _find_source(raw: str, quote: str, cursor: int) -> tuple[int, int] | None:
     return start, cursor + match.end()
 
 
+def _mark_commanders(requirement: str, units: list[UnitFact]) -> list[UnitFact]:
+    """按现行“负责指挥”口径标出指挥节点，并扩展来源覆盖指挥短语。"""
+    marked = list(units)
+    for match in COMMANDER_RE.finditer(requirement):
+        side = _side_before(requirement, match.start())
+        window = requirement[max(0, match.start() - 12) : match.start()]
+        role = next(
+            (
+                item
+                for item in ROLES
+                for alias in item.aliases
+                if not alias.isascii() and alias in window
+            ),
+            None,
+        )
+        candidates = [
+            (index, unit)
+            for index, unit in enumerate(marked)
+            if (side is None or unit.side == side)
+            and (role is None or unit.role_key == role.key)
+        ]
+        if not candidates:
+            continue
+        index, unit = candidates[0]
+        ref = source_ref(
+            requirement,
+            min(unit.ref.start, match.start()),
+            max(unit.ref.end, match.end()),
+        )
+        marked[index] = unit.model_copy(update={"commander": True, "ref": ref})
+    return marked
+
+
 def _build_units(
     requirement: str, payloads: list[UnitFactPayload], *, allow_adjacent: bool = False
 ) -> list[UnitFact]:
@@ -391,7 +425,7 @@ def _build_units(
     ):
         if word in requirement and not any(unit.side == side for unit in units):
             raise ValueError(f"需求提到{word}，但 units 里没有该阵营的平台")
-    return units
+    return _mark_commanders(requirement, units)
 
 
 def extract_model_units(
