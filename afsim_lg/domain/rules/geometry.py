@@ -872,6 +872,18 @@ def _apply_explicit_heading(laydown: Laydown) -> None:
         )
 
 
+def _apply_explicit_heading_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """用 Spec 的绝对航向覆盖模型值，再落到航路首段。"""
+    for fact in spec.motion:
+        if fact.kind != "heading" or fact.value.get("route_only") is True:
+            continue
+        heading = float(fact.value["heading_deg"])
+        for platform in laydown.platforms:
+            if fact.side is None or platform.side == fact.side:
+                platform.heading_deg = heading
+    _apply_explicit_heading(laydown)
+
+
 def _normalize_headings(laydown: Laydown, requirement: str) -> None:
     """把“迎面/追击/撤离”落成航向：按双方相对位置重建航路方向。
 

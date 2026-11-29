@@ -22,7 +22,7 @@ from afsim_lg.domain.rules.geometry import (
     _apply_declared_positions_spec,
     _apply_detour_spec,
     _apply_engagement_geometry_spec,
-    _apply_explicit_heading,
+    _apply_explicit_heading_spec,
     _apply_formation_spacing_spec,
     _apply_ordinal_relative_spec,
     _apply_patrol_spec,
@@ -301,8 +301,8 @@ PASSES: dict[str, Pass] = {
         reads=("route", "role"), writes=("route",), after=("apply_indirect_range",),
     ),
     "apply_explicit_heading": _pass(
-        "apply_explicit_heading", "FIELD", _layout_only(_apply_explicit_heading),
-        reads=("route", "heading"), writes=("heading",),
+        "apply_explicit_heading", "FIELD", _apply_explicit_heading_spec,
+        reads=("spec.motion", "route", "heading"), writes=("heading", "route"),
         after=("shift_scenario_to_water",),
     ),
     "normalize_headings": _pass(

@@ -4,9 +4,9 @@ import re
 from typing import NamedTuple
 
 from afsim_lg.domain.requirement import RequirementSpec
-from afsim_lg.domain.rules.geometry import _point_distance
+from afsim_lg.domain.rules.geometry import _point_bearing, _point_distance
 from afsim_lg.domain.rules.quantities import CN_NUMBERS, _side_before
-from afsim_lg.laydown.render import type_name
+from afsim_lg.laydown.render import destination, type_name
 from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT, Laydown, Waypoint
 
 # 时间单位统一换算成秒：需求里的“2 分钟”“1 小时”与“120 秒”等价。
@@ -384,8 +384,8 @@ def _apply_speed_events(laydown: Laydown, requirement: str) -> None:
     事件时刻对应的航程，在该处插一个航路点并换速度——几何上等价，检查项再
     按“累计航程 ÷ 起始速度”反算时刻，能证明落到位了。
 
-    只在该航段足够长时插入：事件时刻已经超出航路长度时不动，避免在末端
-    造出一堆重复点。
+    只在该航段足够长时插入；模型给的航路短于事件航程时，先沿最后一段
+    延长并保留一段末段余量，避免 timed speed event 被静默跳过。
 
     Args:
         laydown: 部署结构，就地修改。
@@ -430,6 +430,27 @@ def _apply_speed_event_values(
                 continue
             # 事件时刻对应的航程（km）
             target_km = start * 1.852 / 3600.0 * seconds
+            route_length = sum(
+                _point_distance(head.lat, head.lon, tail.lat, tail.lon)
+                for head, tail in zip(route, route[1:])
+            )
+            last_leg = _point_distance(
+                route[-2].lat, route[-2].lon, route[-1].lat, route[-1].lon
+            )
+            if target_km > route_length and last_leg > 0:
+                heading = _point_bearing(
+                    route[-2].lat, route[-2].lon, route[-1].lat, route[-1].lon
+                )
+                extension = target_km - route_length + last_leg
+                lat, lon = destination(route[-1].lat, route[-1].lon, heading, extension)
+                route.append(
+                    route[-1].model_copy(
+                        update={"lat": lat, "lon": lon, "speed_kts": None}
+                    )
+                )
+                laydown.auto_notes.append(
+                    f"{platform.name} 航路短于变速航程，沿末段延长 {extension:g} km"
+                )
             travelled = 0.0
             placed = False
             for index in range(len(route) - 1):
@@ -443,7 +464,18 @@ def _apply_speed_event_values(
                 fraction = (
                     (target_km - travelled) / segment if segment > 0 else 0.0
                 )
-                if fraction <= 1e-3:
+                if (
+                    fraction <= 1e-3
+                    and head.speed_kts is not None
+                    and abs(head.speed_kts - want) <= max(1.0, want * 0.02)
+                ):
+                    for point in route[:index]:
+                        point.speed_kts = start
+                    for point in route[index:]:
+                        point.speed_kts = want
+                    placed = True
+                    break
+                if fraction <= 1e-3 or fraction >= 1.0 - 1e-3:
                     # 事件点正好落在既有航路点上：直接改这个点的速度
                     tail.speed_kts = want
                     for point in route[index + 1 :]:

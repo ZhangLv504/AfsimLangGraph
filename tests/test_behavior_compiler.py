@@ -947,6 +947,90 @@ def test_fallback_emcon_quote_covers_timed_radar_clause():
     assert rule.trigger.time_sec == 10.0
 
 
+def test_parse_emcon_rejects_hallucinated_engagement_rules_and_uses_fallback():
+    requirement = (
+        "红方 1 架战斗机电磁静默接近，10 秒后开启雷达搜索；"
+        "蓝方 1 架战斗机从正东 40 公里外接近，仿真 120 秒"
+    )
+    actor = {"kind": "side", "side": "red"}
+    hostile = {"kind": "nearest_hostile", "side": "blue"}
+    bad = {
+        "behaviors": [
+            {
+                "id": "emcon_ingress",
+                "source_quote": "红方 1 架战斗机电磁静默接近，10 秒后开启雷达搜索",
+                "actor": actor,
+                "initial_state": ["emcon_radar_off"],
+                "trigger": {"type": "on_time", "time_sec": 10.0},
+                "macro_key": "emcon_ingress",
+            },
+            {
+                "id": "targeted_attack",
+                "source_quote": "红方 1 架战斗机电磁静默接近",
+                "actor": actor,
+                "initial_state": ["hold_fire"],
+                "trigger": {"type": "on_in_range", "target": hostile},
+                "macro_key": "targeted_attack",
+            },
+            {
+                "id": "detect_and_counterattack",
+                "source_quote": "10 秒后开启雷达搜索",
+                "actor": actor,
+                "initial_state": ["hold_fire"],
+                "trigger": {"type": "on_detect", "target": hostile},
+                "macro_key": "detect_and_counterattack",
+            },
+        ]
+    }
+    gateway = FakeGateway(structured=[bad, bad, bad])
+
+    payload, error = parse_behaviors(requirement, make_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert [rule.macro_key for rule in payload.behaviors] == ["emcon_ingress"]
+    assert payload.behaviors[0].trigger.time_sec == 10.0
+    assert payload.unmapped_behaviors == []
+    assert len(gateway.structured_calls) == 3
+    assert "source_quote 未表达 targeted_attack" in gateway.structured_calls[1]["system"]
+
+
+def test_parse_counterattack_rejects_duration_residual_and_uses_fallback():
+    requirement = (
+        "红方 1 架战斗机携带 2 枚空空导弹、射程 60 公里，"
+        "在 30 度北 120 度东空域；蓝方 1 架战斗机从正东 40 公里外接近，"
+        "红方发现目标后实施反击，仿真 120 秒"
+    )
+    bad = {
+        "behaviors": [
+            {
+                "id": "red_counterattack",
+                "source_quote": "红方发现目标后实施反击",
+                "actor": {"kind": "side", "side": "red"},
+                "initial_state": ["hold_fire"],
+                "trigger": {
+                    "type": "on_detect",
+                    "target": {"kind": "nearest_hostile"},
+                },
+                "macro_key": "detect_and_counterattack",
+            }
+        ],
+        "unmapped_behaviors": [
+            {"source_quote": "仿真 120 秒", "reason": "当前词库未覆盖"}
+        ],
+    }
+    gateway = FakeGateway(structured=[bad, bad, bad])
+
+    payload, error = parse_behaviors(requirement, make_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert [rule.macro_key for rule in payload.behaviors] == ["detect_and_counterattack"]
+    assert payload.unmapped_behaviors == []
+    assert len(gateway.structured_calls) == 3
+    assert "非战术子句" in gateway.structured_calls[1]["system"]
+
+
 def test_low_altitude_macro_is_field_only_but_recorded_as_expansion():
     laydown = make_laydown()
     laydown.behaviors = [

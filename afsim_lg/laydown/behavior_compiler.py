@@ -14,6 +14,7 @@ from typing import Any
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.tactics import (
     TACTIC_MACROS,
+    TACTIC_MACRO_BY_KEY,
     ActionSpec,
     AltitudeProfileSpec,
     BehaviorRule,
@@ -170,6 +171,20 @@ _LOW_ALT_RE = re.compile(r"(超低空突防|低空突防|低空渗透|低空接�
 _EMCON_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达|EMCON)", re.IGNORECASE)
 _EMCON_TIME_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:后|之后).{0,8}(?:开启|打开|恢复).{0,4}(?:雷达|radar)",
+    re.IGNORECASE,
+)
+_MACRO_QUOTE_PATTERNS = {
+    "low_alt_penetration": _LOW_ALT_RE,
+    "targeted_attack": _TARGETED_ATTACK_RE,
+    "detect_and_counterattack": _COUNTERATTACK_RE,
+    "emcon_ingress": _EMCON_RE,
+    "wingman_cover": _WINGMAN_COVER_RE,
+    "dynamic_sead_jamming": _DYNAMIC_SEAD_RE,
+    "cooperative_engagement": _COOPERATIVE_RE,
+}
+_DURATION_QUOTE_RE = re.compile(
+    r"(?:仿真|运行|想定|持续)(?:时长|时间)?\s*(?:为|是)?\s*"
+    r"\d+(?:\.\d+)?\s*(?:秒|分钟|分|小时|时|s|sec|secs|min|mins|h|hr|hrs)\Z",
     re.IGNORECASE,
 )
 
@@ -606,6 +621,23 @@ def _validate_selector(
     _resolve_selector(selector, laydown, actor_names=actor_names)
 
 
+def _macro_quote_problem(rule: BehaviorRule) -> str | None:
+    """引用锚定原文还不够，必须真的表达所声明的受控宏。"""
+    if rule.macro_key is None:
+        return None
+    macro = TACTIC_MACRO_BY_KEY[rule.macro_key]
+    quote = rule.source_quote.casefold()
+    pattern = _MACRO_QUOTE_PATTERNS[rule.macro_key]
+    if pattern.search(rule.source_quote) or any(
+        alias.casefold() in quote for alias in macro.aliases
+    ):
+        return None
+    return (
+        f"{rule.id}: source_quote 未表达 {rule.macro_key}，"
+        "禁止从普通机动、搜索或仿真参数凭空扩展交战规则"
+    )
+
+
 def _payload_problem(
     payload: BehaviorSpecPayload, requirement: str, laydown: Laydown
 ) -> str | None:
@@ -620,10 +652,18 @@ def _payload_problem(
             )
         for behavior in payload.unmapped_behaviors:
             _source_span(requirement, behavior.source_quote)
+            if _DURATION_QUOTE_RE.fullmatch(behavior.source_quote.strip()):
+                raise ValueError(
+                    "unmapped_behaviors 不得包含仿真时长等非战术子句，"
+                    "这些参数由部署与验收规则处理"
+                )
 
         seen: set[str] = set()
         for rule in payload.behaviors:
             _source_span(requirement, rule.source_quote)
+            quote_problem = _macro_quote_problem(rule)
+            if quote_problem is not None:
+                raise ValueError(quote_problem)
             if not _RULE_ID_RE.fullmatch(rule.id):
                 raise ValueError(f"行为 id 只能含字母、数字、下划线：{rule.id!r}")
             if rule.id in seen:

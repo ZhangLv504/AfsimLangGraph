@@ -3900,6 +3900,51 @@ def test_explicit_heading_rewrites_first_leg():
     assert any("重设航路首段" in note for note in laydown.auto_notes)
 
 
+def test_explicit_heading_spec_overrides_model_and_survives_patrol():
+    requirement = (
+        "红方 2 架战斗机分 2 批进入，每批间隔 1 分钟，"
+        "在 30 度北 120 度东空域朝北巡逻，"
+        "蓝方 1 架预警机在东北方向 100 公里处警戒，仿真 3 分钟"
+    )
+    spec = _spec(requirement).model_copy(update={"raw": "红方战斗机朝南飞行"})
+    laydown = Laydown(
+        duration_sec=180.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=2,
+                heading_deg=45.0,
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=300),
+                    W(lat=30.1, lon=120.1, alt_m=8000),
+                ],
+            ),
+            P(
+                name="blue_awacs",
+                side="blue",
+                role="awacs",
+                heading_deg=0.0,
+                route=[W(lat=30.5, lon=120.5, alt_m=10000, speed_kts=350)],
+            ),
+        ],
+    )
+
+    run_pipeline(laydown, spec)
+
+    red = laydown.platforms[0]
+    heading = _point_bearing(
+        red.route[0].lat, red.route[0].lon,
+        red.route[1].lat, red.route[1].lon,
+    )
+    assert red.heading_deg == 0.0
+    assert min(heading, 360.0 - heading) < 0.01
+    assert laydown.platforms[1].heading_deg is None
+    by_name = {check["name"]: check for check in _requirement_checks(spec, laydown)}
+    assert by_name["需求朝向"]["ok"] is True
+
+
 def test_wave_intervals_accept_minutes_and_mixed_units():
     """“1 分钟和 90 秒”要换算成 60/90 秒，并逐批累加。"""
     requirement = "红方 6 架战斗机分 3 批进入，每批 2 架，间隔分别为 1 分钟和 90 秒，向东飞行"
@@ -5480,6 +5525,45 @@ def test_apply_speed_events_inserts_point_at_time():
     # 后续点沿用新速度，否则下一段又退回旧值
     assert abs(route[2].speed_kts - 486.0) < 0.1
     assert 0.40 < route[1].lon - 120.0 < 0.43
+
+
+def test_speed_event_extends_short_route_and_is_idempotent():
+    requirement = (
+        "红方 1 架战斗机以 900 公里/小时速度在 30 度北 120 度东空域向东飞行，"
+        "第 120 秒减速到 0.8 马赫，仿真 240 秒"
+    )
+    spec = _spec(requirement)
+    laydown = Laydown(
+        duration_sec=240.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=486.0),
+                    W(lat=30.0, lon=120.2, alt_m=8000, speed_kts=420.0),
+                ],
+            )
+        ],
+    )
+
+    run_pipeline(laydown, spec)
+    first = laydown.model_dump()
+    run_pipeline(laydown, spec)
+
+    assert laydown.model_dump() == first
+    route = laydown.platforms[0].route
+    assert len(route) == 4
+    event_distance = 0.0
+    for head, tail in zip(route, route[1:]):
+        event_distance += _point_distance(head.lat, head.lon, tail.lat, tail.lon)
+        if tail.speed_kts == pytest.approx(458.4):
+            break
+    expected_distance = 486.0 * 1.852 / 3600.0 * 120.0
+    assert event_distance == pytest.approx(expected_distance, abs=0.01)
+    checks = build._speed_event_checks(spec, laydown)
+    assert checks and checks[0]["ok"] is True
 
 
 @pytest.mark.parametrize(
