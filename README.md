@@ -4,7 +4,7 @@
 
 - 主线入口：`afsim_lg.cli build`（部署态模板渲染；行为需求自动追加受控片段）
 - 唯一业务包：`afsim_lg/`
-- 当前基线：pytest 631 项（L1 601 / L2 24 / engine 6）、gold 135 条（103 supported / 14 approximated / 18 unsupported）
+- 当前基线：pytest 631 项、gold 135 条（明细以 `Doc/阶段47-架构演进路线（交接版）.md` §0.3 为准）
 - 运行时：`afsim2.9en/bin/mission.exe`（AFSIM 2.9.0，Windows）
 
 本文只做导航，不承载事实。事实以「权威」一档的文件和代码为准。
