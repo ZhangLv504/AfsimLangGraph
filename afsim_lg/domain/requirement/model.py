@@ -173,8 +173,10 @@ class CapabilityFlagFact(SourcedFact):
 
     status: Literal["unsupported", "approximated"]
     category: str
+    text: str | None = None
     blocking: Literal["hard", "soft", "none"]
     reason: str
+    afsim_side: str | None = None
 
 
 class ResidualFact(SourcedFact):

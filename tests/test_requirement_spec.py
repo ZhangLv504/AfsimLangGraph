@@ -363,6 +363,31 @@ def test_hard_boundary_precedes_spec_extraction(tmp_path, monkeypatch):
     assert report["capabilities"]["blocking"]["hard"] == 1
 
 
+def test_hard_boundary_scan_consumes_spec_before_full_extraction(tmp_path, monkeypatch):
+    settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="shadow")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    real_scan = build.scan
+    scanned = []
+
+    def record_scan(spec):
+        scanned.append(spec)
+        return real_scan(spec)
+
+    def fail_extract(_requirement):
+        raise AssertionError("能力硬拦需求不应进入完整 Spec 抽取")
+
+    monkeypatch.setattr(build, "scan", record_scan)
+    monkeypatch.setattr(build, "extract_requirement_spec", fail_extract)
+
+    report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+
+    assert report["status"] == "failed"
+    assert len(scanned) == 1
+    assert isinstance(scanned[0], RequirementSpec)
+    assert [flag.category for flag in scanned[0].capability_flags] == ["space"]
+    assert not (tmp_path / report["run_id"] / "requirement_spec.json").exists()
+
+
 def test_shadow_extract_failure_explicitly_fails_without_raw_fallback(tmp_path, monkeypatch):
     settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="shadow")
     monkeypatch.setattr(build, "get_settings", lambda: settings)

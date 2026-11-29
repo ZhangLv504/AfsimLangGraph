@@ -24,6 +24,7 @@ from afsim_lg.acceptance.checks import evaluate_behaviors
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spec
 from afsim_lg.domain.requirement import write_requirement_spec
+from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
 from afsim_lg.domain.tactics import TACTIC_MACROS
 from afsim_lg.domain.tactics import UnmappedBehavior
 from afsim_lg.issues import Issue
@@ -712,7 +713,11 @@ def deploy(
     behavior: dict = {}
     extra = meta if meta is not None else {}
 
-    capability = scan(requirement)
+    capability_spec = RequirementSpec(
+        raw=requirement,
+        capability_flags=extract_capability_flags(requirement),
+    )
+    capability = scan(capability_spec)
     (run_dir / "capabilities.json").write_text(
         json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -779,6 +784,13 @@ def deploy(
         return _spec_failure_report(
             requirement, run_id, run_dir, spec_error, chain=chain, meta=meta
         )
+
+    capability = scan(requirement_spec)
+    (run_dir / "capabilities.json").write_text(
+        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    soft_unsupported = capability.soft
     if settings.requirement_spec_mode == "shadow":
         try:
             spec_summary_field = {"requirement_spec_summary": requirement_spec.summary()}

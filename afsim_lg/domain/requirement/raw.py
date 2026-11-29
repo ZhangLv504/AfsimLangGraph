@@ -7,6 +7,7 @@
 import re
 from typing import NamedTuple
 
+from afsim_lg.domain.requirement.model import CapabilityFlagFact
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.roles import ROLES, Role, role_by_key, role_by_name
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
@@ -113,18 +114,29 @@ def _side_before(requirement: str, pos: int) -> str | None:
     return max(hits)[1] if hits else None
 
 
-def extract_platform_count_hint(requirement: str) -> int:
+def extract_platform_count_hint(
+    requirement: str,
+    capability_flags: list[CapabilityFlagFact] | None = None,
+) -> int:
     """按现行诊断口径抽取平台总数提示；只供归一化留痕使用。"""
-    from afsim_lg.laydown.capability import scan
     from afsim_lg.laydown.organization import plan_organizations
 
+    if capability_flags is None:
+        from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
+
+        capability_flags = extract_capability_flags(requirement)
+    if any(
+        fact.category in {"organization", "ground_vehicle"}
+        for fact in capability_flags
+    ):
+        return 0
     if re.search(
         r"(?:各|分别)\s*(?:为|是|有)?\s*(?:\d+|[一二两三四五六七八九十])\s*"
         r"(?:架|艘|辆|台|部|门|枚)",
         requirement,
     ):
         return 0
-    if scan(requirement).has_org_or_vehicle or plan_organizations(requirement, _side_before):
+    if plan_organizations(requirement, _side_before):
         return 0
     total = 0
     for match in COUNT_RE.finditer(requirement):

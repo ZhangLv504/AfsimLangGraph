@@ -1,5 +1,9 @@
 """需求能力边界扫描的单元测试。"""
 
+import json
+from pathlib import Path
+
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown import build
 from afsim_lg.laydown.capability import audit_residual, scan, split_clauses
 
@@ -123,6 +127,7 @@ def test_scan_space_orbit_rules_are_conditional():
     assert [item.category for item in scan("红方 1 颗卫星携带两行根数在轨运行").hard] == [
         "space_orbit"
     ]
+    assert scan("红方 1 颗卫星携带两行根数在轨运行").hard[0].afsim_side == "unknown"
     # 同步轨道已支持（高度与倾角由轨道力学定死）
     assert scan("蓝方 1 颗卫星在地球同步轨道运行").items == ()
     # 只写“变轨”不给时刻与增量：不生成机动段，标近似
@@ -360,3 +365,42 @@ def test_residual_audit_respects_consumed_spans():
     marked = next(clause for clause in audit.clauses if clause.text == target.text)
     assert marked.consumed is True
     assert marked.source == "consumed"
+
+
+def test_scan_spec_matches_gold_boundary_statuses():
+    gold_path = Path(__file__).parent / "nlu" / "gold.json"
+    cases = json.loads(gold_path.read_text(encoding="utf-8"))["cases"]
+    checked = 0
+    for case in cases:
+        expected = case["expected_status"]
+        if expected not in {"unsupported", "approximated"}:
+            continue
+        spec, _ = extract_requirement_spec(case["requirement"])
+        report = scan(spec)
+        if expected == "unsupported":
+            assert report.unsupported, case["id"]
+        else:
+            assert report.approximated, case["id"]
+        checked += 1
+    assert checked == 32
+
+
+def test_scan_uses_capability_flags_instead_of_raw_text():
+    spec, _ = extract_requirement_spec(
+        "红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒"
+    )
+    expected = scan(spec).as_dict()
+    changed_raw = spec.model_copy(update={"raw": "红方 1 架战斗机巡逻"})
+    assert scan(changed_raw).as_dict() == expected
+
+
+def test_capability_extraction_does_not_call_scan(monkeypatch):
+    from afsim_lg.laydown import capability
+
+    def fail_scan(_requirement):
+        raise AssertionError("能力事实抽取不得反向调用 capability.scan")
+
+    monkeypatch.setattr(capability, "scan", fail_scan)
+    spec, error = extract_requirement_spec("红方 1 架战斗机抛撒箔条，仿真 120 秒")
+    assert error == ""
+    assert [flag.category for flag in spec.capability_flags] == ["countermeasure"]

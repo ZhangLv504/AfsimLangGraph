@@ -1,0 +1,409 @@
+"""能力边界事实抽取：只在需求层识别边界，不决定最终处置级别。"""
+
+import re
+
+from afsim_lg.domain.requirement.common import source_ref
+from afsim_lg.domain.requirement.model import CapabilityFlagFact
+from afsim_lg.domain.tactics import TIER3_GATES
+from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
+from afsim_lg.laydown.render import ARTILLERY_TABLES, MORTAR_TABLES, ROCKET_TABLES
+
+
+_UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(
+            r"(洲际弹道导弹|ICBM|中程弹道导弹|IRBM|潜射弹道导弹|SLBM|分导|多弹头|"
+            r"反舰导弹|巡航导弹|激光制导炸弹|制导炸弹|航空炸弹|"
+            r"炸弹|航炮|鱼雷|深水炸弹|声呐|声纳)"
+        ),
+        "weapon_or_sensor",
+        "装备目录只有 radar/eoir/esm/jammer/comm 与 10 类火力（aam/sam/gun/"
+        "artillery/rocket/mortar/spaa/atgm/arm/tbm），该装备不在目录内",
+    ),
+    (
+        re.compile(r"(空间站|空间实验室|轨道站|航天器)"),
+        "space",
+        "空间站/航天器不在当前目录（当前只支持卫星）",
+    ),
+    (
+        re.compile(r"(交会对接|在轨服务|在轨编队|伴飞)"),
+        "space_orbit",
+        "交会对接/在轨编队不在当前目录，当前只支持单星轨道与一次切向变轨",
+    ),
+    (
+        re.compile(
+            r"(?:驱逐舰|舰艇|军舰|潜艇).{0,24}(?:A\s*射\s*B\s*导|协同制导|协同接战|协同交战|中继制导|CEC)",
+            re.IGNORECASE,
+        ),
+        "cooperative_engagement_domain",
+        "当前 A射B导 生产闭环只支持空中 shooter/tracker 与 aam；水面/水下协同制导未实现",
+    ),
+    (
+        re.compile(r"(箔条|红外诱饵|有源诱饵)"),
+        "countermeasure",
+        "当前装备目录不含箔条/诱饵弹等消耗性对抗器材",
+    ),
+    (
+        re.compile(r"(空中加油|受油|空中补给)"),
+        "air_refueling",
+        "当前只生成加油机平台，不建模受油、燃油传输与油量耗尽",
+    ),
+    (
+        re.compile(r"(星间激光|卫星通信中继|跨域卫通|卫星中继)"),
+        "satcom_relay",
+        "当前未验证星间链路与卫星中继拓扑，不能把普通 comm 视为卫通",
+    ),
+    (
+        re.compile(r"(网络战|网络入侵|赛博攻击|赛博战)"),
+        "cyber",
+        "当前只建模电磁域传感器、通信与干扰，不含赛博效果模型",
+    ),
+    (
+        re.compile(r"(气象影响|天气影响|风雨雪|云层遮蔽)"),
+        "weather",
+        "当前想定不含天气对传感、机动和武器的影响",
+    ),
+    (
+        re.compile(r"(后勤补给|维修|再装填|燃料耗尽|补给车)"),
+        "logistics",
+        "当前不建模后勤补给、维修、再装填与燃料耗尽行为",
+    ),
+    (
+        re.compile(r"(频率捷变|复杂欺骗干扰|协议级通信干扰)"),
+        "rf_detail",
+        "当前未建立精细射频/协议模型，相关干扰效果只能近似或不予支持",
+    ),
+    (
+        re.compile(r"(地形通视|植被遮蔽|城市峡谷)"),
+        "terrain_environment",
+        "当前无地形/植被/城市环境数据，不能把几何距离等同于真实通视",
+    ),
+    (
+        re.compile(r"(士气|心理战|意志损耗|人员伤亡)"),
+        "human_behavior",
+        "当前只仿真平台级物理、信息与火力行为，不含人员/士气模型",
+    ),
+    (
+        re.compile(r"(六自由度|精确队形|密集队形保持)"),
+        "formation_6dof",
+        "当前只支持简单间距/航路编队，不支持精确六自由度队形控制",
+    ),
+)
+
+_APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(
+            r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)?\s*(?:[×xX*]|乘)\s*"
+            r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)?\s*(?:区域|范围)"
+        ),
+        "patrol_area",
+        "巡逻区域尺寸不解析，当前只生成按速度/时长估算的闭环",
+    ),
+    (
+        re.compile(r"(楔形|横队|纵队|菱形|梯队)\s*(?:队形|编队)"),
+        "formation_shape",
+        "队形形状不建模，当前只按固定方位等间距直线展开",
+    ),
+    (
+        re.compile(r"(舰载机|舰载航空兵|甲板作业|弹射起飞|拦阻降落)"),
+        "carrier_air_wing",
+        "舰载机起降/甲板作业未建模，只生成航母平台与普通空中平台",
+    ),
+    (
+        re.compile(
+            r"(?:不|无需|没有|不带|不携带|不挂载|不需要)\s*"
+            r"(?:携带|挂载|装备|带|安装)?\s*"
+            r"(?:声呐|鱼雷|航空炸弹|武器挂架|传感器|电子战设备)"
+        ),
+        "negation",
+        "该装备不在目录内，否定语义只能保持“不生成”，无法参与验收",
+    ),
+    (
+        re.compile(r"其中\s*(?:\d+|[二两三四五六七八九十])\s*(?:架|艘|个|部|台)"),
+        "anaphora",
+        "真子集行为绑定不建模，数量与任务可能落到错误平台",
+    ),
+    (
+        re.compile(r"(长机|僚机|掩护|护航|诱敌|伏击)"),
+        "formation_role",
+        "编队角色可绑定，掩护按僚机关闭本机雷达、接收长机共享航迹后伴随占位并反击近似",
+    ),
+    (
+        re.compile(r"(低空突防|超低空突防|低空渗透)"),
+        "low_alt_penetration",
+        "低空突防只能近似为低空高度剖面，当前不含真实地形遮蔽",
+    ),
+    (
+        re.compile(r"(地形掩蔽|地形屏蔽|贴地飞行|NOE|利用地形遮挡)", re.IGNORECASE),
+        "terrain_masking",
+        "无 DTED 地形数据，不能生成真实地形掩蔽/贴地飞行",
+    ),
+    (
+        re.compile(
+            r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
+            re.IGNORECASE,
+        ),
+        "dynamic_sead_jamming",
+        TIER3_GATES["dynamic_sead_jamming"],
+    ),
+)
+
+_EMCON_BOUNDARY_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达)")
+_EMCON_EXIT_RE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*(?:秒|s)|发现|探测|进入射程).{0,16}"
+    r"(?:后|之后).{0,10}(?:开启|打开|恢复|TurnOn)",
+    re.IGNORECASE,
+)
+_ARTILLERY_WORDS = re.compile(
+    r"(自行火炮|自行榴弹炮|榴弹炮|加农炮|间瞄|(?<!火箭)炮兵)"
+)
+_ROCKET_WORDS = re.compile(r"(火箭炮|火箭弹|多管火箭|rocket)")
+_TBM_WORDS = re.compile(r"(弹道导弹|战术弹道导弹|TBM)")
+_ARTILLERY_RANGE_RE = re.compile(
+    r"(?:射程|打击距离|交战距离)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
+)
+_MORTAR_WORDS = re.compile(r"(迫击炮|mortar)")
+_SPAA_WORDS = re.compile(r"(自行高炮|高射炮|高炮|spaa)")
+_ATGM_WORDS = re.compile(r"(反坦克导弹|反坦克炮|atgm)")
+_TLE_WORDS = re.compile(
+    r"(两行根数|两行元素|TLE|轨道根数|六根数|开普勒根数)", re.IGNORECASE
+)
+_TLE_LINE = re.compile(r"^\s*1 [0-9]{5}[A-Z].{20,}\s*$", re.MULTILINE)
+_ELLIPSE_WORDS = re.compile(r"(椭圆轨道|大椭圆)")
+_ELLIPSE_PARAMS = re.compile(r"(近地点|远地点|偏心率)")
+_BURN_WORDS = re.compile(r"(变轨|轨道机动|机动转移)")
+_BURN_PARAMS = re.compile(r"(速度增量|Δv|delta[-_ ]?v)", re.IGNORECASE)
+_ORG_LEVEL_WORDS = re.compile(
+    r"(合成营|合成旅|装甲营|炮兵营|火炮营|导弹营|防空营|工兵营|通信营|"
+    r"保障营|保障分队|指挥所群)"
+)
+_ORG_UNIT_COUNT = re.compile(
+    r"(?:\d+|[一二三四五六七八九十])\s*(?:个|支)?\s*(?:[\u4e00-\u9fa5]{0,3})?"
+    r"(?:旅|团|营|连|排|群|分队)"
+)
+
+
+def _flag(
+    raw: str,
+    status: str,
+    category: str,
+    reason: str,
+    span: tuple[int, int],
+    *,
+    blocking: str = "hard",
+    text: str | None = None,
+    afsim_side: str | None = None,
+) -> CapabilityFlagFact:
+    return CapabilityFlagFact(
+        status=status,
+        category=category,
+        text=text,
+        blocking=blocking,
+        reason=reason,
+        afsim_side=afsim_side,
+        ref=source_ref(raw, span[0], span[1]),
+    )
+
+
+def _regex_flags(
+    raw: str,
+    rules: tuple[tuple[re.Pattern[str], str, str], ...],
+    status: str,
+    *,
+    blocking: str = "hard",
+) -> list[CapabilityFlagFact]:
+    flags: list[CapabilityFlagFact] = []
+    for pattern, category, reason in rules:
+        for match in pattern.finditer(raw):
+            flags.append(
+                _flag(raw, status, category, reason, match.span(), blocking=blocking)
+            )
+    return flags
+
+
+def _range_flags(raw: str) -> list[CapabilityFlagFact]:
+    match = _ARTILLERY_RANGE_RE.search(raw)
+    if match is None:
+        return []
+    range_km = float(match.group(1))
+    flags: list[CapabilityFlagFact] = []
+    if _ARTILLERY_WORDS.search(raw) and not any(
+        table.min_km <= range_km <= table.max_km for table in ARTILLERY_TABLES
+    ):
+        bands = "、".join(f"{table.min_km:g}–{table.max_km:g}" for table in ARTILLERY_TABLES)
+        flags.append(
+            _flag(
+                raw,
+                "unsupported",
+                "artillery_range",
+                f"间瞄射程只覆盖 {bands} km，{range_km:g} km 没有可用射表",
+                match.span(),
+            )
+        )
+    if _ROCKET_WORDS.search(raw) and not any(
+        table.min_km <= range_km <= table.max_km for table in ROCKET_TABLES
+    ):
+        bands = "、".join(f"{table.min_km:g}–{table.max_km:g}" for table in ROCKET_TABLES)
+        flags.append(
+            _flag(
+                raw,
+                "unsupported",
+                "rocket_range",
+                f"火箭炮射程只覆盖 {bands} km，{range_km:g} km 没有可用射表",
+                match.span(),
+            )
+        )
+    mortar_bands = "、".join(f"{table.min_km:g}–{table.max_km:g}" for table in MORTAR_TABLES)
+    vehicle_rules = (
+        (
+            _MORTAR_WORDS,
+            "mortar_range",
+            "迫击炮",
+            mortar_bands,
+            any(table.min_km <= range_km <= table.max_km for table in MORTAR_TABLES),
+        ),
+        (_SPAA_WORDS, "spaa_range", "自行高炮", "0.5–6", 0.5 <= range_km <= 6.0),
+        (_ATGM_WORDS, "atgm_range", "反坦克导弹", "1–6", 1.0 <= range_km <= 6.0),
+    )
+    for words, category, label, band, in_range in vehicle_rules:
+        if words.search(raw) and not in_range:
+            flags.append(
+                _flag(
+                    raw,
+                    "unsupported",
+                    category,
+                    f"{label}只支持 {band} km，{range_km:g} km 超出当前弹道模板",
+                    match.span(),
+                )
+            )
+    if _TBM_WORDS.search(raw) and not 50.0 <= range_km <= 300.0:
+        flags.append(
+            _flag(
+                raw,
+                "unsupported",
+                "tbm_range",
+                f"弹道导弹只支持 50–300 km，{range_km:g} km 超出当前弹道模板",
+                match.span(),
+            )
+        )
+    return flags
+
+
+def _orbit_flags(raw: str) -> list[CapabilityFlagFact]:
+    flags: list[CapabilityFlagFact] = []
+    tle = _TLE_WORDS.search(raw)
+    if tle and not _TLE_LINE.search(raw):
+        flags.append(
+            _flag(
+                raw,
+                "unsupported",
+                "space_orbit",
+                "TLE/六根数需要给出两行根数原文（两行各 69 字符），只写名称无法推算轨道",
+                tle.span(),
+                afsim_side="unknown",
+            )
+        )
+    ellipse = _ELLIPSE_WORDS.search(raw)
+    if ellipse and not _ELLIPSE_PARAMS.search(raw):
+        flags.append(
+            _flag(
+                raw,
+                "approximated",
+                "orbit_ellipse",
+                "未给近地点/远地点或偏心率，按圆轨道生成",
+                ellipse.span(),
+                blocking="none",
+            )
+        )
+    burn = _BURN_WORDS.search(raw)
+    if burn and not _BURN_PARAMS.search(raw):
+        flags.append(
+            _flag(
+                raw,
+                "approximated",
+                "orbit_burn",
+                "未给时刻与速度增量，不生成机动段",
+                burn.span(),
+                blocking="none",
+            )
+        )
+    return flags
+
+
+def _organization_flags(raw: str) -> list[CapabilityFlagFact]:
+    flags: list[CapabilityFlagFact] = []
+    covered: list[tuple[int, int]] = []
+    mixed = mixed_battalion_span(raw)
+    if mixed:
+        start, end, text = mixed
+        covered.append((start, end))
+        flags.append(
+            _flag(
+                raw,
+                "unsupported",
+                "organization",
+                "混编营/合成单位不在当前 Laydown 模型"
+                "（一个营下辖两种兵种连需要跨平台指挥链）",
+                (start, end),
+                blocking="soft",
+                text=text.strip(),
+            )
+        )
+    elif plan_organizations(raw, lambda _text, _pos: "any"):
+        return []
+    for pattern in (_ORG_UNIT_COUNT, _ORG_LEVEL_WORDS):
+        for match in pattern.finditer(raw):
+            start, end = match.span()
+            if any(outer[0] <= start and end <= outer[1] for outer in covered):
+                continue
+            covered.append((start, end))
+            flags.append(
+                _flag(
+                    raw,
+                    "unsupported",
+                    "organization",
+                    "编制层级/聚合单元不在当前 Laydown 模型"
+                    "（支持旅/团—营—连单一兵种，混编与合成单位不支持）",
+                    match.span(),
+                    blocking="soft",
+                )
+            )
+    return flags
+
+
+def _emcon_flags(raw: str) -> list[CapabilityFlagFact]:
+    match = _EMCON_BOUNDARY_RE.search(raw)
+    if match is None or _EMCON_EXIT_RE.search(raw):
+        return []
+    return [
+        _flag(
+            raw,
+            "approximated",
+            "emcon_unbounded",
+            "未说明何时解除静默，只能按持续雷达静默近似",
+            match.span(),
+            blocking="none",
+        )
+    ]
+
+
+def extract_capability_flags(raw: str) -> list[CapabilityFlagFact]:
+    """抽取能力边界事实；硬拦、软拦与 AFSIM 侧证据由消费层映射。"""
+    flags = _regex_flags(raw, _UNSUPPORTED_RULES, "unsupported")
+    flags.extend(_range_flags(raw))
+    flags.extend(_orbit_flags(raw))
+    flags.extend(_organization_flags(raw))
+    flags.extend(
+        _regex_flags(raw, _APPROXIMATED_RULES, "approximated", blocking="none")
+    )
+    flags.extend(_emcon_flags(raw))
+    unique: list[CapabilityFlagFact] = []
+    seen: set[tuple[str, str, int, int]] = set()
+    for flag in flags:
+        key = (flag.status, flag.category, flag.ref.start, flag.ref.end)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(flag)
+    unique.sort(key=lambda flag: flag.ref.start)
+    return unique

@@ -3,10 +3,9 @@
 import re
 
 from afsim_lg.domain.requirement.common import role_at, source_ref
-from afsim_lg.domain.requirement.model import CapabilityFlagFact, TacticFact
+from afsim_lg.domain.requirement.model import TacticFact
 from afsim_lg.domain.requirement.vocab import EXPLICIT_ALTITUDE_RE, nearest_side
 from afsim_lg.domain.tactics import TACTIC_MACROS
-from afsim_lg.laydown.capability import scan
 
 
 MEMBER_SLOT_RE = re.compile(r"(长机|僚机)")
@@ -76,17 +75,3 @@ def extract_tactics(raw: str) -> list[TacticFact]:
             )
         )
     return sorted(facts, key=lambda fact: fact.ref.start)
-
-
-def extract_capability_flags(raw: str) -> list[CapabilityFlagFact]:
-    """直接复用现行能力扫描结果，保证边界口径一致。"""
-    return [
-        CapabilityFlagFact(
-            status=item.status,
-            category=item.category,
-            blocking=item.blocking,
-            reason=item.reason,
-            ref=source_ref(raw, item.span[0], item.span[1]),
-        )
-        for item in scan(raw).items
-    ]

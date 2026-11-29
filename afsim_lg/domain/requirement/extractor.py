@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
 from afsim_lg.domain.requirement.extract_loadout import (
     extract_equipment,
     extract_sensing,
@@ -14,7 +15,7 @@ from afsim_lg.domain.requirement.extract_organization_orbit import (
 )
 from afsim_lg.domain.requirement.extract_residual import extract_residual
 from afsim_lg.domain.requirement.extract_scene import extract_positions, extract_relations, extract_sides
-from afsim_lg.domain.requirement.extract_tactics import extract_capability_flags, extract_tactics
+from afsim_lg.domain.requirement.extract_tactics import extract_tactics
 from afsim_lg.domain.requirement.extract_units import extract_model_units, extract_units
 from afsim_lg.domain.requirement.model import RequirementSpec
 from afsim_lg.domain.requirement.raw import extract_platform_count_hint
@@ -30,6 +31,7 @@ def extract_requirement_spec(
         if gateway is not None
         else extract_units(requirement)
     )
+    capability_flags = extract_capability_flags(requirement)
     spec = RequirementSpec(
         raw=requirement,
         units=units,
@@ -44,8 +46,8 @@ def extract_requirement_spec(
         orbit=extract_orbit(requirement),
         sensing=extract_sensing(requirement),
         tactics=extract_tactics(requirement),
-        capability_flags=extract_capability_flags(requirement),
-        platform_count_hint=extract_platform_count_hint(requirement),
+        capability_flags=capability_flags,
+        platform_count_hint=extract_platform_count_hint(requirement, capability_flags),
     )
     residual = extract_residual(requirement, spec)
     return RequirementSpec.model_validate({**spec.model_dump(), "residual": [item.model_dump() for item in residual]}), error
