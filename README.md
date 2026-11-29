@@ -1,0 +1,77 @@
+# AfsimLangGraph
+
+自然语言想定 → 可运行、可验证的 AFSIM 2.9 工程。
+
+- 主线入口：`afsim_lg.cli build`（部署态模板渲染；行为需求自动追加受控片段）
+- 唯一业务包：`afsim_lg/`
+- 当前基线：pytest 631 项（L1 601 / L2 24 / engine 6）、gold 135 条（103 supported / 14 approximated / 18 unsupported）
+- 运行时：`afsim2.9en/bin/mission.exe`（AFSIM 2.9.0，Windows）
+
+本文只做导航，不承载事实。事实以「权威」一档的文件和代码为准。
+
+## 1. 三条命令
+
+```bash
+.venv/Scripts/python.exe -m afsim_lg.cli check-afsim
+.venv/Scripts/python.exe -m afsim_lg.cli build "红方 1 个坦克营，每连 3 辆，部署在……"
+.venv/Scripts/python.exe -m pytest -q
+```
+
+产物在 `workspace/runs/<run_id>/`：`main.txt`、`laydown.json`、`manifest.json`、`decisions.json`。
+
+其它子命令：`laydown` / `blueprint` / `regress` / `validate` / `index` / `search` / `probe-missile`。
+
+## 2. 文档三档
+
+### 2.1 权威（动手前必须看，冲突时以它为准）
+
+| 文件 | 回答什么 |
+|---|---|
+| `基础需求.md` | 目标定义与硬约束。**用户维护**，AI 只读 |
+| `架构.md` | 当前实现长什么样。**用户维护**，AI 只给 diff |
+| `Doc/当前能力边界.md` | 支持 / 近似 / 不支持什么（边界唯一权威） |
+| `tests/nlu/gold.json` | 135 条验收语料；**所有数字以它和代码为准** |
+| `遗留问题.md` | 已接受但未根治的工程近似（LEG 台账，只改状态不删） |
+
+### 2.2 现行（查资料用，随代码更新）
+
+| 文件 | 用途 |
+|---|---|
+| `使用流程.md` | 环境、安装、CLI、GUI 全流程 |
+| `注释风格.md` | 写代码前看：注释解释为什么，docstring 写契约 |
+| `Doc/部署态JSON字段手册.md` | `Laydown` 每个字段的语义 |
+| `Doc/当前框架图.md` | 一页看懂链路 |
+| `未来需要维护的信息.md` | 哪些表 / 阈值 / 提示词会过期，改完怎么验 |
+| `平台组件.md` | 10 骨架 + 4 弹药覆盖清单 |
+| `经典装备.md` | 装备型号资料（战役级清单） |
+| `技术方案选型.md` | 选型依据（含早期 LangGraph / FastAPI 设想，部分未落地） |
+| `未来解决方案.md` | 目标路线（历史目标，现行分期看阶段 47） |
+| `Doc/架构轻量化与模型适配方案.md` | 轻量化改造方案 |
+| `Doc/10骨架与4弹药完善清单.md` | 覆盖矩阵待办 |
+| `Doc/AI工作指令.txt` | 协作指令原文 |
+
+### 2.3 历史（只读，不要引用其中数字）
+
+- `Doc/历史/阶段1..47-*.md` —— 51 篇逐阶段实现记录与证据链
+- `Doc/归档/` —— 旧链路样例
+
+> 阶段文档里的能力数字、角色数、机型数**一定是过期的**。`基础需求.md` 已明文规定：与 `gold.json` / 当前代码冲突时以 `gold.json` / 代码为准。
+
+## 3. 常见任务 → 从哪开始
+
+| 任务 | 起点 |
+|---|---|
+| 新增平台角色 | `afsim_lg/laydown/roles.py`，同步 `tests/nlu/gold.json` |
+| 新增装备类型 | `schema.py` 的 `Equipment` → `render.py` → gold |
+| 改归一化规则 | `afsim_lg/domain/rules/`，Pass 顺序在 `laydown/pipeline.py` 的 `PASSES` |
+| 改验收口径 | `afsim_lg/acceptance/` 与 `laydown/build.py` 的检查函数 |
+| 改行为编译 | `afsim_lg/laydown/behavior_compiler.py` |
+| 起新 slice | `Doc/历史/阶段47-架构演进路线（交接版）.md` §3 路线 + §6 进度登记 |
+| 查「某能力为什么这样实现」 | 先查 `遗留问题.md`，再按阶段号查 `Doc/历史/阶段N-*.md` |
+
+## 4. 文档增改规则
+
+1. 新文档必须归入上面三档之一，并在本文对应表格登记；不能只丢进 `Doc/` 根目录。
+2. 同一事实只允许一个权威来源。其它位置只写指针（`见 Doc/当前能力边界.md`）。
+3. 改数字时先改 `gold.json` 与代码，再同步 `Doc/当前能力边界.md`，最后才动阶段文档（且阶段文档只补「当时口径」）。
+4. 阶段文档写完即冻结，后续修正写在新阶段文档里，不回改旧文档。

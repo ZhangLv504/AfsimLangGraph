@@ -2,7 +2,7 @@
 
 > 状态：**历史设计稿，全部 LangGraph 迁移路线取消（2026-11-27）**。阶段 44 v2 明确当前主线保留普通 Python 编排；
 > 本文仅保留当时的诊断与备选参考，不再作为施工依据。§3.7 失败分类已由 `阶段44` §5.3 的错误码取代。
-> 现行方案见 `Doc/阶段44-轻量化最终方案.md`。
+> 现行方案见 `Doc/历史/阶段44-轻量化最终方案.md`。
 >
 > 原文说明（保留）：承接 `架构.md` §1 的自述：
 > 「部署态链路是顺序函数（`laydown/build.py: deploy`），不使用图」。
@@ -355,7 +355,7 @@ def run(requirement, run_id=None, *, chain="laydown", with_behavior=False,
 ```python
 def deploy(requirement, run_id=None, with_behavior=False, render_fn=None,
            chain="laydown", meta=None, check_patch=None) -> dict:
-    """执行一次部署态生成与验收（编排层由 pipeline 决定，见 Doc/阶段42）。
+    """执行一次部署态生成与验收（编排层由 pipeline 决定，见 Doc/历史/阶段42）。
 
     引擎开关 AFSIM_ENGINE=legacy 时回退到改名前的手写管线，用于双跑对照；
     默认 graph 与 legacy 产物逐字段相同（差 run_id 与耗时）。
