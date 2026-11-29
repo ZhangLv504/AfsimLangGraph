@@ -38,7 +38,7 @@ from afsim_lg.domain.rules.geometry import (
     _separate_coincident,
     _shift_scenario_to_water,
 )
-from afsim_lg.domain.rules.organization import _apply_organization
+from afsim_lg.domain.rules.organization import _apply_organization_spec
 from afsim_lg.domain.rules.orbit import _apply_orbits
 from afsim_lg.domain.rules.quantities import (
     _apply_commander_hint_spec,
@@ -235,7 +235,8 @@ PASSES: dict[str, Pass] = {
         writes=("role", "model", "domain", "equipment", "route"),
     ),
     "apply_organization": _pass(
-        "apply_organization", "STRUCT", _raw_adapter(_apply_organization),
+        "apply_organization", "STRUCT", _apply_organization_spec,
+        reads=("spec.organization",),
         writes=("platforms", "count", "organization"),
         after=("apply_models",),
     ),

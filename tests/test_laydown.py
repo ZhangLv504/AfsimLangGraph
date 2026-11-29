@@ -22,6 +22,7 @@ from afsim_lg.laydown.pipeline import (
     run_pipeline,
     validate_pipeline,
 )
+from afsim_lg.domain.rules.organization import _apply_organization_spec
 from afsim_lg.domain.rules.equipment import (
     _apply_fire_equipment_spec,
     _apply_indirect_range_spec,
@@ -2588,7 +2589,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
     assert PIPELINE == EXPECTED_PIPELINE
     expected_reads = {
         "apply_models": {"spec.units", "platforms"},
-        "apply_organization": {"spec.raw"},
+        "apply_organization": {"spec.organization"},
         "apply_declared_counts": {"spec.units", "spec.organization"},
         "apply_roles": {"role", "model", "route"},
         "apply_declared_sides": {"spec.units", "spec.sides"},
@@ -2604,6 +2605,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
     for name, reads in expected_reads.items():
         assert PASSES[name].reads == frozenset(reads), name
     assert PASSES["apply_models"].run is _apply_models_spec
+    assert PASSES["apply_organization"].run is _apply_organization_spec
     assert PASSES["prune_equipment"].run is _prune_equipment_spec
     assert PASSES["apply_fire_equipment"].run is _apply_fire_equipment_spec
     assert PASSES["apply_negations"].run is _apply_negations_spec
@@ -4014,6 +4016,138 @@ def test_apply_organization_overrides_count_and_renders_chain():
     assert text.count("command_chain ARMY ") == 9
     assert "   command_chain ARMY SELF" in text
     assert "command_chain ARMY red_tank_4" in text
+
+
+@pytest.mark.parametrize(
+    ("requirement", "platforms", "expected", "expected_notes"),
+    [
+        (
+            "红方 1 个装甲旅下辖 3 个坦克营，每连 3 辆坦克，仿真 300 秒",
+            [P(name="red_tank", side="red", domain="ground", count=1)],
+            {
+                "names": ["red_tank"],
+                "count": 27,
+                "org_unit": "装甲",
+                "org_companies": 3,
+                "org_battalions": 3,
+                "org_per_unit": 3,
+            },
+            [
+                "red_tank 按编制取 27 辆（装甲旅 1 个 × 3 营 × 3 连 × 每连 3 辆 = 27 辆，模型给 1）",
+                "red_tank 角色按编制取 tank（模型给 空）",
+            ],
+        ),
+        (
+            "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，仿真 300 秒",
+            [P(name="red_tank", side="red", role="tank", domain="ground", count=3)],
+            {
+                "names": ["red_tank"],
+                "count": 9,
+                "org_unit": "装甲",
+                "org_companies": 3,
+                "org_battalions": 0,
+                "org_per_unit": 3,
+            },
+            [
+                "red_tank 按编制取 9 辆（装甲营 1 个 × 3 连 × 每连 3 辆 = 9 辆，模型给 3）"
+            ],
+        ),
+        (
+            "红方 2 个坦克连，每连 4 辆坦克，仿真 300 秒",
+            [P(name="red_tank", side="red", role="tank", domain="ground", count=6)],
+            {
+                "names": ["red_tank"],
+                "count": 8,
+                "org_unit": "坦克",
+                "org_companies": 0,
+                "org_battalions": 0,
+                "org_per_unit": 4,
+            },
+            [
+                "red_tank 按编制取 8 辆（坦克连 2 个 × 每连 4 辆 = 8 辆，模型给 6）"
+            ],
+        ),
+        (
+            "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，仿真 300 秒",
+            [],
+            {
+                "names": ["red_tank"],
+                "count": 9,
+                "org_unit": "装甲",
+                "org_companies": 3,
+                "org_battalions": 0,
+                "org_per_unit": 3,
+            },
+            ["模型未声明装甲编制，按需求补出 9 辆"],
+        ),
+        (
+            "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，仿真 300 秒",
+            [
+                P(name="red_tank_a", side="red", role="tank", domain="ground", count=2),
+                P(name="red_tank_b", side="red", role="tank", domain="ground", count=1),
+                P(name="red_ifv", side="red", role="ifv", domain="ground", count=4),
+                P(name="blue_tank", side="blue", role="tank", domain="ground", count=2),
+            ],
+            {
+                "names": ["red_tank_a", "red_ifv", "blue_tank"],
+                "count": 9,
+                "org_unit": "装甲",
+                "org_companies": 3,
+                "org_battalions": 0,
+                "org_per_unit": 3,
+            },
+            [
+                "red_tank_b 与 red_tank_a 同属装甲编制，合并计入 9 辆",
+                "red_tank_a 按编制取 9 辆（装甲营 1 个 × 3 连 × 每连 3 辆 = 9 辆，模型给 2）",
+            ],
+        ),
+    ],
+    ids=["brigade", "battalion", "company", "missing-platform", "merge-declarations"],
+)
+def test_apply_organization_spec_ignores_raw(
+    requirement, platforms, expected, expected_notes
+):
+    """旅/营/连、补平台与合并声明均只读 Spec，完整结果与 legacy 一致。"""
+    spec = _spec(requirement).model_copy(update={"raw": "蓝方 99 辆坦克"})
+    legacy = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+    actual = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+
+    build._apply_organization(legacy, requirement)
+    _apply_organization_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert [platform.name for platform in actual.platforms] == expected["names"]
+    target = actual.platforms[0]
+    assert target.count == expected["count"]
+    assert target.org_unit == expected["org_unit"]
+    assert target.org_companies == expected["org_companies"]
+    assert target.org_battalions == expected["org_battalions"]
+    assert target.org_per_unit == expected["org_per_unit"]
+    assert actual.auto_notes == expected_notes
+
+
+def test_apply_organization_spec_does_not_expand_mixed_fact():
+    """混编事实只用于能力边界拦截，不能单独展开成平台或覆盖数量。"""
+    requirement = (
+        "红方 1 个合成营下辖 2 个坦克连和 1 个机步连，每连 3 辆，仿真 300 秒"
+    )
+    spec = _spec(requirement)
+    mixed = [fact for fact in spec.organization if fact.mixed]
+    assert len(mixed) == 1
+    mixed_only = spec.model_copy(
+        update={"raw": "红方 99 辆坦克", "organization": mixed}
+    )
+    laydown = Laydown(
+        platforms=[
+            P(name="red_tank", side="red", role="tank", count=2),
+            P(name="red_ifv", side="red", role="ifv", count=1),
+        ]
+    )
+    before = laydown.model_dump()
+
+    _apply_organization_spec(laydown, mixed_only)
+
+    assert laydown.model_dump() == before
 
 
 def test_command_chain_company_only_has_one_root_per_company():
