@@ -45,7 +45,11 @@ from afsim_lg.domain.rules.quantities import (
     _apply_declared_counts_spec,
     _apply_declared_sides_spec,
 )
-from afsim_lg.domain.rules.timing import _apply_speed, _apply_speed_events, _apply_waves
+from afsim_lg.domain.rules.timing import (
+    _apply_speed_events_spec,
+    _apply_speed_spec,
+    _apply_waves_spec,
+)
 from afsim_lg.laydown.schema import Laydown
 
 PassKind = Literal["IDENTITY", "FIELD", "STRUCT"]
@@ -142,11 +146,6 @@ def _stabilize_notes(laydown: Laydown, before_notes: list[str]) -> None:
             remaining[note] -= 1
             kept.append(note)
     laydown.auto_notes[:] = kept
-
-
-def _run_speed(laydown: Laydown, spec: RequirementSpec) -> None:
-    # 临时适配器：timing 的原文函数仍采用 (requirement, laydown) 顺序。
-    _apply_speed(spec.raw, laydown)
 
 
 def _tactic_side(requirement: str, index: int) -> str | None:
@@ -305,7 +304,8 @@ PASSES: dict[str, Pass] = {
         after=("apply_fire_equipment",),
     ),
     "apply_waves": _pass(
-        "apply_waves", "STRUCT", _raw_adapter(_apply_waves),
+        "apply_waves", "STRUCT", _apply_waves_spec,
+        reads=("spec.timing",),
         writes=("platforms", "count", "waves"),
         after=("apply_declared_counts", "apply_negations"),
     ),
@@ -384,12 +384,12 @@ PASSES: dict[str, Pass] = {
         reads=("route", "role"), writes=("route",), after=("apply_detour",),
     ),
     "apply_speed": _pass(
-        "apply_speed", "FIELD", _run_speed,
-        reads=("spec.raw", "route", "speed"), writes=("speed",), after=("nudge_route_off_land",),
+        "apply_speed", "FIELD", _apply_speed_spec,
+        reads=("spec.motion",), writes=("speed",), after=("nudge_route_off_land",),
     ),
     "apply_speed_events": _pass(
-        "apply_speed_events", "FIELD", _raw_adapter(_apply_speed_events),
-        reads=("route", "speed"), writes=("route", "speed"),
+        "apply_speed_events", "FIELD", _apply_speed_events_spec,
+        reads=("spec.motion",), writes=("route", "speed"),
         after=("apply_speed",),
     ),
     "apply_tactics": _pass(
@@ -404,7 +404,8 @@ PIPELINE: tuple[str, ...] = tuple(PASSES)
 SEED_FIELDS = frozenset(
     {
         "spec.raw", "spec.units", "spec.sides", "spec.organization",
-        "spec.equipment", "spec.weapon_params", "spec.orbit", "platforms", "role", "model", "domain", "equipment",
+        "spec.equipment", "spec.weapon_params", "spec.orbit", "spec.timing", "spec.motion",
+        "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",
         "member_roles", "altitude_profile", "behaviors", "unmapped_behaviors",

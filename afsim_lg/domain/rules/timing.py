@@ -3,6 +3,7 @@
 import re
 from typing import NamedTuple
 
+from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.rules.geometry import _point_distance
 from afsim_lg.domain.rules.quantities import CN_NUMBERS, _side_before
 from afsim_lg.laydown.render import type_name
@@ -193,11 +194,35 @@ def _apply_waves(laydown: Laydown, requirement: str) -> None:
         requirement: 用户原始需求。
     """
     plan = _wave_plan(requirement)
+    match = WAVE_RE.search(requirement)
+    _apply_wave_values(laydown, plan, _side_before(requirement, match.start()) if match else None)
+
+
+def _apply_waves_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按时间事实应用波次，不读取原文。"""
+    fact = next((item for item in spec.timing if item.kind == "wave"), None)
+    if fact is None:
+        return
+    value = fact.value
+    plan = WavePlan(
+        count=value["count"],
+        interval=value.get("interval_sec"),
+        intervals=tuple(value.get("intervals_sec") or ()),
+        per_wave=value.get("per_wave"),
+        start=value.get("start_sec", 0.0),
+    )
+    # legacy 只在显式“分 N 批”时按阵营限定；纯绝对时刻仍作用全场。
+    side = value.get("side") if value.get("explicit_count") else None
+    _apply_wave_values(laydown, plan, side)
+
+
+def _apply_wave_values(
+    laydown: Laydown, plan: WavePlan, side: str | None
+) -> None:
+    """原文与 Spec 共用的波次应用核心，冻结裁补、数量和留痕口径。"""
     if not plan.count:
         return
-    match = WAVE_RE.search(requirement)
     _merge_wave_duplicates(laydown)
-    side = _side_before(requirement, match.start()) if match else None
     delay = plan.interval if plan.interval is not None else DEFAULT_WAVE_INTERVAL_SEC
     gaps = _pad_gaps(plan.intervals, plan.count)
     for platform in laydown.platforms:
@@ -273,8 +298,29 @@ def _apply_speed(requirement: str, laydown: Laydown) -> None:
     match = SPEED_KMH_RE.search(requirement)
     if not match:
         return
-    want = round(float(match.group(1)) / 1.852, 1)
-    side = _side_before(requirement, match.start())
+    _apply_speed_values(
+        laydown,
+        float(match.group(1)),
+        match.group(1),
+        _side_before(requirement, match.start()),
+    )
+
+
+def _apply_speed_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按运动事实换算初始速度，不读取原文。"""
+    fact = next((item for item in spec.motion if item.kind == "speed"), None)
+    if fact is None:
+        return
+    kmh = float(fact.value["kmh"])
+    value_text = fact.value.get("value_text", f"{kmh:g}")
+    _apply_speed_values(laydown, kmh, value_text, fact.side)
+
+
+def _apply_speed_values(
+    laydown: Laydown, kmh: float, value_text: str, side: str | None
+) -> None:
+    """原文与 Spec 共用的速度换算核心，冻结作用域与留痕文案。"""
+    want = round(kmh / 1.852, 1)
     touched = 0
     for platform in laydown.platforms:
         if side and platform.side != side:
@@ -287,7 +333,7 @@ def _apply_speed(requirement: str, laydown: Laydown) -> None:
             break
     if touched:
         laydown.auto_notes.append(
-            f"需求 {match.group(1)} 公里/小时 → {want:g} kt，"
+            f"需求 {value_text} 公里/小时 → {want:g} kt，"
             f"已写入 {touched} 条平台声明的航路首点"
         )
 
@@ -345,8 +391,34 @@ def _apply_speed_events(laydown: Laydown, requirement: str) -> None:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
-    for seconds, want, text, position in _speed_events(requirement):
-        side = _side_before(requirement, position)
+    events = [
+        (seconds, want, text, _side_before(requirement, position))
+        for seconds, want, text, position in _speed_events(requirement)
+    ]
+    _apply_speed_event_values(laydown, events)
+
+
+def _apply_speed_events_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按运动事实应用中途变速，不读取原文。"""
+    events = [
+        (
+            float(fact.value["time_sec"]),
+            float(fact.value["speed_kts"]),
+            fact.value.get("text", ""),
+            fact.side,
+        )
+        for fact in spec.motion
+        if fact.kind == "speed_event"
+    ]
+    _apply_speed_event_values(laydown, events)
+
+
+def _apply_speed_event_values(
+    laydown: Laydown,
+    events: list[tuple[float, float, str, str | None]],
+) -> None:
+    """原文与 Spec 共用的变速事件核心，冻结插点、速度传播与留痕文案。"""
+    for seconds, want, text, side in events:
         for platform in laydown.platforms:
             if side and platform.side != side:
                 continue

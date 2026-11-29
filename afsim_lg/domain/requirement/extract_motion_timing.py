@@ -26,6 +26,7 @@ from afsim_lg.domain.requirement.raw import (
     _wave_absolute_times,
     _wave_interval_list,
     _wave_plan,
+    _side_before,
 )
 from afsim_lg.domain.requirement.vocab import (
     DETOUR_CLEARANCE_RE,
@@ -79,7 +80,11 @@ def extract_motion(raw: str) -> list[MotionFact]:
             MotionFact(
                 side=side_at(raw, match.start()),
                 kind="speed",
-                value={"kmh": float(match.group(1)), "kts": round(float(match.group(1)) / 1.852, 1)},
+                value={
+                    "kmh": float(match.group(1)),
+                    "kts": round(float(match.group(1)) / 1.852, 1),
+                    "value_text": match.group(1),
+                },
                 ref=source_ref(raw, match.start(), match.end()),
                 side_ref=side_ref(raw, match.start()),
             )
@@ -146,7 +151,7 @@ def extract_motion(raw: str) -> list[MotionFact]:
             MotionFact(
                 side=side_at(raw, position),
                 kind="speed_event",
-                value={"time_sec": seconds, "speed_kts": speed},
+                value={"time_sec": seconds, "speed_kts": speed, "text": text},
                 ref=source_ref(raw, position, end + len(text) if end >= 0 else position + len(text)),
                 side_ref=side_ref(raw, position),
             )
@@ -190,6 +195,8 @@ def extract_timing(raw: str) -> list[TimingFact]:
                     "per_wave": plan.per_wave,
                     "start_sec": start,
                     "absolute_times_sec": absolute,
+                    "explicit_count": wave_match is not None,
+                    "side": _side_before(raw, wave_match.start()) if wave_match else None,
                 },
                 ref=source_ref(raw, ref_start, ref_end),
                 side_ref=side_ref(raw, ref_start),

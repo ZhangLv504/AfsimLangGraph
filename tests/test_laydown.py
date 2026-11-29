@@ -24,6 +24,11 @@ from afsim_lg.laydown.pipeline import (
 )
 from afsim_lg.domain.rules.organization import _apply_organization_spec
 from afsim_lg.domain.rules.orbit import _apply_orbits_spec
+from afsim_lg.domain.rules.timing import (
+    _apply_speed_events_spec,
+    _apply_speed_spec,
+    _apply_waves_spec,
+)
 from afsim_lg.domain.rules.equipment import (
     _apply_fire_equipment_spec,
     _apply_indirect_range_spec,
@@ -1998,6 +2003,77 @@ def test_wave_absolute_entry_times():
     assert laydown.platforms[0].wave_interval_sec == 45.0
 
 
+@pytest.mark.parametrize(
+    "requirement,wave_count,intervals,start,red_count,creations,both_waves",
+    [
+        (
+            "红方 6 架战斗机分 3 批进入，每批 2 架，每批间隔 30 秒",
+            3, [], 0.0, 6, [0.0, 30.0, 60.0], False,
+        ),
+        (
+            "间隔 30 秒，红方 6 架战斗机分 3 批进入，每批 2 架",
+            3, [], 0.0, 6, [0.0, 30.0, 60.0], False,
+        ),
+        (
+            "红方 8 架战斗机分 4 批进入，每批 2 架，间隔分别为 20 秒和 40 秒",
+            4, [20.0, 40.0, 40.0], 0.0, 8, [0.0, 20.0, 60.0, 100.0], False,
+        ),
+        (
+            "红方 6 架战斗机分 3 批进入，每批 2 架，间隔分别为 20 秒、40 秒、15 秒、99 秒",
+            3, [20.0, 40.0], 0.0, 6, [0.0, 20.0, 60.0], False,
+        ),
+        (
+            "红方 6 架战斗机分 3 批进入，每批 2 架，第 1 批 30 秒、第 2 批 90 秒、第 3 批 150 秒入场",
+            3, [60.0, 60.0], 30.0, 6, [30.0, 90.0, 150.0], False,
+        ),
+        (
+            "红方第 1 批 30 秒、第 2 批 90 秒入场",
+            2, [60.0], 30.0, 1, [30.0], True,
+        ),
+    ],
+    ids=["fixed", "interval-before-wave", "pad-gaps", "trim-gaps", "absolute-times", "absolute-without-count"],
+)
+def test_waves_spec_ignores_raw_and_matches_legacy(
+    requirement, wave_count, intervals, start, red_count, creations, both_waves
+):
+    """固定/逐批/绝对时刻波次只读 Spec，裁补、每批数量与文案保持 legacy。"""
+    spec = _spec(requirement).model_copy(
+        update={"raw": "蓝方分 9 批，每批 20 架，第 1 批 1 秒入场"}
+    )
+    base = Laydown(
+        platforms=[
+            P(
+                name="red_fighter", side="red", role="fighter", count=1,
+                route=[W(lat=30.0, lon=120.0, speed_kts=432.0)],
+            ),
+            P(
+                name="blue_fighter", side="blue", role="fighter", count=1,
+                route=[W(lat=30.5, lon=120.5, speed_kts=432.0)],
+            ),
+        ]
+    )
+    legacy = base.model_copy(deep=True)
+    actual = base.model_copy(deep=True)
+
+    build._apply_waves(legacy, requirement)
+    _apply_waves_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    red, blue = actual.platforms
+    assert (red.wave_count, red.count, red.wave_start_sec) == (
+        wave_count, red_count, start
+    )
+    assert wave_gaps(red) == (intervals or [red.wave_interval_sec] * (wave_count - 1))
+    per_wave = max(1, red_count // wave_count)
+    assert [
+        instance_creation_sec(red, index)
+        for index in range(0, red_count, per_wave)
+    ] == creations
+    assert blue.wave_count == (wave_count if both_waves else 1)
+    delay_note = "、".join(f"{gap:g}" for gap in intervals) if intervals else f"{red.wave_interval_sec:g}"
+    assert f"red_fighter 按需求分 {wave_count} 批，批间隔 {delay_note} 秒" in actual.auto_notes
+
+
 def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
     """修复轮预算 2 次：连续两次修正后才通过，repairs 记两条。"""
     laydown = Laydown(
@@ -2462,6 +2538,44 @@ def test_apply_speed_converts_kmh_to_kts():
     assert any("900 公里/小时" in note for note in laydown.auto_notes)
 
 
+@pytest.mark.parametrize(
+    "speed_text,expected",
+    [("900 公里/小时", 486.0), ("900.50 公里 / 小时", 486.2)],
+)
+def test_speed_spec_ignores_raw_and_matches_legacy(speed_text, expected):
+    """初始 km/h 换算、阵营作用域和原文数字文案不依赖 spec.raw。"""
+    requirement = f"蓝方 1 架战斗机以 {speed_text} 速度向东飞行"
+    spec = _spec(requirement).model_copy(
+        update={"raw": "红方战斗机以 1800 公里/小时飞行"}
+    )
+    base = Laydown(
+        platforms=[
+            P(
+                name="red_fighter", side="red", role="fighter",
+                route=[W(lat=30.0, lon=120.0, speed_kts=432.0)],
+            ),
+            P(
+                name="blue_fighter", side="blue", role="fighter",
+                route=[W(lat=30.5, lon=120.5, speed_kts=432.0)],
+            ),
+        ]
+    )
+    legacy = base.model_copy(deep=True)
+    actual = base.model_copy(deep=True)
+
+    build._apply_speed(requirement, legacy)
+    _apply_speed_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert actual.platforms[0].route[0].speed_kts == 432.0
+    assert actual.platforms[1].route[0].speed_kts == expected
+    value_text = speed_text.split()[0]
+    assert actual.auto_notes == [
+        f"需求 {value_text} 公里/小时 → {expected:g} kt，"
+        "已写入 1 条平台声明的航路首点"
+    ]
+
+
 def test_declared_role_counts_skips_per_wave():
     """「每批 2 架」不是总数，只有「6 架」计入。"""
     assert build._declared_role_counts(
@@ -2596,6 +2710,9 @@ def test_pipeline_order_and_spec_reads_are_stable():
         "apply_declared_sides": {"spec.units", "spec.sides"},
         "apply_commander_hint": {"spec.units"},
         "apply_orbits": {"spec.orbit"},
+        "apply_waves": {"spec.timing"},
+        "apply_speed": {"spec.motion"},
+        "apply_speed_events": {"spec.motion"},
         "prune_equipment": {"spec.equipment", "role", "equipment"},
         "apply_fire_equipment": {
             "spec.equipment", "equipment", "role", "domain"
@@ -2609,6 +2726,9 @@ def test_pipeline_order_and_spec_reads_are_stable():
     assert PASSES["apply_models"].run is _apply_models_spec
     assert PASSES["apply_organization"].run is _apply_organization_spec
     assert PASSES["apply_orbits"].run is _apply_orbits_spec
+    assert PASSES["apply_waves"].run is _apply_waves_spec
+    assert PASSES["apply_speed"].run is _apply_speed_spec
+    assert PASSES["apply_speed_events"].run is _apply_speed_events_spec
     assert PASSES["prune_equipment"].run is _prune_equipment_spec
     assert PASSES["apply_fire_equipment"].run is _apply_fire_equipment_spec
     assert PASSES["apply_negations"].run is _apply_negations_spec
@@ -4834,6 +4954,58 @@ def test_apply_speed_events_inserts_point_at_time():
     # 后续点沿用新速度，否则下一段又退回旧值
     assert abs(route[2].speed_kts - 486.0) < 0.1
     assert 0.40 < route[1].lon - 120.0 < 0.43
+
+
+@pytest.mark.parametrize(
+    "event_text,seconds,expected",
+    [
+        ("第 180 秒加速到 900 km/h", 180.0, 486.0),
+        ("第 2 分钟后减速到 0.9 马赫", 120.0, 515.7),
+        ("第 90 秒后提速到 18 节", 90.0, 18.0),
+        ("120 秒后减速到 900 公里每小时", 120.0, 486.0),
+    ],
+    ids=["kmh", "mach", "knots", "kmh-chinese"],
+)
+def test_speed_events_spec_ignores_raw_and_matches_legacy(event_text, seconds, expected):
+    """马赫/节/公里每小时变速只读 Spec，插点、速度传播与事件文案不变。"""
+    requirement = f"红方 1 架战斗机{event_text}"
+    spec = _spec(requirement).model_copy(
+        update={"raw": "蓝方战斗机第 1 秒减速到 1 马赫"}
+    )
+    base = Laydown(
+        platforms=[
+            P(
+                name="red_fighter", side="red", role="fighter",
+                route=[
+                    W(lat=30.0, lon=120.0, speed_kts=432.0),
+                    W(lat=30.0, lon=121.0, speed_kts=432.0),
+                ],
+            ),
+            P(
+                name="blue_fighter", side="blue", role="fighter",
+                route=[
+                    W(lat=30.5, lon=120.5, speed_kts=432.0),
+                    W(lat=30.5, lon=121.5, speed_kts=432.0),
+                ],
+            ),
+        ]
+    )
+    legacy = base.model_copy(deep=True)
+    actual = base.model_copy(deep=True)
+
+    build._apply_speed_events(legacy, requirement)
+    _apply_speed_events_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    route = actual.platforms[0].route
+    assert len(route) == 3
+    assert route[0].speed_kts == 432.0
+    assert route[1].speed_kts == pytest.approx(expected)
+    assert route[2].speed_kts == pytest.approx(expected)
+    assert len(actual.platforms[1].route) == 2
+    assert actual.auto_notes == [
+        f"red_fighter 按需求“{event_text}”在 {seconds:g} s 处改为 {expected:g} kt"
+    ]
 
 
 def test_speed_event_checks_flags_missing_change():
