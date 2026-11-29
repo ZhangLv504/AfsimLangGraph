@@ -38,6 +38,7 @@ class Settings:
     native_json_schema: bool
     requirement_spec_mode: str
     checks_mode: str
+    render_mode: str
 
 
 def _project_path(env_name: str, default: Path) -> Path:
@@ -87,4 +88,13 @@ def get_settings() -> Settings:
         not in {"0", "false", "no"},
         requirement_spec_mode=os.getenv("AFSIM_REQUIREMENT_SPEC", "off"),
         checks_mode=os.getenv("AFSIM_CHECKS", "spec"),
+        render_mode=os.getenv("AFSIM_RENDER", "ir"),
     )
+
+
+def render_mode(settings: Settings | None = None) -> str:
+    """返回渲染模式；非法值立即失败，避免静默走错链路。"""
+    value = (settings or get_settings()).render_mode.lower()
+    if value not in {"ir", "legacy"}:
+        raise ValueError(f"未知 AFSIM_RENDER：{value}")
+    return value

@@ -13,8 +13,7 @@ AFSIM 允许在全局作用域定义 `sensor 名字 基类型`，平台类型里
 即可，避免两份参数体系漂移。
 """
 
-from dataclasses import dataclass
-
+from afsim_lg.afsim_ir import Component
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
     DEFAULT_ATGM_RANGE_KM,
@@ -36,22 +35,6 @@ from afsim_lg.laydown.render import (
 )
 from afsim_lg.laydown.schema import PlatformSpec
 
-@dataclass(frozen=True)
-class Component:
-    """一个具名组件：定义文本 + 在平台类型里的挂载行。"""
-
-    key: str
-    text: str
-    # 挂载行（不含缩进），如 `sensor radar RADAR_148KM_9000MHZ`；
-    # 干扰机是"武器 + 控制处理器"两件套，所以这里允许有多条
-    mounts: tuple[str, ...]
-
-    @property
-    def filename(self) -> str:
-        """组件文件路径：一组件一文件，名字与组件 key 一致。"""
-        return f"components/{self.key.lower()}.txt"
-
-
 def _dedent(lines: list[str]) -> list[str]:
     """把平台类型内部的三空格缩进去掉，变成全局定义的格式。"""
     return [line[3:] if line.startswith("   ") else line for line in lines]
@@ -66,6 +49,24 @@ def _rehead(lines: list[str], old: str, new: str) -> str:
 def _end_keyword(mount: str) -> str:
     """挂载行首词决定闭合关键字：`sensor ...` → `end_sensor`。"""
     return f"end_{mount.split()[0]}"
+
+
+def _component(
+    key: str,
+    text: str,
+    mounts: tuple[str, ...],
+    *,
+    family: str,
+    base_type: str,
+) -> Component:
+    return Component(
+        key=key,
+        family=family,
+        name=key,
+        base_type=base_type,
+        text=text,
+        mounts=mounts,
+    )
 
 
 def mount_lines(component: Component) -> list[str]:
@@ -95,9 +96,9 @@ def radar(
         key += "_SIDE"
     if not initially_on:
         key += "_OFF"
-    return Component(
-        key=key,
-        text=_rehead(
+    return _component(
+        key,
+        _rehead(
             _radar_block(
                 frequency_mhz,
                 range_km,
@@ -107,32 +108,38 @@ def radar(
             "sensor radar WSF_RADAR_SENSOR",
             f"sensor {key} WSF_RADAR_SENSOR",
         ),
-        mounts=(f"sensor radar {key}",),
+        (f"sensor radar {key}",),
+        family="sensor",
+        base_type="WSF_RADAR_SENSOR",
     )
 
 
 def eoir() -> Component:
     """光电/红外侦察预设：无参数，全场共用一个。"""
-    return Component(
-        key="EOIR_DEFAULT",
-        text=_rehead(
+    return _component(
+        "EOIR_DEFAULT",
+        _rehead(
             _eoir_block(), "sensor eoir WSF_EOIR_SENSOR", "sensor EOIR_DEFAULT WSF_EOIR_SENSOR"
         ),
-        mounts=("sensor eoir EOIR_DEFAULT",),
+        ("sensor eoir EOIR_DEFAULT",),
+        family="sensor",
+        base_type="WSF_EOIR_SENSOR",
     )
 
 
 def esm(frequency_mhz: float, reports_side: bool = False) -> Component:
     """被动电子侦察预设：频段随场景雷达频率走。"""
     key = f"ESM_{frequency_mhz:g}MHZ" + ("_SIDE" if reports_side else "")
-    return Component(
-        key=key,
-        text=_rehead(
+    return _component(
+        key,
+        _rehead(
             _esm_block(frequency_mhz, reports_side=reports_side),
             "sensor esm WSF_ESM_SENSOR",
             f"sensor {key} WSF_ESM_SENSOR",
         ),
-        mounts=(f"sensor esm {key}",),
+        (f"sensor esm {key}",),
+        family="sensor",
+        base_type="WSF_ESM_SENSOR",
     )
 
 
@@ -154,10 +161,12 @@ def jammer(frequency_mhz: float, auto_start: bool = True) -> Component:
     mounts = [f"weapon jammer {key}_RF"]
     if auto_start:
         mounts.append(f"processor ecm {key}_CTRL")
-    return Component(
-        key=key,
-        text=text + "\n",
-        mounts=tuple(mounts),
+    return _component(
+        key,
+        text + "\n",
+        tuple(mounts),
+        family="weapon",
+        base_type="WSF_RF_JAMMER",
     )
 
 
@@ -192,9 +201,9 @@ def shooter(item: str, range_m: float) -> Component:
         if item == "atgm"
         else DEFAULT_FIRE_GAP_SEC
     )
-    return Component(
-        key=key,
-        text=_rehead(
+    return _component(
+        key,
+        _rehead(
             _shooter_block(
                 item,
                 range_m,
@@ -206,7 +215,9 @@ def shooter(item: str, range_m: float) -> Component:
             "processor shooter WSF_SCRIPT_PROCESSOR",
             f"processor {key} WSF_SCRIPT_PROCESSOR",
         ),
-        mounts=(f"processor shooter {key}",),
+        (f"processor shooter {key}",),
+        family="processor",
+        base_type="WSF_SCRIPT_PROCESSOR",
     )
 
 
@@ -217,14 +228,16 @@ def track_proc(platform: PlatformSpec) -> Component:
     """
     reporting = "comm" in platform.equipment or platform.commander
     key = f"TRACK_PROC_{platform.side.upper()}" + ("_RPT" if reporting else "")
-    return Component(
-        key=key,
-        text=_rehead(
+    return _component(
+        key,
+        _rehead(
             _track_processor(platform),
             "processor track_proc WSF_TRACK_PROCESSOR",
             f"processor {key} WSF_TRACK_PROCESSOR",
         ),
-        mounts=(f"processor track_proc {key}",),
+        (f"processor track_proc {key}",),
+        family="processor",
+        base_type="WSF_TRACK_PROCESSOR",
     )
 
 

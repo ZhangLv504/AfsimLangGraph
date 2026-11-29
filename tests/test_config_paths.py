@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from afsim_lg import cli
-from afsim_lg.config import PROJECT_ROOT, get_settings
+from afsim_lg.config import PROJECT_ROOT, get_settings, render_mode
 
 PATH_ENVS = (
     "AFSIM_HOME",
@@ -16,6 +16,7 @@ PATH_ENVS = (
     "AFSIM_RUNS_DIR",
     "AFSIM_RAG_DIR",
     "AFSIM_CHROMA_DIR",
+    "AFSIM_RENDER",
 )
 
 
@@ -39,6 +40,20 @@ def test_default_paths_keep_existing_layout():
     assert settings.runs_dir == settings.workspace_root / "runs"
     assert settings.rag_dir == PROJECT_ROOT / "data" / "rag"
     assert settings.chroma_dir == PROJECT_ROOT / "data" / "chroma"
+
+
+def test_render_mode_defaults_to_ir_and_rejects_unknown(monkeypatch):
+    assert get_settings().render_mode == "ir"
+    assert render_mode() == "ir"
+
+    monkeypatch.setenv("AFSIM_RENDER", "legacy")
+    get_settings.cache_clear()
+    assert render_mode() == "legacy"
+
+    monkeypatch.setenv("AFSIM_RENDER", "mystery")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="未知 AFSIM_RENDER"):
+        render_mode()
 
 
 def test_relative_paths_resolve_from_project_root(tmp_path, monkeypatch):

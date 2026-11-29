@@ -3945,6 +3945,35 @@ def test_explicit_heading_spec_overrides_model_and_survives_patrol():
     assert by_name["需求朝向"]["ok"] is True
 
 
+def test_empty_air_roles_are_inferred_from_name_and_equipment():
+    laydown = Laydown(
+        platforms=[
+            P(
+                name="red_jammer",
+                side="red",
+                domain="air",
+                equipment=["jammer"],
+                route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=300)],
+            ),
+            P(
+                name="blue_plane",
+                side="blue",
+                domain="air",
+                equipment=["radar"],
+                route=[W(lat=30.1, lon=120.1, alt_m=8000, speed_kts=300)],
+            ),
+        ]
+    )
+
+    _apply_roles(laydown)
+
+    assert [platform.role for platform in laydown.platforms] == [
+        "ew_aircraft",
+        "fighter",
+    ]
+    assert sum("按名称/装备回填" in note for note in laydown.auto_notes) == 2
+
+
 def test_wave_intervals_accept_minutes_and_mixed_units():
     """“1 分钟和 90 秒”要换算成 60/90 秒，并逐批累加。"""
     requirement = "红方 6 架战斗机分 3 批进入，每批 2 架，间隔分别为 1 分钟和 90 秒，向东飞行"

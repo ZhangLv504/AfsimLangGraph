@@ -17,10 +17,21 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import re
 
+from afsim_lg.afsim_ir import (
+    BlueprintFile,
+    Component as IRComponent,
+    PlatformInstance,
+    PlatformType,
+    Scenario,
+    TextBlock,
+    parse_type_components,
+    serialize_blueprint,
+)
 from afsim_lg.blueprint import catalog
 from afsim_lg.blueprint.customer import CustomerComponent
-from afsim_lg.config import get_settings
+from afsim_lg.config import get_settings, render_mode
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
@@ -66,6 +77,7 @@ class Blueprint:
     components: tuple[str, ...] = ()
     # 槽位 → 客户覆盖摘要，写进 manifest
     overrides: dict[str, dict] = field(default_factory=dict)
+    ir: Scenario | None = None
 
 
 def _scene_radar_range(laydown: Laydown, platform: PlatformSpec) -> float | None:
@@ -96,16 +108,17 @@ class _Collector:
     """组件收集器：同 key 必须同文本，否则是参数指纹漏了字段。"""
 
     def __init__(self) -> None:
-        self.items: dict[str, catalog.Component] = {}
+        self.items: dict[str, IRComponent] = {}
 
-    def __call__(self, component: catalog.Component) -> list[str]:
-        existing = self.items.get(component.key)
-        if existing is not None and existing.text != component.text:
+    def __call__(self, component: IRComponent) -> list[str]:
+        node = component
+        existing = self.items.get(node.key)
+        if existing is not None and existing.text != node.text:
             raise ValueError(
-                f"组件 {component.key} 被生成了两份不同内容："
+                f"组件 {node.key} 被生成了两份不同内容："
                 "参数指纹没有覆盖全部可变参数"
             )
-        self.items[component.key] = component
+        self.items[node.key] = node
         return catalog.mount_lines(component)
 
     def keys(self) -> list[str]:
@@ -299,7 +312,7 @@ def _customer_blocks(
     return files, "\n".join(derived)
 
 
-def compose(
+def _compose_legacy(
     laydown: Laydown,
     overrides: dict[str, CustomerComponent] | None = None,
     root: Path | None = None,
@@ -422,6 +435,92 @@ def compose(
         overrides={
             slot: item.summary() for slot, item in sorted(overrides.items())
         },
+    )
+
+
+_TYPE_LINE = re.compile(r"^platform_type\s+(\S+)\s+(\S+)")
+_PLATFORM_LINE = re.compile(r"^platform\s+(\S+)\s+(\S+)")
+
+
+def _blueprint_ir(blueprint: Blueprint, laydown: Laydown) -> Scenario:
+    main_lines = tuple(blueprint.files["main.txt"].splitlines())
+    platform_types: list[PlatformType] = []
+    index = 0
+    while index < len(main_lines):
+        match = _TYPE_LINE.match(main_lines[index])
+        if match is None:
+            index += 1
+            continue
+        end = index + 1
+        while end < len(main_lines) and main_lines[end] != "end_platform_type":
+            end += 1
+        block = main_lines[index : end + 1]
+        platform_types.append(
+            PlatformType(
+                name=match.group(1),
+                base_type=match.group(2),
+                lines=block,
+                components=parse_type_components(block),
+            )
+        )
+        index = end + 1
+
+    platforms = tuple(
+        PlatformInstance(
+            name=match.group(1),
+            type_name=match.group(2),
+            lines=(line,),
+        )
+        for line in main_lines
+        if (match := _PLATFORM_LINE.match(line)) is not None
+    )
+    components: list[IRComponent] = []
+    for name, text in blueprint.files.items():
+        if not name.startswith("components/") or name.endswith("customer_overrides.txt"):
+            continue
+        key = Path(name).stem.upper()
+        first = text.splitlines()[0].split() if text.splitlines() else []
+        components.append(
+            IRComponent(
+                key=key,
+                family=key.split("_", 1)[0].lower(),
+                name=key,
+                base_type=first[2] if len(first) >= 3 else None,
+                text=text,
+            )
+        )
+    event_start = main_lines.index("event_output")
+    event_end = main_lines.index("end_event_output", event_start) + 1
+    return Scenario(
+        duration_sec=laydown.duration_sec,
+        globals=(TextBlock("globals", blueprint.files["globals.txt"]),),
+        platform_types=tuple(platform_types),
+        platforms=platforms,
+        event_output=TextBlock("event_output", "\n".join(main_lines[event_start:event_end])),
+        main_lines=main_lines,
+        files=tuple(BlueprintFile(name, text) for name, text in blueprint.files.items()),
+        components=tuple(components),
+        metadata=(("chain", "blueprint"),),
+    )
+
+
+def compose(
+    laydown: Laydown,
+    overrides: dict[str, CustomerComponent] | None = None,
+    root: Path | None = None,
+) -> Blueprint:
+    """默认通过 IR 序列化蓝图；AFSIM_RENDER=legacy 保留旧文本装配。"""
+    settings = get_settings()
+    legacy = _compose_legacy(laydown, overrides, root)
+    if render_mode(settings) == "legacy":
+        return legacy
+    ir = _blueprint_ir(legacy, laydown)
+    files = serialize_blueprint(ir)
+    return Blueprint(
+        files=files,
+        components=legacy.components,
+        overrides=legacy.overrides,
+        ir=ir,
     )
 
 

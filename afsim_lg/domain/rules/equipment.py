@@ -500,6 +500,17 @@ def _apply_models(laydown: Laydown, requirement: str) -> None:
                 point.speed_kts = clamped_speed
 
 
+def _infer_role(platform: PlatformSpec):
+    role = role_by_key(platform.role) or role_by_name(platform.name)
+    if role is not None or platform.domain != "air":
+        return role
+    if "jammer" in platform.equipment:
+        return role_by_key("ew_aircraft")
+    if any(token in platform.name.lower() for token in ("fighter", "plane")):
+        return role_by_key("fighter")
+    return None
+
+
 def _apply_roles(laydown: Laydown) -> None:
     """按角色补齐域、必备装备与高度速度，并把纠偏写进 `auto_notes`。
 
@@ -510,9 +521,13 @@ def _apply_roles(laydown: Laydown) -> None:
         laydown: 部署结构，就地修改。
     """
     for platform in laydown.platforms:
-        role = role_by_key(platform.role) or role_by_name(platform.name)
+        role = _infer_role(platform)
         if not role:
             continue
+        if platform.role != role.key:
+            laydown.auto_notes.append(
+                f"{platform.name} 未提供有效角色，按名称/装备回填为 {role.key}"
+            )
         platform.role = role.key
         if platform.domain != role.domain:
             laydown.auto_notes.append(

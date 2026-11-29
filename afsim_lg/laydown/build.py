@@ -14,6 +14,7 @@ from afsim_lg.afsim.evt import parse_orbit_states
 from afsim_lg.afsim.runner import extract_link_warnings
 from afsim_lg.afsim.runner import run_mission
 from afsim_lg.afsim.statics import check_builtin_types
+from afsim_lg.afsim_ir import validate_ir
 from afsim_lg.afsim.statics import check_component_types
 from afsim_lg.afsim.statics import check_instance_components
 from afsim_lg.afsim.statics import check_platform_types
@@ -503,8 +504,10 @@ def _attempt(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    ir_errors = validate_ir(files.ir) if hasattr(files, "ir") else []
     static_errors = (
-        check_platform_types(files)
+        ir_errors
+        + check_platform_types(files)
         + check_component_types(files)
         + check_builtin_types(files)
         + check_instance_components(files)

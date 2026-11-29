@@ -18,6 +18,7 @@ from afsim_lg.afsim.statics import (
     check_platform_types,
 )
 from afsim_lg.blueprint.compose import render_blueprint
+from afsim_lg.afsim_ir import validate_ir
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.behavior import merge as merge_behavior
 from afsim_lg.laydown.build import (
@@ -93,8 +94,10 @@ def build_snapshot(case: dict) -> dict:
         files["behavior.txt"] = fragment
         files["main.txt"] = merge_behavior(files["main.txt"], fragment)
 
+    ir_errors = validate_ir(files.ir) if hasattr(files, "ir") else []
     static_errors = (
-        check_platform_types(files)
+        ir_errors
+        + check_platform_types(files)
         + check_component_types(files)
         + check_builtin_types(files)
         + check_instance_components(files)
