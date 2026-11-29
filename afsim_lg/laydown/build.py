@@ -316,6 +316,69 @@ from afsim_lg.laydown.repair import _apply_patch
 from afsim_lg.laydown.repair import _repair_laydown
 from afsim_lg.acceptance.checks import _check
 
+# 时长截断容差：请求 120 s 却只跑到 30 s，说明引擎提前退出或 end_time 没生效。
+# 留 10% 余量吸收 AFSIM 自己的浮点收尾（实测 end_time 120 s 写成 120.001）。
+TRUNCATION_TOLERANCE = 0.9
+
+
+def _run_health_checks(laydown: Laydown, mission: dict, summary) -> list[dict]:
+    """三条运行健康度兜底：空转、时长截断、环境错误。
+
+    它们不判断需求是否满足，只排除「引擎说成功、实际什么都没发生」这一类
+    假通过。每条都可能因缺少证据而跳过（没 evt、没 mission.log），**跳过
+    不等于通过**：检查项只在有证据时才出现。
+
+    Args:
+        laydown: 部署结构，取请求时长。
+        mission: 上一次 mission.exe 的结果摘要。
+        summary: evt 聚合结果；没有 evt 时为 None。
+
+    Returns:
+        追加到验收列表的检查项。
+    """
+    checks: list[dict] = []
+    if not mission.get("ok"):
+        # 引擎本身失败时报错与修复已由其他检查覆盖，这里不重复判失败
+        return checks
+
+    # 1. 空转：evt 存在但一条事件都没有
+    if summary is not None:
+        total = sum(summary.counts.values())
+        checks.append(
+            _check(
+                "运行空转",
+                total > 0,
+                f"事件总数 {total}"
+                if total
+                else "evt 里没有任何事件，仿真没有产生可观测活动",
+            )
+        )
+
+    # 2. 时长截断：请求 120 s、实际只跑 30 s
+    sim_end = mission.get("sim_end_sec")
+    requested = laydown.duration_sec
+    if sim_end is not None and requested:
+        ratio = sim_end / requested
+        checks.append(
+            _check(
+                "运行时长",
+                ratio >= TRUNCATION_TOLERANCE,
+                f"请求 {requested:g}s，实际 {sim_end:g}s（{ratio:.0%}）",
+            )
+        )
+
+    # 3. 环境错误：无 file:line 的报错不是想定缺陷，只留痕不判失败
+    environment = mission.get("environment_errors") or []
+    if environment:
+        checks.append(
+            _check(
+                "环境告警",
+                True,
+                "；".join(str(item)[:120] for item in environment[:4]),
+            )
+        )
+    return checks
+
 
 def new_run_id(prefix: str = "laydown") -> str:
     """生成按时间排序且不重复的运行标识。
@@ -455,8 +518,11 @@ def _attempt(
             "exit_code": result.exit_code,
             "elapsed_sec": round(result.elapsed_sec, 3),
             "errors": result.errors,
+            # 环境错误不参与修复提示词，否则模型会去改本来正确的想定
+            "environment_errors": result.environment_errors,
             "link_warnings": extract_link_warnings(result.output),
             "timed_out": result.timed_out,
+            "sim_end_sec": result.sim_end_sec,
         }
         (run_dir / "mission_stdout.log").write_text(result.output, encoding="utf-8")
 
@@ -501,6 +567,7 @@ def _attempt(
             "；".join(link_warnings) if link_warnings else "构件引用都有目标",
         )
     )
+    checks += _run_health_checks(laydown, mission, summary)
     if laydown.auto_notes:
         checks.append(_check("结构归一化", True, "；".join(laydown.auto_notes)))
     if compiler_errors:

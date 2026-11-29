@@ -487,7 +487,14 @@ def test_deploy_rejects_partial_laydown(tmp_path, monkeypatch):
         build,
         "run_mission",
         lambda run_dir, timeout_sec=300: SimpleNamespace(
-            ok=True, exit_code=0, elapsed_sec=0.01, errors=[], timed_out=False, output=""
+            ok=True,
+            exit_code=0,
+            elapsed_sec=0.01,
+            errors=[],
+            timed_out=False,
+            output="",
+            environment_errors=[],
+            sim_end_sec=None,
         ),
     )
     monkeypatch.setattr(build, "find_evt", lambda run_dir: None)
@@ -537,7 +544,14 @@ def test_deploy_soft_unsupported_keeps_artifacts(tmp_path, monkeypatch):
         build,
         "run_mission",
         lambda run_dir, timeout_sec=300: SimpleNamespace(
-            ok=True, exit_code=0, elapsed_sec=0.01, errors=[], timed_out=False, output=""
+            ok=True,
+            exit_code=0,
+            elapsed_sec=0.01,
+            errors=[],
+            timed_out=False,
+            output="",
+            environment_errors=[],
+            sim_end_sec=None,
         ),
     )
     monkeypatch.setattr(build, "find_evt", lambda run_dir: None)

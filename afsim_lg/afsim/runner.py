@@ -4,6 +4,7 @@ AFSIM 的输出路径相对进程 cwd，因此运行前始终把工作目录切�
 `event_output` 等文件会写到调用方的目录或直接失败。
 """
 
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -24,6 +25,11 @@ class MissionResult:
     errors: list[str] = field(default_factory=list)
     output: str = ""
     timed_out: bool = False
+    # 仿真结束时刻（秒），来自 mission.log 的 `complete <t>`。引擎没启动时为
+    # None：调用方必须把 None 当成「无证据」，不能当成「跑完了」。
+    sim_end_sec: float | None = None
+    # 不带 file:line 位置的错误：属运行环境问题，不能拿去改想定
+    environment_errors: list[str] = field(default_factory=list)
 
 
 def extract_errors(output: str) -> list[str]:
@@ -76,6 +82,55 @@ def extract_link_warnings(output: str) -> list[str]:
             if message not in seen:
                 seen.append(message)
     return seen
+
+
+# mission.log 的结束行：`2026-11-29 11:32:58 complete 120.001 0.004 0.000`
+SIM_COMPLETE_RE = re.compile(r"\bcomplete\s+([\d.]+)")
+
+
+def split_environment_errors(errors: list[str]) -> list[str]:
+    """挑出不带位置信息的错误。
+
+    AFSIM 对想定缺陷一定给出 `'文件', line N`；只有「打不开系统日志」
+    「event_pipe 写不进去」这类运行环境问题才没有位置。把它们混进修复
+    提示词，模型会去改本来正确的想定。
+
+    Args:
+        errors: `extract_errors` 的结果。
+
+    Returns:
+        不带位置信息的错误子集；没有时为空列表。
+    """
+    return [item for item in errors if "@ '" not in item]
+
+
+def read_sim_end(workdir: Path | str) -> float | None:
+    """读 mission.log 得到仿真结束时刻。
+
+    mission.log 由 AFSIM 自己写在工程目录，同一目录重复运行会追加记录，
+    所以只取最后一条。读不到（静态检查阶段就失败、引擎没启动）返回 None，
+    调用方必须把 None 当成「无证据」。
+
+    Args:
+        workdir: 工程目录。
+
+    Returns:
+        仿真结束秒数；无记录时为 None。
+    """
+    log = Path(workdir) / "mission.log"
+    if not log.is_file():
+        return None
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    matches = SIM_COMPLETE_RE.findall(text)
+    if not matches:
+        return None
+    try:
+        return float(matches[-1])
+    except ValueError:
+        return None
 
 
 def run_mission(
@@ -131,6 +186,8 @@ def run_mission(
             elapsed_sec=elapsed,
             errors=errors,
             output=output,
+            sim_end_sec=read_sim_end(workdir),
+            environment_errors=split_environment_errors(errors),
         )
     except subprocess.TimeoutExpired as exc:
         elapsed = time.monotonic() - started

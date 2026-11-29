@@ -230,7 +230,14 @@ def test_spec_error_check_has_stable_code_and_path(tmp_path, monkeypatch):
         build,
         "run_mission",
         lambda run_dir, timeout_sec: SimpleNamespace(
-            output="", ok=True, exit_code=0, elapsed_sec=0.0, errors=[], timed_out=False
+            output="",
+            ok=True,
+            exit_code=0,
+            elapsed_sec=0.0,
+            errors=[],
+            timed_out=False,
+            environment_errors=[],
+            sim_end_sec=None,
         ),
     )
     monkeypatch.setattr(build, "find_evt", lambda run_dir: None)

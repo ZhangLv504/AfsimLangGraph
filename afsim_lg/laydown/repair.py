@@ -92,7 +92,12 @@ def _failure_brief(attempt: dict) -> str:
     """
     lines: list[str] = []
     if not attempt["mission"]["ok"]:
-        errors = attempt["mission"].get("errors") or ["mission.exe 执行失败"]
+        # 优先用带 file:line 的场景错误。无位置的报错是运行环境问题
+        # （日志、event_pipe 写不进去），拿去做修复提示模型会改错地方。
+        known = attempt["mission"].get("errors") or []
+        environment = set(attempt["mission"].get("environment_errors") or [])
+        errors = [item for item in known if item not in environment] or known
+        errors = errors or ["mission.exe 执行失败"]
         lines.append(
             "mission.exe 报错：" + "；".join(str(item)[:120] for item in errors[:4])
         )
