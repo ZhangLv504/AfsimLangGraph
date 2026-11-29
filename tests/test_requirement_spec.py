@@ -3,6 +3,9 @@
 import json
 from dataclasses import replace
 
+import pytest
+from pydantic import ValidationError
+
 from afsim_lg.adapters.models.fake import FakeGateway
 from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement import (
@@ -351,6 +354,8 @@ def test_shadow_deploy_writes_spec_without_changing_hard_boundary(tmp_path, monk
     assert report["status"] == "failed"
     assert [check["name"] for check in report["checks"]] == ["能力边界"]
     assert "requirement_spec" not in report
+    assert report["requirement_spec_summary"]["units"] == 0
+    assert report["requirement_spec_summary"]["residual"] >= 0
 
 
 def test_shadow_extract_failure_does_not_block_mainline(tmp_path, monkeypatch):
@@ -398,6 +403,7 @@ def test_shadow_default_off_writes_nothing(tmp_path, monkeypatch):
     run_dir = tmp_path / report["run_id"]
     assert not (run_dir / "requirement_spec.json").exists()
     assert not (run_dir / "requirement_spec.error.txt").exists()
+    assert "requirement_spec_summary" not in report
 
 
 def test_compare_uses_gold_to_identify_existing_rule_gap():
@@ -705,3 +711,121 @@ def test_report_blocks_unclassified_differences(tmp_path):
     assert report["status"] == "needs_fix"
     assert report["exit_code"] == 1
     assert report["unclassified"] == 1
+
+
+def test_default_extraction_is_deterministic_and_covers_fact_categories():
+    requirement = (
+        "红方 2 架战斗机在 30 度北 120 度东以 900 公里/小时巡逻，"
+        "蓝方 1 个地面雷达站在东北 100 公里处警戒；"
+        "双方分两批次，每批间隔 30 秒，仿真 300 秒；"
+        "红方不携带空空导弹，实施低空突防"
+    )
+
+    spec, error = extract_requirement_spec(requirement)
+
+    assert error == ""
+    assert spec.units
+    assert spec.sides and spec.positions and spec.relations
+    assert spec.equipment and spec.weapon_params == []
+    assert spec.motion and spec.timing
+    assert spec.tactics and spec.capability_flags
+    assert spec.summary()["residual"] == len(spec.residual)
+    for field in spec.summary():
+        for fact in getattr(spec, field):
+            assert requirement[fact.ref.start : fact.ref.end] == fact.ref.quote
+            if fact.side_ref is not None:
+                assert requirement[fact.side_ref.start : fact.side_ref.end] == fact.side_ref.quote
+
+
+def test_requirement_spec_rejects_source_that_does_not_match_raw():
+    payload = {
+        "raw": "红方 1 架战斗机",
+        "units": [
+            {
+                "side": "red",
+                "role_key": "fighter",
+                "role_word": "战斗机",
+                "count": 1,
+                "ref": {"quote": "红方 2 架战斗机", "start": 0, "end": 9},
+            }
+        ],
+    }
+
+    with pytest.raises(ValidationError, match="来源不匹配"):
+        RequirementSpec.model_validate(payload)
+
+
+def test_residual_keeps_only_wholly_unclaimed_clause():
+    spec, error = extract_requirement_spec("红方 1 架战斗机巡逻，未知动作")
+
+    assert error == ""
+    assert [item.text for item in spec.residual] == ["未知动作"]
+
+
+def test_compare_reports_category_metrics_and_residual():
+    requirement = "红方 1 架战斗机在 30 度北 120 度东巡逻，仿真 300 秒，未知动作"
+    case = {
+        "id": "metrics",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "fighter", "count": 1}],
+        "positions": [{"side": "red", "role": "fighter", "lat": 30.0, "lon": 120.0, "tol_deg": 0.25}],
+        "duration_sec": 300,
+        "sides": ["red"],
+    }
+    spec, error = extract_requirement_spec(requirement)
+
+    result = compare_case(case, spec, error)
+
+    assert set(result["category_metrics"]) == {"entities", "positions", "duration_sec", "sides"}
+    assert result["category_metrics"]["entities"]["spec"]["recall"] == 1.0
+    assert result["category_metrics"]["positions"]["spec"]["recall"] == 1.0
+    assert result["category_metrics"]["duration_sec"]["spec"]["recall"] == 1.0
+    assert result["category_metrics"]["sides"]["spec"]["recall"] == 1.0
+    assert result["residual_count"] == 1
+
+
+def test_default_extraction_expands_each_side_from_one_phrase():
+    spec, error = extract_requirement_spec("红方与蓝方各 1 架战斗机在同一空域活动")
+
+    assert error == ""
+    assert aggregate_unit_counts(spec) == {
+        ("red", "fighter", None): 1,
+        ("blue", "fighter", None): 1,
+    }
+
+
+def test_legacy_requirement_types_remain_public():
+    from afsim_lg.domain.requirement import SourceRef, UnitFact, UnitFactPayload
+
+    assert SourceRef(quote="红方", start=0, end=2).quote == "红方"
+    assert UnitFact.__name__ == "UnitFact"
+    assert UnitFactPayload.__name__ == "UnitFactPayload"
+
+
+def test_position_metric_does_not_match_wrong_model():
+    requirement = "红方 1 架歼-20 在 30 度北 120 度东巡逻"
+    case = {
+        "id": "position-model",
+        "requirement": requirement,
+        "entities": [{"side": "red", "role": "fighter", "model": "j20", "count": 1}],
+        "positions": [{"side": "red", "role": "fighter", "model": "j20", "lat": 30.0, "lon": 120.0}],
+    }
+    spec = RequirementSpec.model_validate(
+        {
+            "raw": requirement,
+            "positions": [
+                {
+                    "side": "red",
+                    "role_key": "fighter",
+                    "model_key": "j16",
+                    "lat": 30.0,
+                    "lon": 120.0,
+                    "ref": {"quote": "30 度北 120 度东", "start": requirement.index("30 度北"), "end": requirement.index("30 度北") + len("30 度北 120 度东")},
+                }
+            ],
+        }
+    )
+
+    result = compare_case(case, spec)
+
+    assert result["category_metrics"]["positions"]["spec"]["recall"] == 0.0

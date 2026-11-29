@@ -577,10 +577,12 @@ def deploy(
     (run_dir / "output").mkdir(parents=True, exist_ok=True)
     if settings.requirement_spec_mode not in {"off", "shadow"}:
         raise ValueError(f"未知 AFSIM_REQUIREMENT_SPEC：{settings.requirement_spec_mode}")
+    spec_summary_field: dict = {}
     if settings.requirement_spec_mode == "shadow":
         try:
             requirement_spec, spec_error = extract_requirement_spec(requirement)
             if requirement_spec is not None:
+                spec_summary_field = {"requirement_spec_summary": requirement_spec.summary()}
                 write_requirement_spec(requirement_spec, run_dir / "requirement_spec.json")
             if spec_error:
                 (run_dir / "requirement_spec.error.txt").write_text(
@@ -641,6 +643,7 @@ def deploy(
             "attempts": 0,
             "capabilities": capability.as_dict(),
             "run_dir": str(run_dir),
+            **spec_summary_field,
             **extra,
         }
         (run_dir / "manifest.json").write_text(
@@ -679,6 +682,7 @@ def deploy(
             "attempts": 0,
             "capabilities": capability.as_dict(),
             "run_dir": str(run_dir),
+            **spec_summary_field,
             **extra,
         }
         (run_dir / "manifest.json").write_text(
@@ -811,6 +815,7 @@ def deploy(
         "attempts": 1 + sum(1 for item in repairs if item["status"] == "retried"),
         "capabilities": capability.as_dict(),
         "run_dir": str(run_dir),
+        **spec_summary_field,
         **extra,
     }
     _write_decisions(run_dir, laydown)

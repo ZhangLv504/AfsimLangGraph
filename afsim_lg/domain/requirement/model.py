@@ -1,0 +1,221 @@
+"""需求事实 v2：所有事实都绑定原文 span，不参与部署决策。"""
+
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+Side = Literal["red", "blue", "green", "white"]
+
+
+class SourceRef(BaseModel):
+    """由代码在原文中定位的片段，不采信模型自报的字符位置。"""
+
+    quote: str
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _check_span(self) -> "SourceRef":
+        if self.end < self.start:
+            raise ValueError("SourceRef.end 不能小于 start")
+        return self
+
+
+class SourcedFact(BaseModel):
+    """带原文来源与可选阵营来源的事实基类。"""
+
+    ref: SourceRef
+    side_ref: SourceRef | None = None
+
+
+class UnitFactPayload(BaseModel):
+    """模型只负责切出原文片段并标角色，数量由代码解析。"""
+
+    quote: str
+    role_key: str
+
+
+class UnitFact(SourcedFact):
+    """带上代码定位来源的单位事实。"""
+
+    side: Side | None
+    role_key: str
+    role_word: str
+    count: int | None = Field(default=None, gt=0)
+    model_word: str | None = None
+    model_key: str | None = None
+    per_unit: int | None = Field(default=None, gt=0)
+
+
+class RequirementSpecPayload(BaseModel):
+    """可选的模型单位抽取 schema；默认关闭。"""
+
+    units: list[UnitFactPayload] = Field(default_factory=list)
+
+
+class SideFact(SourcedFact):
+    """小句及其阵营归属。"""
+
+    side: Side
+    clause: str
+
+
+class PositionFact(SourcedFact):
+    """需求明确给出的绝对坐标。"""
+
+    side: Side | None = None
+    role_key: str | None = None
+    model_key: str | None = None
+    lat: float
+    lon: float
+    alt_m: float | None = None
+
+
+class RelationFact(SourcedFact):
+    """平台之间的相对部署关系。"""
+
+    relation: Literal["separation", "approach", "ordinal", "formation_spacing"]
+    subject_side: Side | None = None
+    subject_role: str | None = None
+    anchor_side: Side | None = None
+    anchor_role: str | None = None
+    bearing_deg: float | None = None
+    distance_km: float | None = Field(default=None, gt=0)
+
+
+class EquipmentFact(SourcedFact):
+    """装备肯定、否定或唯一限定。"""
+
+    side: Side | None = None
+    role_key: str | None = None
+    item: str
+    polarity: Literal["positive", "negative", "only"]
+
+
+class WeaponParamFact(SourcedFact):
+    """弹量、射程、弹匣与装填参数。"""
+
+    side: Side | None = None
+    role_key: str | None = None
+    kind: Literal["quantity", "range_km", "magazine_depth", "reload_increment"]
+    value: float
+    unit: str
+
+
+class MotionFact(SourcedFact):
+    """航向、速度、巡逻、绕飞、转向与中途变速。"""
+
+    side: Side | None = None
+    role_key: str | None = None
+    kind: Literal["heading", "speed", "patrol", "detour", "turn", "speed_event"]
+    value: dict
+
+
+class TimingFact(SourcedFact):
+    """时长、波次与事件顺序。"""
+
+    side: Side | None = None
+    kind: Literal["duration", "wave", "sequence"]
+    value: dict
+
+
+class OrganizationFact(SourcedFact):
+    """旅/营/连编成与混编标记。"""
+
+    side: Side
+    role_key: str
+    branch: str
+    brigades: int = Field(ge=0)
+    battalions: int = Field(ge=0)
+    companies: int = Field(gt=0)
+    per_company: int = Field(gt=0)
+    mixed: bool = False
+
+
+class OrbitFact(SourcedFact):
+    """卫星轨道参数。"""
+
+    kind: Literal[
+        "subpoint", "altitude", "inclination", "perigee", "apogee",
+        "eccentricity", "tle", "burn", "geo_longitude",
+    ]
+    value: dict
+
+
+class SensingFact(SourcedFact):
+    """探测距离或雷达频率。"""
+
+    kind: Literal["radar_range_km", "radar_frequency_mhz"]
+    value: float = Field(gt=0)
+    unit: str
+
+
+class TacticFact(SourcedFact):
+    """命中受控战术词表的短语。"""
+
+    key: str
+    alias: str
+    tier: int
+    grounding_level: Literal["exact", "approximated", "unsupported"]
+
+
+class CapabilityFlagFact(SourcedFact):
+    """能力边界扫描命中项。"""
+
+    status: Literal["unsupported", "approximated"]
+    category: str
+    blocking: Literal["hard", "soft", "none"]
+    reason: str
+
+
+class ResidualFact(SourcedFact):
+    """未被其他事实类别认领的原文子句。"""
+
+    text: str
+    kind: Literal["behavior", "deployment", "other"]
+
+
+_FACT_FIELDS = (
+    "units", "sides", "positions", "relations", "equipment", "weapon_params",
+    "motion", "timing", "organization", "orbit", "sensing", "tactics",
+    "capability_flags", "residual",
+)
+
+
+class RequirementSpec(BaseModel):
+    """L1 需求事实；影子模式只抽取和落盘，不参与部署决策。"""
+
+    raw: str
+    units: list[UnitFact] = Field(default_factory=list)
+    sides: list[SideFact] = Field(default_factory=list)
+    positions: list[PositionFact] = Field(default_factory=list)
+    relations: list[RelationFact] = Field(default_factory=list)
+    equipment: list[EquipmentFact] = Field(default_factory=list)
+    weapon_params: list[WeaponParamFact] = Field(default_factory=list)
+    motion: list[MotionFact] = Field(default_factory=list)
+    timing: list[TimingFact] = Field(default_factory=list)
+    organization: list[OrganizationFact] = Field(default_factory=list)
+    orbit: list[OrbitFact] = Field(default_factory=list)
+    sensing: list[SensingFact] = Field(default_factory=list)
+    tactics: list[TacticFact] = Field(default_factory=list)
+    capability_flags: list[CapabilityFlagFact] = Field(default_factory=list)
+    residual: list[ResidualFact] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_sources(self) -> "RequirementSpec":
+        for field in _FACT_FIELDS:
+            for fact in getattr(self, field):
+                refs = [fact.ref]
+                if fact.side_ref is not None:
+                    refs.append(fact.side_ref)
+                for ref in refs:
+                    if self.raw[ref.start : ref.end] != ref.quote:
+                        raise ValueError(
+                            f"{field} 来源不匹配：[{ref.start}:{ref.end}] "
+                            f"应为 {ref.quote!r}，实际为 {self.raw[ref.start:ref.end]!r}"
+                        )
+        return self
+
+    def summary(self) -> dict[str, int]:
+        """返回 manifest 使用的各类事实条数。"""
+        return {field: len(getattr(self, field)) for field in _FACT_FIELDS}

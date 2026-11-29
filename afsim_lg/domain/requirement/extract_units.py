@@ -1,57 +1,25 @@
-"""需求事实层：只保存原文可指认的单位与数量，不参与部署决策。"""
+"""单位事实抽取：确定性优先，模型单位抽取仅作显式可选增强。"""
 
 import re
-from pathlib import Path
-from typing import Literal
-
-from pydantic import BaseModel, Field
 
 from afsim_lg.adapters.models import get_gateway
+from afsim_lg.domain.requirement.common import role_at, side_ref, source_ref
+from afsim_lg.domain.requirement.model import (
+    RequirementSpec,
+    RequirementSpecPayload,
+    SourceRef,
+    UnitFact,
+    UnitFactPayload,
+)
+from afsim_lg.domain.rules.quantities import (
+    ROLE_COUNT_EXCLUDES,
+    _MODEL_COUNT_PATTERNS,
+    _ROLE_COUNT_PATTERNS,
+    _side_before,
+)
 from afsim_lg.laydown.platforms import MODELS, model_by_name
 from afsim_lg.laydown.roles import ROLES, role_by_key
 from afsim_lg.ports.model import ModelGateway
-
-
-class SourceRef(BaseModel):
-    """由代码在原文中定位的片段，不采信模型自报的字符位置。"""
-
-    quote: str
-    start: int
-    end: int
-
-
-class UnitFactPayload(BaseModel):
-    """模型只负责切出原文片段并标角色，数量由代码解析。"""
-
-    quote: str
-    role_key: str
-
-
-class UnitFact(BaseModel):
-    """带上代码定位来源的单位事实。"""
-
-    side: Literal["red", "blue", "green", "white"] | None
-    role_key: str
-    role_word: str
-    count: int | None = Field(default=None, gt=0)
-    model_word: str | None = None
-    model_key: str | None = None
-    per_unit: int | None = Field(default=None, gt=0)
-    ref: SourceRef
-    side_ref: SourceRef | None = None
-
-
-class RequirementSpecPayload(BaseModel):
-    """S4 影子抽取的最小模型 schema。"""
-
-    units: list[UnitFactPayload] = Field(default_factory=list)
-
-
-class RequirementSpec(BaseModel):
-    """L1 需求事实；当前 S4 只落单位与数量，不派生部署坐标。"""
-
-    raw: str
-    units: list[UnitFact] = Field(default_factory=list)
 
 
 def _role_catalog() -> str:
@@ -237,7 +205,7 @@ def _side_entry(
 
 
 def _sides(
-    raw: str, quote: str, start: int, end: int
+    raw: str, quote: str, start: int, end: int, *, allow_adjacent: bool = False
 ) -> list[tuple[str, SourceRef]]:
     side_words = (
         ("red", "红方"),
@@ -257,8 +225,9 @@ def _sides(
     if side_start is None:
         raise ValueError(f"quote 没有侧别且前方没有阵营：{quote}")
     lead = raw[max(0, start - 4) : start]
-    if any(word in lead for word in ("另有", "其中", "分别", "各")) or any(
-        word in quote[:4] for word in ("另有", "其中", "分别", "各")
+    ambiguous = ("其中", "分别", "各") if allow_adjacent else ("另有", "其中", "分别", "各")
+    if any(word in lead for word in ambiguous) or any(
+        word in quote[:4] for word in ambiguous
     ):
         raise ValueError(f"quote 没有侧别且含歧义指代，不能继承：{quote}")
     segment_sides = [
@@ -325,100 +294,215 @@ def _find_source(raw: str, quote: str, cursor: int) -> tuple[int, int] | None:
     return start, cursor + match.end()
 
 
-def extract_requirement_spec(
-    requirement: str, *, gateway: ModelGateway | None = None
-) -> tuple[RequirementSpec, str]:
-    """抽取影子需求事实，失败时最多重试三次。"""
-    model = gateway or get_gateway()
+def _build_units(
+    requirement: str, payloads: list[UnitFactPayload], *, allow_adjacent: bool = False
+) -> list[UnitFact]:
+    units: list[UnitFact] = []
+    cursor = 0
+    for item in payloads:
+        quote = item.quote.strip()
+        found = _find_source(requirement, quote, cursor)
+        if found is None:
+            for word in ("红方", "蓝方", "绿方", "白方"):
+                if quote.startswith(word):
+                    trimmed = quote[len(word) :].lstrip()
+                    found = _find_source(requirement, trimmed, cursor)
+                    if found is not None:
+                        quote = trimmed
+                        break
+        if found is None:
+            role = role_by_key(item.role_key)
+            aliases = list(role.aliases) if role else []
+            aliases.extend(
+                alias
+                for model in MODELS
+                if model.role == item.role_key
+                for alias in model.aliases
+            )
+            for alias in sorted(set(aliases), key=len, reverse=True):
+                if quote.endswith(alias):
+                    trimmed = quote[: -len(alias)].rstrip()
+                    found = _find_source(requirement, trimmed, cursor)
+                    if found is not None:
+                        quote = trimmed
+                        break
+        if found is None:
+            raise ValueError(f"原文找不到后续单位片段：{quote}")
+        start, end = found
+        quote = requirement[start:end]
+        if not _has_role_word(quote, item.role_key) and _PER_UNIT_RE.search(quote):
+            role = role_by_key(item.role_key)
+            aliases = list(role.aliases) if role else []
+            aliases.extend(
+                alias
+                for model in MODELS
+                if model.role == item.role_key
+                for alias in model.aliases
+            )
+            after = requirement[end : end + 10]
+            following = [(len(alias), alias) for alias in aliases if alias in after]
+            if following:
+                end += after.index(max(following)[1]) + len(max(following)[1])
+                quote = requirement[start:end]
+            role_start = _last_role_alias_start(requirement, item.role_key, start)
+            if role_start is not None and not _has_role_word(quote, item.role_key):
+                start = role_start
+                quote = requirement[start:end]
+                end = start + len(quote)
+        if item.role_key == "radar_site" and quote.endswith("雷达") and "雷达站" not in quote:
+            role_word, model_key = "雷达", None
+        else:
+            role_word, model_key = _role_words(quote, item.role_key)
+        count = _direct_count(quote, item.role_key)
+        per_unit = _per_unit(quote, item.role_key)
+        sides = _sides(requirement, quote, start, end, allow_adjacent=allow_adjacent)
+        if not sides:
+            raise ValueError(f"无法从原文确定单位阵营：{quote}")
+        ref = source_ref(requirement, start, end)
+        for side, side_source in sides:
+            units.append(
+                UnitFact(
+                    side=side,
+                    role_key=item.role_key,
+                    role_word=role_word,
+                    count=count,
+                    model_word=role_word if model_key else None,
+                    model_key=model_key,
+                    per_unit=per_unit,
+                    ref=ref,
+                    side_ref=side_source,
+                )
+            )
+        cursor = end
+    for side, word in (
+        ("red", "红方"),
+        ("blue", "蓝方"),
+        ("green", "绿方"),
+        ("white", "白方"),
+    ):
+        if word in requirement and not any(unit.side == side for unit in units):
+            raise ValueError(f"需求提到{word}，但 units 里没有该阵营的平台")
+    return units
+
+
+def extract_model_units(
+    requirement: str, gateway: ModelGateway
+) -> tuple[list[UnitFact], str]:
+    """可选的模型单位增强；失败时最多重试三次。"""
     error = ""
     for _ in range(3):
         try:
-            payload = model.structured(
+            payload = gateway.structured(
                 REQUIREMENT_SPEC_SYSTEM
                 + (f"\n上一次抽取失败：{error}" if error else ""),
                 requirement,
                 schema=RequirementSpecPayload,
             )
             parsed = RequirementSpecPayload.model_validate(payload)
-            units: list[UnitFact] = []
-            cursor = 0
-            for item in parsed.units:
-                quote = item.quote.strip()
-                found = _find_source(requirement, quote, cursor)
-                if found is None:
-                    for word in ("红方", "蓝方", "绿方", "白方"):
-                        if quote.startswith(word):
-                            trimmed = quote[len(word) :].lstrip()
-                            found = _find_source(requirement, trimmed, cursor)
-                            if found is not None:
-                                quote = trimmed
-                                break
-                if found is None:
-                    role = role_by_key(item.role_key)
-                    aliases = list(role.aliases) if role else []
-                    aliases.extend(
-                        alias
-                        for model in MODELS
-                        if model.role == item.role_key
-                        for alias in model.aliases
-                    )
-                    for alias in sorted(set(aliases), key=len, reverse=True):
-                        if quote.endswith(alias):
-                            trimmed = quote[: -len(alias)].rstrip()
-                            found = _find_source(requirement, trimmed, cursor)
-                            if found is not None:
-                                quote = trimmed
-                                break
-                if found is None:
-                    raise ValueError(f"原文找不到后续单位片段：{quote}")
-                start, end = found
-                quote = requirement[start:end]
-                if not _has_role_word(quote, item.role_key) and _PER_UNIT_RE.search(quote):
-                    role_start = _last_role_alias_start(requirement, item.role_key, start)
-                    if role_start is not None:
-                        start = role_start
-                        quote = requirement[start:end]
-                        end = start + len(quote)
-                role_word, model_key = _role_words(quote, item.role_key)
-                count = _direct_count(quote, item.role_key)
-                per_unit = _per_unit(quote, item.role_key)
-                sides = _sides(requirement, quote, start, end)
-                if not sides:
-                    raise ValueError(f"无法从原文确定单位阵营：{quote}")
-                ref = SourceRef(quote=quote, start=start, end=end)
-                for side, side_ref in sides:
-                    units.append(
-                        UnitFact(
-                            side=side,
-                            role_key=item.role_key,
-                            role_word=role_word,
-                            count=count,
-                            model_word=role_word if model_key else None,
-                            model_key=model_key,
-                            per_unit=per_unit,
-                            ref=ref,
-                            side_ref=side_ref,
-                        )
-                    )
-                cursor = end
-            for side, word in (
-                ("red", "红方"),
-                ("blue", "蓝方"),
-                ("green", "绿方"),
-                ("white", "白方"),
-            ):
-                if word in requirement and not any(unit.side == side for unit in units):
-                    raise ValueError(f"需求提到{word}，但 units 里没有该阵营的平台")
-            return RequirementSpec(raw=requirement, units=units), ""
+            return _build_units(requirement, parsed.units), ""
         except ValueError as exc:
             error = str(exc)[:500]
-    return RequirementSpec(raw=requirement), error
+    return [], error
 
 
-def write_requirement_spec(spec: RequirementSpec, path: Path) -> None:
-    """只写影子文件；不修改 Laydown、manifest 或任何检查项。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(spec.model_dump_json(indent=1), encoding="utf-8")
+def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
+    candidates: list[tuple[int, int, int, str, str]] = []
+    for model, pattern in _MODEL_COUNT_PATTERNS:
+        for match in pattern.finditer(requirement):
+            lead = requirement[max(0, match.start() - 3) : match.start()]
+            if any(word in lead for word in ROLE_COUNT_EXCLUDES):
+                continue
+            if not _side_before(requirement, match.start()):
+                continue
+            candidates.append((match.start(), match.end(), 3, model.role, match.group(0)))
+    for role_key, pattern in _ROLE_COUNT_PATTERNS:
+        for match in pattern.finditer(requirement):
+            lead = requirement[max(0, match.start() - 3) : match.start()]
+            if any(word in lead for word in ROLE_COUNT_EXCLUDES):
+                continue
+            if not _side_before(requirement, match.start()):
+                continue
+            if re.match(r"\s*(?:营|连|旅|团|批)", requirement[match.end() :]):
+                continue
+            candidates.append((match.start(), match.end(), 2, role_key, match.group(0)))
+    for role in ROLES:
+        for alias in role.aliases:
+            if alias.isascii():
+                continue
+            pattern = re.compile(
+                r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
+                r"[\u4e00-\u9fa5]{0,6}?" + re.escape(alias)
+            )
+            for match in pattern.finditer(requirement):
+                lead = requirement[max(0, match.start() - 3) : match.start()]
+                if any(word in lead for word in ROLE_COUNT_EXCLUDES if word != "另"):
+                    continue
+                if not _side_before(requirement, match.start()):
+                    continue
+                if re.match(r"\s*(?:营|连|旅|团|批)", requirement[match.end() :]):
+                    continue
+                candidates.append((match.start(), match.end(), 2, role.key, match.group(0)))
+    side_pattern = r"(?:红方|蓝方|绿方|白方)"
+    for role in ROLES:
+        for alias in role.aliases:
+            if alias.isascii():
+                continue
+            pattern = re.compile(
+                side_pattern + r"(?:与|和|、)" + side_pattern + r"各\s*"
+                r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
+                + re.escape(alias)
+            )
+            for match in pattern.finditer(requirement):
+                candidates.append((match.start(), match.end(), 4, role.key, match.group(0)))
+    for match in re.finditer(
+        r"(\d+|[一二两三四五六七八九十]+)\s*个?\s*(合成营|合成旅|混编营|装甲营|防空营|机步营|炮兵营|营|旅)",
+        requirement,
+    ):
+        if _side_before(requirement, match.start()):
+            candidates.append((match.start(), match.end(), 2, "battalion", match.group(0)))
+    per_unit_matches = list(_PER_UNIT_RE.finditer(requirement))
+    for match in per_unit_matches:
+        role = role_at(requirement[match.end() : match.end() + 10], 10) or role_at(requirement, match.end())
+        if role is not None:
+            candidates.append((match.start(), match.end(), 1, role.key, match.group(0)))
+    for match in re.finditer(r"(\d+|[一二两三四五六七八九十]+)\s*部\s*雷达(?!站)", requirement):
+        if _side_before(requirement, match.start()):
+            candidates.append((match.start(), match.end(), 2, "radar_site", match.group(0)))
+    for role in ROLES:
+        for alias in role.aliases:
+            if alias.isascii() or alias in {"营", "连", "旅", "团", "批"}:
+                continue
+            for match in re.finditer(re.escape(alias), requirement):
+                if re.match(r"\s*(?:营|连|旅|团|批)", requirement[match.end() :]):
+                    continue
+                if any(per.start() <= match.start() < per.end() for per in per_unit_matches):
+                    continue
+                lead = requirement[max(0, match.start() - 8) : match.start()]
+                if any(word in lead for word in ROLE_COUNT_EXCLUDES):
+                    continue
+                if _side_before(requirement, match.start()):
+                    candidates.append((match.start(), match.end(), 0, role.key, match.group(0)))
+    if any(priority == 1 for _, _, priority, _, _ in candidates):
+        candidates = [item for item in candidates if item[3] != "battalion"]
+    candidates.sort(key=lambda item: (item[0], -item[2], -(item[1] - item[0])))
+    kept: list[tuple[int, int, int, str, str]] = []
+    for candidate in candidates:
+        start, end, _, _, _ = candidate
+        if any(start < other_end and end > other_start for other_start, other_end, _, _, _ in kept):
+            continue
+        kept.append(candidate)
+    return [
+        UnitFactPayload(quote=quote, role_key=role_key)
+        for _, _, _, role_key, quote in sorted(kept, key=lambda item: item[0])
+    ]
+
+
+def extract_units(requirement: str) -> tuple[list[UnitFact], str]:
+    """默认确定性抽取单位事实，不调用模型。"""
+    try:
+        return _build_units(requirement, _deterministic_payloads(requirement), allow_adjacent=True), ""
+    except ValueError as exc:
+        return [], str(exc)[:500]
 
 
 def aggregate_unit_counts(
