@@ -2,6 +2,7 @@
 
 import re
 
+from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.rules.geometry import (
     FIRE_WORDS,
     _clause_spans,
@@ -10,9 +11,12 @@ from afsim_lg.domain.rules.geometry import (
 )
 from afsim_lg.domain.rules.quantities import (
     _missile_quantity,
+    _missile_quantity_from_spec,
     _side_before,
     _side_quantities,
+    _side_quantities_from_spec,
     _weapon_range,
+    _weapon_range_from_spec,
 )
 from afsim_lg.laydown.platforms import model_by_key, model_by_name, model_mentioned
 from afsim_lg.laydown.render import (
@@ -738,3 +742,310 @@ def _resolve_tbm_mix(laydown: Laydown) -> None:
             laydown.auto_notes.append(
                 f"{platform.name} 为弹道导弹发射车，移除其它火力 {'、'.join(dropped)}"
             )
+
+
+# R3.2：装备归一化只读取 RequirementSpec；原文 helper 保留给未迁移模块与 legacy。
+def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按单位事实点名的机型纠正角色、域、固有装备与飞行包线。"""
+    declared_models = {unit.model_key for unit in spec.units if unit.model_key}
+    for platform in laydown.platforms:
+        model = model_by_key(platform.model) or model_by_name(platform.name)
+        if model is None:
+            if platform.model:
+                laydown.auto_notes.append(
+                    f"{platform.name} 的机型「{platform.model}」不在机型目录里，已忽略"
+                )
+                platform.model = None
+            continue
+        if model.key not in declared_models:
+            laydown.auto_notes.append(
+                f"{platform.name} 指向{model.label}，但需求未点名型号，按类别处理"
+            )
+            platform.model = None
+            continue
+        platform.model = model.key
+        if platform.role != model.role:
+            laydown.auto_notes.append(
+                f"{platform.name} 机型为{model.label}，role 由 "
+                f"{platform.role or '空'} 纠正为 {model.role}"
+            )
+            platform.role = model.role
+        role = role_by_key(model.role)
+        if role and platform.domain != role.domain:
+            laydown.auto_notes.append(
+                f"{platform.name} 机型为{model.label}，域由 "
+                f"{platform.domain} 纠正为 {role.domain}"
+            )
+            platform.domain = role.domain
+        for item in model.equipment:
+            if item not in platform.equipment:
+                platform.equipment.append(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 机型为{model.label}，补齐 {item}"
+                )
+        if not platform.route:
+            continue
+        point = platform.route[0]
+        if model.alt_m:
+            low_alt, high_alt = model.alt_m
+            clamped_alt = min(max(point.alt_m, low_alt), high_alt)
+            if clamped_alt != point.alt_m:
+                laydown.auto_notes.append(
+                    f"{platform.name} 高度 {point.alt_m:g} m 超出{model.label}包线，"
+                    f"夹到 {clamped_alt:g} m"
+                )
+                point.alt_m = clamped_alt
+        if model.speed_kts and point.speed_kts is not None:
+            low_speed, high_speed = model.speed_kts
+            clamped_speed = min(max(point.speed_kts, low_speed), high_speed)
+            if clamped_speed != point.speed_kts:
+                laydown.auto_notes.append(
+                    f"{platform.name} 速度 {point.speed_kts:g} kt 超出{model.label}包线，"
+                    f"夹到 {clamped_speed:g} kt"
+                )
+                point.speed_kts = clamped_speed
+
+
+def _prune_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按装备事实裁剪域矛盾或需求未提及的武器与电子战装备。"""
+    requested = {
+        item
+        for fact in spec.equipment
+        if fact.polarity == "positive"
+        for item in {fact.item, *fact.value.get("requested_items", [])}
+    }
+    for platform in laydown.platforms:
+        if platform.domain == "space":
+            if platform.equipment or platform.commander:
+                dropped = "、".join(platform.equipment) or "（无）"
+                platform.equipment = []
+                platform.commander = False
+                laydown.auto_notes.append(
+                    f"{platform.name} 是卫星，传感器固定为对地几何传感器，已移除 {dropped}"
+                )
+            continue
+        for item, reason in DOMAIN_FORBIDDEN.get(platform.domain, {}).items():
+            if item in platform.equipment:
+                platform.equipment.remove(item)
+                laydown.auto_notes.append(
+                    f"{platform.name}（{platform.domain}）{reason}，已移除 {item}"
+                )
+        for item in EQUIPMENT_TERMS:
+            if item in platform.equipment and item not in requested:
+                platform.equipment.remove(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 挂了需求未提及的 {item}，已移除"
+                )
+
+
+def _apply_fire_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按火力事实及角色优先、域兜底补齐武器，保留原有归因与说明。"""
+    fire_facts = [
+        fact
+        for fact in spec.equipment
+        if fact.value.get("fire", False)
+        or (fact.polarity == "positive" and fact.item in FIRE_EQUIPMENT)
+    ]
+    if not fire_facts:
+        return
+    fire_sides = {fact.side for fact in fire_facts if fact.side}
+    ground_attack = any(
+        fact.polarity == "positive" and fact.value.get("ground_attack", False)
+        for fact in spec.equipment
+    )
+    anti_radiation = any(
+        fact.polarity == "positive" and fact.item == "arm" for fact in spec.equipment
+    )
+    for platform in laydown.platforms:
+        if fire_sides and platform.side not in fire_sides:
+            continue
+        if set(FIRE_EQUIPMENT) & set(platform.equipment):
+            continue
+        role = role_by_key(platform.role) or role_by_name(platform.name)
+        if (
+            role is not None
+            and role.key == "helicopter"
+            and ground_attack
+        ):
+            if "atgm" not in platform.equipment:
+                platform.equipment.append("atgm")
+                laydown.auto_notes.append(
+                    f"{platform.name} 是直升机且需求要求对地攻击，补齐 atgm"
+                )
+            continue
+        item = (
+            "arm"
+            if anti_radiation and platform.domain == "air"
+            else "tbm"
+            if platform.role == "tbm_launcher"
+            else "rocket"
+            if platform.role == "mlrs"
+            else "artillery"
+            if platform.role == "spg"
+            else "mortar"
+            if platform.role == "mortar"
+            else "spaa"
+            if platform.role == "spaa"
+            else "atgm"
+            if platform.role == "atgm"
+            else "gun"
+            if platform.role in ("tank", "ifv")
+            else "aam"
+            if platform.domain == "air"
+            else "sam"
+            if platform.domain in ("ground", "surface")
+            else None
+        )
+        if not item:
+            continue
+        platform.equipment.append(item)
+        laydown.auto_notes.append(
+            f"{platform.name} 需求要求火力，按角色/域补齐 {item}"
+        )
+
+
+def _apply_negations_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按装备事实的否定与唯一限定裁剪平台装备。"""
+    for platform in laydown.platforms:
+        applicable = [
+            fact
+            for fact in spec.equipment
+            if fact.side is None or fact.side == platform.side
+        ]
+        if not applicable:
+            continue
+        negated = {
+            fact.item for fact in applicable if fact.polarity == "negative"
+        }
+        only = {fact.item for fact in applicable if fact.polarity == "only"}
+        for item in list(platform.equipment):
+            if item in negated:
+                platform.equipment.remove(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 需求写明不携带 {item}，已从装备中移除"
+                )
+        if not only:
+            continue
+        for item in list(platform.equipment):
+            if item in FIRE_EQUIPMENT and item not in only:
+                platform.equipment.remove(item)
+                laydown.auto_notes.append(
+                    f"{platform.name} 需求限定只携带 {'、'.join(sorted(only))}，"
+                    f"已移除 {item}"
+                )
+
+
+def _apply_weapon_params_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按武器参数事实落地弹量与射程，保持按方优先和默认值口径。"""
+    fire = [
+        platform
+        for platform in laydown.platforms
+        if {"aam", "sam", "atgm", "arm", "tbm"} & set(platform.equipment)
+    ]
+    if not fire:
+        return
+    quantity = _missile_quantity_from_spec(spec)
+    demands = _side_quantities_from_spec(spec)
+    if demands:
+        for platform in fire:
+            want = demands.get(platform.side)
+            if want and platform.weapon_quantity != want:
+                platform.weapon_quantity = want
+                laydown.auto_notes.append(
+                    f"{platform.name} 载弹量按需求设为 {want} 枚"
+                )
+    elif quantity:
+        for platform in fire:
+            if platform.weapon_quantity != quantity:
+                platform.weapon_quantity = quantity
+                laydown.auto_notes.append(
+                    f"{platform.name} 载弹量按需求设为 {quantity} 枚"
+                )
+    range_km = _weapon_range_from_spec(spec)
+    if range_km:
+        for platform in fire:
+            if platform.weapon_range_km != range_km:
+                platform.weapon_range_km = range_km
+                laydown.auto_notes.append(
+                    f"{platform.name} 交战射程按需求设为 {range_km:g} km"
+                )
+
+
+def _apply_indirect_range_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按武器参数事实或最近敌方距离为间瞄火力选射程。"""
+    range_km = _weapon_range_from_spec(spec)
+    families = (
+        ("rocket", rocket_table, "火箭炮"),
+        ("artillery", artillery_table, "间瞄"),
+        ("mortar", mortar_table, "迫击炮"),
+    )
+    platforms = [
+        (platform, picker, label)
+        for item, picker, label in families
+        for platform in laydown.platforms
+        if item in platform.equipment
+    ]
+    if not platforms:
+        return
+    if range_km:
+        for platform, _, label in platforms:
+            if platform.weapon_range_km != range_km:
+                platform.weapon_range_km = range_km
+                laydown.auto_notes.append(
+                    f"{platform.name} {label}射程按需求设为 {range_km:g} km"
+                )
+        return
+    points = _instance_points(laydown, resolve_routes(laydown))
+    for platform, picker, _ in platforms:
+        if platform.weapon_range_km:
+            continue
+        nearest = min(
+            (
+                _point_distance(first[2], first[3], second[2], second[3])
+                for index, first in enumerate(points)
+                for second in points[index + 1 :]
+                if first[0] != second[0]
+                and (first[0] == platform.side or second[0] == platform.side)
+            ),
+            default=None,
+        )
+        if nearest is None:
+            continue
+        table = picker(nearest)
+        platform.weapon_range_km = table.max_km
+        laydown.auto_notes.append(
+            f"{platform.name} 未写射程，按最近敌方 {nearest:.0f} km 选 {table.label}"
+            f"（{table.min_km:g}–{table.max_km:g} km）"
+        )
+
+
+def _upgrade_declared_roles_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """按单位事实点名的具体角色升级唯一的上位角色平台。"""
+    declared = {
+        role.key
+        for platform in laydown.platforms
+        if (role := role_by_key(platform.role) or role_by_name(platform.name))
+    }
+    mentioned = {unit.role_key for unit in spec.units}
+    for role in ROLES:
+        if role.key in declared or role.key not in mentioned:
+            continue
+        parents = [
+            other for other in ROLES if other.key in declared and role.key in other.covers
+        ]
+        if len(parents) != 1:
+            continue
+        candidates = [
+            platform
+            for platform in laydown.platforms
+            if (role_by_key(platform.role) or role_by_name(platform.name))
+            is parents[0]
+        ]
+        if len(candidates) != 1:
+            continue
+        candidates[0].role = role.key
+        declared.discard(parents[0].key)
+        declared.add(role.key)
+        laydown.auto_notes.append(
+            f"{candidates[0].name} 需求点名{role.label}，角色由 {parents[0].label} 升级"
+        )

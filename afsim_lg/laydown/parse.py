@@ -3,7 +3,7 @@
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.laydown.roles import catalog_text
 from afsim_lg.laydown.roles import role_mentioned
-from afsim_lg.domain.rules.equipment import _upgrade_declared_roles
+from afsim_lg.domain.rules.equipment import _upgrade_declared_roles_spec
 from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
 from afsim_lg.ports.model import ModelGateway
 from afsim_lg.laydown.schema import PlatformSpec
@@ -400,7 +400,7 @@ def parse_laydown(
             _normalize_anchors(laydown)
             # 需求点名具体角色（侦察卫星）而平台只写了上位角色（卫星）时升级，
             # 否则语义检查每轮都判“没有对应 role”，重试永远过不去
-            _upgrade_declared_roles(laydown, requirement)
+            _upgrade_declared_roles_spec(laydown, spec)
             # 补平台必须早于语义检查：模型把两个型号并成一条声明时，
             # 语义检查直接报“只解析出 N 个”，根本轮不到后面的归一化
             _complete_declared_units(laydown, requirement)

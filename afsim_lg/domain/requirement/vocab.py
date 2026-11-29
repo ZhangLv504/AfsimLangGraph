@@ -13,6 +13,7 @@ ROUTE_HEADING_RE = re.compile(r"(向东|向西)飞行")
 TURN_DELAY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*秒")
 TIMED_TURN_SECONDS_RE = re.compile(r"\d+(?:\.\d+)?\s*秒")
 DETOUR_CLEARANCE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+GROUND_ATTACK_RE = re.compile(r"对地|地面目标|反装甲|装甲目标|打坦克|攻击装甲|压制地面")
 
 MOTION_KINDS = {
     "opposite": "head_on",

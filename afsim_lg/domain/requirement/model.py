@@ -93,6 +93,7 @@ class EquipmentFact(SourcedFact):
     role_key: str | None = None
     item: str
     polarity: Literal["positive", "negative", "only"]
+    value: dict = Field(default_factory=dict)
 
 
 class WeaponParamFact(SourcedFact):

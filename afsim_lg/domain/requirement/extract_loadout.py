@@ -14,10 +14,19 @@ from afsim_lg.domain.requirement.raw import (
     NEGATABLE_TERMS,
     ONLY_WORDS,
     RADAR_RANGE_RE,
+    SIDE_WORDS,
     WEAPON_RANGE_RE,
     _clause_spans,
     _negatable_in,
 )
+from afsim_lg.domain.requirement.vocab import GROUND_ATTACK_RE
+
+_SIDE_BY_WORD = {word: side for side, word in SIDE_WORDS.items()}
+
+
+def _fact_side(raw: str, position: int, fallback: str | None) -> str | None:
+    ref = side_ref(raw, position)
+    return _SIDE_BY_WORD.get(ref.quote) if ref is not None else fallback
 
 
 def _number(raw: str) -> int:
@@ -38,6 +47,13 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
         clause = raw[start:end]
         side = side_at(raw, end)
         role = role_at(raw, end)
+        requested_items = sorted(
+            item
+            for item, terms in EQUIPMENT_TERMS.items()
+            if any(term in clause for term in terms)
+        )
+        ground_attack = bool(GROUND_ATTACK_RE.search(clause))
+        fire = any(word in clause for word in FIRE_WORDS)
         for markers, polarity in ((NEGATION_WORDS, "negative"), (ONLY_WORDS, "only")):
             for marker in markers:
                 position = clause.find(marker)
@@ -52,6 +68,7 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                                 role_key=role.key if role else None,
                                 item=item,
                                 polarity=polarity,
+                                value={"fire": fire},
                                 ref=source_ref(raw, match_start, match_end),
                                 side_ref=side_ref(raw, match_start),
                             )
@@ -78,11 +95,20 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
             term = next(term for term in terms if term in clause)
             facts.append(
                 EquipmentFact(
-                    side=side,
+                    side=_fact_side(raw, start + position, side),
                     role_key=role.key if role else None,
                     item=item,
                     polarity="positive",
-                    ref=source_ref(raw, start + position, start + position + len(term)),
+                    value={
+                        "requested_items": requested_items,
+                        "ground_attack": ground_attack,
+                        "fire": fire,
+                    },
+                    ref=(
+                        source_ref(raw, start, end)
+                        if item == "fire"
+                        else source_ref(raw, start + position, start + position + len(term))
+                    ),
                     side_ref=side_ref(raw, start + position),
                 )
             )
@@ -104,20 +130,43 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
             position = clause.find(term)
             facts.append(
                 EquipmentFact(
-                    side=side,
+                    side=_fact_side(raw, start + position, side),
                     role_key=role.key if role else None,
                     item=item,
                     polarity="positive",
+                    value={
+                        "requested_items": requested_items,
+                        "ground_attack": ground_attack,
+                        "fire": fire,
+                    },
                     ref=source_ref(raw, start + position, start + position + len(term)),
                     side_ref=side_ref(raw, start + position),
                 )
             )
-        if not any(fact.item == "fire" and fact.polarity == "positive" for fact in facts):
+        if not any(
+            fact.item == "fire"
+            and fact.polarity == "positive"
+            and start <= fact.ref.start < end
+            for fact in facts
+        ):
             term = next((word for word in FIRE_WORDS if word in clause), None)
             if term:
                 position = clause.find(term)
                 absolute = start + position
-                if _negated_fire_position(clause, position) or any(
+                if _negated_fire_position(clause, position):
+                    facts.append(
+                        EquipmentFact(
+                            side=side,
+                            role_key=role.key if role else None,
+                            item="fire",
+                            polarity="negative",
+                            value={"fire": True},
+                            ref=source_ref(raw, start, end),
+                            side_ref=side_ref(raw, absolute),
+                        )
+                    )
+                    continue
+                if any(
                     fact.ref.start <= absolute < fact.ref.end
                     and fact.polarity in {"negative", "only"}
                     for fact in facts
@@ -125,12 +174,17 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                     continue
                 facts.append(
                     EquipmentFact(
-                        side=side,
+                        side=_fact_side(raw, absolute, side),
                         role_key=role.key if role else None,
                         item="fire",
                         polarity="positive",
-                        ref=source_ref(raw, start + position, start + position + len(term)),
-                        side_ref=side_ref(raw, start + position),
+                        value={
+                            "requested_items": requested_items,
+                            "ground_attack": ground_attack,
+                            "fire": True,
+                        },
+                        ref=source_ref(raw, start, end),
+                        side_ref=side_ref(raw, absolute),
                     )
                 )
     return facts

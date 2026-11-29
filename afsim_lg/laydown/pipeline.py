@@ -8,13 +8,13 @@ from typing import Callable, Literal
 
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.rules.equipment import (
-    _apply_fire_equipment,
-    _apply_indirect_range,
-    _apply_models,
-    _apply_negations,
+    _apply_fire_equipment_spec,
+    _apply_indirect_range_spec,
+    _apply_models_spec,
+    _apply_negations_spec,
     _apply_roles,
-    _apply_weapon_params,
-    _prune_equipment,
+    _apply_weapon_params_spec,
+    _prune_equipment_spec,
     _resolve_arm_mix,
     _resolve_indirect_mix,
     _resolve_tbm_mix,
@@ -44,7 +44,6 @@ from afsim_lg.domain.rules.quantities import (
     _apply_commander_hint_spec,
     _apply_declared_counts_spec,
     _apply_declared_sides_spec,
-    _weapon_range_from_spec,
 )
 from afsim_lg.domain.rules.timing import _apply_speed, _apply_speed_events, _apply_waves
 from afsim_lg.laydown.schema import Laydown
@@ -150,11 +149,6 @@ def _run_speed(laydown: Laydown, spec: RequirementSpec) -> None:
     _apply_speed(spec.raw, laydown)
 
 
-def _run_indirect_range(laydown: Laydown, spec: RequirementSpec) -> None:
-    # 射程已迁移；装备落地函数仍是原文签名，由本适配器隔离。
-    _apply_indirect_range(laydown, _weapon_range_from_spec(spec))
-
-
 def _tactic_side(requirement: str, index: int) -> str | None:
     """取战术短语之前最近声明的阵营；没有明确阵营时不猜。"""
     prefix = requirement[:index]
@@ -236,8 +230,8 @@ def _pass(
 
 PASSES: dict[str, Pass] = {
     "apply_models": _pass(
-        "apply_models", "IDENTITY", _raw_adapter(_apply_models),
-        reads=("spec.raw", "platforms"),
+        "apply_models", "IDENTITY", _apply_models_spec,
+        reads=("spec.units", "platforms"),
         writes=("role", "model", "domain", "equipment", "route"),
     ),
     "apply_organization": _pass(
@@ -252,7 +246,7 @@ PASSES: dict[str, Pass] = {
     ),
     "apply_roles": _pass(
         "apply_roles", "FIELD", _layout_only(_apply_roles),
-        reads=("spec.raw", "role", "model", "route"),
+        reads=("role", "model", "route"),
         writes=("role", "domain", "equipment", "route"),
         after=("apply_models", "apply_organization"),
     ),
@@ -282,8 +276,8 @@ PASSES: dict[str, Pass] = {
         writes=("heading", "route"), after=("apply_declared_positions",),
     ),
     "prune_equipment": _pass(
-        "prune_equipment", "FIELD", _raw_adapter(_prune_equipment),
-        reads=("role", "equipment"), writes=("equipment",),
+        "prune_equipment", "FIELD", _prune_equipment_spec,
+        reads=("spec.equipment", "role", "equipment"), writes=("equipment",),
         after=("apply_roles",),
     ),
     "resolve_indirect_mix": _pass(
@@ -299,13 +293,14 @@ PASSES: dict[str, Pass] = {
         reads=("equipment",), writes=("equipment",), after=("prune_equipment",),
     ),
     "apply_fire_equipment": _pass(
-        "apply_fire_equipment", "FIELD", _raw_adapter(_apply_fire_equipment),
-        reads=("equipment", "role", "domain"), writes=("equipment",),
+        "apply_fire_equipment", "FIELD", _apply_fire_equipment_spec,
+        reads=("spec.equipment", "equipment", "role", "domain"), writes=("equipment",),
         after=("resolve_indirect_mix", "resolve_arm_mix", "resolve_tbm_mix"),
     ),
     "apply_negations": _pass(
-        "apply_negations", "FIELD", _raw_adapter(_apply_negations),
-        reads=("equipment",), writes=("equipment",), after=("apply_fire_equipment",),
+        "apply_negations", "FIELD", _apply_negations_spec,
+        reads=("spec.equipment", "equipment"), writes=("equipment",),
+        after=("apply_fire_equipment",),
     ),
     "apply_waves": _pass(
         "apply_waves", "STRUCT", _raw_adapter(_apply_waves),
@@ -313,8 +308,9 @@ PASSES: dict[str, Pass] = {
         after=("apply_declared_counts", "apply_negations"),
     ),
     "apply_weapon_params": _pass(
-        "apply_weapon_params", "FIELD", _raw_adapter(_apply_weapon_params),
-        reads=("equipment",), writes=("weapon",), after=("apply_fire_equipment",),
+        "apply_weapon_params", "FIELD", _apply_weapon_params_spec,
+        reads=("spec.weapon_params", "equipment"), writes=("weapon",),
+        after=("apply_fire_equipment",),
     ),
     "apply_formation_spacing": _pass(
         "apply_formation_spacing", "FIELD", _raw_adapter(_apply_formation_spacing),
@@ -349,7 +345,7 @@ PASSES: dict[str, Pass] = {
         after=("apply_engagement_geometry",),
     ),
     "apply_indirect_range": _pass(
-        "apply_indirect_range", "FIELD", _run_indirect_range,
+        "apply_indirect_range", "FIELD", _apply_indirect_range_spec,
         reads=("spec.weapon_params", "route", "equipment"), writes=("weapon",),
         after=("apply_ordinal_relative",),
     ),
@@ -406,7 +402,7 @@ PIPELINE: tuple[str, ...] = tuple(PASSES)
 SEED_FIELDS = frozenset(
     {
         "spec.raw", "spec.units", "spec.sides", "spec.organization",
-        "spec.weapon_params", "platforms", "role", "model", "domain", "equipment",
+        "spec.equipment", "spec.weapon_params", "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",
         "member_roles", "altitude_profile", "behaviors", "unmapped_behaviors",

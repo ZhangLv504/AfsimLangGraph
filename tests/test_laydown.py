@@ -22,6 +22,15 @@ from afsim_lg.laydown.pipeline import (
     run_pipeline,
     validate_pipeline,
 )
+from afsim_lg.domain.rules.equipment import (
+    _apply_fire_equipment_spec,
+    _apply_indirect_range_spec,
+    _apply_models_spec,
+    _apply_negations_spec,
+    _apply_weapon_params_spec,
+    _prune_equipment_spec,
+    _upgrade_declared_roles_spec,
+)
 from afsim_lg.domain.rules.quantities import (
     _apply_commander_hint_spec,
     _apply_declared_counts_spec,
@@ -70,6 +79,7 @@ from afsim_lg.laydown.build import (
 )
 from afsim_lg.laydown.geo import is_land, nearest_water
 from afsim_lg.laydown.render import (
+    artillery_table,
     instance_creation_sec,
     instance_names,
     resolve_routes,
@@ -2574,17 +2584,366 @@ EXPECTED_PIPELINE = (
 )
 
 
-def test_r31_pipeline_order_and_spec_reads_are_stable():
+def test_pipeline_order_and_spec_reads_are_stable():
     assert PIPELINE == EXPECTED_PIPELINE
-    assert PASSES["apply_declared_counts"].reads == frozenset(
-        {"spec.units", "spec.organization"}
-    )
-    assert PASSES["apply_declared_sides"].reads == frozenset(
-        {"spec.units", "spec.sides"}
-    )
-    assert PASSES["apply_commander_hint"].reads == frozenset({"spec.units"})
+    expected_reads = {
+        "apply_models": {"spec.units", "platforms"},
+        "apply_organization": {"spec.raw"},
+        "apply_declared_counts": {"spec.units", "spec.organization"},
+        "apply_roles": {"role", "model", "route"},
+        "apply_declared_sides": {"spec.units", "spec.sides"},
+        "apply_commander_hint": {"spec.units"},
+        "prune_equipment": {"spec.equipment", "role", "equipment"},
+        "apply_fire_equipment": {
+            "spec.equipment", "equipment", "role", "domain"
+        },
+        "apply_negations": {"spec.equipment", "equipment"},
+        "apply_weapon_params": {"spec.weapon_params", "equipment"},
+        "apply_indirect_range": {"spec.weapon_params", "route", "equipment"},
+    }
+    for name, reads in expected_reads.items():
+        assert PASSES[name].reads == frozenset(reads), name
+    assert PASSES["apply_models"].run is _apply_models_spec
+    assert PASSES["prune_equipment"].run is _prune_equipment_spec
+    assert PASSES["apply_fire_equipment"].run is _apply_fire_equipment_spec
+    assert PASSES["apply_negations"].run is _apply_negations_spec
+    assert PASSES["apply_weapon_params"].run is _apply_weapon_params_spec
+    assert PASSES["apply_indirect_range"].run is _apply_indirect_range_spec
     assert all("requirement" not in pass_.reads for pass_ in PASSES.values())
     assert validate_pipeline(PASSES, SEED_FIELDS) == []
+
+
+def test_equipment_models_spec_keeps_model_priority_and_ignores_raw():
+    requirement = "红方 1 架歼-20 在 18000 米高度以 1300 节巡逻"
+    spec = _spec(requirement).model_copy(update={"raw": "红方 1 架无人机巡逻"})
+    base = P(
+        name="red_j20",
+        side="red",
+        role="uav",
+        model="j20",
+        domain="ground",
+        equipment=["eoir"],
+        route=[W(lat=30.0, lon=120.0, alt_m=20000.0, speed_kts=1500.0)],
+    )
+    legacy = Laydown(platforms=[base.model_copy(deep=True)])
+    actual = Laydown(platforms=[base.model_copy(deep=True)])
+
+    build._apply_models(legacy, requirement)
+    _apply_models_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    platform = actual.platforms[0]
+    assert (platform.model, platform.role, platform.domain) == ("j20", "fighter", "air")
+    assert "esm" in platform.equipment
+    assert platform.route[0].alt_m == 18000.0
+    assert platform.route[0].speed_kts == 1300.0
+    assert any("role 由 uav 纠正为 fighter" in note for note in actual.auto_notes)
+
+
+def test_equipment_prune_spec_keeps_domain_and_request_constraints_and_ignores_raw():
+    requirement = "红方 1 架战斗机携带空空导弹巡逻"
+    spec = _spec(requirement).model_copy(update={"raw": "红方战斗机携带反辐射导弹"})
+    platforms = [
+        P(
+            name="red_fighter",
+            side="red",
+            role="fighter",
+            domain="air",
+            equipment=["radar", "aam", "jammer"],
+        ),
+        P(
+            name="red_air_sam",
+            side="red",
+            role="sam_site",
+            domain="air",
+            equipment=["radar", "sam"],
+        ),
+        P(
+            name="red_ground_sam",
+            side="red",
+            role="sam_site",
+            domain="ground",
+            equipment=["radar", "sam"],
+        ),
+        P(
+            name="red_sub",
+            side="red",
+            role="submarine",
+            domain="subsurface",
+            equipment=["radar", "aam", "jammer", "comm"],
+        ),
+        P(
+            name="red_sat",
+            side="red",
+            role="satellite",
+            domain="space",
+            equipment=["radar"],
+            commander=True,
+        ),
+    ]
+    legacy = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+    actual = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+
+    build._prune_equipment(legacy, requirement)
+    _prune_equipment_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert actual.platforms[0].equipment == ["radar", "aam"]
+    assert actual.platforms[1].equipment == ["radar"]
+    assert actual.platforms[2].equipment == ["radar", "sam"]
+    assert actual.platforms[3].equipment == ["comm"]
+    assert actual.platforms[4].equipment == []
+    assert actual.platforms[4].commander is False
+    assert any("空中平台不挂地空导弹" in note for note in actual.auto_notes)
+    assert any("潜艇不挂雷达" in note for note in actual.auto_notes)
+
+
+@pytest.mark.parametrize(
+    "ground_phrase",
+    ["对地攻击装甲目标", "攻击地面目标", "攻击装甲目标", "攻击并压制地面"],
+)
+def test_equipment_fire_spec_keeps_side_role_priority_and_ignores_raw(ground_phrase):
+    requirement = (
+        "蓝方 1 架战斗机攻击红方，红方 1 架战斗机反击；"
+        f"红方 1 架武装直升机{ground_phrase}；红方 1 辆火箭炮实施打击"
+    )
+    spec = _spec(requirement).model_copy(update={"raw": "红方战斗机只负责侦察"})
+    platforms = [
+        P(name="red_fighter", side="red", role="fighter", domain="air"),
+        P(name="blue_fighter", side="blue", role="fighter", domain="air"),
+        P(name="red_heli", side="red", role="helicopter", domain="air"),
+        P(name="red_mlrs", side="red", role="mlrs", domain="ground"),
+    ]
+    legacy = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+    actual = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+
+    build._apply_fire_equipment(legacy, requirement)
+    _apply_fire_equipment_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert [item.equipment for item in actual.platforms] == [
+        ["aam"], ["aam"], ["atgm"], ["rocket"]
+    ]
+    assert any("按角色/域补齐 rocket" in note for note in actual.auto_notes)
+    assert any("是直升机且需求要求对地攻击，补齐 atgm" in note for note in actual.auto_notes)
+
+
+def test_equipment_fire_spec_attributes_each_attacking_side_and_ignores_raw():
+    requirement = "蓝方 1 架战斗机攻击红方，红方 1 架战斗机反击"
+    spec = _spec(requirement).model_copy(update={"raw": "红方战斗机巡逻"})
+    base = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", domain="air"),
+            P(name="blue_fighter", side="blue", role="fighter", domain="air"),
+        ]
+    )
+    legacy = base.model_copy(deep=True)
+    actual = base.model_copy(deep=True)
+
+    build._apply_fire_equipment(legacy, requirement)
+    _apply_fire_equipment_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert [item.equipment for item in actual.platforms] == [["aam"], ["aam"]]
+
+
+def test_equipment_fire_and_negations_spec_keep_legacy_notes_and_ignore_raw():
+    requirement = "红方 1 架战斗机只负责侦察、不携带导弹"
+    spec = _spec(requirement).model_copy(update={"raw": "红方战斗机携带空空导弹"})
+    base = Laydown(
+        platforms=[P(name="red_fighter", side="red", role="fighter", domain="air")]
+    )
+    legacy = base.model_copy(deep=True)
+    actual = base.model_copy(deep=True)
+
+    build._apply_fire_equipment(legacy, requirement)
+    build._apply_negations(legacy, requirement)
+    _apply_fire_equipment_spec(actual, spec)
+    _apply_negations_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert actual.platforms[0].equipment == []
+    assert actual.auto_notes == [
+        "red_fighter 需求要求火力，按角色/域补齐 aam",
+        "red_fighter 需求写明不携带 aam，已从装备中移除",
+    ]
+
+
+def test_equipment_fire_spec_keeps_negated_fire_phrase_behavior_and_ignores_raw():
+    requirement = "红方 1 架战斗机不参与打击"
+    spec = _spec(requirement).model_copy(update={"raw": "红方战斗机巡逻"})
+    base = Laydown(
+        platforms=[P(name="red_fighter", side="red", role="fighter", domain="air")]
+    )
+    legacy = base.model_copy(deep=True)
+    actual = base.model_copy(deep=True)
+
+    build._apply_fire_equipment(legacy, requirement)
+    _apply_fire_equipment_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert actual.platforms[0].equipment == ["aam"]
+
+
+def test_equipment_negations_spec_keeps_side_scope_and_only_limit_and_ignores_raw():
+    requirement = (
+        "红方 2 架战斗机只携带空空导弹、不携带雷达；"
+        "蓝方 1 架战斗机携带空空导弹和雷达"
+    )
+    spec = _spec(requirement).model_copy(update={"raw": "蓝方只携带空空导弹"})
+    platforms = [
+        P(
+            name="red_fighter",
+            side="red",
+            role="fighter",
+            equipment=["radar", "comm", "aam", "sam"],
+        ),
+        P(
+            name="blue_fighter",
+            side="blue",
+            role="fighter",
+            equipment=["radar", "comm", "aam", "sam"],
+        ),
+    ]
+    legacy = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+    actual = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+
+    build._apply_negations(legacy, requirement)
+    _apply_negations_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert actual.platforms[0].equipment == ["comm", "aam"]
+    assert actual.platforms[1].equipment == ["radar", "comm", "aam", "sam"]
+    assert any("需求写明不携带 radar" in note for note in actual.auto_notes)
+    assert any("需求限定只携带 aam" in note for note in actual.auto_notes)
+
+
+def test_equipment_weapon_params_spec_keeps_quantity_range_reload_and_ignores_raw():
+    requirement = (
+        "红方 1 架战斗机携带 4 枚导弹，射程 80 公里；"
+        "蓝方 1 架战斗机携带 2 枚导弹"
+    )
+    spec = _spec(requirement).model_copy(update={"raw": "红蓝双方各携带 9 枚导弹，射程 300 公里"})
+    platforms = [
+        P(
+            name="red_fighter",
+            side="red",
+            role="fighter",
+            equipment=["radar", "aam"],
+            magazine_depth=1,
+            reload_increment=1,
+            route=[W(lat=30.0, lon=120.0, alt_m=8000.0, speed_kts=420.0)],
+        ),
+        P(
+            name="blue_fighter",
+            side="blue",
+            role="fighter",
+            equipment=["radar", "aam"],
+            route=[W(lat=30.5, lon=120.5, alt_m=8000.0, speed_kts=420.0)],
+        ),
+    ]
+    legacy = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+    actual = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+
+    build._apply_weapon_params(legacy, requirement)
+    _apply_weapon_params_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert [item.weapon_quantity for item in actual.platforms] == [4, 2]
+    assert [item.weapon_range_km for item in actual.platforms] == [80.0, 80.0]
+    red = actual.platforms[0]
+    assert (red.magazine_depth, red.reload_increment) == (1, 1)
+    text = render(actual)["main.txt"]
+    assert "reload_inventory 3" in text
+    assert "reload_increment 1" in text
+    assert "reload_time 15 sec" in text
+    assert "MAX_RANGE = 80000" in text
+
+
+def test_equipment_indirect_range_spec_uses_declared_range_and_ignores_raw():
+    requirement = (
+        "红方 1 辆火箭炮在 34 度北 119 度东，"
+        "蓝方 1 个指挥所在 25 公里外，射程 30 公里，仿真 300 秒"
+    )
+    spec = _spec(requirement).model_copy(update={"raw": "射程 300 公里"})
+    platforms = [
+        P(
+            name="red_mlrs",
+            side="red",
+            role="mlrs",
+            domain="ground",
+            equipment=["rocket"],
+            route=[W(lat=34.0, lon=119.0)],
+        ),
+        P(
+            name="blue_cp",
+            side="blue",
+            role="command_post",
+            domain="ground",
+            route=[W(lat=34.0, lon=119.25)],
+        ),
+    ]
+    legacy = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+    actual = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+
+    build._apply_indirect_range(legacy, 30.0)
+    _apply_indirect_range_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert actual.platforms[0].weapon_range_km == 30.0
+    assert actual.auto_notes == ["red_mlrs 火箭炮射程按需求设为 30 km"]
+
+
+def test_equipment_indirect_range_spec_infers_table_and_ignores_raw():
+    requirement = (
+        "红方 1 辆自行火炮在 34 度北 119 度东，"
+        "蓝方 1 个指挥所在 25 公里外，仿真 300 秒"
+    )
+    spec = _spec(requirement).model_copy(update={"raw": "射程 300 公里"})
+    platforms = [
+        P(
+            name="red_spg",
+            side="red",
+            role="spg",
+            domain="ground",
+            equipment=["artillery"],
+            route=[W(lat=34.0, lon=119.0)],
+        ),
+        P(
+            name="blue_cp",
+            side="blue",
+            role="command_post",
+            domain="ground",
+            route=[W(lat=34.0, lon=119.25)],
+        ),
+    ]
+    legacy = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+    actual = Laydown(platforms=[item.model_copy(deep=True) for item in platforms])
+
+    build._apply_indirect_range(legacy, None)
+    _apply_indirect_range_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    nearest = _point_distance(34.0, 119.0, 34.0, 119.25)
+    assert actual.platforms[0].weapon_range_km == artillery_table(nearest).max_km
+    assert any("未写射程，按最近敌方" in note for note in actual.auto_notes)
+
+
+def test_equipment_declared_roles_spec_upgrades_from_units_and_ignores_raw():
+    requirement = "红方 1 颗侦察卫星在 30 度北 120 度东上空运行"
+    spec = _spec(requirement).model_copy(update={"raw": "红方 1 架战斗机巡逻"})
+    base = P(name="red_sat", side="red", role="satellite", domain="space")
+    legacy = Laydown(platforms=[base.model_copy(deep=True)])
+    actual = Laydown(platforms=[base.model_copy(deep=True)])
+
+    build._upgrade_declared_roles(legacy, requirement)
+    _upgrade_declared_roles_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert actual.platforms[0].role == "recon_satellite"
+    assert actual.auto_notes == [
+        "red_sat 需求点名侦察卫星，角色由 卫星 升级"
+    ]
 
 
 def test_quantities_spec_helpers_ignore_raw():
