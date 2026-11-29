@@ -18,6 +18,7 @@ from afsim_lg.afsim.statics import (
     check_platform_types,
 )
 from afsim_lg.blueprint.compose import render_blueprint
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.behavior import merge as merge_behavior
 from afsim_lg.laydown.build import (
     _check,
@@ -102,14 +103,15 @@ def build_snapshot(case: dict) -> dict:
         raise ValueError(f"{case['name']} 静态检查失败：{static_errors}")
 
     routes = resolve_routes(laydown)
+    spec, _ = extract_requirement_spec(case["requirement"])
     contract = _contract_of(laydown)
     checks, _ = evaluate(contract, _files_text(files), None)
-    checks += _requirement_checks(case["requirement"], laydown)
-    checks += _equipment_checks(case["requirement"], laydown)
+    checks += _requirement_checks(spec, laydown)
+    checks += _equipment_checks(spec, laydown)
     checks += _physical_checks(laydown, routes)
-    checks += _geometry_checks(case["requirement"], laydown, routes)
+    checks += _geometry_checks(spec, laydown, routes)
     checks += _effect_checks(case["requirement"], laydown, {})
-    checks += _speed_event_checks(case["requirement"], laydown)
+    checks += _speed_event_checks(spec, laydown)
     if laydown.auto_notes:
         checks.append(_check("结构归一化", True, "；".join(laydown.auto_notes)))
 

@@ -1,34 +1,22 @@
 """部署几何与海陆位置检查。"""
 
-from afsim_lg.domain.rules.geometry import NAVAL_ROLES
-from afsim_lg.domain.rules.geometry import _formation_target
-from afsim_lg.laydown.schema import Laydown
-from afsim_lg.laydown.geo import is_land
-from afsim_lg.domain.rules.geometry import _cross_pairs
-from afsim_lg.domain.rules.geometry import _separation_targets
-from afsim_lg.domain.rules.geometry import _instance_points
-from afsim_lg.domain.rules.geometry import _angle_diff
 from afsim_lg.acceptance.checks import _check
+from afsim_lg.acceptance.spec_utils import (
+    NAVAL_ROLES,
+    _angle_diff,
+    _cross_pairs,
+    _instance_points,
+)
+from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.laydown.geo import is_land
+from afsim_lg.laydown.schema import Laydown
 
 
-def _geometry_checks(requirement: str, laydown: Laydown, routes: dict) -> list[dict]:
-    """对照需求里的相对关系，检查部署出来的几何是否成立。
-
-    这段是“像不像”的分水岭：需求写“东北 100 公里”，部署却把两个平台放在
-    同一个点上，事件再多也不算符合要求。
-
-    Args:
-        requirement: 用户原始需求。
-        laydown: 部署结构。
-        routes: 已换算成绝对坐标的航路表。
-
-    Returns:
-        检查项列表；需求没写几何关系时不产生检查项。
-    """
+def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> list[dict]:
+    """对照 Spec 中的相对关系，检查部署出来的几何是否成立。"""
     checks: list[dict] = []
     pairs = _cross_pairs(_instance_points(laydown, routes))
     nearest_pair = min(pairs, key=lambda item: item[0]) if pairs else None
-    # 敌对平台重叠在一个点在任何想定里都不是本意，与需求怎么写无关
     if nearest_pair:
         checks.append(
             _check(
@@ -39,7 +27,11 @@ def _geometry_checks(requirement: str, laydown: Laydown, routes: dict) -> list[d
             )
         )
 
-    targets = _separation_targets(requirement)
+    targets = [
+        (fact.distance_km, fact.bearing_deg)
+        for fact in spec.relations
+        if fact.relation in {"separation", "approach"} and fact.distance_km is not None
+    ]
     if targets:
         if not pairs:
             checks.append(_check("需求间距", False, "需求给了相对距离，但没有跨阵营平台对"))
@@ -81,7 +73,12 @@ def _geometry_checks(requirement: str, laydown: Laydown, routes: dict) -> list[d
 
     grouped = [platform for platform in laydown.platforms if platform.count > 1]
     if grouped:
-        want, want_side = _formation_target(requirement)
+        spacing = next(
+            (fact for fact in spec.relations if fact.relation == "formation_spacing"),
+            None,
+        )
+        want = spacing.distance_km if spacing else None
+        want_side = spacing.subject_side if spacing else None
         problems: list[str] = []
         for platform in grouped:
             if platform.spacing_km <= 0:
@@ -107,15 +104,7 @@ def _geometry_checks(requirement: str, laydown: Laydown, routes: dict) -> list[d
 
 
 def _physical_checks(laydown: Laydown, routes: dict | None = None) -> list[dict]:
-    """水面与水下平台的整条航路都不能落在陆地上。
-
-    Args:
-        laydown: 部署结构。
-        routes: 换算后的绝对航路；不传时退回声明里的原始航路。
-
-    Returns:
-        检查项列表。
-    """
+    """水面与水下平台的整条航路都不能落在陆地上。"""
     routes = routes or {platform.name: platform.route for platform in laydown.platforms}
     stranded: list[str] = []
     for platform in laydown.platforms:

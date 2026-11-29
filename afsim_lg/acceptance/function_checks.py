@@ -5,15 +5,17 @@ from afsim_lg.laydown.render import geocentric_radius_km
 from afsim_lg.laydown.render import DEFAULT_RADAR_RANGE_NM
 from afsim_lg.laydown.schema import PlatformSpec
 from afsim_lg.laydown.render import instance_names
-from afsim_lg.domain.rules.geometry import _point_distance
-from afsim_lg.domain.rules.equipment import _fire_range_km
-from afsim_lg.domain.rules.geometry import _instance_points
 import math
 from afsim_lg.laydown.render import EARTH_RADIUS_KM
-from afsim_lg.domain.rules.quantities import _side_before
-from afsim_lg.domain.rules.geometry import FIRE_WORDS
-from afsim_lg.domain.rules.equipment import FIRE_EQUIPMENT
-from afsim_lg.domain.rules.geometry import WEAPON_ITEMS
+from afsim_lg.acceptance.spec_utils import (
+    FIRE_EQUIPMENT,
+    FIRE_WORDS,
+    WEAPON_ITEMS,
+    _fire_range_km,
+    _instance_points,
+    _point_distance,
+    _side_before,
+)
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.acceptance.checks import _check
 

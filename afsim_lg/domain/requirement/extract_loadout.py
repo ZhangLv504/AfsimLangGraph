@@ -6,13 +6,14 @@ from afsim_lg.domain.requirement.common import role_at, side_at, side_ref, sourc
 from afsim_lg.domain.requirement.model import EquipmentFact, SensingFact, WeaponParamFact
 from afsim_lg.domain.rules.equipment import (
     EQUIPMENT_TERMS,
+    EQUIPMENT_WORDS,
     NEGATION_WORDS,
     NEGATABLE_TERMS,
     ONLY_WORDS,
     RADAR_RANGE_RE,
     _negatable_in,
 )
-from afsim_lg.domain.rules.geometry import _clause_spans
+from afsim_lg.domain.rules.geometry import FIRE_WORDS, _clause_spans
 from afsim_lg.domain.rules.quantities import (
     MISSILE_QTY_RE,
     WEAPON_RANGE_RE,
@@ -26,6 +27,13 @@ def _number(raw: str) -> int:
     from afsim_lg.domain.rules.quantities import CN_NUMBERS
 
     return int(raw) if raw.isdigit() else CN_NUMBERS.get(raw, 0)
+
+
+def _negated_fire_position(clause: str, position: int) -> bool:
+    return any(
+        marker in clause[max(0, position - 6) : position]
+        for marker in ("不参与", "不进行", "不实施", "不执行", "不展开")
+    )
 
 
 def extract_equipment(raw: str) -> list[EquipmentFact]:
@@ -54,13 +62,68 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                             )
                         )
                     position = clause.find(marker, position + 1)
-        for item, terms in EQUIPMENT_TERMS.items():
-            for term in terms:
-                position = clause.find(term)
-                if position < 0:
+        for terms, items in EQUIPMENT_WORDS:
+            position = next((clause.find(term) for term in terms if term in clause), -1)
+            if position < 0:
+                continue
+            if any(
+                fact.ref.start <= start + position < fact.ref.end
+                and fact.polarity in {"negative", "only"}
+                for fact in facts
+            ):
+                continue
+            if len(items) > 1 and set(items) <= {"aam", "sam", "atgm", "arm", "tbm"}:
+                if _negated_fire_position(clause, position):
                     continue
-                if any(
-                    fact.ref.start <= start + position < fact.ref.end
+                item = "fire"
+            elif set(items) == {"esm", "eoir"}:
+                item = "esm_or_eoir"
+            else:
+                item = items[0]
+            term = next(term for term in terms if term in clause)
+            facts.append(
+                EquipmentFact(
+                    side=side,
+                    role_key=role.key if role else None,
+                    item=item,
+                    polarity="positive",
+                    ref=source_ref(raw, start + position, start + position + len(term)),
+                    side_ref=side_ref(raw, start + position),
+                )
+            )
+        generic_fire = {"导弹", "火力", "打击", "攻击", "反击", "交战", "发射", "开火", "击落"}
+        for item, terms in EQUIPMENT_TERMS.items():
+            if any(fact.item == item and fact.polarity == "positive" for fact in facts):
+                continue
+            term = next(
+                (
+                    candidate
+                    for candidate in terms
+                    if candidate in clause
+                    and not (item in {"aam", "sam"} and candidate in generic_fire)
+                ),
+                None,
+            )
+            if term is None:
+                continue
+            position = clause.find(term)
+            facts.append(
+                EquipmentFact(
+                    side=side,
+                    role_key=role.key if role else None,
+                    item=item,
+                    polarity="positive",
+                    ref=source_ref(raw, start + position, start + position + len(term)),
+                    side_ref=side_ref(raw, start + position),
+                )
+            )
+        if not any(fact.item == "fire" and fact.polarity == "positive" for fact in facts):
+            term = next((word for word in FIRE_WORDS if word in clause), None)
+            if term:
+                position = clause.find(term)
+                absolute = start + position
+                if _negated_fire_position(clause, position) or any(
+                    fact.ref.start <= absolute < fact.ref.end
                     and fact.polarity in {"negative", "only"}
                     for fact in facts
                 ):
@@ -69,13 +132,12 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                     EquipmentFact(
                         side=side,
                         role_key=role.key if role else None,
-                        item=item,
+                        item="fire",
                         polarity="positive",
                         ref=source_ref(raw, start + position, start + position + len(term)),
                         side_ref=side_ref(raw, start + position),
                     )
                 )
-                break
     return facts
 
 

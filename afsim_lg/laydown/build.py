@@ -22,7 +22,7 @@ from afsim_lg.contract import ScenarioContract
 from afsim_lg.acceptance.checks import evaluate
 from afsim_lg.acceptance.checks import evaluate_behaviors
 from afsim_lg.adapters.models import get_gateway
-from afsim_lg.domain.requirement import extract_requirement_spec
+from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spec
 from afsim_lg.domain.requirement import write_requirement_spec
 from afsim_lg.domain.tactics import TACTIC_MACROS
 from afsim_lg.domain.tactics import UnmappedBehavior
@@ -274,7 +274,7 @@ from afsim_lg.laydown.parse import _semantic_problem
 from afsim_lg.laydown.normalize import _normalize
 from afsim_lg.laydown.normalize import _decisions
 from afsim_lg.laydown.normalize import _write_decisions
-from afsim_lg.acceptance.requirement_checks import _platform_count_hint
+from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.acceptance.requirement_checks import _role_count_checks
 from afsim_lg.acceptance.requirement_checks import _chain_depth
 from afsim_lg.acceptance.requirement_checks import _organization_checks
@@ -303,6 +303,9 @@ from afsim_lg.acceptance.sequence_checks import _requirement_sequence
 from afsim_lg.acceptance.sequence_checks import _first_event_time
 from afsim_lg.acceptance.sequence_checks import _fire_within_envelope
 from afsim_lg.acceptance.sequence_checks import _sequence_checks
+from afsim_lg.acceptance_legacy import geometry_checks as legacy_geometry_checks
+from afsim_lg.acceptance_legacy import requirement_checks as legacy_requirement_checks
+from afsim_lg.acceptance_legacy import sequence_checks as legacy_sequence_checks
 from afsim_lg.laydown.repair import REPAIR_LAYDOWN_SYSTEM
 from afsim_lg.laydown.repair import REPAIR_PATCH_SYSTEM
 from afsim_lg.laydown.repair import REPAIR_BUDGET
@@ -368,6 +371,8 @@ def _attempt(
     render_fn=None,
     check_patch=None,
     behavior_error: str = "",
+    requirement_spec: RequirementSpec | None = None,
+    spec_error: str = "",
 ) -> dict:
     """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。
 
@@ -469,16 +474,24 @@ def _attempt(
     checks += _function_checks(laydown, evidence, routes, requirement)
     # 逐段检查都通过、链路却可能是断的：这里按同一阵营把四段串起来验收
     checks += _chain_checks(laydown, evidence, routes, requirement)
-    # 契约是部署态反推出来的，这里再用需求原文卡一遍，避免自证
-    checks += _requirement_checks(requirement, laydown)
-    checks += _equipment_checks(requirement, laydown)
     checks += _physical_checks(laydown, routes)
-    checks += _geometry_checks(requirement, laydown, routes)
     checks += _effect_checks(requirement, laydown, evidence)
-    if compiled is None:
-        checks += _sequence_checks(requirement, summary, laydown)
-    # 中途变速：目标速度要出现在需求时刻附近，不能只是“航路上有这个值”
-    checks += _speed_event_checks(requirement, laydown)
+    if get_settings().checks_mode == "legacy":
+        checks += legacy_requirement_checks._requirement_checks(requirement, laydown)
+        checks += legacy_requirement_checks._equipment_checks(requirement, laydown)
+        checks += legacy_geometry_checks._geometry_checks(requirement, laydown, routes)
+        if compiled is None:
+            checks += legacy_sequence_checks._sequence_checks(requirement, summary, laydown)
+        checks += legacy_requirement_checks._speed_event_checks(requirement, laydown)
+    else:
+        if requirement_spec is None:
+            requirement_spec, spec_error = extract_requirement_spec(requirement)
+        checks += _requirement_checks(requirement_spec, laydown)
+        checks += _equipment_checks(requirement_spec, laydown)
+        checks += _geometry_checks(requirement_spec, laydown, routes)
+        if compiled is None:
+            checks += _sequence_checks(requirement_spec, summary, laydown)
+        checks += _speed_event_checks(requirement_spec, laydown)
     # 链接告警不阻塞引擎，但会让传感/通信静默失效，必须当成验收项
     link_warnings = mission.get("link_warnings") or []
     checks.append(
@@ -512,14 +525,21 @@ def _attempt(
             )
         )
         if compiled is None:
-            checks += _behavior_checks(
-                fragment, files["main.txt"], evidence, requirement
-            )
+            if get_settings().checks_mode == "legacy":
+                checks += legacy_sequence_checks._behavior_checks(
+                    fragment, files["main.txt"], evidence, requirement
+                )
+            else:
+                checks += _behavior_checks(
+                    fragment, files["main.txt"], evidence, requirement_spec
+                )
     elif with_behavior and not controlled_channel:
         checks.append(
             _check("行为片段", False, behavior.get("error", "未生成行为片段"))
         )
 
+    if spec_error:
+        checks.append(_check("需求事实抽取", False, spec_error))
     if check_patch is not None:
         checks = check_patch(checks)
     checks = annotate_checks(checks)
@@ -577,18 +597,24 @@ def deploy(
     (run_dir / "output").mkdir(parents=True, exist_ok=True)
     if settings.requirement_spec_mode not in {"off", "shadow"}:
         raise ValueError(f"未知 AFSIM_REQUIREMENT_SPEC：{settings.requirement_spec_mode}")
+    if settings.checks_mode not in {"spec", "legacy"}:
+        raise ValueError(f"未知 AFSIM_CHECKS：{settings.checks_mode}")
+    requirement_spec = RequirementSpec(raw=requirement)
+    spec_error = ""
     spec_summary_field: dict = {}
-    if settings.requirement_spec_mode == "shadow":
+    if settings.checks_mode == "spec" or settings.requirement_spec_mode == "shadow":
         try:
             requirement_spec, spec_error = extract_requirement_spec(requirement)
-            if requirement_spec is not None:
-                spec_summary_field = {"requirement_spec_summary": requirement_spec.summary()}
-                write_requirement_spec(requirement_spec, run_dir / "requirement_spec.json")
+        except Exception as exc:  # noqa: BLE001 - 抽取失败必须显式进入验收，不得静默跳过
+            requirement_spec = RequirementSpec(raw=requirement)
+            spec_error = f"{type(exc).__name__}: {exc}"
+    if settings.requirement_spec_mode == "shadow":
+        try:
+            spec_summary_field = {"requirement_spec_summary": requirement_spec.summary()}
+            write_requirement_spec(requirement_spec, run_dir / "requirement_spec.json")
             if spec_error:
-                (run_dir / "requirement_spec.error.txt").write_text(
-                    spec_error, encoding="utf-8"
-                )
-        except Exception as exc:  # noqa: BLE001 - 影子抽取或写盘失败都不能阻断主线
+                (run_dir / "requirement_spec.error.txt").write_text(spec_error, encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 - 影子写盘失败不能阻断主线
             try:
                 (run_dir / "requirement_spec.error.txt").write_text(
                     f"{type(exc).__name__}: {exc}", encoding="utf-8"
@@ -706,6 +732,8 @@ def deploy(
         render_fn,
         check_patch,
         behavior_error,
+        requirement_spec,
+        spec_error,
     )
     if capability.approximated:
         # 近似项仍允许生成工程用于查看，但不能判通过
@@ -722,7 +750,7 @@ def deploy(
             attempt["passed"] = False
     repairs: list[dict] = []
     for round_no in range(1, REPAIR_BUDGET + 1):
-        if capability.approximated or soft_unsupported:
+        if capability.approximated or soft_unsupported or spec_error:
             break
         if parse_error or attempt["passed"]:
             break
@@ -771,6 +799,8 @@ def deploy(
             render_fn,
             check_patch,
             behavior_error,
+            requirement_spec,
+            spec_error,
         )
         repairs.append(
             {

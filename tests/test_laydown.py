@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from afsim_lg import SCHEMA_VERSION
 from afsim_lg.config import get_settings
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.issues import Issue
 from afsim_lg.laydown import Laydown, PlatformSpec, render
 from afsim_lg.laydown import build
@@ -60,6 +61,10 @@ from afsim_lg.laydown.render import (
 )
 from afsim_lg.laydown.schema import PlatformSpec as P
 from afsim_lg.laydown.schema import RelativePlacement, Waypoint as W
+
+
+def _spec(requirement: str):
+    return extract_requirement_spec(requirement)[0]
 
 
 def make_laydown() -> Laydown:
@@ -363,7 +368,7 @@ def test_requirement_checks_use_requirement_text():
     )
     by_name = {
         check["name"]: check
-        for check in _requirement_checks("红方雷达探测，蓝方干扰机实施压制", laydown)
+        for check in _requirement_checks(_spec("红方雷达探测，蓝方干扰机实施压制"), laydown)
     }
     assert by_name["需求阵营"]["ok"] is False
     assert "蓝方" in by_name["需求阵营"]["detail"]
@@ -381,18 +386,18 @@ def test_requirement_count_matches_platform_instances():
         ]
     )
     by_name = {
-        check["name"]: check for check in _requirement_checks("红方两架战斗机、蓝方一架战斗机", laydown)
+        check["name"]: check for check in _requirement_checks(_spec("红方两架战斗机、蓝方一架战斗机"), laydown)
     }
     assert by_name["需求数量"]["ok"] is True
 
     # “各两架”无法确定总数，不该产生数量检查项
-    names = {check["name"] for check in _requirement_checks("红蓝各两架战斗机", laydown)}
+    names = {check["name"] for check in _requirement_checks(_spec("红蓝各两架战斗机"), laydown)}
     assert "需求数量" not in names
 
     # 数量对不上时要判失败
     mismatch = {
         check["name"]: check
-        for check in _requirement_checks("红方三架战斗机、蓝方一架战斗机", laydown)
+        for check in _requirement_checks(_spec("红方三架战斗机、蓝方一架战斗机"), laydown)
     }
     assert mismatch["需求数量"]["ok"] is False
 
@@ -433,7 +438,7 @@ def test_behavior_checks_require_real_effect():
     by_name = {
         check["name"]: check
         for check in _behavior_checks(
-            fragment, main, {"fires": 0}, "红方雷达发现后发射导弹"
+            fragment, main, {"fires": 0}, _spec("红方雷达发现后发射导弹")
         )
     }
     assert by_name["行为目标"]["ok"] is True
@@ -442,7 +447,7 @@ def test_behavior_checks_require_real_effect():
     ghost = fragment.replace("red_fighter_1", "ghost")
     by_name = {
         check["name"]: check
-        for check in _behavior_checks(ghost, main, {"fires": 3}, "红方雷达发现后发射导弹")
+        for check in _behavior_checks(ghost, main, {"fires": 3}, _spec("红方雷达发现后发射导弹"))
     }
     assert by_name["行为目标"]["ok"] is False
     assert by_name["行为开火"]["ok"] is True
@@ -450,7 +455,7 @@ def test_behavior_checks_require_real_effect():
     # 需求没要求开火时，片段里多写的 Fire 不参与判定
     names = {
         check["name"]
-        for check in _behavior_checks(fragment, main, {"fires": 0}, "红方雷达警戒巡逻")
+        for check in _behavior_checks(fragment, main, {"fires": 0}, _spec("红方雷达警戒巡逻"))
     }
     assert "行为开火" not in names
 
@@ -636,7 +641,7 @@ def test_geometry_checks_flag_coincident_and_pass_relative():
     requirement = "红方雷达站探测，蓝方战斗机从 100 公里外接近"
     by_name = {
         check["name"]: check
-        for check in _geometry_checks(requirement, coincident, resolve_routes(coincident))
+        for check in _geometry_checks(_spec(requirement), coincident, resolve_routes(coincident))
     }
     assert by_name["需求间距"]["ok"] is False
 
@@ -663,7 +668,7 @@ def test_geometry_checks_flag_coincident_and_pass_relative():
     requirement = "红方雷达站，蓝方战斗机在正东方向 100 公里处"
     by_name = {
         check["name"]: check
-        for check in _geometry_checks(requirement, placed, resolve_routes(placed))
+        for check in _geometry_checks(_spec(requirement), placed, resolve_routes(placed))
     }
     assert by_name["需求间距"]["ok"] is True
     assert by_name["需求方位"]["ok"] is True
@@ -686,7 +691,7 @@ def test_formation_check_uses_requirement_spacing():
     requirement = "红方 4 架战斗机编队飞行，间距 5 公里"
     by_name = {
         check["name"]: check
-        for check in _geometry_checks(requirement, laydown, resolve_routes(laydown))
+        for check in _geometry_checks(_spec(requirement), laydown, resolve_routes(laydown))
     }
     assert by_name["编队间距"]["ok"] is False
     assert "5 km" in by_name["编队间距"]["detail"]
@@ -694,7 +699,7 @@ def test_formation_check_uses_requirement_spacing():
     laydown.platforms[0].spacing_km = 0.0
     by_name = {
         check["name"]: check
-        for check in _geometry_checks(requirement, laydown, resolve_routes(laydown))
+        for check in _geometry_checks(_spec(requirement), laydown, resolve_routes(laydown))
     }
     assert by_name["编队间距"]["ok"] is False
     assert "未展开" in by_name["编队间距"]["detail"]
@@ -720,7 +725,7 @@ def test_equipment_checks_reject_domain_violation():
             ),
         ]
     )
-    by_name = {check["name"]: check for check in _equipment_checks("红蓝对抗", laydown)}
+    by_name = {check["name"]: check for check in _equipment_checks(_spec("红蓝对抗"), laydown)}
     assert by_name["装备适配"]["ok"] is False
     assert "潜艇不挂雷达" in by_name["装备适配"]["detail"]
     assert "空中平台不挂地空导弹" in by_name["装备适配"]["detail"]
@@ -740,7 +745,7 @@ def test_equipment_checks_flag_unrequested_jammer():
         ]
     )
     by_name = {
-        check["name"]: check for check in _equipment_checks("红方战斗机巡逻", laydown)
+        check["name"]: check for check in _equipment_checks(_spec("红方战斗机巡逻"), laydown)
     }
     assert by_name["装备超出需求"]["ok"] is False
     assert "jammer" in by_name["装备超出需求"]["detail"]
@@ -781,7 +786,7 @@ def test_equipment_checks_allow_macro_required_aam_for_cooperative_engagement():
     )
 
     by_name = {
-        check["name"]: check for check in _equipment_checks("红方A射B导", laydown)
+        check["name"]: check for check in _equipment_checks(_spec("红方A射B导"), laydown)
     }
 
     assert "装备超出需求" not in by_name
@@ -806,7 +811,7 @@ def test_fire_words_match_requested_equipment_terms():
         )
         by_name = {
             check["name"]: check
-            for check in _equipment_checks(f"红方战斗机{word}", laydown)
+            for check in _equipment_checks(_spec(f"红方战斗机{word}"), laydown)
         }
         check = by_name.get("装备超出需求")
         assert check is None or check["ok"], word
@@ -828,7 +833,7 @@ def test_unrequested_aam_is_still_flagged():
         ]
     )
     by_name = {
-        check["name"]: check for check in _equipment_checks("红方战斗机巡逻", laydown)
+        check["name"]: check for check in _equipment_checks(_spec("红方战斗机巡逻"), laydown)
     }
     assert by_name["装备超出需求"]["ok"] is False
 
@@ -927,7 +932,7 @@ def test_radar_range_from_requirement():
     assert "one_m2_detect_range 64.8 nm" in text
     by_name = {
         check["name"]: check
-        for check in _requirement_checks("红方雷达探测 120 公里内的蓝方飞机", laydown)
+        for check in _requirement_checks(_spec("红方雷达探测 120 公里内的蓝方飞机"), laydown)
     }
     assert by_name["探测距离"]["ok"] is True
 
@@ -1085,7 +1090,7 @@ def test_weapon_quantity_and_range_from_requirement():
     assert "MAX_RANGE = 80000" in text
 
     by_name = {
-        check["name"]: check for check in _requirement_checks(requirement, laydown)
+        check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)
     }
     assert by_name["需求弹量"]["ok"] is True
     assert by_name["需求射程"]["ok"] is True
@@ -1105,7 +1110,7 @@ def test_weapon_param_checks_flag_defaults():
     )
     by_name = {
         check["name"]: check
-        for check in _requirement_checks("红方战斗机携带 4 枚导弹，射程 80 公里", laydown)
+        for check in _requirement_checks(_spec("红方战斗机携带 4 枚导弹，射程 80 公里"), laydown)
     }
     assert by_name["需求弹量"]["ok"] is False
     assert by_name["需求射程"]["ok"] is False
@@ -1546,9 +1551,9 @@ def _evt_summary(det=None, jam=None, fire=None, kill=None):
 
 def test_requirement_sequence_follows_text_order():
     """动作链按需求里关键词出现的先后提取。"""
-    assert _requirement_sequence("先探测，再干扰，最后发射") == ["radar", "jam", "fire"]
-    assert _requirement_sequence("发现目标后发射导弹") == ["radar", "fire"]
-    assert _requirement_sequence("红方战斗机巡逻") == []
+    assert _requirement_sequence(_spec("先探测，再干扰，最后发射")) == ["radar", "jam", "fire"]
+    assert _requirement_sequence(_spec("发现目标后发射导弹")) == ["radar", "fire"]
+    assert _requirement_sequence(_spec("红方战斗机巡逻")) == []
 
 
 def test_sequence_check_validates_three_stage_order():
@@ -1558,7 +1563,7 @@ def test_sequence_check_validates_three_stage_order():
     )
     by_name = {
         check["name"]: check
-        for check in _sequence_checks("先探测，再干扰，最后发射", summary)
+        for check in _sequence_checks(_spec("先探测，再干扰，最后发射"), summary)
     }
     assert by_name["事件顺序"]["ok"] is True
     assert "首次探测 3s" in by_name["事件顺序"]["detail"]
@@ -1570,7 +1575,7 @@ def test_sequence_check_validates_three_stage_order():
     )
     by_name = {
         check["name"]: check
-        for check in _sequence_checks("先探测，再干扰，最后发射", early)
+        for check in _sequence_checks(_spec("先探测，再干扰，最后发射"), early)
     }
     assert by_name["事件顺序"]["ok"] is False
 
@@ -1594,7 +1599,7 @@ def test_sequence_check_skips_fire_outside_envelope():
         ]
     )
     summary = _evt_summary(det=[{"time": 3.0}], jam=[{"time": 6.0}])
-    checks = _sequence_checks("先探测再干扰，最后发射导弹", summary, far)
+    checks = _sequence_checks(_spec("先探测再干扰，最后发射导弹"), summary, far)
     # 发射被摘掉，但探测→干扰的顺序仍要校验
     assert len(checks) == 1 and checks[0]["ok"] is True
     assert "首次干扰 6s" in checks[0]["detail"]
@@ -1616,7 +1621,7 @@ def test_sequence_check_skips_fire_outside_envelope():
             ),
         ]
     )
-    checks = _sequence_checks("发现目标后发射导弹", summary, near)
+    checks = _sequence_checks(_spec("发现目标后发射导弹"), summary, near)
     assert checks and checks[0]["ok"] is False
     assert "发射" in checks[0]["detail"]
 
@@ -1660,11 +1665,11 @@ def test_wave_requirement_check():
             )
         ]
     )
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求批次"]["ok"] is False
 
     _apply_waves(laydown, requirement)
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求批次"]["ok"] is True
     assert "40" in by_name["需求批次"]["detail"]
 
@@ -1691,13 +1696,13 @@ def test_wave_uneven_intervals():
     assert [
         instance_creation_sec(platform, index) for index in range(6)
     ] == [0.0, 0.0, 20.0, 20.0, 60.0, 60.0]
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求批次"]["ok"] is True
 
     # 改成固定 30 秒后与需求的逐批间隔对不上，检查要判失败
     platform.wave_intervals = []
     platform.wave_interval_sec = 30.0
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求批次"]["ok"] is False
 
 
@@ -1719,12 +1724,12 @@ def test_wave_per_batch_count_overrides_total():
     platform = laydown.platforms[0]
     assert platform.count == 6
     assert total_instances(platform) == 6
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求批次"]["ok"] is True
 
     # 3 批只展开 3 个实例时，每批只有 1 架，与需求的每批 2 架不符
     platform.count = 3
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求批次"]["ok"] is False
 
 
@@ -1753,11 +1758,11 @@ def test_weapon_quantity_split_by_side():
     _apply_weapon_params(laydown, requirement)
     assert [platform.weapon_quantity for platform in laydown.platforms] == [4, 2]
 
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求弹量"]["ok"] is True
 
     laydown.platforms[1].weapon_quantity = 6
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求弹量"]["ok"] is False
 
 
@@ -2426,7 +2431,7 @@ def test_role_count_check_catches_over_declared():
     )
     by_name = {
         check["name"]: check
-        for check in _requirement_checks("红方 2 架战斗机巡逻，仿真 180 秒", laydown)
+        for check in _requirement_checks(_spec("红方 2 架战斗机巡逻，仿真 180 秒"), laydown)
     }
     # 总量视角只查少给，所以 4 ≥ 2 仍然通过；分方检查要把它拦下来
     assert by_name["需求数量"]["ok"] is True
@@ -2446,7 +2451,7 @@ def test_role_count_check_sums_split_declarations():
     )
     by_name = {
         check["name"]: check
-        for check in _requirement_checks("红方 2 架战斗机巡逻，仿真 180 秒", laydown)
+        for check in _requirement_checks(_spec("红方 2 架战斗机巡逻，仿真 180 秒"), laydown)
     }
     assert by_name["需求数量（分方）"]["ok"] is True
 
@@ -2630,12 +2635,12 @@ def test_heading_is_rendered_and_checked():
     )
     text = render(laydown)["main.txt"]
     assert "heading 0 deg" in text
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求朝向"]["ok"] is True
 
     # 朝向写反时要判失败，不能因为“有 heading 字段”就默认通过
     laydown.platforms[0].heading_deg = 90.0
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求朝向"]["ok"] is False
 
 
@@ -2657,7 +2662,7 @@ def test_heading_check_prefers_actual_route_for_moving_platform():
             )
         ],
     )
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求朝向"]["ok"] is False
 
     # 把首段改成正北后，同一个 heading_deg 才能通过
@@ -2665,7 +2670,7 @@ def test_heading_check_prefers_actual_route_for_moving_platform():
         W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420),
         W(lat=30.2, lon=120.0, alt_m=8000),
     ]
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求朝向"]["ok"] is True
 
 
@@ -2728,7 +2733,7 @@ def test_wave_intervals_accept_minutes_and_mixed_units():
     assert [
         instance_creation_sec(platform, index) for index in range(6)
     ] == [0.0, 0.0, 60.0, 60.0, 150.0, 150.0]
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求批次"]["ok"] is True
 
 
@@ -2750,7 +2755,7 @@ def test_wave_absolute_time_accepts_minutes():
     platform = laydown.platforms[0]
     assert platform.wave_interval_sec == 120.0
     assert instance_creation_sec(platform, 1) == 120.0
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求批次"]["ok"] is True
 
 
@@ -2768,18 +2773,18 @@ def test_duration_requirement_check_accepts_minutes():
             )
         ],
     )
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求时长"]["ok"] is True
 
     laydown.duration_sec = 300.0
-    by_name = {check["name"]: check for check in _requirement_checks(requirement, laydown)}
+    by_name = {check["name"]: check for check in _requirement_checks(_spec(requirement), laydown)}
     assert by_name["需求时长"]["ok"] is False
 
     # “间隔 30 秒”不是仿真时长，不应额外产生一条时长检查
     wave_only = "红方 2 架战斗机分 2 批进入，间隔 30 秒"
     by_name = {
         check["name"]: check
-        for check in _requirement_checks(wave_only, laydown)
+        for check in _requirement_checks(_spec(wave_only), laydown)
     }
     assert "需求时长" not in by_name
 
@@ -3977,7 +3982,7 @@ def test_speed_event_checks_flags_missing_change():
         ],
     )
     checks = build._speed_event_checks(
-        "红方 1 架战斗机第 180 秒加速到 900 公里/小时", laydown
+        _spec("红方 1 架战斗机第 180 秒加速到 900 公里/小时"), laydown
     )
     assert checks and checks[0]["ok"] is False
     assert "没有 486" in checks[0]["detail"]

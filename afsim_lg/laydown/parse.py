@@ -14,6 +14,7 @@ from afsim_lg.domain.rules.geometry import _order_by_anchors
 from afsim_lg.laydown.roles import ROLES
 from afsim_lg.domain.rules.quantities import _declared_role_counts
 from afsim_lg.laydown.capability import audit_residual
+from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.domain.rules.equipment import RADAR_RANGE_RE
 from afsim_lg.laydown.roles import role_by_key
 from afsim_lg.laydown.roles import REQUIRED_ROLE_WORDS
@@ -32,7 +33,6 @@ from afsim_lg.domain.rules.geometry import _relative_grants
 from afsim_lg.domain.rules.quantities import SIDE_WORDS
 from afsim_lg.domain.rules.geometry import _relative_granted
 from afsim_lg.laydown.roles import role_by_name
-from afsim_lg.acceptance.requirement_checks import _platform_count_hint
 
 
 LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解析成"初始部署态" JSON，只输出 JSON，不要解释。

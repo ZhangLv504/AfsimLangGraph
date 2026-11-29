@@ -349,8 +349,17 @@ def _build_units(
                 start = role_start
                 quote = requirement[start:end]
                 end = start + len(quote)
-        if item.role_key == "radar_site" and quote.endswith("雷达") and "雷达站" not in quote:
-            role_word, model_key = "雷达", None
+        generic_role_words = {
+            ("radar_site", "雷达"): "雷达",
+            ("fighter", "飞机"): "飞机",
+            ("ew_aircraft", "干扰机"): "干扰机",
+        }
+        generic = next(
+            (word for (role_key, suffix), word in generic_role_words.items() if item.role_key == role_key and quote.endswith(suffix)),
+            None,
+        )
+        if generic is not None:
+            role_word, model_key = generic, None
         else:
             role_word, model_key = _role_words(quote, item.role_key)
         count = _direct_count(quote, item.role_key)
@@ -468,6 +477,13 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
     for match in re.finditer(r"(\d+|[一二两三四五六七八九十]+)\s*部\s*雷达(?!站)", requirement):
         if _side_before(requirement, match.start()):
             candidates.append((match.start(), match.end(), 2, "radar_site", match.group(0)))
+    for word, role_key in (("飞机", "fighter"), ("干扰机", "ew_aircraft")):
+        pattern = re.compile(
+            r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*" + re.escape(word)
+        )
+        for match in pattern.finditer(requirement):
+            if _side_before(requirement, match.start()):
+                candidates.append((match.start(), match.end(), 2, role_key, match.group(0)))
     for role in ROLES:
         for alias in role.aliases:
             if alias.isascii() or alias in {"营", "连", "旅", "团", "批"}:

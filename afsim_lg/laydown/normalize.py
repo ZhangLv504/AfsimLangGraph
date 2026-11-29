@@ -5,7 +5,7 @@ from afsim_lg.laydown.schema import Laydown
 from afsim_lg.laydown.render import total_instances
 from afsim_lg.laydown.pipeline import run_pipeline
 from afsim_lg.laydown.pipeline import DecisionLog
-from afsim_lg.acceptance.requirement_checks import _platform_count_hint
+from afsim_lg.laydown.count_hint import _platform_count_hint
 
 
 def _normalize(laydown: Laydown, requirement: str) -> DecisionLog:

@@ -10,9 +10,9 @@ from afsim_lg.domain.rules.geometry import (
     FORMATION_RE,
     ORDINAL_BEARING,
     ORDINAL_WORDS,
-    _clause_authorizes_relative,
     _clause_spans,
     _apply_declared_positions,
+    _separation_targets,
 )
 from afsim_lg.laydown.capability import split_clauses
 from afsim_lg.laydown.roles import role_by_key
@@ -104,22 +104,6 @@ def extract_relations(raw: str) -> list[RelationFact]:
         clause = raw[start:end]
         side = side_at(raw, end)
         role = role_at(raw, end)
-        distance = DISTANCE_RE.search(clause)
-        if distance and _clause_authorizes_relative(clause):
-            relation = "approach" if any(
-                word in clause for word in ("接近", "逼近", "来袭", "相向", "对飞")
-            ) else "separation"
-            facts.append(
-                RelationFact(
-                    relation=relation,
-                    subject_side=side,
-                    subject_role=role.key if role else None,
-                    bearing_deg=_bearing(clause),
-                    distance_km=float(distance.group(1)),
-                    ref=source_ref(raw, start, end),
-                    side_ref=side_ref(raw, end),
-                )
-            )
         if any(word in clause for word in ORDINAL_WORDS):
             bearing = next((value for word, value in ORDINAL_BEARING.items() if word in clause), None)
             if bearing is not None:
@@ -145,4 +129,35 @@ def extract_relations(raw: str) -> list[RelationFact]:
                     side_ref=side_ref(raw, spacing.start()),
                 )
             )
+    distance_matches = list(DISTANCE_RE.finditer(raw))
+    used: set[tuple[int, int]] = set()
+    for distance, bearing in _separation_targets(raw):
+        match = next(
+            (
+                item
+                for item in distance_matches
+                if float(item.group(1)) == distance and item.span() not in used
+            ),
+            None,
+        )
+        if match is None:
+            continue
+        used.add(match.span())
+        start = max((start for start, _ in _clause_spans(raw) if start <= match.start()), default=0)
+        end = min((start for start, _ in _clause_spans(raw) if start > match.start()), default=len(raw))
+        clause = raw[start:end]
+        role = role_at(raw, end)
+        facts.append(
+            RelationFact(
+                relation="approach" if any(
+                    word in clause for word in ("接近", "逼近", "来袭", "相向", "对飞")
+                ) else "separation",
+                subject_side=side_at(raw, end),
+                subject_role=role.key if role else None,
+                bearing_deg=bearing,
+                distance_km=distance,
+                ref=source_ref(raw, match.start(), match.end()),
+                side_ref=side_ref(raw, match.start()),
+            )
+        )
     return facts

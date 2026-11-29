@@ -37,6 +37,7 @@ class Settings:
     model_backend: str
     native_json_schema: bool
     requirement_spec_mode: str
+    checks_mode: str
 
 
 def _project_path(env_name: str, default: Path) -> Path:
@@ -85,4 +86,5 @@ def get_settings() -> Settings:
         native_json_schema=os.getenv("AFSIM_NATIVE_JSON_SCHEMA", "0").lower()
         not in {"0", "false", "no"},
         requirement_spec_mode=os.getenv("AFSIM_REQUIREMENT_SPEC", "off"),
+        checks_mode=os.getenv("AFSIM_CHECKS", "spec"),
     )
