@@ -106,6 +106,48 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 # 构件级缺口，硬拦 —— 放任继续只会在错误构件上堆出一个看起来成功的场景。
 _SOFT_CATEGORIES = frozenset({"organization"})
 
+# AFSIM 侧证据：类别 → 判定。回答一个此前混在一起的问题——「不支持」到底是
+# 「项目还没做」还是「AFSIM 本身做不到」，两者的路线图含义完全相反。
+#
+#   has     AFSIM 有对应模型，是项目实现缺口，可进路线图
+#   partial AFSIM 只覆盖一部分，其余确属能力上限
+#   none    AFSIM 也没有，真·能力上限
+#   unknown 未查证，不能当成「有」或「没有」
+#
+# 依据来自 afsim2.9en 的 demos 类型名与 wsf_plugins 目录名，由
+# scripts/probe_afsim_capability.py 复核；换 AFSIM 版本或换安装后必须重跑。
+# 与规则表分开维护，是为了让「怎么判」和「AFSIM 有没有」互不牵连。
+_AFSIM_SIDE: dict[str, str] = {
+    # 巡航/炸弹/激光/ICBM 在 2.9 的 demos 里有模板；鱼雷与声呐查不到类型名
+    "weapon_or_sensor": "partial",
+    # SPACE_STATION 类型 + wsf_space_mover / wsf_norad_space_mover / wsf_integrating_space_mover
+    "space": "has",
+    # WSF_RENDEZVOUS_MANEUVER 在文档与类型名里都存在
+    "space_orbit": "has",
+    # 没有 CEC 专属模型，但 comm/数据链是 AFSIM 既有能力，属可组合实现
+    "cooperative_engagement_domain": "partial",
+    # WSF_CHAFF_WEAPON / WSF_CHAFF_PARCEL 存在
+    "countermeasure": "has",
+    # 有 TANKER / FUELING_TRUCK 类型与 fuel 模型，但搜不到 refuel 机制
+    "air_refueling": "partial",
+    # crosslink / satcom / relay 均无命中，不代表不存在，标未查证
+    "satcom_relay": "unknown",
+    # core/wsf_cyber 有 202 个文件，49 个 cyber 类型名
+    "cyber": "has",
+    # atmosphere / weather / cloud 模型存在
+    "weather": "has",
+    # LOGISTICS_PLATFORM 与 weapon_reload_started/ended 存在，但无补给链
+    "logistics": "partial",
+    # 有 comm protocol 模型，无 frequency_agile
+    "rf_detail": "partial",
+    # terrain / line_of_sight_manager / clutter 模型存在
+    "terrain_environment": "has",
+    # morale / psych / human / crew 全部 0 命中：AFSIM 不建模人员行为
+    "human_behavior": "none",
+    # p6dof / six_dof / formation 数十个类型，AFSIM 原生支持
+    "formation_6dof": "has",
+}
+
 _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (
         re.compile(
@@ -210,6 +252,9 @@ class CapabilityItem:
     # 处置方式：unsupported 分 hard（直接失败）/ soft（降级生成但记 unsupported）；
     # approximated 不涉及拦截，记 none
     blocking: str = "hard"
+    # AFSIM 侧证据（has / partial / none / unknown）：区分「项目没做」与「AFSIM
+    # 也做不到」。approximated 项不参与这个判定，保持 unknown。
+    afsim_side: str = "unknown"
 
     def as_dict(self) -> dict:
         """写进 manifest 的精简结构。"""
@@ -220,6 +265,7 @@ class CapabilityItem:
             "reason": self.reason,
             "span": list(self.span),
             "blocking": self.blocking,
+            "afsim_side": self.afsim_side,
         }
 
 
@@ -248,6 +294,18 @@ class CapabilityReport:
     def soft(self) -> tuple[CapabilityItem, ...]:
         """软拦项：不支持但可以降级生成，结果只能是 `status=unsupported`。"""
         return tuple(item for item in self.unsupported if item.blocking == "soft")
+
+    @property
+    def afsim_gaps(self) -> tuple[CapabilityItem, ...]:
+        """AFSIM 有（或部分有）、项目未实现的项：属实现缺口，可进路线图。"""
+        return tuple(
+            item for item in self.unsupported if item.afsim_side in {"has", "partial"}
+        )
+
+    @property
+    def afsim_limits(self) -> tuple[CapabilityItem, ...]:
+        """AFSIM 本身也没有的项：真·能力上限，不应排进路线图。"""
+        return tuple(item for item in self.unsupported if item.afsim_side == "none")
 
     @property
     def has_org_or_vehicle(self) -> bool:
@@ -715,6 +773,7 @@ def scan(requirement: str) -> CapabilityReport:
     items: list[CapabilityItem] = []
     for pattern, category, reason in _UNSUPPORTED_RULES:
         blocking = "soft" if category in _SOFT_CATEGORIES else "hard"
+        side = _AFSIM_SIDE.get(category, "unknown")
         for match in pattern.finditer(requirement):
             items.append(
                 CapabilityItem(
@@ -724,6 +783,7 @@ def scan(requirement: str) -> CapabilityReport:
                     reason,
                     match.span(),
                     blocking,
+                    side,
                 )
             )
     items.extend(_artillery_range_items(requirement))
