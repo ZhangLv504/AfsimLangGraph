@@ -12,10 +12,12 @@ from afsim_lg import SCHEMA_VERSION
 from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.domain.rules import geometry as geometry_rules
+from afsim_lg.domain.rules import tactics as tactics_rules
 from afsim_lg.issues import Issue
 from afsim_lg.laydown import Laydown, PlatformSpec, render
 from afsim_lg.laydown import build
 from afsim_lg.laydown import parse as parse_module
+from afsim_lg.laydown import pipeline as pipeline_module
 from afsim_lg.laydown.pipeline import (
     PIPELINE,
     PASSES,
@@ -124,7 +126,7 @@ class _GuardedFact:
             self.value = fact.value
         self.ref = _GuardedRef(fact.ref.start, fact.ref.end)
         for name in (
-            "side", "role_key", "kind", "relation", "item", "polarity",
+            "side", "role_key", "kind", "key", "relation", "item", "polarity",
             "count", "model_key", "per_unit", "commander",
         ):
             if hasattr(fact, name):
@@ -2787,6 +2789,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
         "apply_waves": {"spec.timing"},
         "apply_speed": {"spec.motion"},
         "apply_speed_events": {"spec.motion"},
+        "apply_tactics": {"spec.tactics", "platforms"},
         "prune_equipment": {"spec.equipment", "role", "equipment"},
         "apply_fire_equipment": {
             "spec.equipment", "equipment", "role", "domain"
@@ -2803,6 +2806,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
     assert PASSES["apply_waves"].run is _apply_waves_spec
     assert PASSES["apply_speed"].run is _apply_speed_spec
     assert PASSES["apply_speed_events"].run is _apply_speed_events_spec
+    assert PASSES["apply_tactics"].run is tactics_rules._apply_tactics_spec
     assert PASSES["prune_equipment"].run is _prune_equipment_spec
     assert PASSES["apply_fire_equipment"].run is _apply_fire_equipment_spec
     assert PASSES["apply_negations"].run is _apply_negations_spec
@@ -2826,6 +2830,8 @@ def test_pipeline_order_and_spec_reads_are_stable():
     for name, function in geometry_bindings.items():
         assert PASSES[name].run is getattr(geometry_rules, function), name
     assert all("requirement" not in pass_.reads for pass_ in PASSES.values())
+    assert "spec.raw" not in SEED_FIELDS
+    assert all("spec.raw" not in pass_.reads for pass_ in PASSES.values())
     assert validate_pipeline(PASSES, SEED_FIELDS) == []
 
 
@@ -3324,6 +3330,26 @@ def test_equipment_fire_spec_keeps_negated_fire_phrase_behavior_and_ignores_raw(
     assert actual.platforms[0].equipment == ["aam"]
 
 
+def test_equipment_fire_spec_does_not_treat_spaa_as_fire_order():
+    requirement = "红方 1 辆自行高炮和 1 架战斗机部署，仿真 120 秒"
+    spec = _spec(requirement).model_copy(update={"raw": "红蓝双方开火"})
+    base = Laydown(
+        platforms=[
+            P(name="red_spaa", side="red", role="spaa", domain="ground", equipment=["spaa"]),
+            P(name="red_fighter", side="red", role="fighter", domain="air"),
+        ]
+    )
+    legacy = base.model_copy(deep=True)
+    actual = base.model_copy(deep=True)
+
+    build._apply_fire_equipment(legacy, requirement)
+    _apply_fire_equipment_spec(actual, spec)
+
+    assert actual.model_dump() == legacy.model_dump()
+    assert actual.platforms[0].equipment == ["spaa"]
+    assert actual.platforms[1].equipment == []
+
+
 def test_equipment_negations_spec_keeps_side_scope_and_only_limit_and_ignores_raw():
     requirement = (
         "红方 2 架战斗机只携带空空导弹、不携带雷达；"
@@ -3595,6 +3621,92 @@ def test_normalize_is_idempotent():
     build._normalize(laydown, spec)
 
     assert laydown.model_dump() == first
+
+
+def test_pipeline_has_no_raw_adapter_or_default_raw_reads():
+    assert pipeline_module._pass.__kwdefaults__["reads"] == ()
+    assert "spec.tactics" in SEED_FIELDS
+    for name in ("_tactic_side", "_apply_tactics", "_raw_adapter", "_run_tactics"):
+        assert not hasattr(pipeline_module, name)
+
+
+@pytest.mark.parametrize(
+    "requirement,red_roles,blue_roles,red_low,blue_low,notes",
+    [
+        (
+            "红方 2 架战斗机巡逻，由僚机掩护并反击；蓝方 2 架战斗机接近",
+            ["leader", "wingman"], [], None, None,
+            ["red_fighter 双机槽位归一化为 leader/wingman"],
+        ),
+        (
+            "红方 2 架战斗机巡逻；蓝方 2 架战斗机低空突防接近，"
+            "进入射程后攻击红方长机，红方发现目标后实施反击，仿真 240 秒",
+            ["leader", "wingman"], [], None, "low",
+            [
+                "red_fighter 双机槽位归一化为 leader/wingman",
+                "blue_fighter 低空突防按低空剖面近似（无 DTED）",
+            ],
+        ),
+        (
+            "红方 2 架战斗机长僚协同，蓝方 2 架战斗机接近",
+            [], [], None, None, [],
+        ),
+        (
+            "红方 2 架战斗机巡逻；蓝方 2 架战斗机低空突防接近",
+            [], [], None, "low",
+            ["blue_fighter 低空突防按低空剖面近似（无 DTED）"],
+        ),
+        (
+            "红方 2 架战斗机低空突防，高度为 3000 米",
+            [], [], None, None, [],
+        ),
+        (
+            "红方 2 架战斗机巡逻；蓝方 2 架战斗机低空突防接近并攻击红方长机，"
+            "红方发现目标后由僚机掩护并反击，仿真 240 秒",
+            ["leader", "wingman"], [], None, "low",
+            [
+                "red_fighter 双机槽位归一化为 leader/wingman",
+                "blue_fighter 低空突防按低空剖面近似（无 DTED）",
+            ],
+        ),
+        (
+            "红方 2 架战斗机低空突防；蓝方 2 架战斗机由僚机掩护",
+            [], ["leader", "wingman"], "low", None,
+            [
+                "blue_fighter 双机槽位归一化为 leader/wingman",
+                "red_fighter 低空突防按低空剖面近似（无 DTED）",
+            ],
+        ),
+    ],
+    ids=[
+        "leader-wingman", "leader-only", "macro-alias-not-literal-slot", "low-altitude",
+        "explicit-altitude", "dual-side", "dual-side-reversed",
+    ],
+)
+def test_tactics_spec_ignores_raw_and_matches_legacy(
+    requirement, red_roles, blue_roles, red_low, blue_low, notes
+):
+    base = Laydown(platforms=[
+        P(name="red_fighter", side="red", domain="air", count=2),
+        P(name="blue_fighter", side="blue", domain="air", count=2),
+    ])
+    actual = _assert_geometry_spec_matches_legacy(
+        requirement, base, tactics_rules._apply_tactics, tactics_rules._apply_tactics_spec
+    )
+
+    red, blue = actual.platforms
+    assert red.member_roles == red_roles
+    assert blue.member_roles == blue_roles
+    assert red.altitude_profile == red_low
+    assert blue.altitude_profile == blue_low
+    assert actual.auto_notes == notes
+
+    changed_raw = _spec(requirement).model_copy(
+        update={"raw": "红方 99 架无人机在 8000 米高度僚机掩护低空突防"}
+    )
+    raw_independent = base.model_copy(deep=True)
+    tactics_rules._apply_tactics_spec(raw_independent, changed_raw)
+    assert raw_independent.model_dump() == actual.model_dump()
 
 
 def test_apply_tactics_slots_and_low_profile_are_idempotent():

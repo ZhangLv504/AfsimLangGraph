@@ -198,6 +198,19 @@ def test_spec_checks_catch_normalization_error(requirement, laydown, check_name)
     assert matched and not matched[0]["ok"], (check_name, checks)
 
 
+def test_only_equipment_is_allowed_and_not_reported_as_invented():
+    requirement = "红方 2 架战斗机只携带空空导弹，不携带雷达，仿真 180 秒"
+    spec, error = extract_requirement_spec(requirement)
+    laydown = Laydown(
+        platforms=[_platform("red_fighter", "red", "fighter", count=2, equipment=["aam"])]
+    )
+
+    checks = _equipment_checks(spec, laydown)
+
+    assert error == ""
+    assert all(check["ok"] for check in checks), checks
+
+
 def test_negated_engagement_is_not_positive_fire_demand():
     spec, error = extract_requirement_spec("红方 2 架战斗机只负责侦察、不携带导弹，仿真 180 秒")
     assert error == ""

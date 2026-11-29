@@ -1,7 +1,6 @@
 """显式归一化管线：顺序契约、执行留痕与幂等审计。"""
 
 import math
-import re
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable, Literal
@@ -50,6 +49,7 @@ from afsim_lg.domain.rules.timing import (
     _apply_speed_spec,
     _apply_waves_spec,
 )
+from afsim_lg.domain.rules.tactics import _apply_tactics_spec
 from afsim_lg.laydown.schema import Laydown
 
 PassKind = Literal["IDENTITY", "FIELD", "STRUCT"]
@@ -148,66 +148,6 @@ def _stabilize_notes(laydown: Laydown, before_notes: list[str]) -> None:
     laydown.auto_notes[:] = kept
 
 
-def _tactic_side(requirement: str, index: int) -> str | None:
-    """取战术短语之前最近声明的阵营；没有明确阵营时不猜。"""
-    prefix = requirement[:index]
-    matches = list(re.finditer(r"(红方|蓝方|绿方|白方)", prefix))
-    if not matches:
-        return None
-    return {
-        "红方": "red",
-        "蓝方": "blue",
-        "绿方": "green",
-        "白方": "white",
-    }[matches[-1].group(1)]
-
-
-def _apply_tactics(laydown: Laydown, requirement: str) -> None:
-    """Stage 1 的确定性战术归一化：只补槽位与高度剖面，不生成行为规则。"""
-    for platform in laydown.platforms:
-        if platform.domain != "air" or platform.count != 2 or platform.member_roles:
-            continue
-        role_match = re.search(r"(长机|僚机)", requirement)
-        if role_match and _tactic_side(requirement, role_match.start()) == platform.side:
-            platform.member_roles = ["leader", "wingman"]
-            note = f"{platform.name} 双机槽位归一化为 leader/wingman"
-            if note not in laydown.auto_notes:
-                laydown.auto_notes.append(note)
-
-    low = re.search(r"(低空突防|超低空突防|低空渗透)", requirement)
-    explicit_altitude = re.search(
-        r"(?:高度|altitude)\s*(?:为|是)?\s*\d+(?:\.\d+)?\s*(?:米|m)\b",
-        requirement,
-        re.IGNORECASE,
-    )
-    if not low or explicit_altitude:
-        return
-    side = _tactic_side(requirement, low.start())
-    if side is None:
-        return
-    for platform in laydown.platforms:
-        if platform.domain != "air" or platform.side != side:
-            continue
-        platform.altitude_profile = "low"
-        note = f"{platform.name} 低空突防按低空剖面近似（无 DTED）"
-        if note not in laydown.auto_notes:
-            laydown.auto_notes.append(note)
-
-
-def _raw_adapter(
-    run: Callable[[Laydown, str], None],
-) -> Callable[[Laydown, RequirementSpec], None]:
-    """临时桥接尚未迁移的原文规则；R3.7 删除，业务函数本身不改。"""
-    def wrapped(laydown: Laydown, spec: RequirementSpec) -> None:
-        run(laydown, spec.raw)
-
-    return wrapped
-
-
-def _run_tactics(laydown: Laydown, spec: RequirementSpec) -> None:
-    _raw_adapter(_apply_tactics)(laydown, spec)
-
-
 def _layout_only(run: Callable[[Laydown], None]) -> Callable[[Laydown, RequirementSpec], None]:
     def wrapped(laydown: Laydown, spec: RequirementSpec) -> None:
         run(laydown)
@@ -220,7 +160,7 @@ def _pass(
     kind: PassKind,
     run: Callable[[Laydown, RequirementSpec], None],
     *,
-    reads: tuple[str, ...] = ("spec.raw",),
+    reads: tuple[str, ...] = (),
     writes: tuple[str, ...] = (),
     after: tuple[str, ...] = (),
 ) -> Pass:
@@ -398,8 +338,8 @@ PASSES: dict[str, Pass] = {
         after=("apply_speed",),
     ),
     "apply_tactics": _pass(
-        "apply_tactics", "FIELD", _run_tactics,
-        reads=("spec.raw", "platforms"),
+        "apply_tactics", "FIELD", _apply_tactics_spec,
+        reads=("spec.tactics", "platforms"),
         writes=("member_roles", "altitude_profile"),
         after=("apply_speed_events",),
     ),
@@ -408,9 +348,9 @@ PASSES: dict[str, Pass] = {
 PIPELINE: tuple[str, ...] = tuple(PASSES)
 SEED_FIELDS = frozenset(
     {
-        "spec.raw", "spec.units", "spec.sides", "spec.organization",
+        "spec.units", "spec.sides", "spec.organization",
         "spec.equipment", "spec.weapon_params", "spec.orbit", "spec.timing", "spec.motion",
-        "spec.positions", "spec.relations",
+        "spec.tactics", "spec.positions", "spec.relations",
         "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",

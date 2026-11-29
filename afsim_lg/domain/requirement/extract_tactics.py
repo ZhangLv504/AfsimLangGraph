@@ -1,10 +1,15 @@
 """受控战术词条与能力边界事实抽取。"""
 
+import re
+
 from afsim_lg.domain.requirement.common import role_at, source_ref
 from afsim_lg.domain.requirement.model import CapabilityFlagFact, TacticFact
 from afsim_lg.domain.requirement.vocab import EXPLICIT_ALTITUDE_RE, nearest_side
 from afsim_lg.domain.tactics import TACTIC_MACROS
 from afsim_lg.laydown.capability import scan
+
+
+MEMBER_SLOT_RE = re.compile(r"(长机|僚机)")
 
 
 def _tactic_value(raw: str, macro_key: str, alias: str, start: int) -> dict:
@@ -51,6 +56,25 @@ def extract_tactics(raw: str) -> list[TacticFact]:
                         side_ref=source_ref(raw, *side_span) if side_span else None,
                     )
                 )
+    slot_match = MEMBER_SLOT_RE.search(raw)
+    if slot_match is not None:
+        # 旧 Pass 只认第一个“长机/僚机”及其前方最近阵营；独立成事实，
+        # 避免受控宏别名（如“长僚协同”）扩大 Stage 1 的槽位作用域。
+        side, side_span = nearest_side(raw, slot_match.start())
+        role = role_at(raw, slot_match.start())
+        facts.append(
+            TacticFact(
+                key="leader_wingman_slots",
+                alias=slot_match.group(1),
+                tier=1,
+                grounding_level="exact",
+                side=side,
+                role_key=role.key if role else None,
+                value={"member_roles": ["leader", "wingman"]},
+                ref=source_ref(raw, slot_match.start(), slot_match.end()),
+                side_ref=source_ref(raw, *side_span) if side_span else None,
+            )
+        )
     return sorted(facts, key=lambda fact: fact.ref.start)
 
 

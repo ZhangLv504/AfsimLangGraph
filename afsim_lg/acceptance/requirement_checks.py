@@ -440,6 +440,7 @@ def _equipment_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
         fact.item for fact in spec.equipment if fact.polarity == "positive"
     }
     allowed = set(asked)
+    allowed.update(fact.item for fact in spec.equipment if fact.polarity == "only")
     if "fire" in asked:
         allowed.update(FIRE_EQUIPMENT)
     invented = [

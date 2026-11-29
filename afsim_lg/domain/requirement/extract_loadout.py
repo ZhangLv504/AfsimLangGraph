@@ -130,9 +130,16 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
             if term is None:
                 continue
             position = clause.find(term)
+            absolute = start + position
+            if any(
+                fact.ref.start <= absolute < fact.ref.end
+                and fact.polarity in {"negative", "only"}
+                for fact in facts
+            ):
+                continue
             facts.append(
                 EquipmentFact(
-                    side=_fact_side(raw, start + position, side),
+                    side=_fact_side(raw, absolute, side),
                     role_key=role.key if role else None,
                     item=item,
                     polarity="positive",
@@ -141,10 +148,10 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                         "ground_attack": ground_attack,
                         "fire": fire,
                         "phrase": term,
-                        "fire_position": start + position if fire else None,
+                        "fire_position": absolute if fire else None,
                     },
-                    ref=source_ref(raw, start + position, start + position + len(term)),
-                    side_ref=side_ref(raw, start + position),
+                    ref=source_ref(raw, absolute, absolute + len(term)),
+                    side_ref=side_ref(raw, absolute),
                 )
             )
         if not any(

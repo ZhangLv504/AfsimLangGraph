@@ -343,21 +343,24 @@ def test_write_spec_only_writes_requested_file(tmp_path):
     assert list(path.parent.iterdir()) == [path]
 
 
-def test_shadow_deploy_writes_spec_without_changing_hard_boundary(tmp_path, monkeypatch):
+def test_hard_boundary_precedes_spec_extraction(tmp_path, monkeypatch):
     settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="shadow")
     monkeypatch.setattr(build, "get_settings", lambda: settings)
-    spec = RequirementSpec(raw="红方 1 个空间站")
-    monkeypatch.setattr(build, "extract_requirement_spec", lambda requirement: (spec, ""))
+
+    def fail_extract(requirement):
+        raise AssertionError("能力硬拦需求不应进入 Spec 抽取")
+
+    monkeypatch.setattr(build, "extract_requirement_spec", fail_extract)
 
     report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
 
     run_dir = tmp_path / report["run_id"]
-    assert (run_dir / "requirement_spec.json").is_file()
+    assert not (run_dir / "requirement_spec.json").exists()
     assert report["status"] == "failed"
     assert [check["name"] for check in report["checks"]] == ["能力边界"]
     assert "requirement_spec" not in report
-    assert report["requirement_spec_summary"]["units"] == 0
-    assert report["requirement_spec_summary"]["residual"] >= 0
+    assert "requirement_spec_summary" not in report
+    assert report["capabilities"]["blocking"]["hard"] == 1
 
 
 def test_shadow_extract_failure_explicitly_fails_without_raw_fallback(tmp_path, monkeypatch):
@@ -371,7 +374,7 @@ def test_shadow_extract_failure_explicitly_fails_without_raw_fallback(tmp_path, 
     parsed = []
     monkeypatch.setattr(build, "parse_laydown", lambda *args, **kwargs: parsed.append(args))
 
-    report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+    report = build.deploy("红方 1 架战斗机巡逻，仿真 120 秒")
 
     run_dir = tmp_path / report["run_id"]
     assert report["status"] == "failed"
@@ -411,29 +414,41 @@ def test_spec_error_result_explicitly_fails_without_parsing(tmp_path, monkeypatc
 def test_shadow_write_failure_does_not_block_mainline(tmp_path, monkeypatch):
     settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="shadow")
     monkeypatch.setattr(build, "get_settings", lambda: settings)
-    spec = RequirementSpec(raw="红方 1 个空间站")
-    monkeypatch.setattr(build, "extract_requirement_spec", lambda requirement: (spec, ""))
+    requirement = "红方 1 架战斗机巡逻，仿真 120 秒"
+    spec = RequirementSpec(raw=requirement)
+    monkeypatch.setattr(build, "extract_requirement_spec", lambda text: (spec, ""))
+    monkeypatch.setattr(
+        build,
+        "parse_laydown",
+        lambda text, *, spec: (build.Laydown(platforms=[]), "parse failed"),
+    )
 
     def fail_write(spec, path):
         raise OSError("disk full")
 
     monkeypatch.setattr(build, "write_requirement_spec", fail_write)
 
-    report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+    report = build.deploy(requirement)
 
     run_dir = tmp_path / report["run_id"]
     assert report["status"] == "failed"
+    assert report["parse_error"] == "parse failed"
     assert (run_dir / "requirement_spec.error.txt").read_text(encoding="utf-8") == "OSError: disk full"
 
 
 def test_shadow_default_off_writes_nothing(tmp_path, monkeypatch):
     settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="off")
     monkeypatch.setattr(build, "get_settings", lambda: settings)
-    requirement = "红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒"
+    requirement = "红方 1 架战斗机巡逻，仿真 120 秒"
     monkeypatch.setattr(
         build,
         "extract_requirement_spec",
         lambda text: (RequirementSpec(raw=text), ""),
+    )
+    monkeypatch.setattr(
+        build,
+        "parse_laydown",
+        lambda text, *, spec: (build.Laydown(platforms=[]), "parse failed"),
     )
 
     report = build.deploy(requirement)
@@ -1110,3 +1125,15 @@ def test_r3_requirement_package_has_no_rules_imports():
                     if alias.name.startswith("afsim_lg.domain.rules")
                 )
     assert violations == []
+
+
+def test_negated_equipment_term_is_not_also_extracted_as_positive():
+    requirement = "红方 1 架电子战飞机不携带干扰机，在 30 度北 120 度东巡逻，仿真 180 秒"
+
+    spec, error = extract_requirement_spec(requirement)
+
+    assert error == ""
+    jammer = [fact for fact in spec.equipment if fact.item == "jammer"]
+    assert [(fact.polarity, fact.ref.quote) for fact in jammer] == [
+        ("negative", "不携带干扰机")
+    ]

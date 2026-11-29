@@ -709,7 +709,61 @@ def deploy(
     if settings.checks_mode not in {"spec", "legacy"}:
         raise ValueError(f"未知 AFSIM_CHECKS：{settings.checks_mode}")
     spec_summary_field: dict = {}
-    # R3.1：无论 shadow 开关或验收模式，每次 deploy 只抽取一次并让全链路复用。
+    behavior: dict = {}
+    extra = meta if meta is not None else {}
+
+    capability = scan(requirement)
+    (run_dir / "capabilities.json").write_text(
+        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    hard_unsupported = capability.hard
+    soft_unsupported = capability.soft
+
+    if hard_unsupported:
+        # 能力硬拦先于 Spec 抽取：空间站等边界外需求可能没有可抽取单位，
+        # 但报告必须保留 unsupported 理由，不能被“需求事实抽取失败”覆盖。
+        detail = capability.detail(hard_unsupported)
+        laydown = Laydown(scenario=requirement.strip()[:100])
+        (run_dir / "laydown.json").write_text(
+            laydown.model_dump_json(indent=1), encoding="utf-8"
+        )
+        _write_decisions(run_dir, laydown)
+        report = {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id,
+            "requirement": requirement,
+            "chain": chain,
+            "status": "failed",
+            "parse_error": "",
+            "laydown": laydown.model_dump(),
+            "decisions": _decisions(laydown),
+            "behavior": behavior,
+            "contract": {},
+            "mission": {"ok": False, "errors": [f"能力边界不支持：{detail}"]},
+            "checks": annotate_checks([_check("能力边界", False, detail)]),
+            "issues": [
+                issue.as_dict()
+                for issue in issues_from_attempt(
+                    {
+                        "checks": [_check("能力边界", False, detail)],
+                        "mission": {"ok": False, "errors": []},
+                    }
+                )
+            ],
+            "evidence": {},
+            "repairs": [],
+            "attempts": 0,
+            "capabilities": capability.as_dict(),
+            "run_dir": str(run_dir),
+            **extra,
+        }
+        (run_dir / "manifest.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return report
+
+    # 非硬拦需求每次 deploy 只抽取一次 Spec，并让全链路复用。
     try:
         requirement_spec, spec_error = extract_requirement_spec(requirement)
     except Exception as exc:  # noqa: BLE001 - 抽取异常转成显式失败报告
@@ -736,61 +790,6 @@ def deploy(
                 )
             except OSError:
                 pass
-    # 早退分支也要带上行为层占位，先初始化避免未赋值就引用
-    behavior: dict = {}
-    extra = meta if meta is not None else {}
-
-    capability = scan(requirement)
-    (run_dir / "capabilities.json").write_text(
-        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    hard_unsupported = capability.hard
-    soft_unsupported = capability.soft
-
-    if hard_unsupported:
-        # 明确不支持的需求不进入解析/渲染：否则“卫星”会被落成侦察机，
-        # 跑完 mission 还可能判通过。这里直接如实失败。
-        detail = capability.detail(hard_unsupported)
-        laydown = Laydown(scenario=requirement.strip()[:100])
-        (run_dir / "laydown.json").write_text(
-            laydown.model_dump_json(indent=1), encoding="utf-8"
-        )
-        _write_decisions(run_dir, laydown)
-        report = {
-            "schema_version": SCHEMA_VERSION,
-            "run_id": run_id,
-            "requirement": requirement,
-            "chain": chain,
-            "status": "failed",
-            "parse_error": "",
-            "laydown": laydown.model_dump(),
-        "decisions": _decisions(laydown),
-            "behavior": behavior,
-            "contract": {},
-            "mission": {"ok": False, "errors": [f"能力边界不支持：{detail}"]},
-            "checks": annotate_checks([_check("能力边界", False, detail)]),
-            "issues": [
-                issue.as_dict()
-                for issue in issues_from_attempt(
-                    {
-                        "checks": [_check("能力边界", False, detail)],
-                        "mission": {"ok": False, "errors": []},
-                    }
-                )
-            ],
-            "evidence": {},
-            "repairs": [],
-            "attempts": 0,
-            "capabilities": capability.as_dict(),
-            "run_dir": str(run_dir),
-            **spec_summary_field,
-            **extra,
-        }
-        (run_dir / "manifest.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        return report
 
     laydown, parse_error = parse_laydown(requirement, spec=requirement_spec)
     (run_dir / "laydown.json").write_text(

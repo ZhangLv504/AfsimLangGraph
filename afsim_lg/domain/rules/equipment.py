@@ -844,7 +844,6 @@ def _apply_fire_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         fact
         for fact in spec.equipment
         if fact.value.get("fire", False)
-        or (fact.polarity == "positive" and fact.item in FIRE_EQUIPMENT)
     ]
     if not fire_facts:
         return
