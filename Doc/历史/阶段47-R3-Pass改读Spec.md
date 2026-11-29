@@ -67,7 +67,7 @@
 - Spec 135 条对比：entities 100.00%/99.15%，positions 67.86%/64.41%，duration 98.52%/98.52%，sides 100%/100%；`r1_metrics_passed=True`。
 - L3 真引擎回归：装备修复前 **25/25**，报告 `workspace/regressions/r3-final-2/report.md`；装备修复后未重跑 L3。首次为 24/25，失败用例 `laydown-radar-jam` 单例复跑通过，完整复跑全绿；失败原因是模型把 `ew_aircraft` 写成未目录角色 `electronic_warfare`，不是 R3 规则回归。
 - gold 全量：**未跑完**。全量运行在 128/135 时达到 30 分钟上限被停止，分批第 1 批随后由用户中断；按用户要求改为受影响子集验收。
-- gold 受影响子集：44 条，3 批合并报告 `workspace/nlu/r3-affected-summary/report.md`。supported **35/39**；4 个失败为 g06/g122 既有模型航向/变速问题，以及 g132/g133 在预 R3 基线上同模型也失败的行为问题；approximated 4 条全部报告，unsupported 1 条无静默通过，supported 项覆盖率 **0.996**。
+- gold 受影响子集：44 条，3 批合并报告 `workspace/nlu/r3-affected-summary/report.json`。supported **35/39**；4 个失败为 g06/g122 既有模型航向/变速问题，以及 g132/g133 在预 R3 基线上同模型也失败的行为问题；approximated 4 条全部报告，unsupported 1 条无静默通过，supported 项覆盖率 **0.996**。
 
 ## 边界
 
