@@ -17,6 +17,7 @@ from afsim_lg.domain.requirement.extract_scene import extract_positions, extract
 from afsim_lg.domain.requirement.extract_tactics import extract_capability_flags, extract_tactics
 from afsim_lg.domain.requirement.extract_units import extract_model_units, extract_units
 from afsim_lg.domain.requirement.model import RequirementSpec
+from afsim_lg.domain.requirement.raw import extract_platform_count_hint
 from afsim_lg.ports.model import ModelGateway
 
 
@@ -44,6 +45,7 @@ def extract_requirement_spec(
         sensing=extract_sensing(requirement),
         tactics=extract_tactics(requirement),
         capability_flags=extract_capability_flags(requirement),
+        platform_count_hint=extract_platform_count_hint(requirement),
     )
     residual = extract_residual(requirement, spec)
     return RequirementSpec.model_validate({**spec.model_dump(), "residual": [item.model_dump() for item in residual]}), error

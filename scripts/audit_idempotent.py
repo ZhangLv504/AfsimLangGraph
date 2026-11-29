@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from afsim_lg.config import get_settings
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.build import _normalize
 from afsim_lg.laydown.pipeline import PIPELINE, PASSES, run_pass
 from afsim_lg.laydown.schema import Laydown
@@ -42,13 +43,16 @@ def audit(case_names: set[str] | None = None) -> dict:
     for case in cases:
         if case_names and case["name"] not in case_names:
             continue
+        spec, spec_error = extract_requirement_spec(case["requirement"])
+        if spec_error:
+            raise ValueError(f"{case['name']} 需求事实抽取失败：{spec_error}")
         source = GOLDEN_DIR / "fixtures" / f"{case['name']}.json"
         base = Laydown.model_validate_json(source.read_text(encoding="utf-8"))
         for name in PIPELINE:
             first = base.model_copy(deep=True)
-            run_pass(first, case["requirement"], PASSES[name])
+            run_pass(first, spec, PASSES[name])
             second = first.model_copy(deep=True)
-            run_pass(second, case["requirement"], PASSES[name])
+            run_pass(second, spec, PASSES[name])
             before = _state(first)
             after = _state(second)
             changed = sorted(key for key in set(before) | set(after) if before.get(key) != after.get(key))
@@ -61,9 +65,9 @@ def audit(case_names: set[str] | None = None) -> dict:
                 }
             )
         first = base.model_copy(deep=True)
-        _normalize(first, case["requirement"])
+        _normalize(first, spec)
         second = first.model_copy(deep=True)
-        _normalize(second, case["requirement"])
+        _normalize(second, spec)
         before = _state(first)
         after = _state(second)
         changed = sorted(key for key in set(before) | set(after) if before.get(key) != after.get(key))

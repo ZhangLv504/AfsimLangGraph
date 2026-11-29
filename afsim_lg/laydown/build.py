@@ -551,7 +551,7 @@ def _attempt(
         checks += legacy_requirement_checks._speed_event_checks(requirement, laydown)
     else:
         if requirement_spec is None:
-            requirement_spec, spec_error = extract_requirement_spec(requirement)
+            raise ValueError("Spec 验收必须由 deploy 传入唯一 RequirementSpec")
         checks += _requirement_checks(requirement_spec, laydown)
         checks += _equipment_checks(requirement_spec, laydown)
         checks += _geometry_checks(requirement_spec, laydown, routes)
@@ -630,6 +630,48 @@ def _contract_of(laydown: Laydown) -> ScenarioContract:
     return ScenarioContract.from_laydown(laydown)
 
 
+def _spec_failure_report(
+    requirement: str,
+    run_id: str,
+    run_dir,
+    error: str,
+    *,
+    chain: str,
+    meta: dict | None,
+) -> dict:
+    """需求事实抽取失败时显式终止，不拿空 Spec 或原文继续部署。"""
+    check = _check("需求事实抽取", False, error)
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run_id,
+        "requirement": requirement,
+        "chain": chain,
+        "status": "failed",
+        "parse_error": "",
+        "laydown": Laydown(scenario=requirement.strip()[:100]).model_dump(),
+        "decisions": {"version": 1, "passes": []},
+        "behavior": {},
+        "contract": {},
+        "mission": {"ok": False, "errors": [f"需求事实抽取失败：{error}"]},
+        "checks": annotate_checks([check]),
+        "issues": [
+            issue.as_dict()
+            for issue in issues_from_attempt({"checks": [check], "mission": {"ok": False, "errors": []}})
+        ],
+        "evidence": {},
+        "repairs": [],
+        "attempts": 0,
+        "capabilities": {},
+        "run_dir": str(run_dir),
+        **(meta if meta is not None else {}),
+    }
+    (run_dir / "requirement_spec.error.txt").write_text(error, encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return report
+
+
 def deploy(
     requirement: str,
     run_id: str | None = None,
@@ -666,21 +708,27 @@ def deploy(
         raise ValueError(f"未知 AFSIM_REQUIREMENT_SPEC：{settings.requirement_spec_mode}")
     if settings.checks_mode not in {"spec", "legacy"}:
         raise ValueError(f"未知 AFSIM_CHECKS：{settings.checks_mode}")
-    requirement_spec = RequirementSpec(raw=requirement)
-    spec_error = ""
     spec_summary_field: dict = {}
-    if settings.checks_mode == "spec" or settings.requirement_spec_mode == "shadow":
-        try:
-            requirement_spec, spec_error = extract_requirement_spec(requirement)
-        except Exception as exc:  # noqa: BLE001 - 抽取失败必须显式进入验收，不得静默跳过
-            requirement_spec = RequirementSpec(raw=requirement)
-            spec_error = f"{type(exc).__name__}: {exc}"
+    # R3.1：无论 shadow 开关或验收模式，每次 deploy 只抽取一次并让全链路复用。
+    try:
+        requirement_spec, spec_error = extract_requirement_spec(requirement)
+    except Exception as exc:  # noqa: BLE001 - 抽取异常转成显式失败报告
+        return _spec_failure_report(
+            requirement,
+            run_id,
+            run_dir,
+            f"{type(exc).__name__}: {exc}",
+            chain=chain,
+            meta=meta,
+        )
+    if spec_error:
+        return _spec_failure_report(
+            requirement, run_id, run_dir, spec_error, chain=chain, meta=meta
+        )
     if settings.requirement_spec_mode == "shadow":
         try:
             spec_summary_field = {"requirement_spec_summary": requirement_spec.summary()}
             write_requirement_spec(requirement_spec, run_dir / "requirement_spec.json")
-            if spec_error:
-                (run_dir / "requirement_spec.error.txt").write_text(spec_error, encoding="utf-8")
         except Exception as exc:  # noqa: BLE001 - 影子写盘失败不能阻断主线
             try:
                 (run_dir / "requirement_spec.error.txt").write_text(
@@ -744,7 +792,7 @@ def deploy(
         )
         return report
 
-    laydown, parse_error = parse_laydown(requirement)
+    laydown, parse_error = parse_laydown(requirement, spec=requirement_spec)
     (run_dir / "laydown.json").write_text(
         laydown.model_dump_json(indent=1), encoding="utf-8"
     )
@@ -835,7 +883,7 @@ def deploy(
             break
         brief = _failure_brief(attempt)
         fixed, repair_error, patch = _repair_laydown(
-            requirement, laydown, brief, issues=issues
+            requirement, laydown, brief, issues=issues, spec=requirement_spec
         )
         if fixed is None:
             repairs.append(

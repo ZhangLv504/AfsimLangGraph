@@ -1,5 +1,6 @@
 """自然语言需求到部署结构的解析、清洗与语义校验。"""
 
+from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.laydown.roles import catalog_text
 from afsim_lg.laydown.roles import role_mentioned
 from afsim_lg.domain.rules.equipment import _upgrade_declared_roles
@@ -355,13 +356,17 @@ def _merge_duplicate_names(laydown: Laydown, requirement: str) -> None:
 
 
 def parse_laydown(
-    requirement: str, *, gateway: ModelGateway | None = None
+    requirement: str,
+    *,
+    gateway: ModelGateway | None = None,
+    spec: RequirementSpec,
 ) -> tuple[Laydown, str]:
     """把自然语言解析成部署态，失败或兵力残缺时最多重试三次。
 
     Args:
         requirement: 用户原始需求。
         gateway: 可选模型网关；默认按配置选择。
+        spec: 调用方已抽取的需求事实；仅归一化读取，模型提示与语义校验仍用原文。
 
     Returns:
         部署态与错误信息；成功时错误为空字符串。
@@ -409,7 +414,7 @@ def parse_laydown(
             continue
         problem = _semantic_problem(laydown, requirement)
         if not problem:
-            build._normalize(laydown, requirement)
+            build._normalize(laydown, spec)
             return laydown, ""
         error = problem
     return Laydown(scenario=requirement.strip()[:100]), error

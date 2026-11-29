@@ -2,6 +2,7 @@
 
 import re
 
+from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.rules.quantities import (
     COUNT_EXCLUDES,
     COUNT_RE,
@@ -32,3 +33,8 @@ def _platform_count_hint(requirement: str) -> int:
         raw = match.group(1)
         total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
     return total
+
+
+def _platform_count_hint_from_spec(spec: RequirementSpec) -> int:
+    """读取抽取层固化的总数提示，不重新解释原文。"""
+    return spec.platform_count_hint or 0

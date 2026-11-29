@@ -1,5 +1,6 @@
 """部署结构修复：失败摘要、块级补丁与整份重写。"""
 
+from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.issues import issue_prompt
 from afsim_lg.issues import Issue
 import json
@@ -193,6 +194,8 @@ def _repair_laydown(
     laydown: Laydown,
     brief: str,
     issues: list[Issue] | None = None,
+    *,
+    spec: RequirementSpec,
 ) -> tuple[Laydown | None, str, list[dict]]:
     """按失败原因修正部署结构：先试块级补丁，不成立再整份重写。
 
@@ -201,6 +204,7 @@ def _repair_laydown(
         laydown: 上一次的结构。
         brief: `_failure_brief` 生成的失败说明。
         issues: 稳定错误码与路径；提供时 patch 提示词只携带相关字段。
+        spec: 与首次解析相同的需求事实，供修复后的归一化复用。
 
     Returns:
         (修正后的结构或 None, 跳过原因, 补丁内容)；补丁为空表示走了整份重写。
@@ -233,7 +237,7 @@ def _repair_laydown(
             _merge_duplicate_names(fixed, requirement)
             problem = _semantic_problem(fixed, requirement)
             if not problem:
-                _normalize(fixed, requirement)
+                _normalize(fixed, spec)
                 return fixed, "", [patch]
             patch_error = f"补丁后仍有语义问题：{problem}"
     else:
@@ -248,5 +252,5 @@ def _repair_laydown(
     problem = _semantic_problem(fixed, requirement)
     if problem:
         return None, f"补丁失败（{patch_error}），整份重写仍有语义问题：{problem}", []
-    _normalize(fixed, requirement)
+    _normalize(fixed, spec)
     return fixed, "", []

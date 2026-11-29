@@ -22,6 +22,7 @@ from afsim_lg.adapters import models
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.adapters.models.fake import FakeGateway
 from afsim_lg.config import get_settings
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown import build
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.ports.model import ModelGateway, ModelOutputError, ModelProfile
@@ -80,7 +81,12 @@ def compare(baseline_path: Path) -> tuple[dict, bool]:
     all_equal = True
     for case in cases:
         gateway = FakeGateway(structured=[call["raw"] for call in case["calls"]])
-        laydown, error = build.parse_laydown(case["requirement"], gateway=gateway)
+        spec, spec_error = extract_requirement_spec(case["requirement"])
+        if spec_error:
+            raise ValueError(spec_error)
+        laydown, error = build.parse_laydown(
+            case["requirement"], gateway=gateway, spec=spec
+        )
         differences = _differences(case["laydown"], laydown.model_dump())
         if case.get("parse_error", "") != error:
             differences.append("parse_error 不一致")
@@ -129,9 +135,13 @@ def record_legacy_baseline(output_dir: Path) -> Path:
         models.chat = recording_chat
         started = time.perf_counter()
         try:
+            spec, spec_error = extract_requirement_spec(case["requirement"])
+            if spec_error:
+                raise ValueError(spec_error)
             laydown, error = build.parse_laydown(
                 case["requirement"],
                 gateway=models.LegacyGateway(ModelProfile(native_json_schema=False)),
+                spec=spec,
             )
             result = {
                 "name": case["name"],
@@ -227,7 +237,12 @@ def record_live(baseline_path: Path) -> tuple[dict, bool]:
         gateway = RecordingGateway(selected_gateway)
         started = time.perf_counter()
         try:
-            laydown, error = build.parse_laydown(case["requirement"], gateway=gateway)
+            spec, spec_error = extract_requirement_spec(case["requirement"])
+            if spec_error:
+                raise ValueError(spec_error)
+            laydown, error = build.parse_laydown(
+                case["requirement"], gateway=gateway, spec=spec
+            )
             actual = laydown.model_dump()
             exception = ""
         except Exception as exc:  # noqa: BLE001 - 单例异常不能中断整批

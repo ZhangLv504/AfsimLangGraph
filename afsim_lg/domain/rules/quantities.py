@@ -2,6 +2,7 @@
 
 import re
 
+from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.laydown.organization import OrgPlan, plan_organizations
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.roles import ROLES, Role, role_by_key, role_by_name
@@ -464,3 +465,214 @@ def _organization_plans(requirement: str) -> list[OrgPlan]:
         编成计划列表；没有可识别编成时为空。
     """
     return plan_organizations(requirement, _side_before)
+
+
+# R3.1：以下规则只读取 RequirementSpec；原文 helper 保留给尚未迁移的规则与验收。
+def _organization_plans_from_spec(spec: RequirementSpec) -> list[OrgPlan]:
+    """把带来源的编制事实还原为渲染层复用的计划。"""
+    return [
+        OrgPlan(
+            side=fact.side,
+            role_key=fact.role_key,
+            branch=fact.branch,
+            battalions=fact.battalions,
+            companies=fact.companies,
+            per_company=fact.per_company,
+            brigades=fact.brigades,
+            span=(fact.ref.start, fact.ref.end),
+        )
+        for fact in spec.organization
+        if not fact.mixed
+    ]
+
+
+def _declared_role_counts_from_spec(
+    spec: RequirementSpec,
+) -> dict[tuple[str, str], int]:
+    """按阵营与角色汇总数量，编制总数仍优先于其中出现的平台数量。"""
+    counts: dict[tuple[str, str], int] = {}
+    for unit in spec.units:
+        if unit.side is None or unit.count is None or unit.role_key == "battalion":
+            continue
+        key = (unit.side, unit.role_key)
+        counts[key] = counts.get(key, 0) + unit.count
+    for plan in _organization_plans_from_spec(spec):
+        counts[(plan.side, plan.role_key)] = plan.total
+    return counts
+
+
+def _missile_quantity_from_spec(spec: RequirementSpec) -> int | None:
+    """第一条明确弹量；未声明时不补默认值。"""
+    fact = next(
+        (item for item in spec.weapon_params if item.kind == "quantity"),
+        None,
+    )
+    return int(fact.value) if fact is not None else None
+
+
+def _side_quantities_from_spec(spec: RequirementSpec) -> dict[str, int]:
+    """按阵营取首次出现的弹量，保持原文规则的先到先得口径。"""
+    result: dict[str, int] = {}
+    for fact in spec.weapon_params:
+        if fact.kind != "quantity" or fact.side is None or fact.side in result:
+            continue
+        result[fact.side] = int(fact.value)
+    return result
+
+
+def _weapon_range_from_spec(spec: RequirementSpec) -> float | None:
+    """第一条明确武器射程。"""
+    fact = next(
+        (item for item in spec.weapon_params if item.kind == "range_km"),
+        None,
+    )
+    return float(fact.value) if fact is not None else None
+
+
+def _declared_units_from_spec(
+    spec: RequirementSpec,
+) -> list[tuple[str, str, str | None, int]]:
+    """从单位事实还原型号单元，再用角色总数扣除型号覆盖部分。"""
+    declared = [
+        unit
+        for unit in spec.units
+        if unit.side is not None
+        and unit.count is not None
+        and unit.role_key != "battalion"
+    ]
+    units = [
+        (unit.side, unit.role_key, unit.model_key, unit.count)
+        for unit in declared
+        if unit.model_key is not None
+    ]
+    covered: dict[tuple[str, str], int] = {}
+    generic: dict[tuple[str, str], int] = {}
+    for unit in declared:
+        key = (unit.side, unit.role_key)
+        if unit.model_key is not None:
+            covered[key] = covered.get(key, 0) + unit.count
+        else:
+            generic[key] = generic.get(key, 0) + unit.count
+    for (side, role), total in _declared_role_counts_from_spec(spec).items():
+        remainder = max(0, total - covered.get((side, role), 0))
+        unnamed = min(remainder, generic.get((side, role), 0))
+        if unnamed:
+            units.append((side, role, None, unnamed))
+            remainder -= unnamed
+        if remainder > 0:
+            units.append((side, role, None, remainder))
+    return units
+
+
+def _apply_declared_counts_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版数量覆写；优先级、上限、分配与说明文案保持不变。"""
+    declared = _declared_role_counts_from_spec(spec)
+    if not declared:
+        return
+    for (side, role_key), want in sorted(declared.items()):
+        role = role_by_key(role_key)
+        if role is None or want <= 0:
+            continue
+        items = [
+            platform
+            for platform in laydown.platforms
+            if platform.side == side
+            and platform.domain != "space"
+            and platform.org_per_unit == 0
+            and (role_by_key(platform.role) or role_by_name(platform.name)) is role
+        ]
+        if not items:
+            continue
+        actual = sum(platform.count for platform in items)
+        if actual == want:
+            continue
+        label = f"{SIDE_WORDS.get(side, side)}{role.label}"
+        if len(items) == 1:
+            capped = min(want, MAX_PLATFORM_COUNT)
+            laydown.auto_notes.append(
+                f"{items[0].name} 数量按需求从 {items[0].count} 改为 {capped}"
+                f"（{label} {want} 个）"
+            )
+            items[0].count = capped
+            continue
+        if want < len(items):
+            keeper = items[0]
+            for extra in items[1:]:
+                laydown.platforms.remove(extra)
+                laydown.auto_notes.append(
+                    f"{extra.name} 与 {keeper.name} 重复声明，按{label} {want} 个合并"
+                )
+            keeper.count = want
+            continue
+        shares = _allocate_declared(want, [platform.count for platform in items])
+        for platform, share in zip(items, shares):
+            if platform.count != share:
+                laydown.auto_notes.append(
+                    f"{platform.name} 数量按{label} {want} 个从 {platform.count} 改为 {share}"
+                )
+                platform.count = share
+
+
+def _apply_commander_hint_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """只按单位事实上的指挥标记选首个对应平台，不扫描原文。"""
+    for unit in sorted(
+        (item for item in spec.units if item.commander is True),
+        key=lambda item: item.ref.start,
+    ):
+        role = role_by_key(unit.role_key)
+        candidates = [
+            platform
+            for platform in laydown.platforms
+            if (unit.side is None or platform.side == unit.side)
+            and (
+                role is None
+                or (role_by_key(platform.role) or role_by_name(platform.name)) is role
+            )
+            and not platform.commander
+        ]
+        if not candidates:
+            continue
+        target = candidates[0]
+        target.commander = True
+        laydown.auto_notes.append(f"{target.name} 需求写明负责指挥，标为指挥节点")
+
+
+def _apply_declared_sides_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """角色只在单位事实中出现一次时，按该事实的侧别纠正平台。"""
+    for role in ROLES:
+        mentions = {
+            (unit.ref.start, unit.ref.end)
+            for unit in spec.units
+            if unit.role_key == role.key and unit.side is not None
+        }
+        if len(mentions) != 1:
+            continue
+        side = next(
+            unit.side
+            for unit in spec.units
+            if unit.role_key == role.key and unit.side is not None
+        )
+        if not side:
+            continue
+        members = [
+            platform
+            for platform in laydown.platforms
+            if (role_by_key(platform.role) or role_by_name(platform.name)) is role
+        ]
+        owner_sides = {platform.side for platform in members}
+        if len(owner_sides) != 1 or side in owner_sides:
+            continue
+        wrong = next(iter(owner_sides))
+        for platform in members:
+            old = platform.name
+            platform.side = side
+            if old.startswith(f"{wrong}_"):
+                new = side + old[len(wrong) :]
+                platform.name = new
+                for other in laydown.platforms:
+                    if other.relative and other.relative.anchor == old:
+                        other.relative.anchor = new
+            laydown.auto_notes.append(
+                f"{platform.name} 需求只在一处提到该角色（{role.label}），"
+                f"按该处阵营词从 {wrong} 改判为 {side}"
+            )

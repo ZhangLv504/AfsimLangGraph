@@ -23,6 +23,9 @@ CN_NUMBERS = {
 
 MISSILE_QTY_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*枚")
 
+COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*(?:架|个|部|艘|辆|台|门|颗)")
+COUNT_EXCLUDES = ("目标", "批", "波次", "枚", "次", "条", "发", "架次")
+
 WEAPON_RANGE_RE = re.compile(
     r"(?:射程|打击距离|攻击距离|交战距离|拦截距离)\s*(?:约|为|是)?\s*"
     r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
@@ -108,6 +111,32 @@ def _side_before(requirement: str, pos: int) -> str | None:
         if word in sentence
     ]
     return max(hits)[1] if hits else None
+
+
+def extract_platform_count_hint(requirement: str) -> int:
+    """按现行诊断口径抽取平台总数提示；只供归一化留痕使用。"""
+    from afsim_lg.laydown.capability import scan
+    from afsim_lg.laydown.organization import plan_organizations
+
+    if re.search(
+        r"(?:各|分别)\s*(?:为|是|有)?\s*(?:\d+|[一二两三四五六七八九十])\s*"
+        r"(?:架|艘|辆|台|部|门|枚)",
+        requirement,
+    ):
+        return 0
+    if scan(requirement).has_org_or_vehicle or plan_organizations(requirement, _side_before):
+        return 0
+    total = 0
+    for match in COUNT_RE.finditer(requirement):
+        tail = requirement[match.end() : match.end() + 2]
+        if any(word in tail for word in COUNT_EXCLUDES):
+            continue
+        lead = requirement[max(0, match.start() - 3) : match.start()]
+        if any(word in lead for word in ("每批", "每波", "每次", "其中", "前者", "后者")):
+            continue
+        raw = match.group(1)
+        total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
+    return total
 
 
 # ---- geometry ----

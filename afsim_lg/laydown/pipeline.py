@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 
+from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.rules.equipment import (
     _apply_fire_equipment,
     _apply_indirect_range,
@@ -40,10 +41,10 @@ from afsim_lg.domain.rules.geometry import (
 from afsim_lg.domain.rules.organization import _apply_organization
 from afsim_lg.domain.rules.orbit import _apply_orbits
 from afsim_lg.domain.rules.quantities import (
-    _apply_commander_hint,
-    _apply_declared_counts,
-    _apply_declared_sides,
-    _weapon_range,
+    _apply_commander_hint_spec,
+    _apply_declared_counts_spec,
+    _apply_declared_sides_spec,
+    _weapon_range_from_spec,
 )
 from afsim_lg.domain.rules.timing import _apply_speed, _apply_speed_events, _apply_waves
 from afsim_lg.laydown.schema import Laydown
@@ -58,7 +59,7 @@ class Pass:
     kind: PassKind
     reads: frozenset[str]
     writes: frozenset[str]
-    run: Callable[[Laydown, str], None]
+    run: Callable[[Laydown, RequirementSpec], None]
     after: tuple[str, ...] = ()
 
 
@@ -144,12 +145,14 @@ def _stabilize_notes(laydown: Laydown, before_notes: list[str]) -> None:
     laydown.auto_notes[:] = kept
 
 
-def _run_speed(laydown: Laydown, requirement: str) -> None:
-    _apply_speed(requirement, laydown)
+def _run_speed(laydown: Laydown, spec: RequirementSpec) -> None:
+    # 临时适配器：timing 的原文函数仍采用 (requirement, laydown) 顺序。
+    _apply_speed(spec.raw, laydown)
 
 
-def _run_indirect_range(laydown: Laydown, requirement: str) -> None:
-    _apply_indirect_range(laydown, _weapon_range(requirement))
+def _run_indirect_range(laydown: Laydown, spec: RequirementSpec) -> None:
+    # 射程已迁移；装备落地函数仍是原文签名，由本适配器隔离。
+    _apply_indirect_range(laydown, _weapon_range_from_spec(spec))
 
 
 def _tactic_side(requirement: str, index: int) -> str | None:
@@ -198,8 +201,22 @@ def _apply_tactics(laydown: Laydown, requirement: str) -> None:
             laydown.auto_notes.append(note)
 
 
-def _layout_only(run: Callable[[Laydown], None]) -> Callable[[Laydown, str], None]:
-    def wrapped(laydown: Laydown, requirement: str) -> None:
+def _raw_adapter(
+    run: Callable[[Laydown, str], None],
+) -> Callable[[Laydown, RequirementSpec], None]:
+    """临时桥接尚未迁移的原文规则；R3.7 删除，业务函数本身不改。"""
+    def wrapped(laydown: Laydown, spec: RequirementSpec) -> None:
+        run(laydown, spec.raw)
+
+    return wrapped
+
+
+def _run_tactics(laydown: Laydown, spec: RequirementSpec) -> None:
+    _raw_adapter(_apply_tactics)(laydown, spec)
+
+
+def _layout_only(run: Callable[[Laydown], None]) -> Callable[[Laydown, RequirementSpec], None]:
+    def wrapped(laydown: Laydown, spec: RequirementSpec) -> None:
         run(laydown)
 
     return wrapped
@@ -208,9 +225,9 @@ def _layout_only(run: Callable[[Laydown], None]) -> Callable[[Laydown, str], Non
 def _pass(
     name: str,
     kind: PassKind,
-    run: Callable[[Laydown, str], None],
+    run: Callable[[Laydown, RequirementSpec], None],
     *,
-    reads: tuple[str, ...] = ("requirement",),
+    reads: tuple[str, ...] = ("spec.raw",),
     writes: tuple[str, ...] = (),
     after: tuple[str, ...] = (),
 ) -> Pass:
@@ -219,51 +236,53 @@ def _pass(
 
 PASSES: dict[str, Pass] = {
     "apply_models": _pass(
-        "apply_models", "IDENTITY", _apply_models,
-        reads=("requirement", "platforms"),
+        "apply_models", "IDENTITY", _raw_adapter(_apply_models),
+        reads=("spec.raw", "platforms"),
         writes=("role", "model", "domain", "equipment", "route"),
     ),
     "apply_organization": _pass(
-        "apply_organization", "STRUCT", _apply_organization,
+        "apply_organization", "STRUCT", _raw_adapter(_apply_organization),
         writes=("platforms", "count", "organization"),
         after=("apply_models",),
     ),
     "apply_declared_counts": _pass(
-        "apply_declared_counts", "FIELD", _apply_declared_counts,
+        "apply_declared_counts", "FIELD", _apply_declared_counts_spec,
+        reads=("spec.units", "spec.organization"),
         writes=("count",), after=("apply_organization",),
     ),
     "apply_roles": _pass(
         "apply_roles", "FIELD", _layout_only(_apply_roles),
-        reads=("requirement", "role", "model", "route"),
+        reads=("spec.raw", "role", "model", "route"),
         writes=("role", "domain", "equipment", "route"),
         after=("apply_models", "apply_organization"),
     ),
     "apply_declared_sides": _pass(
-        "apply_declared_sides", "FIELD", _apply_declared_sides,
-        reads=("role",), writes=("side",), after=("apply_roles",),
+        "apply_declared_sides", "FIELD", _apply_declared_sides_spec,
+        reads=("spec.units", "spec.sides"), writes=("side",), after=("apply_roles",),
     ),
     "apply_commander_hint": _pass(
-        "apply_commander_hint", "FIELD", _apply_commander_hint,
+        "apply_commander_hint", "FIELD", _apply_commander_hint_spec,
+        reads=("spec.units",),
         writes=("commander",), after=("apply_declared_sides",),
     ),
     "fill_missing_positions": _pass(
-        "fill_missing_positions", "FIELD", _fill_missing_positions,
+        "fill_missing_positions", "FIELD", _raw_adapter(_fill_missing_positions),
         writes=("route",), after=("apply_roles",),
     ),
     "apply_orbits": _pass(
-        "apply_orbits", "FIELD", _apply_orbits,
+        "apply_orbits", "FIELD", _raw_adapter(_apply_orbits),
         writes=("route", "orbit"), after=("fill_missing_positions",),
     ),
     "apply_declared_positions": _pass(
-        "apply_declared_positions", "FIELD", _apply_declared_positions,
+        "apply_declared_positions", "FIELD", _raw_adapter(_apply_declared_positions),
         writes=("route", "relative"), after=("apply_orbits",),
     ),
     "prune_heading": _pass(
-        "prune_heading", "FIELD", _prune_heading,
+        "prune_heading", "FIELD", _raw_adapter(_prune_heading),
         writes=("heading", "route"), after=("apply_declared_positions",),
     ),
     "prune_equipment": _pass(
-        "prune_equipment", "FIELD", _prune_equipment,
+        "prune_equipment", "FIELD", _raw_adapter(_prune_equipment),
         reads=("role", "equipment"), writes=("equipment",),
         after=("apply_roles",),
     ),
@@ -280,25 +299,25 @@ PASSES: dict[str, Pass] = {
         reads=("equipment",), writes=("equipment",), after=("prune_equipment",),
     ),
     "apply_fire_equipment": _pass(
-        "apply_fire_equipment", "FIELD", _apply_fire_equipment,
+        "apply_fire_equipment", "FIELD", _raw_adapter(_apply_fire_equipment),
         reads=("equipment", "role", "domain"), writes=("equipment",),
         after=("resolve_indirect_mix", "resolve_arm_mix", "resolve_tbm_mix"),
     ),
     "apply_negations": _pass(
-        "apply_negations", "FIELD", _apply_negations,
+        "apply_negations", "FIELD", _raw_adapter(_apply_negations),
         reads=("equipment",), writes=("equipment",), after=("apply_fire_equipment",),
     ),
     "apply_waves": _pass(
-        "apply_waves", "STRUCT", _apply_waves,
+        "apply_waves", "STRUCT", _raw_adapter(_apply_waves),
         writes=("platforms", "count", "waves"),
         after=("apply_declared_counts", "apply_negations"),
     ),
     "apply_weapon_params": _pass(
-        "apply_weapon_params", "FIELD", _apply_weapon_params,
+        "apply_weapon_params", "FIELD", _raw_adapter(_apply_weapon_params),
         reads=("equipment",), writes=("weapon",), after=("apply_fire_equipment",),
     ),
     "apply_formation_spacing": _pass(
-        "apply_formation_spacing", "FIELD", _apply_formation_spacing,
+        "apply_formation_spacing", "FIELD", _raw_adapter(_apply_formation_spacing),
         writes=("formation",), after=("apply_waves",),
     ),
     "clean_routes": _pass(
@@ -306,32 +325,32 @@ PASSES: dict[str, Pass] = {
         reads=("route",), writes=("route",), after=("apply_formation_spacing",),
     ),
     "separate_coincident": _pass(
-        "separate_coincident", "FIELD", _separate_coincident,
+        "separate_coincident", "FIELD", _raw_adapter(_separate_coincident),
         reads=("route",), writes=("route",), after=("clean_routes",),
     ),
     "apply_requirement_geometry": _pass(
-        "apply_requirement_geometry", "FIELD", _apply_requirement_geometry,
+        "apply_requirement_geometry", "FIELD", _raw_adapter(_apply_requirement_geometry),
         reads=("route", "relative"), writes=("route", "relative"),
         after=("separate_coincident",),
     ),
     "avoid_formation_overlap": _pass(
-        "avoid_formation_overlap", "FIELD", _avoid_formation_overlap,
+        "avoid_formation_overlap", "FIELD", _raw_adapter(_avoid_formation_overlap),
         reads=("route", "formation"), writes=("route",),
         after=("apply_requirement_geometry",),
     ),
     "apply_engagement_geometry": _pass(
-        "apply_engagement_geometry", "FIELD", _apply_engagement_geometry,
+        "apply_engagement_geometry", "FIELD", _raw_adapter(_apply_engagement_geometry),
         reads=("route", "relative", "weapon"), writes=("route", "heading"),
         after=("avoid_formation_overlap",),
     ),
     "apply_ordinal_relative": _pass(
-        "apply_ordinal_relative", "FIELD", _apply_ordinal_relative,
+        "apply_ordinal_relative", "FIELD", _raw_adapter(_apply_ordinal_relative),
         reads=("route", "relative"), writes=("route", "relative"),
         after=("apply_engagement_geometry",),
     ),
     "apply_indirect_range": _pass(
         "apply_indirect_range", "FIELD", _run_indirect_range,
-        reads=("route", "equipment"), writes=("weapon",),
+        reads=("spec.weapon_params", "route", "equipment"), writes=("weapon",),
         after=("apply_ordinal_relative",),
     ),
     "shift_scenario_to_water": _pass(
@@ -344,22 +363,22 @@ PASSES: dict[str, Pass] = {
         after=("shift_scenario_to_water",),
     ),
     "normalize_headings": _pass(
-        "normalize_headings", "FIELD", _normalize_headings,
+        "normalize_headings", "FIELD", _raw_adapter(_normalize_headings),
         reads=("route", "heading"), writes=("heading",),
         after=("apply_explicit_heading",),
     ),
     "apply_turns": _pass(
-        "apply_turns", "FIELD", _apply_turns,
+        "apply_turns", "FIELD", _raw_adapter(_apply_turns),
         reads=("route", "heading"), writes=("route",),
         after=("normalize_headings",),
     ),
     "apply_patrol": _pass(
-        "apply_patrol", "FIELD", _apply_patrol,
+        "apply_patrol", "FIELD", _raw_adapter(_apply_patrol),
         reads=("route", "heading", "speed"), writes=("route",),
         after=("apply_turns",),
     ),
     "apply_detour": _pass(
-        "apply_detour", "FIELD", _apply_detour,
+        "apply_detour", "FIELD", _raw_adapter(_apply_detour),
         reads=("route", "heading"), writes=("route",), after=("apply_patrol",),
     ),
     "nudge_route_off_land": _pass(
@@ -368,16 +387,16 @@ PASSES: dict[str, Pass] = {
     ),
     "apply_speed": _pass(
         "apply_speed", "FIELD", _run_speed,
-        reads=("route", "speed"), writes=("speed",), after=("nudge_route_off_land",),
+        reads=("spec.raw", "route", "speed"), writes=("speed",), after=("nudge_route_off_land",),
     ),
     "apply_speed_events": _pass(
-        "apply_speed_events", "FIELD", _apply_speed_events,
+        "apply_speed_events", "FIELD", _raw_adapter(_apply_speed_events),
         reads=("route", "speed"), writes=("route", "speed"),
         after=("apply_speed",),
     ),
     "apply_tactics": _pass(
-        "apply_tactics", "FIELD", _apply_tactics,
-        reads=("requirement", "platforms"),
+        "apply_tactics", "FIELD", _run_tactics,
+        reads=("spec.raw", "platforms"),
         writes=("member_roles", "altitude_profile"),
         after=("apply_speed_events",),
     ),
@@ -386,7 +405,8 @@ PASSES: dict[str, Pass] = {
 PIPELINE: tuple[str, ...] = tuple(PASSES)
 SEED_FIELDS = frozenset(
     {
-        "requirement", "platforms", "role", "model", "domain", "equipment",
+        "spec.raw", "spec.units", "spec.sides", "spec.organization",
+        "spec.weapon_params", "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",
         "member_roles", "altitude_profile", "behaviors", "unmapped_behaviors",
@@ -420,9 +440,9 @@ if PIPELINE_ISSUES:
     raise RuntimeError("归一化管线契约无效：" + "；".join(PIPELINE_ISSUES))
 
 
-def run_pass(laydown: Laydown, requirement: str, pass_: Pass) -> DecisionEntry:
+def run_pass(laydown: Laydown, spec: RequirementSpec, pass_: Pass) -> DecisionEntry:
     before = laydown.model_dump()
-    pass_.run(laydown, requirement)
+    pass_.run(laydown, spec)
     _stabilize_notes(laydown, before.get("auto_notes") or [])
     after = laydown.model_dump()
     log = DecisionLog()
@@ -430,10 +450,10 @@ def run_pass(laydown: Laydown, requirement: str, pass_: Pass) -> DecisionEntry:
     return log.entries[0]
 
 
-def run_pipeline(laydown: Laydown, requirement: str) -> DecisionLog:
+def run_pipeline(laydown: Laydown, spec: RequirementSpec) -> DecisionLog:
     log = DecisionLog()
     for name in PIPELINE:
-        entry = run_pass(laydown, requirement, PASSES[name])
+        entry = run_pass(laydown, spec, PASSES[name])
         log.entries.append(entry)
     laydown._decision_log = log
     return log

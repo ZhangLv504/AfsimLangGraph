@@ -206,6 +206,7 @@ class RequirementSpec(BaseModel):
     tactics: list[TacticFact] = Field(default_factory=list)
     capability_flags: list[CapabilityFlagFact] = Field(default_factory=list)
     residual: list[ResidualFact] = Field(default_factory=list)
+    platform_count_hint: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _validate_sources(self) -> "RequirementSpec":

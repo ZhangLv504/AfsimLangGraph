@@ -9,6 +9,7 @@ from afsim_lg.adapters import models
 from afsim_lg.adapters.models.fake import FakeGateway
 from afsim_lg.adapters.models.ollama import OllamaGateway
 from afsim_lg.config import get_settings
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown import build
 from afsim_lg.laydown import behavior
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
@@ -38,8 +39,9 @@ def make_laydown() -> Laydown:
 def test_fake_gateway_parses_without_ollama():
     gateway = FakeGateway(structured=[laydown_payload()])
 
+    requirement = "红方 1 架战斗机在 30 度北 120 度东空域巡逻"
     laydown, error = build.parse_laydown(
-        "红方 1 架战斗机在 30 度北 120 度东空域巡逻", gateway=gateway
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
     )
 
     assert error == ""
@@ -53,7 +55,10 @@ def test_fake_gateway_parses_without_ollama():
 def test_parse_laydown_keeps_three_attempt_budget(first):
     gateway = FakeGateway(structured=[first, laydown_payload()])
 
-    laydown, error = build.parse_laydown("红方战斗机巡逻", gateway=gateway)
+    requirement = "红方战斗机巡逻"
+    laydown, error = build.parse_laydown(
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
+    )
 
     assert error == ""
     assert laydown.platforms
@@ -64,7 +69,10 @@ def test_parse_laydown_keeps_three_attempt_budget(first):
 def test_parse_laydown_stops_after_three_failures():
     gateway = FakeGateway(structured=["not-json", "not-json", "not-json"])
 
-    laydown, error = build.parse_laydown("红方战斗机巡逻", gateway=gateway)
+    requirement = "红方战斗机巡逻"
+    laydown, error = build.parse_laydown(
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
+    )
 
     assert not laydown.platforms
     assert "Expecting value" in error

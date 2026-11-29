@@ -14,7 +14,26 @@ from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.issues import Issue
 from afsim_lg.laydown import Laydown, PlatformSpec, render
 from afsim_lg.laydown import build
-from afsim_lg.laydown.pipeline import PIPELINE, PASSES, validate_pipeline, SEED_FIELDS
+from afsim_lg.laydown.pipeline import (
+    PIPELINE,
+    PASSES,
+    SEED_FIELDS,
+    run_pass,
+    run_pipeline,
+    validate_pipeline,
+)
+from afsim_lg.domain.rules.quantities import (
+    _apply_commander_hint_spec,
+    _apply_declared_counts_spec,
+    _apply_declared_sides_spec,
+    _declared_role_counts_from_spec,
+    _declared_units_from_spec,
+    _missile_quantity_from_spec,
+    _organization_plans_from_spec,
+    _side_quantities_from_spec,
+    _weapon_range_from_spec,
+)
+from afsim_lg.laydown.count_hint import _platform_count_hint, _platform_count_hint_from_spec
 from afsim_lg.laydown.build import (
     _behavior_checks,
     _contract_of,
@@ -235,7 +254,7 @@ def test_deploy_stops_early_when_parse_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(
         build,
         "parse_laydown",
-        lambda requirement: (Laydown(scenario="兜底"), "模型输出无法解析"),
+        lambda requirement, *, spec: (Laydown(scenario="兜底"), "模型输出无法解析"),
     )
 
     report = build.deploy("测试需求", run_id="laydown-empty")
@@ -476,7 +495,7 @@ def test_deploy_rejects_partial_laydown(tmp_path, monkeypatch):
         ]
     )
     monkeypatch.setattr(
-        build, "parse_laydown", lambda requirement: (partial, "需求提到蓝方，但没有 blue 平台")
+        build, "parse_laydown", lambda requirement, *, spec: (partial, "需求提到蓝方，但没有 blue 平台")
     )
     monkeypatch.setattr(
         build,
@@ -523,7 +542,7 @@ def test_deploy_soft_unsupported_keeps_artifacts(tmp_path, monkeypatch):
             )
         ]
     )
-    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (diluted, ""))
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (diluted, ""))
     monkeypatch.setattr(
         build,
         "render",
@@ -1202,9 +1221,9 @@ def test_deploy_retries_once_after_failure(tmp_path, monkeypatch):
         }
 
     monkeypatch.setattr(build, "_attempt", fake_attempt)
-    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (base, ""))
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (base, ""))
     monkeypatch.setattr(
-        build, "_repair_laydown", lambda requirement, laydown, brief, issues=None: (laydown, "", [])
+        build, "_repair_laydown", lambda requirement, laydown, brief, issues=None, *, spec: (laydown, "", [])
     )
 
     report = build.deploy("红方战斗机巡逻", run_id="repair-ok")
@@ -1231,7 +1250,7 @@ def test_deploy_aborts_render_failure_without_model_repair(tmp_path, monkeypatch
             )
         ]
     )
-    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (base, ""))
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (base, ""))
     monkeypatch.setattr(
         build,
         "_attempt",
@@ -1247,7 +1266,7 @@ def test_deploy_aborts_render_failure_without_model_repair(tmp_path, monkeypatch
     )
     called = False
 
-    def fake_repair(requirement, laydown, brief, issues=None):
+    def fake_repair(requirement, laydown, brief, issues=None, *, spec):
         nonlocal called
         called = True
         return laydown, "", []
@@ -1277,7 +1296,7 @@ def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
             )
         ]
     )
-    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (base, ""))
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (base, ""))
     monkeypatch.setattr(
         build,
         "_attempt",
@@ -1294,7 +1313,7 @@ def test_deploy_skips_repair_when_json_invalid(tmp_path, monkeypatch):
     monkeypatch.setattr(
         build,
         "_repair_laydown",
-        lambda requirement, laydown, brief, issues=None: (None, "修正结果不是合法部署结构", []),
+        lambda requirement, laydown, brief, issues=None, *, spec: (None, "修正结果不是合法部署结构", []),
     )
 
     report = build.deploy("红方战斗机巡逻", run_id="repair-skip")
@@ -1979,9 +1998,9 @@ def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
             )
         ]
     )
-    monkeypatch.setattr(build, "parse_laydown", lambda requirement: (laydown, ""))
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (laydown, ""))
     monkeypatch.setattr(
-        build, "_repair_laydown", lambda requirement, current, brief, issues=None: (current, "", [])
+        build, "_repair_laydown", lambda requirement, current, brief, issues=None, *, spec: (current, "", [])
     )
     calls: list[int] = []
 
@@ -2087,8 +2106,9 @@ def test_repair_prompt_uses_issue_code_and_targeted_fields(monkeypatch):
     monkeypatch.setattr(build, "chat", fake_chat)
     issues = [Issue("REQUIREMENT_COUNT", "platforms[*].count", "需求数量", "需求 2，部署 4")]
 
+    requirement = "红方 2 架战斗机巡逻"
     fixed, error, patch = _repair_laydown(
-        "红方 2 架战斗机巡逻", laydown, "数量不符", issues=issues
+        requirement, laydown, "数量不符", issues=issues, spec=_spec(requirement)
     )
 
     assert error == ""
@@ -2114,7 +2134,10 @@ def test_repair_laydown_prefers_patch(monkeypatch):
         return '{"ops": [{"platform": "red_fighter", "set": {"count": 2}}]}'
 
     monkeypatch.setattr(build, "chat", fake_chat)
-    fixed, error, patch = _repair_laydown("红方 2 架战斗机巡逻", laydown, "数量不足")
+    requirement = "红方 2 架战斗机巡逻"
+    fixed, error, patch = _repair_laydown(
+        requirement, laydown, "数量不足", spec=_spec(requirement)
+    )
     assert error == ""
     assert fixed.platforms[0].count == 2
     assert patch == [{"ops": [{"platform": "red_fighter", "set": {"count": 2}}]}]
@@ -2484,7 +2507,7 @@ def test_normalize_overwrites_declared_count():
             )
         ],
     )
-    build._normalize(laydown, "红方 2 架战斗机巡逻，仿真 180 秒")
+    build._normalize(laydown, _spec("红方 2 架战斗机巡逻，仿真 180 秒"))
     assert laydown.platforms[0].count == 2
     assert any("数量按需求从 4 改为 2" in note for note in laydown.auto_notes)
 
@@ -2501,7 +2524,7 @@ def test_pipeline_contract_and_decision_log():
         ]
     )
 
-    log = build._normalize(laydown, "红方 2 架战斗机巡逻，仿真 180 秒")
+    log = build._normalize(laydown, _spec("红方 2 架战斗机巡逻，仿真 180 秒"))
 
     assert validate_pipeline(PASSES, SEED_FIELDS) == []
     assert len(PIPELINE) == 36
@@ -2509,6 +2532,145 @@ def test_pipeline_contract_and_decision_log():
     assert PASSES[PIPELINE[0]].kind == "IDENTITY"
     assert laydown._decision_log is log
     assert any(entry.changed_paths for entry in log.entries)
+
+
+EXPECTED_PIPELINE = (
+    "apply_models",
+    "apply_organization",
+    "apply_declared_counts",
+    "apply_roles",
+    "apply_declared_sides",
+    "apply_commander_hint",
+    "fill_missing_positions",
+    "apply_orbits",
+    "apply_declared_positions",
+    "prune_heading",
+    "prune_equipment",
+    "resolve_indirect_mix",
+    "resolve_arm_mix",
+    "resolve_tbm_mix",
+    "apply_fire_equipment",
+    "apply_negations",
+    "apply_waves",
+    "apply_weapon_params",
+    "apply_formation_spacing",
+    "clean_routes",
+    "separate_coincident",
+    "apply_requirement_geometry",
+    "avoid_formation_overlap",
+    "apply_engagement_geometry",
+    "apply_ordinal_relative",
+    "apply_indirect_range",
+    "shift_scenario_to_water",
+    "apply_explicit_heading",
+    "normalize_headings",
+    "apply_turns",
+    "apply_patrol",
+    "apply_detour",
+    "nudge_route_off_land",
+    "apply_speed",
+    "apply_speed_events",
+    "apply_tactics",
+)
+
+
+def test_r31_pipeline_order_and_spec_reads_are_stable():
+    assert PIPELINE == EXPECTED_PIPELINE
+    assert PASSES["apply_declared_counts"].reads == frozenset(
+        {"spec.units", "spec.organization"}
+    )
+    assert PASSES["apply_declared_sides"].reads == frozenset(
+        {"spec.units", "spec.sides"}
+    )
+    assert PASSES["apply_commander_hint"].reads == frozenset({"spec.units"})
+    assert all("requirement" not in pass_.reads for pass_ in PASSES.values())
+    assert validate_pipeline(PASSES, SEED_FIELDS) == []
+
+
+def test_quantities_spec_helpers_ignore_raw():
+    requirement = (
+        "红方 2 架歼-20和 1 架预警机，携载 4 枚导弹，射程 100 公里；"
+        "蓝方 1 架战斗机携载 2 枚导弹"
+    )
+    spec = _spec(requirement)
+    changed_raw = spec.model_copy(update={"raw": "完全无关且不能用于数量判断的文本"})
+    assert _declared_role_counts_from_spec(changed_raw) == {
+        ("red", "fighter"): 2,
+        ("red", "awacs"): 1,
+        ("blue", "fighter"): 1,
+    }
+    assert _declared_units_from_spec(changed_raw) == [
+        ("red", "fighter", "j20", 2),
+        ("red", "awacs", None, 1),
+        ("blue", "fighter", None, 1),
+    ]
+    assert _missile_quantity_from_spec(changed_raw) == 4
+    assert _side_quantities_from_spec(changed_raw) == {"red": 4, "blue": 2}
+    assert _weapon_range_from_spec(changed_raw) == 100.0
+    assert _platform_count_hint_from_spec(changed_raw) == 4
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "红方 1 艘航母在 28 度北 125 度东航行，搭载 4 架舰载机，仿真 300 秒",
+        "红方 1 架长机、1 架预警机和 1 架干扰机协同，蓝方 1 架战斗机进入，仿真 120 秒",
+        "红方 2 个坦克连，每连 3 辆坦克，34 度北 119 度东，仿真 300 秒",
+    ],
+)
+def test_quantities_spec_count_hint_matches_legacy(requirement):
+    assert _platform_count_hint_from_spec(_spec(requirement)) == _platform_count_hint(requirement)
+
+
+def test_quantities_spec_counts_and_organization_do_not_read_raw():
+    requirement = "红方 1 个装甲营下辖 3 个坦克连，每连 3 辆坦克，仿真 300 秒"
+    spec = _spec(requirement).model_copy(update={"raw": "红方 99 辆坦克"})
+    plans = _organization_plans_from_spec(spec)
+    assert len(plans) == 1
+    assert plans[0].total == 9
+    assert _declared_role_counts_from_spec(spec) == {("red", "tank"): 9}
+    assert _platform_count_hint_from_spec(spec) == 0
+    laydown = Laydown(
+        platforms=[P(name="red_tank", side="red", role="tank", count=3)]
+    )
+    _apply_declared_counts_spec(laydown, spec)
+    assert laydown.platforms[0].count == 9
+
+
+def test_quantities_spec_commander_marks_only_named_role():
+    requirement = "红方 2 架战斗机和 1 架预警机巡逻，其中一架预警机负责指挥"
+    spec = _spec(requirement).model_copy(update={"raw": "没有指挥信息"})
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=2),
+            P(name="red_awacs", side="red", role="awacs"),
+        ]
+    )
+    _apply_commander_hint_spec(laydown, spec)
+    assert [platform.commander for platform in laydown.platforms] == [False, True]
+    assert laydown.auto_notes == ["red_awacs 需求写明负责指挥，标为指挥节点"]
+
+
+def test_quantities_spec_declared_side_and_pass_execution_ignore_raw():
+    requirement = (
+        "红方 4 架战斗机分 2 批进入，每批间隔 40 秒，"
+        "另派 1 艘护卫舰在 30 度北 122 度东海域"
+    )
+    spec = _spec(requirement).model_copy(update={"raw": "蓝方 1 艘护卫舰"})
+    laydown = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", count=4),
+            P(name="blue_frigate", side="blue", role="frigate"),
+        ]
+    )
+    entry = run_pass(laydown, spec, PASSES["apply_declared_sides"])
+    assert entry.name == "apply_declared_sides"
+    assert laydown.platforms[1].name == "red_frigate"
+    assert laydown.platforms[1].side == "red"
+    _apply_declared_counts_spec(laydown, spec)
+    assert laydown.platforms[0].count == 4
+    log = run_pipeline(laydown, spec)
+    assert tuple(entry.name for entry in log.entries) == EXPECTED_PIPELINE
 
 
 def test_normalize_is_idempotent():
@@ -2528,10 +2690,11 @@ def test_normalize_is_idempotent():
         ]
     )
     requirement = "红方 2 架战斗机在 30 度北 120 度东，蓝方 1 架战斗机在东 100 公里"
+    spec = _spec(requirement)
 
-    build._normalize(laydown, requirement)
+    build._normalize(laydown, spec)
     first = laydown.model_dump()
-    build._normalize(laydown, requirement)
+    build._normalize(laydown, spec)
 
     assert laydown.model_dump() == first
 
@@ -2548,11 +2711,11 @@ def test_apply_tactics_slots_and_low_profile_are_idempotent():
         "红方 2 架战斗机巡逻；蓝方 2 架战斗机低空突防接近并攻击红方长机，"
         "红方发现目标后由僚机掩护并反击，仿真 240 秒"
     )
-    build._normalize(laydown, requirement)
+    build._normalize(laydown, _spec(requirement))
     assert laydown.platforms[0].member_roles == ["leader", "wingman"]
     assert laydown.platforms[1].altitude_profile == "low"
     first = laydown.model_dump()
-    build._normalize(laydown, requirement)
+    build._normalize(laydown, _spec(requirement))
     assert laydown.model_dump() == first
 
 
@@ -2605,7 +2768,7 @@ def test_write_decisions_json(tmp_path):
             )
         ]
     )
-    build._normalize(laydown, "红方 1 架战斗机巡逻")
+    build._normalize(laydown, _spec("红方 1 架战斗机巡逻"))
 
     build._write_decisions(tmp_path, laydown)
     payload = json.loads((tmp_path / "decisions.json").read_text(encoding="utf-8"))
@@ -3305,7 +3468,7 @@ def test_break_anchor_cycles_uses_requirement_coordinate():
     assert laydown.platforms[1].relative.anchor == "red_tbm"
     # 重排后锚点在前，渲染才能解析；需求方位“正东”要纠正模型写反的 270°
     assert build._order_by_anchors(laydown) == ""
-    build._normalize(laydown, requirement)
+    build._normalize(laydown, _spec(requirement))
     routes = resolve_routes(laydown)
     assert routes["blue_cmd"][0].lon > 121.0
     assert laydown.platforms[1].relative.bearing_deg == 90.0

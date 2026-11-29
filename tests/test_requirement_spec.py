@@ -360,7 +360,7 @@ def test_shadow_deploy_writes_spec_without_changing_hard_boundary(tmp_path, monk
     assert report["requirement_spec_summary"]["residual"] >= 0
 
 
-def test_shadow_extract_failure_does_not_block_mainline(tmp_path, monkeypatch):
+def test_shadow_extract_failure_explicitly_fails_without_raw_fallback(tmp_path, monkeypatch):
     settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="shadow")
     monkeypatch.setattr(build, "get_settings", lambda: settings)
 
@@ -368,14 +368,44 @@ def test_shadow_extract_failure_does_not_block_mainline(tmp_path, monkeypatch):
         raise RuntimeError("model unavailable")
 
     monkeypatch.setattr(build, "extract_requirement_spec", fail_extract)
+    parsed = []
+    monkeypatch.setattr(build, "parse_laydown", lambda *args, **kwargs: parsed.append(args))
 
     report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
 
     run_dir = tmp_path / report["run_id"]
     assert report["status"] == "failed"
+    assert parsed == []
+    assert report["checks"][0]["name"] == "需求事实抽取"
+    assert report["checks"][0]["ok"] is False
     assert (run_dir / "requirement_spec.error.txt").read_text(encoding="utf-8") == (
         "RuntimeError: model unavailable"
     )
+
+
+def test_spec_error_result_explicitly_fails_without_parsing(tmp_path, monkeypatch):
+    settings = replace(
+        get_settings(), runs_dir=tmp_path, checks_mode="legacy", requirement_spec_mode="off"
+    )
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    requirement = "红方 1 架战斗机巡逻"
+    monkeypatch.setattr(
+        build,
+        "extract_requirement_spec",
+        lambda text: (RequirementSpec(raw=text), "单位来源无法定位"),
+    )
+    parsed = []
+    monkeypatch.setattr(build, "parse_laydown", lambda *args, **kwargs: parsed.append(args))
+
+    report = build.deploy(requirement)
+
+    assert report["status"] == "failed"
+    assert report["attempts"] == 0
+    assert parsed == []
+    assert report["checks"][0]["detail"] == "单位来源无法定位"
+    assert (tmp_path / report["run_id"] / "requirement_spec.error.txt").read_text(
+        encoding="utf-8"
+    ) == "单位来源无法定位"
 
 
 def test_shadow_write_failure_does_not_block_mainline(tmp_path, monkeypatch):
@@ -399,13 +429,71 @@ def test_shadow_write_failure_does_not_block_mainline(tmp_path, monkeypatch):
 def test_shadow_default_off_writes_nothing(tmp_path, monkeypatch):
     settings = replace(get_settings(), runs_dir=tmp_path, requirement_spec_mode="off")
     monkeypatch.setattr(build, "get_settings", lambda: settings)
+    requirement = "红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒"
+    monkeypatch.setattr(
+        build,
+        "extract_requirement_spec",
+        lambda text: (RequirementSpec(raw=text), ""),
+    )
 
-    report = build.deploy("红方 1 个空间站在 34 度北 120 度东上空运行，仿真 600 秒")
+    report = build.deploy(requirement)
 
     run_dir = tmp_path / report["run_id"]
     assert not (run_dir / "requirement_spec.json").exists()
     assert not (run_dir / "requirement_spec.error.txt").exists()
     assert "requirement_spec_summary" not in report
+
+
+@pytest.mark.parametrize("checks_mode", ["spec", "legacy"])
+@pytest.mark.parametrize("spec_mode", ["off", "shadow"])
+def test_r31_deploy_extracts_once_and_reuses_spec(
+    tmp_path, monkeypatch, checks_mode, spec_mode
+):
+    requirement = "红方 1 架战斗机巡逻，仿真 60 秒"
+    settings = replace(
+        get_settings(),
+        runs_dir=tmp_path,
+        checks_mode=checks_mode,
+        requirement_spec_mode=spec_mode,
+    )
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    spec = extract_requirement_spec(requirement)[0]
+    extracted = []
+    parsed = []
+    attempted = []
+
+    def extract(text):
+        extracted.append(text)
+        return spec, ""
+
+    def parse(text, *, gateway=None, spec):
+        parsed.append(spec)
+        return build.Laydown(platforms=[]), ""
+
+    def attempt(laydown, text, run_dir, with_behavior, *args):
+        attempted.append(args[3])
+        return {
+            "behavior": {},
+            "contract": build._contract_of(laydown),
+            "mission": {"ok": True, "errors": []},
+            "checks": [],
+            "issues": [],
+            "evidence": {},
+            "files": {"main.txt": ""},
+            "passed": True,
+        }
+
+    monkeypatch.setattr(build, "extract_requirement_spec", extract)
+    monkeypatch.setattr(build, "parse_laydown", parse)
+    monkeypatch.setattr(build, "_attempt", attempt)
+
+    report = build.deploy(requirement)
+
+    assert report["status"] == "passed"
+    assert extracted == [requirement]
+    assert parsed == [spec]
+    assert attempted == [spec]
+    assert attempted[0] is spec
 
 
 def test_compare_uses_gold_to_identify_existing_rule_gap():
