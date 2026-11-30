@@ -5870,6 +5870,43 @@ def test_complete_declared_units_creates_missing_role():
     assert created.route and (created.route[0].lon - 119.0) > 0.0
 
 
+def test_complete_declared_units_recovers_invalid_role_from_equipment():
+    requirement = "红方 2 辆火箭炮在 34 度北 119 度东，蓝方 1 个指挥所在 25 公里外，射程 30 公里，仿真 300 秒"
+    laydown = Laydown(
+        scenario="非法火箭炮角色",
+        duration_sec=300.0,
+        platforms=[
+            P(
+                name="red_rocket",
+                side="red",
+                role="rocket",
+                domain="surface",
+                count=2,
+                equipment=["rocket"],
+                route=[W(lat=34.0, lon=119.0)],
+            ),
+            P(
+                name="blue_command_post",
+                side="blue",
+                role="command_post",
+                domain="ground",
+                count=1,
+                route=[W(lat=34.2, lon=119.0)],
+            ),
+        ],
+    )
+
+    geometry_rules._complete_declared_units_spec(laydown, _spec(requirement))
+
+    assert len(laydown.platforms) == 2
+    red = next(item for item in laydown.platforms if item.side == "red")
+    assert red.name == "red_rocket"
+    assert red.role == "mlrs"
+    assert red.domain == "ground"
+    assert red.count == 2
+    assert not any(item.name == "red_mlrs" for item in laydown.platforms)
+
+
 def test_complete_declared_units_is_noop_when_declared():
     """模型已经按需求输出过的单元不能重复补。"""
     laydown = Laydown(

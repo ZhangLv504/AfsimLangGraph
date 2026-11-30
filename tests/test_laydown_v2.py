@@ -215,6 +215,56 @@ def test_entity_projection_is_derived_from_spec_and_idempotent():
     assert all(item.source == "derived" for item in (*laydown.groups, *laydown.networks, *laydown.areas))
 
 
+def test_duplicate_index_name_remap_keeps_entity_refs_valid_on_revalidation():
+    payload = {
+        "schema_version": 2,
+        "platforms": [
+            {
+                "name": "red_j20_1",
+                "side": "red",
+                "domain": "air",
+                "role": "fighter",
+                "model": "j20",
+                "count": 2,
+            }
+        ],
+        "groups": [
+            {
+                "name": "pair",
+                "members": ["red_j20_1_1", "red_j20_1_2"],
+                "leader": "red_j20_1_1",
+                "source": "derived",
+            }
+        ],
+        "networks": [
+            {
+                "name": "link",
+                "members": ["red_j20_1"],
+                "commander": "red_j20_1",
+                "source": "derived",
+            }
+        ],
+        "missions": [
+            {
+                "name": "patrol",
+                "executors": ["red_j20_1_1"],
+                "source": "derived",
+            }
+        ],
+    }
+
+    first = Laydown.model_validate(payload)
+    assert first.platforms[0].name == "red_j20"
+    assert first.groups[0].members == ["red_j20_1", "red_j20_2"]
+    assert first.groups[0].leader == "red_j20_1"
+    assert first.networks[0].members == ["red_j20"]
+    assert first.networks[0].commander == "red_j20"
+    assert first.missions[0].executors == ["red_j20_1"]
+
+    second = Laydown.model_validate(first.model_dump())
+    assert second.model_dump() == first.model_dump()
+
+
 def test_behavior_ids_link_groups_and_missions_without_copying_rules():
     rule = BehaviorRule(
         id="wingman_cover",

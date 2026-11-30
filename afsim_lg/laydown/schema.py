@@ -412,6 +412,76 @@ class MissionSpec(BaseModel):
         return self
 
 
+def _normalize_duplicate_index_names(data: dict) -> None:
+    """平台名剥序号时同步改写实体引用，避免重新校验后引用失效。"""
+    renames: dict[str, str] = {}
+    for platform in data.get("platforms") or []:
+        if not isinstance(platform, Mapping):
+            continue
+        name = platform.get("name")
+        count = platform.get("count", 1)
+        wave_count = platform.get("wave_count", 1)
+        if (
+            not isinstance(name, str)
+            or isinstance(count, bool)
+            or not isinstance(count, int)
+            or count <= 1
+            or isinstance(wave_count, bool)
+            or not isinstance(wave_count, int)
+            or wave_count < 1
+        ):
+            continue
+        match = re.fullmatch(r"(.+?)_\d+", name)
+        if match is None:
+            continue
+        base = match.group(1)
+        total = (-(-count // wave_count) if wave_count > 1 else count) * wave_count
+        renames[name] = base
+        for index in range(1, total + 1):
+            renames[f"{name}_{index}"] = f"{base}_{index}"
+        platform["name"] = base
+    if not renames:
+        return
+
+    def remap(value: Any) -> Any:
+        return renames.get(value, value) if isinstance(value, str) else value
+
+    for group in data.get("groups") or []:
+        if not isinstance(group, Mapping):
+            continue
+        group["members"] = [remap(item) for item in group.get("members") or []]
+        if group.get("leader") is not None:
+            group["leader"] = remap(group["leader"])
+    for network in data.get("networks") or []:
+        if not isinstance(network, Mapping):
+            continue
+        network["members"] = [remap(item) for item in network.get("members") or []]
+        if network.get("commander") is not None:
+            network["commander"] = remap(network["commander"])
+    for mission in data.get("missions") or []:
+        if not isinstance(mission, Mapping):
+            continue
+        mission["executors"] = [remap(item) for item in mission.get("executors") or []]
+        if mission.get("target") is not None:
+            mission["target"] = remap(mission["target"])
+    for behavior in data.get("behaviors") or []:
+        if not isinstance(behavior, Mapping):
+            continue
+        selectors = [behavior.get("actor")]
+        trigger = behavior.get("trigger")
+        if isinstance(trigger, Mapping):
+            selectors.extend((trigger.get("observer"), trigger.get("target")))
+        for selector in selectors:
+            if isinstance(selector, Mapping) and selector.get("platform_name") is not None:
+                selector["platform_name"] = remap(selector["platform_name"])
+    for platform in data.get("platforms") or []:
+        if not isinstance(platform, Mapping):
+            continue
+        relative = platform.get("relative")
+        if isinstance(relative, Mapping) and relative.get("anchor") is not None:
+            relative["anchor"] = remap(relative["anchor"])
+
+
 def migrate_v1_to_v2(value: Any) -> dict:
     """复制并升级 v1/v2 输入；不修改调用方对象。"""
     if isinstance(value, BaseModel):
@@ -426,6 +496,7 @@ def migrate_v1_to_v2(value: Any) -> dict:
     for platform in data.get("platforms") or []:
         if isinstance(platform, Mapping):
             platform.setdefault("domain", "air")
+    _normalize_duplicate_index_names(data)
     return data
 
 

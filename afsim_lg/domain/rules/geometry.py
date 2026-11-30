@@ -430,6 +430,24 @@ def _complete_declared_units_core(
             for platform in laydown.platforms
             if platform.side == side and _role_of_platform(platform) is role
         ]
+        if not members:
+            recoverable = next(
+                (
+                    platform
+                    for platform in laydown.platforms
+                    if platform.side == side
+                    and role_by_key(platform.role) is None
+                    and set(role.equipment).issubset(platform.equipment)
+                ),
+                None,
+            )
+            if recoverable is not None:
+                recoverable.role = role.key
+                recoverable.domain = role.domain
+                laydown.auto_notes.append(
+                    f"{recoverable.name} 角色/域无效，按装备与需求纠正为 {role.key}/{role.domain}"
+                )
+                members = [recoverable]
         # 编制展开的平台数量由编成决定，补一台就会把营×连×每连算错
         if any(platform.org_per_unit for platform in members):
             continue
