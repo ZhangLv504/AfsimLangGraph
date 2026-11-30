@@ -38,6 +38,9 @@ EVENT_KEYS = [
     "MESSAGE_RECEIVED",
 ]
 
+# 对齐 WSF_WEAPON_FUSE 的 hit_proximity_range 5 m：进入包线即证明制导与引信正确
+TERMINAL_MISS_DISTANCE_M = 5.0
+
 # 只有非 land 域需要显式标记；land 是 AFSIM 默认值（文档：spatial_domain 缺省 land）
 DOMAIN_HINTS = {
     "air": ("spatial_domain air", "wsf_air_mover", "wsf_p6dof_mover"),
@@ -1272,6 +1275,17 @@ def evaluate(
             )
 
     # 只保留验收需要的字段与关键事件计数，避免把整份 evt 明细写进留痕
+    terminal_events = (
+        list(evt.hits)
+        + [
+            miss
+            for miss in evt.misses
+            if miss.get("miss_distance_m") is not None
+            and miss["miss_distance_m"] <= TERMINAL_MISS_DISTANCE_M
+        ]
+        if evt
+        else []
+    )
     evidence = {
         "evt_present": evt is not None,
         "evt_path": evt.path if evt else "",
@@ -1280,6 +1294,8 @@ def evaluate(
         "detections": len(evt.detections) if evt else 0,
         "fires": len(evt.fires) if evt else 0,
         "hits": len(evt.hits) if evt else 0,
+        "misses": len(evt.misses) if evt else 0,
+        "terminal_hits": len(terminal_events),
         "kills": len(evt.kills) if evt else 0,
         "sensor_events": len(evt.sensor_events) if evt else 0,
         "jammings": len(evt.jammings) if evt else 0,
@@ -1316,8 +1332,8 @@ def evaluate(
         "last_detected_sec": evt.last_detected_sec if evt else None,
         "receiver_lla": evt.receiver_lla if evt else None,
         # 三个标量指标：进 checkpoint 也不占体积，但能支撑指标型验收
-        # 每次命中的飞行时间：间瞄要 30 s 以上，直瞄是秒级；用它区分两种弹道
-        "indirect_flights": _flight_times(evt.fires, evt.hits) if evt else [],
+        # 每次到达末端包线的飞行时间：间瞄要 10 s 以上，直瞄是秒级；用它区分两种弹道
+        "indirect_flights": _flight_times(evt.fires, terminal_events) if evt else [],
         "max_detect_range_km": (
             round(max((r["range_km"] or 0.0 for r in evt.detect_attempts), default=0.0), 3)
             if evt

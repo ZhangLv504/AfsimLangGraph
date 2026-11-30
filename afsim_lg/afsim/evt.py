@@ -42,6 +42,8 @@ ATTEMPT_DETECTED_RE = re.compile(r"\bDetected:\s*(\d)")
 # 交战编号：间瞄的 WEAPON_FIRED 目标是 <NO-TARGET>（按坐标齐射），
 # 只能靠 Engagement 把发射与命中配成一对
 ENGAGEMENT_RE = re.compile(r"Engagement:\s*(\d+)")
+# 武器脱靶量：近炸引信命中包线内但 Pk 抽样未过时，AFSIM 报 WEAPON_MISSED + Miss_Distance
+MISS_DISTANCE_RE = re.compile(r"Miss_Distance:\s*([\d.]+)\s*m")
 # 接收机位置：`Rcvr: Type: ... LLA: 34:00:00.00n 119:00:00.00e 561000.00 m`
 RECEIVER_LLA_RE = re.compile(
     r"Rcvr:.*?LLA:\s*(\d+):(\d+):([\d.]+)([nNsS])\s+"
@@ -105,6 +107,7 @@ class EvtSummary:
     sensor_detections: list[dict] = field(default_factory=list)
     fires: list[dict] = field(default_factory=list)
     hits: list[dict] = field(default_factory=list)
+    misses: list[dict] = field(default_factory=list)
     kills: list[dict] = field(default_factory=list)
     # 传感器开关机明细：EMCON 必须能区分开局关闭与触发后开启
     sensor_events: list[dict] = field(default_factory=list)
@@ -138,6 +141,7 @@ class EvtSummary:
             "sensor_detections": self.sensor_detections,
             "fires": self.fires,
             "hits": self.hits,
+            "misses": self.misses,
             "kills": self.kills,
             "sensor_events": self.sensor_events,
             "jammings": self.jammings,
@@ -311,6 +315,7 @@ def parse_evt(path: Path) -> EvtSummary:
                 "target": tokens[1],
                 "result": result.group(1) if result else "",
                 "engagement": _int_metric(ENGAGEMENT_RE, rest),
+                "miss_distance_m": _metric(MISS_DISTANCE_RE, rest),
             }
             summary.hits.append(hit)
             # 命中不等于毁伤：只有 Result 为 KILLED/DESTROYED 才计入 kills
@@ -319,6 +324,18 @@ def parse_evt(path: Path) -> EvtSummary:
                 summary.kills.append(
                     {"time": timestamp, "victim": tokens[1], "killer": tokens[0]}
                 )
+        elif event == "WEAPON_MISSED" and len(tokens) >= 2:
+            result = RESULT_RE.search(rest)
+            summary.misses.append(
+                {
+                    "time": timestamp,
+                    "actor": tokens[0],
+                    "target": tokens[1],
+                    "result": result.group(1) if result else "",
+                    "engagement": _int_metric(ENGAGEMENT_RE, rest),
+                    "miss_distance_m": _metric(MISS_DISTANCE_RE, rest),
+                }
+            )
         elif event == "PLATFORM_BROKEN" and tokens[0] not in killed:
             broken_type = BROKEN_TYPE_RE.search(rest)
             # 导弹飞到寿命尽头、炮弹起爆也会 PLATFORM_BROKEN，那是自毁不是战果；

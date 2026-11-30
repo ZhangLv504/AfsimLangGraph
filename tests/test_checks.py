@@ -160,3 +160,55 @@ def test_detect_expectation_counts_unique_actor_target_pairs():
 
     assert next(check for check in checks if check["name"] == "事件:detect")["ok"] is False
     assert evidence["detections"] == 1
+
+
+def test_terminal_hits_and_indirect_flights_include_close_weapon_missed():
+    """进入 5 m 近炸包线但 Pk 未抽中的 WEAPON_MISSED 计入末端到达，不伪造 hit。"""
+    contract = ScenarioContract.model_validate({"summary": "反坦克导弹近炸包线"})
+    evt = EvtSummary(
+        platform_sides={"red_atgm": "red", "blue_cp": "blue"},
+        fires=[{"time": 5.0, "actor": "red_atgm", "target": "blue_cp", "engagement": 1}],
+        misses=[
+            {
+                "time": 21.205,
+                "actor": "red_atgm",
+                "target": "blue_cp",
+                "result": "MISSED",
+                "engagement": 1,
+                "miss_distance_m": 0.00146,
+            }
+        ],
+    )
+
+    _, evidence = evaluate(contract, "", evt)
+
+    assert evidence["hits"] == 0
+    assert evidence["misses"] == 1
+    assert evidence["terminal_hits"] == 1
+    assert evidence["indirect_flights"] == [16.2]
+
+
+def test_terminal_hits_excludes_far_weapon_missed():
+    """远距离自毁（如 1 s 引信误判 MISS）不得计入 terminal_hits 与飞行时间。"""
+    contract = ScenarioContract.model_validate({"summary": "反坦克导弹脱靶"})
+    evt = EvtSummary(
+        platform_sides={"red_atgm": "red", "blue_cp": "blue"},
+        fires=[{"time": 5.0, "actor": "red_atgm", "target": "blue_cp", "engagement": 1}],
+        misses=[
+            {
+                "time": 6.0,
+                "actor": "red_atgm",
+                "target": "blue_cp",
+                "result": "MISSED",
+                "engagement": 1,
+                "miss_distance_m": 2800.0,
+            }
+        ],
+    )
+
+    _, evidence = evaluate(contract, "", evt)
+
+    assert evidence["hits"] == 0
+    assert evidence["misses"] == 1
+    assert evidence["terminal_hits"] == 0
+    assert evidence["indirect_flights"] == []

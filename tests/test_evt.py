@@ -171,3 +171,34 @@ def test_parse_orbit_states_reads_telemetry_lines():
     assert len(thinned) == MAX_ORBIT_SAMPLES
     assert thinned[0]["time"] == 0.0
     assert thinned[-1]["time"] == float(MAX_ORBIT_SAMPLES * 2 - 1)
+
+
+def test_parse_weapon_missed_records_miss_distance_without_counting_hit_or_kill(tmp_path: Path):
+    """WEAPON_MISSED 应取出脱靶量与交战号，但不计入 hits 或 kills。"""
+    text = "\n".join(
+        [
+            f"5.00000 WEAPON_FIRED red_atgm blue_command_post red_atgm_atgm_1 Engagement: 1 Start_Time: 5.00000 {BS}",
+            " Launch: LLA: 34:00:00.00n 119:00:00.00e 0 m",
+            f"21.20500 WEAPON_MISSED red_atgm blue_command_post red_atgm_atgm_1 Engagement: 1 Start_Time: 5.00000 {BS}",
+            " Miss_Distance: 0.00146148 m Pk: 0.8 Pk_Drawn: 0.963663 Result: MISSED",
+        ]
+    )
+    path = tmp_path / "events.evt"
+    path.write_text(text, encoding="utf-8")
+
+    summary = parse_evt(path)
+
+    assert summary.counts["WEAPON_MISSED"] == 1
+    assert summary.hits == []
+    assert summary.kills == []
+    assert summary.misses == [
+        {
+            "time": 21.205,
+            "actor": "red_atgm",
+            "target": "blue_command_post",
+            "result": "MISSED",
+            "engagement": 1,
+            "miss_distance_m": 0.00146148,
+        }
+    ]
+    assert summary.to_dict()["misses"] == summary.misses

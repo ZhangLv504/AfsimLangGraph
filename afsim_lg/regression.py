@@ -146,13 +146,13 @@ CASES = [
         "metrics": {"fires_min": 1, "hits_min": 1, "kills_min": 1},
     },
     {
-        # S31 地面车辆剩余火力：反坦克导弹是最容易退化的一条——地面发射
-        # 用错引信会当场 MISS，目标带 gun 又会先把自己打掉，所以固定用
-        # 无火力指挥所当目标，并要求真命中
+        # S31 地面车辆剩余火力：反坦克导弹用近炸引信 + Pk=0.8 概率杀伤模型；
+        # 回归用 terminal_hits_min（WEAPON_HIT 或 Miss_Distance<=5m 的 WEAPON_MISSED）
+        # 解耦“制导/引信到达包线”与“单发 20% 概率抽签”，1s 引信自毁或打偏仍会失败。
         "name": "laydown-ground-fire",
         "route": "laydown",
         "requirement": "红方 1 辆反坦克导弹发射车在 34 度北 119 度东，射程 4 公里；蓝方 1 个指挥所在正东 3 公里外，仿真 120 秒",
-        "metrics": {"fires_min": 1, "hits_min": 1, "kills_min": 1},
+        "metrics": {"fires_min": 1, "terminal_hits_min": 1},
     },
     {
         # S32 固定站点：电子对抗站只用 esm/jammer/comm 三个既有组件，但
