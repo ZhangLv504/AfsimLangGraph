@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 from dataclasses import dataclass
+import hashlib
+import json
 import math
 from afsim_lg.laydown.platforms import PlatformModel, model_by_key
 from afsim_lg.laydown.roles import role_by_key
@@ -642,6 +644,66 @@ def instance_creation_sec(platform: PlatformSpec, index: int) -> float:
     wave = index // instances_per_wave(platform)
     return platform.wave_start_sec + sum(wave_gaps(platform)[:wave])
 
+def component_ref(platform: PlatformSpec, family: str):
+    """取平台上的组件引用；旧字符串装备自动视为默认变体。"""
+    from afsim_lg.laydown.schema import ComponentRef
+
+    for item in platform.equipment:
+        ref = item if isinstance(item, ComponentRef) else ComponentRef(item)
+        if ref.family == family:
+            return ref
+    return None
+
+
+def build_platform_component(
+    platform: PlatformSpec,
+    family: str,
+    params: dict,
+    *,
+    protected: tuple[str, ...] = (),
+):
+    """按 ComponentRef 选择注册表变体；行为控制字段优先于显式参数。"""
+    from afsim_lg.catalog import build as build_component
+    from afsim_lg.catalog import default_for, get as get_component
+
+    ref = component_ref(platform, family)
+    if ref is None and not (family == "comm" and platform.commander):
+        raise KeyError(f"平台 {platform.name} 未装备 {family}")
+    definition = (
+        get_component(ref.variant)
+        if ref is not None and ref.variant
+        else default_for(family, platform.domain)
+    )
+    if definition.family != family:
+        raise ValueError(f"组件 {definition.key} 不属于装备族 {family}")
+    if platform.domain not in definition.domains:
+        raise ValueError(f"组件 {definition.key} 不支持域 {platform.domain}")
+    values = dict(params)
+    if ref is not None:
+        values.update(ref.params)
+    for name in protected:
+        if name in params:
+            values[name] = params[name]
+    return build_component(definition.key, values)
+
+
+def _explicit_component_suffix(platform: PlatformSpec) -> str:
+    """显式变体或参数必须进入类型名，避免不同组件体共用类型。"""
+    explicit = [
+        {
+            "family": str(item),
+            "variant": getattr(item, "variant", None),
+            "params": getattr(item, "params", {}),
+        }
+        for item in platform.equipment
+        if getattr(item, "variant", None) or getattr(item, "params", None)
+    ]
+    if not explicit:
+        return ""
+    payload = json.dumps(explicit, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "_C" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:10].upper()
+
+
 def _equipment_key(platform: PlatformSpec) -> str:
     """生成 platform_type 后缀：按装备排序拼缩写，带通信再加 C。"""
     # comm 单独折叠成 C，所以不参与 EQUIP_CODE 查表
@@ -666,6 +728,7 @@ def type_name(platform: PlatformSpec) -> str:
     if model:
         scope += f"_{model.key.upper()}"
     name = f"{scope}_{_equipment_key(platform)}"
+    name += _explicit_component_suffix(platform)
     if platform.domain == "space":
         # 卫星不挂装备，装备码恒为 B，光看名字分不清角色，用角色名补足可读性；
         # 轨道参数（高度/倾角/椭圆/变轨）决定类型体内容，也必须进名字，

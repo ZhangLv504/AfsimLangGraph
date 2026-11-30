@@ -4,7 +4,7 @@
 
 - 主线入口：`afsim_lg.cli build`（部署态模板渲染；行为需求自动追加受控片段）
 - 唯一业务包：`afsim_lg/`
-- 当前基线：pytest 772 项、gold 135 条（明细以 `Doc/阶段47-架构演进路线（交接版）.md` §0.3 为准）
+- 当前基线：pytest 806 项、gold 135 条（明细以 `Doc/阶段47-架构演进路线（交接版）.md` §0.3 为准）
 - 运行时：`afsim2.9en/bin/mission.exe`（AFSIM 2.9.0，Windows）
 
 本文只做导航，不承载事实。事实以「权威」一档的文件和代码为准。
@@ -14,8 +14,8 @@
 | 项 | 值 |
 |---|---|
 | 阶段 | **47（架构演进）** |
-| 当前 slice | **R7 Laydown v2 schema**（待开始） |
-| 已完成 | D0 文档数字对齐 / R0 拆分 build / R1 Spec v2 影子抽取 / R2 验收改读 Spec / R3 归一化 Pass 改读 Spec / R4 能力扫描改读 Spec / R5 AFSIM IR + 渲染拆分 / R6 组件注册表 |
+| 当前 slice | **R7 Laydown v2 schema 已完成**；下一片为 R8 行为层收敛 |
+| 已完成 | D0 文档数字对齐 / R0 拆分 build / R1 Spec v2 影子抽取 / R2 验收改读 Spec / R3 归一化 Pass 改读 Spec / R4 能力扫描改读 Spec / R5 AFSIM IR + 渲染拆分 / R6 组件注册表 / R7 Laydown v2 schema |
 | 后续顺序 | R7 Laydown v2 → R8 行为层 → R9 新想定族 |
 | 详细状态 | `Doc/阶段47-架构演进路线（交接版）.md` **§6 进度登记**（唯一权威） |
 

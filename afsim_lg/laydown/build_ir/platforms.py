@@ -5,7 +5,7 @@ from __future__ import annotations
 from afsim_lg.catalog import build as build_component
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 from afsim_lg.laydown.platforms import model_by_key
-from afsim_lg.laydown.build_ir.common import DEFAULT_ARM_RANGE_KM, DEFAULT_ATGM_RANGE_KM, DEFAULT_FIRE_GAP_SEC, DEFAULT_GUN_RANGE_KM, DEFAULT_SPAA_RANGE_KM, DEFAULT_TBM_RANGE_KM, DEFAULT_WEAPON_RANGE_KM, FIRE_ITEMS, MISSILE_LAUNCH_ENVELOPE_KM, ROCKET_SALVO, _route_block, _route_with_profile, artillery_table, instance_names, mortar_table, mover_of, rocket_table, to_dms, total_instances, type_name
+from afsim_lg.laydown.build_ir.common import DEFAULT_ARM_RANGE_KM, DEFAULT_ATGM_RANGE_KM, DEFAULT_FIRE_GAP_SEC, DEFAULT_GUN_RANGE_KM, DEFAULT_SPAA_RANGE_KM, DEFAULT_TBM_RANGE_KM, DEFAULT_WEAPON_RANGE_KM, FIRE_ITEMS, MISSILE_LAUNCH_ENVELOPE_KM, ROCKET_SALVO, _route_block, _route_with_profile, artillery_table, build_platform_component, instance_names, mortar_table, mover_of, rocket_table, to_dms, total_instances, type_name
 from afsim_lg.laydown.build_ir.globals import _model_signature_name
 from afsim_lg.laydown.build_ir.weapons import _artillery_block
 from afsim_lg.laydown.build_ir.space import _space_instance_block, _space_type_block
@@ -37,7 +37,8 @@ def _platform_type_block(
 
     if "radar" in platform.equipment:
         # 探测距离优先级：需求全局 > 机型指标 > 模板默认 80 nm
-        lines += build_component(
+        lines += build_platform_component(
+            platform,
             "radar",
             {
                 "range_km": range_km or (model.radar_range_km if model else None),
@@ -45,25 +46,30 @@ def _platform_type_block(
                 "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
                 "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
             },
+            protected=("reports_side", "initially_on") if controls is not None else (),
         ).lines
     if "eoir" in platform.equipment:
-        lines += build_component("eoir").lines
+        lines += build_platform_component(platform, "eoir", {}).lines
     if "esm" in platform.equipment:
-        lines += build_component(
+        lines += build_platform_component(
+            platform,
             "esm",
             {
                 "frequency_mhz": frequency_mhz,
                 "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
             },
+            protected=("reports_side",) if controls is not None else (),
         ).lines
     if "jammer" in platform.equipment:
-        lines += build_component(
+        lines += build_platform_component(
+            platform,
             "jammer",
             {
                 "frequency_mhz": frequency_mhz,
                 "auto_start": platform.name
                 not in getattr(controls, "skip_static_jammer", frozenset()),
             },
+            protected=("auto_start",) if controls is not None else (),
         ).lines
     # arm 优先：同一平台挂了反辐射弹时，shooter 必须先按 arm 组脚本
     fire_items = sorted(
@@ -73,15 +79,21 @@ def _platform_type_block(
     if "mortar" in platform.equipment:
         # 迫击炮走隐式武器 + 按坐标射击，与榴弹炮同链路但射表族不同
         table = mortar_table(platform.weapon_range_km)
-        lines += build_component(
-            "mortar", {"weapon_range_km": platform.weapon_range_km}
+        lines += build_platform_component(
+            platform,
+            "mortar",
+            {"weapon_range_km": platform.weapon_range_km},
+            protected=("weapon_range_km",),
         ).lines
         lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     if "rocket" in platform.equipment:
         # 火箭炮与管式炮共用隐式武器链路，但表是 elevation 三列、且要齐射
         table = rocket_table(platform.weapon_range_km)
-        lines += build_component(
-            "rocket", {"weapon_range_km": platform.weapon_range_km}
+        lines += build_platform_component(
+            platform,
+            "rocket",
+            {"weapon_range_km": platform.weapon_range_km},
+            protected=("weapon_range_km",),
         ).lines
         lines += _artillery_block(
             table, platform.weapon_range_km or table.max_km, ROCKET_SALVO
@@ -89,8 +101,11 @@ def _platform_type_block(
     if "artillery" in platform.equipment:
         # 间瞄与直瞄/导弹是两套武器模型：射表 + 隐式武器 + 按坐标齐射
         table = artillery_table(platform.weapon_range_km)
-        lines += build_component(
-            "artillery", {"weapon_range_km": platform.weapon_range_km}
+        lines += build_platform_component(
+            platform,
+            "artillery",
+            {"weapon_range_km": platform.weapon_range_km},
+            protected=("weapon_range_km",),
         ).lines
         lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
     # 直瞄火炮的交战距离由炮口决定，不能沿用导弹的 12 km 默认值
@@ -109,7 +124,8 @@ def _platform_type_block(
     )
     weapon_range_m = (platform.weapon_range_km or default_range_km) * 1000.0
     for item in fire_items:
-        lines += build_component(
+        lines += build_platform_component(
+            platform,
             item,
             {
                 "quantity": platform.weapon_quantity,
@@ -118,6 +134,7 @@ def _platform_type_block(
                 "cooperative": platform.name in getattr(controls, "coop_shooters", frozenset()),
                 "weapon_range_km": platform.weapon_range_km,
             },
+            protected=("weapon_range_km", "cooperative") if controls is not None else ("weapon_range_km",),
         ).lines
     # 一门自动交战脚本即可覆盖该平台所有火力，避免多弹种重复开火
     if fire_items and platform.name not in getattr(controls, "skip_shooter", frozenset()):
@@ -172,9 +189,11 @@ def _platform_type_block(
             },
         ).lines
     if "comm" in platform.equipment or platform.commander:
-        lines += build_component(
+        lines += build_platform_component(
+            platform,
             "comm",
             {"side": platform.side, "commander": platform.commander},
+            protected=("side", "commander"),
         ).lines
 
     lines.append("end_platform_type")

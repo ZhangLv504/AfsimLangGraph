@@ -197,6 +197,8 @@ def manifest_schema_version(manifest: Mapping[str, object]) -> int:
     version = manifest.get("schema_version", 1)
     if isinstance(version, bool) or not isinstance(version, int):
         raise ValueError(f"manifest.schema_version 必须是整数：{version!r}")
+    if version not in {1, SCHEMA_VERSION}:
+        raise ValueError(f"不支持的 manifest.schema_version：{version!r}")
     return version
 
 

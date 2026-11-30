@@ -65,6 +65,10 @@ def _report(tmp_path, status="passed"):
         "attempts": 1,
         "run_dir": str(tmp_path),
         "capabilities": {},
+        "laydown_summary": {
+            "schema_version": 2, "groups": 1, "networks": 1,
+            "areas": 1, "missions": 0,
+        },
     }
 
 
@@ -86,6 +90,7 @@ def test_send_uses_behavior_mode_and_renders_report(qapp, tmp_path, monkeypatch)
     assert calls == [("红方战斗机发现目标后发射", True)]
     assert window.summary_labels["status"].text() == "passed"
     assert window.summary_labels["platforms"].text() == "2"
+    assert window.summary_labels["schema"].text() == "v2 / 编组 1、网络 1、区域 1、任务 0"
     assert window.summary_labels["sides"].text() == "blue、red"
     assert window.checks_tree.topLevelItemCount() == 2
     assert window.open_dir_button.isEnabled()

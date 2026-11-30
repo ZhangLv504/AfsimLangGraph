@@ -123,6 +123,23 @@ def test_ollama_gateway_selects_schema_mode(monkeypatch, native, expected):
     assert calls[0]["temperature"] == 0.2
 
 
+def test_ollama_gateway_uses_v1_input_schema_for_laydown(monkeypatch):
+    calls = []
+
+    def fake_chat(system, user, **kwargs):
+        calls.append(kwargs)
+        return '{"platforms": []}'
+
+    monkeypatch.setattr("afsim_lg.adapters.models.ollama.chat", fake_chat)
+    gateway = OllamaGateway(ModelProfile(native_json_schema=True))
+
+    result = gateway.structured("system", "user", schema=Laydown)
+
+    assert result == {"platforms": []}
+    assert calls[0]["json_schema"] == Laydown.model_input_json_schema()
+    assert "groups" not in calls[0]["json_schema"]["properties"]
+
+
 def test_legacy_gateway_calls_chat_without_schema(monkeypatch):
     calls = []
 

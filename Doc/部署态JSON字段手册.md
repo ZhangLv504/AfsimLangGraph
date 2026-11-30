@@ -45,15 +45,23 @@
 
 | 字段 | 类型 | 约束 | 默认值 | 含义与去向 |
 | --- | --- | --- | --- | --- |
-| `schema_version` | `int` | 当前只接受 `1` | `1` | 部署结构版本，由代码提供并透传给验收契约；模型不能声明其他版本 |
+| `schema_version` | `int` | 接受 `1` / `2`，输入 v1 自动升级 | `2` | 部署结构版本，由代码提供并透传给验收契约；模型只输出 v1 子集且不声明版本，不能声明未来版本 |
 | `scenario` | `str` | 无校验 | `""` | 一句话概括。写进 `main.txt` 文件头注释、契约 `summary`、报告 |
 | `duration_sec` | `float` | `> 0` | `300.0` | 仿真时长（秒）。渲染成 `end_time <值> sec`，同时作为契约时长检查项 |
 | `radar_frequency_mhz` | `float` | `> 0` | `9000.0` | 全场景雷达工作频率。雷达 transmitter 用它，ESM 收 `f±1000 MHz`，干扰机发 `f±500 MHz` 且 `StartJamming` 对准 `f`，保证干扰真能落在雷达带宽内 |
 | `radar_range_km` | `float \| None` | `0 < 值 ≤ 1000` | `None` | 需求写明的雷达探测距离（公里）。渲染成 `one_m2_detect_range`（km→nm）与 `maximum_range`（1.3 倍余量）；`None` 时用模板默认 80 nm。需求没写时 `parse_laydown` 会把模型自填的值清掉 |
-| `platforms` | `list[PlatformSpec]` | 无条数限制 | `[]` | 平台声明列表（见 1.2） |
+| `platforms` | `list[PlatformUnion]` | 按 `domain` 判别；缺省 `air` | `[]` | 平台声明列表，公共字段在 `PlatformSpec`，域字段由五域具体模型承载（见 1.2） |
+| `behaviors` | `list[BehaviorRule]` | 受控行为 IR | `[]` | 战术规则，继续由行为编译器消费 |
+| `unmapped_behaviors` | `list[UnmappedBehavior]` | 未映射行为残差 | `[]` | 显式记录未闭环写法 |
+| `groups` | `list[GroupSpec]` | 成员引用平台声明或实例 | `[]` | 编组/编队；归一化可派生 `source=derived` 实体 |
+| `networks` | `list[NetworkSpec]` | `datalink` / `command_chain` | `[]` | 通信网或指挥链；归一化按 `comm/commander` 派生 |
+| `areas` | `list[AreaSpec]` | 圆或多边形 | `[]` | 任务区、巡逻区、禁区；闭环巡逻航路可派生多边形 |
+| `missions` | `list[MissionSpec]` | 执行者、目标、区域、时间窗 | `[]` | R9 新想定族挂载点；R7 不从模型自动发明任务 |
 | `auto_notes` | `list[str]` | — | `[]` | 结构归一化的留痕（例如"双方初始重合，已按 40 km 默认间隔分开"），报告里有同名检查项 |
 
 ### 1.2 `PlatformSpec`（`platforms[]` 元素）
+
+v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSpec`、`SurfacePlatformSpec`、`SubsurfacePlatformSpec`、`SpacePlatformSpec`。公共字段保留在 `PlatformSpec`；`WaveFields`、`WeaponLoadout` 由具体域模型继承，`GroundOrgFields` 只属于 ground，`SpaceFields` 只属于 space。旧代码读取不适用域的 `org_*` / `orbit_*` 时返回 v1 默认值，平台改变 `domain` 会自动重分类。
 
 | 字段 | 类型 | 约束 | 默认值 | 含义与去向 |
 | --- | --- | --- | --- | --- |
@@ -69,7 +77,7 @@
 | `wave_intervals` | `list[float]` | 每项 `0–86400`，最多 11 项 | `[]` | 逐批间隔（相邻两批各一项，共 `wave_count-1` 项）；非空时优先于 `wave_interval_sec`，第 k 批的入场时刻是前 k-1 段间隔之和 |
 | `wave_start_sec` | `float` | `0 ≤ 值 ≤ 86400` | `0` | 首批入场时刻（秒）。0 表示仿真开始即入场；第 k 批为首批时刻加前 k-1 段间隔之和 |
 | `route` | `list[Waypoint]` | 可为空 | `[]` | 航路点序列（见 1.3）。长度 ≥2 走 `route` 块，长度 1 走单点 `position` |
-| `equipment` | `list[枚举]` | 自动去重、保持声明顺序 | `[]` | 装备清单（见 1.4）。决定挂哪些组件块；`space` 域会被清空（卫星传感器固定在类型里） |
+| `equipment` | `list[ComponentRef]` | 自动按 family 去重、保持声明顺序 | `[]` | 装备清单。`"radar"` 等价于 `ComponentRef(family="radar")`；显式变体写 `{"family":"radar","variant":"...","params":{...}}`，渲染时按 R6 注册表校验并构建 |
 | `commander` | `bool` | — | `false` | 是否作指挥节点。为真时**等价于带 `comm`**：加数据链、加入本方网络、航迹对外上报 |
 | `org_unit` | `str \| None` | — | `None` | 编制单元名（装甲/坦克/机步/炮兵/火箭炮），由解析层按需求填，模型不用写 |
 | `org_companies` | `int` | `0 ≤ 值 ≤ 64` | `0` | 每个营下辖的连数；营级编制时通常 >0 |
@@ -89,6 +97,19 @@
 | `weapon_range_km` | `float \| None` | `0 < 值 ≤ 500` | `None` | 武器交战门限（公里）。渲染成交战脚本里的 `MAX_RANGE`；`None` 时用 `DEFAULT_WEAPON_RANGE_KM`（12 km）。脚本另按导弹包线（40 km）取小值再发射 |
 | `magazine_depth` | `int` | `1 ≤ 值 ≤ 24` | `2` | 挂架深度。总弹量大于它时会有多轮“打空 → 装填”；≥ 弹量则无备弹 |
 | `reload_increment` | `int \| None` | `1 ≤ 值 ≤ 24` | `None` | 每次装填几枚；`None` 表示等于 `magazine_depth`。填得更大就是“打 2 装 3” |
+
+#### 1.2.1 v2 关系实体与迁移
+
+| 实体 | 关键字段 | 校验与来源 |
+| --- | --- | --- |
+| `GroupSpec` | `name`、`members`、`leader?`、`formation`、`spacing_km`、`spacing_bearing_deg`、`source` | 成员必须引用平台声明或实例；leader 必须在 members 中 |
+| `NetworkSpec` | `name`、`members`、`kind`、`commander?`、`source` | 成员必须引用平台；commander 必须在 members 中 |
+| `AreaSpec` | `name`、`kind`、`geometry`、`source` | `geometry` 为 circle（中心+半径）或 polygon（至少 3 点） |
+| `MissionSpec` | `name`、`executors`、`target?`、`area?`、`start_sec?`、`end_sec?`、`source` | 执行者/目标引用平台或 group，区域引用 area；结束时间不得早于开始时间 |
+
+`source=explicit` 由调用方显式提供；`source=derived` 由末尾的 `project_v2_entities` Pass 重建。该 Pass 只把既有 `member_roles`/多实例编队投影为 group，把 `comm/commander` 投影为 network，把有明确巡逻事实的闭环航路投影为 patrol area；不凭空生成 mission。
+
+`Laydown.model_validate` 的 before validator 调用 `migrate_v1_to_v2()`：接受 v1/v2，拒绝未来版本，给旧平台补 `domain=air`，并把装备字符串规范为 `ComponentRef`。`export_v1_subset()` 导出旧字段集合与域默认值，用于修复提示和旧模型回放；v1 → v2 → 导出 v1 子集在规范化口径下幂等。显式组件变体无法压成旧字符串，导出时保留兼容对象。
 
 相对部署 `relative` 的字段：
 
@@ -120,11 +141,15 @@
 | `domain` | `air` `ground` `surface` `subsurface` `space` | `WSF_AIR_MOVER` / `WSF_GROUND_MOVER` / `WSF_SURFACE_MOVER` / `WSF_SUBSURFACE_MOVER` / `WSF_SPACE_MOVER` |
 | `equipment` | `radar`（搜索雷达） `eoir`（光电红外） `esm`（电子侦察） `jammer`（噪声干扰） `comm`（数据链） `aam`（空空导弹） `sam`（地空导弹） `gun`（直瞄火炮） `artillery`（管式间瞄火炮） `rocket`（多管火箭炮） `mortar`（迫击炮） `spaa`（自行高炮） `atgm`（反坦克导弹） `arm`（反辐射导弹） `tbm`（弹道导弹） | 见第 3 节 |
 
+`ComponentRef.family` 仍取上表 15 个值；`variant` 必须是 R6 注册表中已注册且 family/域匹配的 key，`params` 由注册表参数 schema 校验。显式 `params` 覆盖生成参数；行为通道启用时，`reports_side`、`initially_on`、`auto_start`、`cooperative` 由行为编译器优先注入。未知变体、域不符或非法参数在渲染时失败关闭，不静默回退。模型 prompt 与原生 JSON Schema 仍只开放字符串装备和 v1 平铺字段。
+
 火力（`aam` / `sam` / `gun` / `artillery` / `rocket` / `mortar` / `spaa` / `atgm` / `arm` / `tbm`）已纳入枚举。导弹渲染完整的 `MISSILE` 平台类型与自动交战脚本；`gun`/`spaa` 使用直线弹丸与近炸引信；`artillery`/`mortar` 使用官方射表；`rocket` 使用四张 elevation 表并齐射；`atgm` 使用制导导弹与近炸引信。载弹量取 `weapon_quantity`，交战门限取 `weapon_range_km`，未填时使用各模板默认值；需求里的“N 枚”“射程 N 公里”会在解析阶段落到这两个字段上。
 
 ### 1.5 校验与归一化规则
 
-- `equipment` 有 `field_validator`：`list(dict.fromkeys(...))` 去重并保持声明顺序，避免重复组件。
+- `equipment` 先规范为 `ComponentRef`，再按 family 去重并保持声明顺序；纯 family 字符串序列化仍输出字符串，显式 variant/params 输出对象。
+- v1 输入自动迁移到 v2；`schema_version=1/2` 都可读，未来版本拒绝。`export_v1_subset()` 提供旧字段投影。
+- 37 个显式 Pass 的最后一步 `project_v2_entities` 只投影关系实体，不改 AFSIM 文本；新实体默认不参与渲染。
 - 解析后的 `_normalize` 还会按需求补装备、夹包线、写波次、清掉未点名阵营的多余朝向、按显式朝向重设航路首段、重建航向、分离重叠、避陆、按公里/小时换算速度等；这些都是确定性默认值，全部写 `auto_notes`。
 - 数值越界（`lat`/`lon`/`alt_m`/`speed_kts`/`count`/`duration_sec`/`radar_frequency_mhz`）由 pydantic 拒绝，`ValidationError` 属于 `ValueError`。
 - 解析失败最多重试 **3 次**（`laydown.build.parse_laydown`），从第二次起把上一次的错误文本回传给模型。
@@ -334,7 +359,7 @@
 | 无任何装备 | 后缀为 `B`（base） |
 | 实例名 | `count == 1` → `name`；否则 `name_1 … name_N`（声明名尾部的 `_数字` 先被剥掉） |
 | 编队展开 | 第 i 个实例沿 `spacing_bearing_deg` 平移 `i × spacing_km`，整条航路一起平移 |
-| 复用 | 同 `side + domain + 装备组合` 共用一个 `platform_type`，只定义一次 |
+| 复用 | 同 `side + domain + 机型 + 装备组合 + 火力参数` 共用一个 `platform_type`，只定义一次；显式组件 variant/params 另加 `_C<hash>` 指纹，避免不同组件体被合并 |
 
 例：红方空中带雷达+通信 → `RED_AIR_RC`；红方空中只带干扰+通信 → `RED_AIR_JC`。
 
@@ -402,12 +427,13 @@
 
 | 字段 | 类型 | 取值 / 说明 |
 | --- | --- | --- |
-| `schema_version` | `int` | 报告结构版本，当前为 `1`；读取旧报告时缺省按 `1` 处理 |
+| `schema_version` | `int` | 报告结构版本，当前为 `2`；读取旧报告时缺省按 `1` 处理，显式接受 `1` / `2` |
 | `run_id` | `str` | `laydown-YYYYMMDD-HHMMSS`，或 `--run-id` 指定 |
 | `requirement` | `str` | 用户原始自然语言需求 |
 | `status` | `str` | `passed` / `failed` / `unsupported`；`passed` 要求 `parse_error` 为空、`mission.ok` 且所有检查通过；硬拦与软拦均可为 `unsupported`，但硬拦不生成工程，软拦保留降级工程 |
 | `parse_error` | `str` | 模型解析/语义校验最终失败时的错误文本；成功为 `""` |
 | `laydown` | `object` | 第 1 节的完整结构 |
+| `laydown_summary` | `object` | `schema_version` 与 `groups/networks/areas/missions` 数量，供 GUI 和审计快速读取 |
 | `behavior` | `object` | 行为通道审计：`mode`、`edited_platforms`、`rules`、`altitude_profiles`、`macro_expansions`、`unmapped`；动态 SEAD 的宏展开 `parameters` 含 `frequency_source/bandwidth_mhz/bandwidth_source`；编译失败时有 `error` |
 | `behavior_residual` | `object` | 子句级残差审计：`clauses[]`（`text/span/kind/consumed/source`）与未映射数量 `unmapped` |
 | `contract` | `object` | 第 2 节的契约 |
@@ -599,7 +625,7 @@
 
 ### 5.1 GUI 审计展示
 
-PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，直接展示 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 中既有信息，不在 UI 内重算结论。第 3 梯队门禁显示 `dynamic_sead_jamming` 已准入为 `approximated`，并展示频率来源、带宽值与带宽来源；`cooperative_engagement` 仍为 `unsupported`。
+PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，直接展示 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 中既有信息，不在 UI 内重算结论。摘要新增 `Schema / 实体`，读取 `laydown_summary` 展示 v2 版本和四类实体数量。第 3 梯队门禁显示 `dynamic_sead_jamming` 已准入为 `approximated`，并展示频率来源、带宽值与带宽来源；`cooperative_engagement` 已准入为 `exact`。
 
 ---
 
@@ -640,7 +666,7 @@ PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，
 2. **修复轮预算 2 次，优先块级补丁**：模型先只输出 `ops/remove/laydown` 补丁，只改现有平台的指定字段；补丁不成立（格式、未知字段、改完仍不合法）才退回整份重写。失败说明里带运行证据与事件首次时刻，每轮修正前留 `laydown.attemptN.json` / `main.attemptN.txt`，`repairs[].patch` 记录本轮用的补丁（空数组表示整份重写）。
 3. **`route` 为空不写位置**：`_platform_instance` 在 `route` 为空时既没有 `route` 块也没有 `position` 行，平台会落在引擎默认位置。当前不作为错误拦截；若 `heading_deg` 有值，仍会写 `heading` 命令。
 4. **首点速度不校验**：`speed_kts` 只受 `≥ 0` 与 `≤ 3000` 约束，是否有速度靠 prompt 约束，schema 不强制。
-5. **同类型合并不看 `route`/`count`/`name`**：只要 `side + domain + 机型 + 装备组合 + 火力参数` 相同就共用一个 `platform_type`，因此同类不同航路不会冲突，但航路完全靠实例行区分。
+5. **同类型合并不看 `route`/`count`/`name`**：只要 `side + domain + 机型 + 装备组合 + 火力参数 + 显式组件指纹` 相同就共用一个 `platform_type`，因此同类不同航路不会冲突，但航路完全靠实例行区分；显式 `ComponentRef.variant/params` 必须进入指纹。
 6. **需求几何抽取是字面匹配**：只认「相距/距离/间隔/方向/方位」+「N 公里」以及「N 公里外/处」，容差 ±25%（方位 ±30°）。相对运动只覆盖迎面/追击/背向三类，按每方**代表点**判定，同方多机统一航向；编队内部各机的相对朝向不建模；绝对朝向见第 18 条。
 7. **角色表覆盖 33 种角色**（含坦克/步战车、迫击炮、自行高炮、反坦克导弹发射车、电子侦察船与固定站点）；表外角色需要往 `roles.py` 里加。识别依赖 `role` 字段或平台名里的英文别名。
 8. **重叠自动归一化**：需求没给相对关系、敌对平台又落在同一点时，`parse_laydown` 会把后声明的一方沿正东平移 40 km，并写进 `auto_notes`。这是布局默认值，不是需求推导结果。

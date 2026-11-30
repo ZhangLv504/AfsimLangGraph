@@ -208,6 +208,7 @@ class MainWindow(QMainWindow):
         for key, title in (
             ("status", "结论"),
             ("platforms", "平台数量"),
+            ("schema", "Schema / 实体"),
             ("sides", "阵营"),
             ("mission", "mission"),
             ("evidence", "事件证据"),
@@ -327,6 +328,7 @@ class MainWindow(QMainWindow):
         mission = report.get("mission") or {}
         evidence = report.get("evidence") or {}
         behavior = report.get("behavior") or {}
+        laydown_summary = report.get("laydown_summary") or {}
         residual = report.get("behavior_residual") or {}
         run_dir_value = str(report.get("run_dir") or "")
         run_dir = Path(run_dir_value) if run_dir_value else None
@@ -345,6 +347,13 @@ class MainWindow(QMainWindow):
         values = {
             "status": str(report.get("status", "failed")),
             "platforms": str(len(platforms)),
+            "schema": (
+                f"v{laydown_summary.get('schema_version', '—')} / "
+                f"编组 {laydown_summary.get('groups', 0)}、"
+                f"网络 {laydown_summary.get('networks', 0)}、"
+                f"区域 {laydown_summary.get('areas', 0)}、"
+                f"任务 {laydown_summary.get('missions', 0)}"
+            ),
             "sides": "、".join(sides) or "—",
             "mission": "通过" if mission.get("ok") else "失败",
             "evidence": "，".join(evidence_parts),

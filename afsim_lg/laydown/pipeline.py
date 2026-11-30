@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Literal
 
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.domain.rules.entities import _project_v2_entities_spec
 from afsim_lg.domain.rules.equipment import (
     _apply_fire_equipment_spec,
     _apply_indirect_range_spec,
@@ -343,6 +344,12 @@ PASSES: dict[str, Pass] = {
         writes=("member_roles", "altitude_profile"),
         after=("apply_speed_events",),
     ),
+    "project_v2_entities": _pass(
+        "project_v2_entities", "STRUCT", _project_v2_entities_spec,
+        reads=("spec.motion", "platforms", "equipment", "commander", "route", "formation"),
+        writes=("groups", "networks", "areas"),
+        after=("apply_tactics",),
+    ),
 }
 
 PIPELINE: tuple[str, ...] = tuple(PASSES)
@@ -355,6 +362,7 @@ SEED_FIELDS = frozenset(
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",
         "member_roles", "altitude_profile", "behaviors", "unmapped_behaviors",
+        "groups", "networks", "areas", "missions",
     }
 )
 

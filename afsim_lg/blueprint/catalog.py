@@ -2,7 +2,7 @@
 
 from afsim_lg.afsim_ir import Component
 from afsim_lg.catalog import build as build_component
-from afsim_lg.laydown.render import FIRE_ITEMS
+from afsim_lg.laydown.render import FIRE_ITEMS, build_platform_component
 from afsim_lg.laydown.schema import PlatformSpec
 
 
@@ -69,7 +69,8 @@ def weapon_mounts(platform: PlatformSpec, controls=None) -> list[str]:
     for item in FIRE_ITEMS:
         if item not in platform.equipment:
             continue
-        lines += build_component(
+        lines += build_platform_component(
+            platform,
             item,
             {
                 "quantity": platform.weapon_quantity,
@@ -79,6 +80,7 @@ def weapon_mounts(platform: PlatformSpec, controls=None) -> list[str]:
                 in getattr(controls, "coop_shooters", frozenset()),
                 "weapon_range_km": platform.weapon_range_km,
             },
+            protected=("weapon_range_km", "cooperative") if controls is not None else ("weapon_range_km",),
         ).lines
     return lines
 
@@ -87,9 +89,11 @@ def comm_mounts(platform: PlatformSpec) -> list[str]:
     if "comm" not in platform.equipment and not platform.commander:
         return []
     return list(
-        build_component(
+        build_platform_component(
+            platform,
             "comm",
             {"side": platform.side, "commander": platform.commander},
+            protected=("side", "commander"),
         ).lines
     )
 

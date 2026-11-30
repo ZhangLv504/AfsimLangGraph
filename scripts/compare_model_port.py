@@ -87,7 +87,8 @@ def compare(baseline_path: Path) -> tuple[dict, bool]:
         laydown, error = build.parse_laydown(
             case["requirement"], gateway=gateway, spec=spec
         )
-        differences = _differences(case["laydown"], laydown.model_dump())
+        expected = Laydown.model_validate(case["laydown"]).export_v1_subset()
+        differences = _differences(expected, laydown.export_v1_subset())
         if case.get("parse_error", "") != error:
             differences.append("parse_error 不一致")
         attempts = len(gateway.structured_calls)
@@ -243,14 +244,17 @@ def record_live(baseline_path: Path) -> tuple[dict, bool]:
             laydown, error = build.parse_laydown(
                 case["requirement"], gateway=gateway, spec=spec
             )
-            actual = laydown.model_dump()
+            actual = laydown.export_v1_subset()
             exception = ""
         except Exception as exc:  # noqa: BLE001 - 单例异常不能中断整批
             actual = {}
             error = ""
             exception = f"{type(exc).__name__}: {exc}"
             completed = False
-        differences = _differences(case["laydown"], actual)
+        differences = _differences(
+            Laydown.model_validate(case["laydown"]).export_v1_subset(),
+            actual,
+        )
         if case.get("parse_error", "") != error:
             differences.append("parse_error 不一致")
         results.append(

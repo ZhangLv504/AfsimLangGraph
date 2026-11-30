@@ -7,7 +7,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近，双方配数据链，仿真 120 秒",
         "duration_sec": 120.0,
         "platforms": [
@@ -119,7 +119,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方部署 1 个地面雷达站和 1 架干扰机，蓝方 1 架飞机接近，仿真 120 秒",
         "duration_sec": 120.0,
         "platforms": [
@@ -237,7 +237,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 1 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近；红方雷达发现目标后随后发射导弹，仿真 120 秒",
         "duration_sec": 120.0,
         "platforms": [
@@ -351,7 +351,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在东北方向 100 公里处警戒",
         "duration_sec": 300.0,
         "platforms": [
@@ -468,7 +468,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机迎面接近",
         "duration_sec": 180.0,
         "platforms": [
@@ -575,7 +575,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 1 架战斗机携带 4 枚空空导弹，射程 80 公里，在 30 度北 120 度东空域巡逻；蓝方 1 架战斗机从 40 公里外接近，仿真 240 秒",
         "duration_sec": 240.0,
         "platforms": [
@@ -706,7 +706,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方无人机巡逻，蓝方驱逐舰警戒",
         "duration_sec": 300.0,
         "platforms": [
@@ -818,7 +818,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方驱逐舰和反潜机在海域巡逻，蓝方潜艇潜航",
         "duration_sec": 300.0,
         "platforms": [
@@ -928,7 +928,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方电子战飞机巡逻，蓝方战斗机接近，红方探测、干扰、发射导弹",
         "duration_sec": 240.0,
         "platforms": [
@@ -1048,7 +1048,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 2 架战斗机分两批次，每批间隔 30 秒，从 30 度北 120 度东空域向东飞行，蓝方 1 架预警机在 100 公里外警戒，仿真 180 秒",
         "duration_sec": 180.0,
         "platforms": [
@@ -1166,7 +1166,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 6 架战斗机分 3 批进入，每批 2 架，两批间隔分别为 20 秒和 40 秒，从 30 度北 120 度东空域向东飞行，蓝方 1 架预警机在 120 公里外警戒，仿真 180 秒",
         "duration_sec": 180.0,
         "platforms": [
@@ -1283,7 +1283,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近",
         "duration_sec": 240.0,
         "platforms": [
@@ -1403,7 +1403,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 2 辆火箭炮在 34 度北 119 度东，蓝方 1 个指挥所在 25 公里外，射程 30 公里，仿真 300 秒",
         "duration_sec": 300.0,
         "platforms": [
@@ -1515,7 +1515,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方航空母舰在 28 度北 125 度东海域巡逻，蓝方战斗机在 100 公里外接近",
         "duration_sec": 300.0,
         "platforms": [
@@ -1622,7 +1622,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方反辐射无人机巡逻，蓝方雷达站驻守",
         "duration_sec": 300.0,
         "platforms": [
@@ -1749,7 +1749,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 1 辆战术弹道导弹发射车在 34 度北 119 度东，射程 300 公里；蓝方 1 个指挥所在正东 280 公里外，仿真 300 秒",
         "duration_sec": 300.0,
         "platforms": [
@@ -1864,7 +1864,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方反坦克导弹发射车在 34 度北 119 度东，蓝方指挥所在正东 3 公里外，仿真 120 秒",
         "duration_sec": 120.0,
         "platforms": [
@@ -1981,7 +1981,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方电子对抗站和蓝方预警机",
         "duration_sec": 120.0,
         "platforms": [
@@ -2101,7 +2101,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 1 颗地球同步通信卫星定点在 110 度东上空，蓝方 1 个指挥所在 1 度北 110 度东，仿真 1800 秒",
         "duration_sec": 1800.0,
         "platforms": [
@@ -2201,7 +2201,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 1 艘电子侦察船在 30 度北 122 度东，蓝方 1 艘驱逐舰在 30 度北 123 度东，仿真 120 秒",
         "duration_sec": 120.0,
         "platforms": [
@@ -2304,7 +2304,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方装甲营和蓝方机步连在不同位置部署，进行模拟",
         "duration_sec": 180.0,
         "platforms": [
@@ -2432,7 +2432,7 @@
       },
       "statics": [],
       "contract": {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": "红方 2 架歼-20 在 34 度北 119.6 度东空域巡逻，蓝方 2 架 F-35A 从 30 公里外接近",
         "duration_sec": 240.0,
         "platforms": [

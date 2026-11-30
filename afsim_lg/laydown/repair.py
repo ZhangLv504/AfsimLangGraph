@@ -4,7 +4,7 @@ from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.issues import issue_prompt
 from afsim_lg.issues import Issue
 import json
-from afsim_lg.laydown.schema import PlatformSpec
+from afsim_lg.laydown.schema import PLATFORM_FIELDS, export_v1_subset
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.issues import patch_context
 from afsim_lg.issues import issues_from_attempt
@@ -176,7 +176,7 @@ def _apply_patch(laydown: Laydown, patch: dict) -> tuple[Laydown | None, str]:
         if not isinstance(changes, dict) or not changes:
             return None, f"{name} 的补丁没有 set"
         for field, value in changes.items():
-            if field not in PlatformSpec.model_fields:
+            if field not in PLATFORM_FIELDS:
                 return None, f"未知平台字段 {field}"
             platforms[name][field] = value
     for name in remove:
@@ -216,7 +216,7 @@ def _repair_laydown(
     failure = issue_prompt(issue_list) if issue_list else brief
     context = patch_context(laydown, issue_list) if issue_list else {}
     if not context:
-        context = laydown.model_dump()
+        context = export_v1_subset(laydown)
     patch_prompt = (
         f"【用户想定】\n{requirement}\n\n"
         f"【失败项】\n{failure}\n\n"
@@ -224,7 +224,7 @@ def _repair_laydown(
     )
     full_prompt = (
         f"【用户想定】\n{requirement}\n\n"
-        f"【上一次的部署结构】\n{laydown.model_dump_json(indent=1)}\n\n"
+        f"【上一次的部署结构】\n{json.dumps(export_v1_subset(laydown), ensure_ascii=False, indent=1)}\n\n"
         f"【失败原因】\n{brief}"
     )
     try:

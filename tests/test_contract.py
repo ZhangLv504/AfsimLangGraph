@@ -60,10 +60,11 @@ def test_manifest_schema_version_defaults_old_reports_to_v1():
     """旧 manifest 没有版本号时按 v1 读取。"""
     assert manifest_schema_version({}) == 1
     assert manifest_schema_version({"schema_version": 1}) == 1
+    assert manifest_schema_version({"schema_version": 2}) == 2
 
 
 def test_manifest_schema_version_rejects_invalid_values():
     """显式版本号必须是整数，不能把布尔值或字符串当版本。"""
-    for value in (True, "1", 1.0, None):
+    for value in (True, "1", 1.0, None, 3):
         with pytest.raises(ValueError):
             manifest_schema_version({"schema_version": value})

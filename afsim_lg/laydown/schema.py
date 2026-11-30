@@ -1,27 +1,28 @@
-"""兵力部署态：结构与确定性渲染。
+"""兵力部署态 v2：域判别平台、组件引用与一等关系实体。"""
 
-部署态想定的结构高度模式化——每方若干平台，每个平台落在某个空间域，
-带一条航路和一组装备。让模型直接写 AFSIM 代码时，7B 会在块闭合、组件
-挂载、类型引用上反复出错；这里把“写代码”换成“填槽位”，代码由模板按
-已验证的构件拼出来，模型只负责给出平台、位置、装备这些语义信息。
-"""
+from __future__ import annotations
 
+import copy
+import json
 import re
-from typing import Literal
+from collections.abc import Mapping
+from typing import Annotated, Any, Literal, Union, get_args
 
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import core_schema
 
 from afsim_lg import SCHEMA_VERSION
 from afsim_lg.domain.tactics import BehaviorRule, MemberSlot, UnmappedBehavior
 
 Side = Literal["red", "blue", "green", "white"]
-# space 是第 5 个域：卫星没有航路，初态由 `orbit_*` 与星下点决定
 Domain = Literal["air", "ground", "surface", "subsurface", "space"]
-# 探测/侦察/干扰/通信是态势层构件，aam/sam 是导弹火力构件，
-# gun 是直瞄火炮（坦克/步战车），artillery 是管式间瞄火炮（自行火炮/榴弹炮），
-# rocket 是多管火箭炮，mortar 是迫击炮（maximum_ordinate 射表），
-# spaa 是自行高炮（直线弹丸 + 1 s 连射），atgm 是反坦克导弹（近炸引信），
-# arm 是反辐射导弹（被动导引头）
 Equipment = Literal[
     "radar",
     "eoir",
@@ -40,14 +41,77 @@ Equipment = Literal[
     "tbm",
 ]
 
-# 单个平台声明的实例上限。早期取 24，会把“30 架战斗机”截成 24；
-# 抬到 200 后仍能挡住模型把“营/连”误读成架次后生成上万条实例。
 MAX_PLATFORM_COUNT = 200
-# 波次间隔上限：24 小时。需求里的分钟/小时先换算成秒再校验。
 MAX_WAVE_INTERVAL_SEC = 86400.0
-# 卫星圆轨道的默认参数：需求没点名时用这两个值，不让模型自己编
 DEFAULT_ORBIT_ALT_KM = 550.0
 DEFAULT_ORBIT_INCL_DEG = 90.0
+
+
+class ComponentRef(str):
+    """按 family 兼容旧装备字符串，同时承载注册表变体与参数。"""
+
+    def __new__(
+        cls,
+        family: str,
+        variant: str | None = None,
+        params: Mapping[str, Any] | None = None,
+    ):
+        if family not in get_args(Equipment):
+            raise ValueError(f"未知装备族：{family}")
+        if variant is not None and (not isinstance(variant, str) or not variant):
+            raise ValueError("variant 必须是非空字符串")
+        if params is not None and not isinstance(params, Mapping):
+            raise ValueError("组件参数必须是对象")
+        values = dict(params or {})
+        if not all(isinstance(key, str) for key in values):
+            raise ValueError("组件参数名必须是字符串")
+        try:
+            json.dumps(values, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("组件参数必须是有限 JSON 值") from exc
+        obj = super().__new__(cls, family)
+        obj.variant = variant
+        obj.params = values
+        return obj
+
+    @property
+    def family(self) -> str:
+        return str(self)
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source_type, handler):
+        def validate(value):
+            if isinstance(value, cls):
+                return value
+            if isinstance(value, str):
+                return cls(value)
+            if isinstance(value, Mapping):
+                return cls(
+                    value.get("family"),
+                    value.get("variant"),
+                    value.get("params"),
+                )
+            raise ValueError("装备必须是 family 字符串或 ComponentRef 对象")
+
+        return core_schema.no_info_plain_validator_function(validate)
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema, handler):
+        return {
+            "anyOf": [
+                {"type": "string", "enum": list(get_args(Equipment))},
+                {
+                    "type": "object",
+                    "properties": {
+                        "family": {"type": "string", "enum": list(get_args(Equipment))},
+                        "variant": {"type": "string"},
+                        "params": {"type": "object"},
+                    },
+                    "required": ["family"],
+                    "additionalProperties": False,
+                },
+            ]
+        }
 
 
 class Waypoint(BaseModel):
@@ -55,116 +119,160 @@ class Waypoint(BaseModel):
 
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
-    # 下限放到 -1000 m：潜艇的“水下 120 米”是正常需求，原来的 -100 会把
-    # 整份结构判非法（解析 0 次尝试就失败），而不是当成一个深度值
     alt_m: float = Field(default=0.0, ge=-1000, le=40000)
-    # 只有首点必须给速度，后续点留空表示沿用上一段
     speed_kts: float | None = Field(default=None, ge=0, le=3000)
 
 
 class RelativePlacement(BaseModel):
-    """相对参照平台的部署位置。
-
-    需求里的“东北方向 100 公里”“相距 50 公里”“从 100 公里外接近”都是
-    相对关系。模型自己编绝对坐标会把这类语义丢掉，所以这里只让它填
-    方位角与距离，坐标由渲染层按大圆公式算出来。
-    """
+    """相对参照平台的部署位置。"""
 
     anchor: str
-    # 0 度为正北，顺时针；90 度为正东
     bearing_deg: float = Field(ge=0, lt=360)
     distance_km: float = Field(gt=0, le=2000)
 
 
-class PlatformSpec(BaseModel):
-    """一个平台（或一组同型平台）的部署信息。"""
+class WaveFields(BaseModel):
+    """所有域共用的分批入场字段。"""
 
-    name: str
-    side: Side
-    # 角色决定域、必备装备与飞行包线；解析后按 roles.py 补齐与纠偏
-    role: str | None = None
-    # 具体机型（歼-20 / F-35A），决定雷达特征与更精确的包线；
-    # 机型比角色更具体，解析后由 platforms.py 反推 role 并覆盖包线
-    model: str | None = None
-    domain: Domain = "air"
-    count: int = Field(default=1, ge=1, le=MAX_PLATFORM_COUNT)
-    # 绝对朝向（0=正北，顺时针）。只在水面/地面静止平台或需求明确写“朝北”时
-    # 使用；有航路的平台由首段方向决定朝向，这里留空即可。
-    heading_deg: float | None = Field(default=None, ge=0, lt=360)
-    # 波次：count 是总数，wave_count 是批数；每批 = ceil(count / 批数)
     wave_count: int = Field(default=1, ge=1, le=12)
     wave_interval_sec: float = Field(default=0.0, ge=0, le=MAX_WAVE_INTERVAL_SEC)
-    # 逐批间隔（相邻两批各一项，共 wave_count-1 项）；为空时用固定的 wave_interval_sec
     wave_intervals: list[float] = Field(default_factory=list, max_length=11)
-    # 首批入场时刻（“第 1 批 30 秒入场”）；0 表示仿真开始即入场
     wave_start_sec: float = Field(default=0.0, ge=0.0, le=86400.0)
-    # 航路为空时按单点部署；heading_deg 有值时会渲染 heading 命令
-    route: list[Waypoint] = Field(default_factory=list)
-    # 轨道参数（只对 space 域生效）：圆轨道高度与倾角。星下点取 route[0] 的经纬度；
-    # 这两个标量刻意不做嵌套对象——7B 填两个数比填一层结构稳。
-    orbit_alt_km: float = Field(default=DEFAULT_ORBIT_ALT_KM, ge=150.0, le=40000.0)
-    orbit_incl_deg: float = Field(
-        default=DEFAULT_ORBIT_INCL_DEG, ge=0.0, le=180.0
-    )
-    # 偏心率：0 是圆轨道；需求写“偏心率 0.1”或给了远地点高度时才有值。
-    # 圆轨道场景下它恒为 0，渲染层据此走圆轨道初速（不动 90% 的既有场景）。
-    orbit_ecc: float = Field(default=0.0, ge=0.0, le=0.9)
-    # 远地点高度：与 orbit_alt_km（此时按近地点解释）一起决定半长轴与偏心率
-    orbit_apo_alt_km: float | None = Field(default=None, gt=0, le=40000)
-    # 两行根数原文（两行，各 69 字符）。有值时改用 NORAD mover，
-    # 星下点由 TLE 历元与根数决定，不再接受需求里的“某地上空”
-    orbit_tle: list[str] = Field(default_factory=list, max_length=2)
-    # 单次切向变轨：时刻与速度增量。空表示不机动
-    orbit_burn_sec: float | None = Field(default=None, ge=0, le=86400)
-    orbit_burn_dv_mps: float | None = Field(default=None, gt=0, le=3000)
-    equipment: list[Equipment] = Field(default_factory=list)
-    # 是否作为指挥节点加入通信网络；有 comm 需求的阵营至少开一个
-    commander: bool = False
-    # 火力参数：需求写“N 枚”“射程 N 公里”时填；默认 2 枚、12 km 交战门限
-    weapon_quantity: int = Field(default=2, ge=1, le=48)
-    weapon_range_km: float | None = Field(default=None, gt=0, le=500)
-    # 挂架深度：一次挂多少枚。总弹量大于它时会分成多轮“打空 → 装填”
-    magazine_depth: int = Field(default=2, ge=1, le=24)
-    # 每次装填补几枚；不填时与挂架深度一致。填得比挂架深就是“打 2 装 3”
-    reload_increment: int | None = Field(default=None, ge=1, le=24)
-    # 相对参照平台部署；给了它就用算出来的首点覆盖 route[0] 的位置
-    relative: RelativePlacement | None = None
-    # 编制：需求写“N 个营下辖 M 个连、每连 K 辆”时由解析层填。本字段只描述
-    # 内部结构，不改变总数（总数在 count），渲染层据此生成 command_chain
-    org_unit: str | None = None
-    # 每个营下辖的连数；无营级编制时为 0
-    org_companies: int = Field(default=0, ge=0, le=64)
-    # 每个旅/团下辖的营数；无旅级编制时为 0（营—连两级链）
-    org_battalions: int = Field(default=0, ge=0, le=64)
-    # 每个连的实例数；>0 时生成指挥链（0 表示不分连）
-    org_per_unit: int = Field(default=0, ge=0, le=MAX_PLATFORM_COUNT)
-    # 同型多平台的展开间隔，0 表示完全重合（会被验收判为编队缺失）
-    spacing_km: float = Field(default=1.0, ge=0, le=200)
-    spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
-    # 实例级编队槽位；空表示未声明，Stage 1 可按长机/僚机确定性补全
-    member_roles: list[MemberSlot] = Field(default_factory=list)
-    # 定性高度剖面；low 只表示低空近似，不代表地形遮蔽
-    altitude_profile: Literal["low", "medium", "high"] | None = None
-
-    @field_validator("equipment")
-    @classmethod
-    def dedupe_equipment(cls, value: list[str]) -> list[str]:
-        """去掉重复装备，保持声明顺序，避免生成重复组件。"""
-        return list(dict.fromkeys(value))
 
     @field_validator("wave_intervals")
     @classmethod
     def clamp_wave_intervals(cls, value: list[float]) -> list[float]:
-        """逐批间隔限定在 0–24 小时；越界项不可用，直接丢掉退回固定间隔。"""
         return [item for item in value if 0.0 <= item <= MAX_WAVE_INTERVAL_SEC]
+
+
+class WeaponLoadout(BaseModel):
+    """火力平台的载弹、射程与装填字段。"""
+
+    weapon_quantity: int = Field(default=2, ge=1, le=48)
+    weapon_range_km: float | None = Field(default=None, gt=0, le=500)
+    magazine_depth: int = Field(default=2, ge=1, le=24)
+    reload_increment: int | None = Field(default=None, ge=1, le=24)
+
+
+class GroundOrgFields(BaseModel):
+    """地面平台的内部编制字段。"""
+
+    org_unit: str | None = None
+    org_companies: int = Field(default=0, ge=0, le=64)
+    org_battalions: int = Field(default=0, ge=0, le=64)
+    org_per_unit: int = Field(default=0, ge=0, le=MAX_PLATFORM_COUNT)
+
+
+class SpaceFields(BaseModel):
+    """卫星轨道与单次变轨字段。"""
+
+    orbit_alt_km: float = Field(default=DEFAULT_ORBIT_ALT_KM, ge=150.0, le=40000.0)
+    orbit_incl_deg: float = Field(default=DEFAULT_ORBIT_INCL_DEG, ge=0.0, le=180.0)
+    orbit_ecc: float = Field(default=0.0, ge=0.0, le=0.9)
+    orbit_apo_alt_km: float | None = Field(default=None, gt=0, le=40000)
+    orbit_tle: list[str] = Field(default_factory=list, max_length=2)
+    orbit_burn_sec: float | None = Field(default=None, ge=0, le=86400)
+    orbit_burn_dv_mps: float | None = Field(default=None, gt=0, le=3000)
+
+
+_DOMAIN_DEFAULTS: dict[str, Any] = {
+    "org_unit": None,
+    "org_companies": 0,
+    "org_battalions": 0,
+    "org_per_unit": 0,
+    "orbit_alt_km": DEFAULT_ORBIT_ALT_KM,
+    "orbit_incl_deg": DEFAULT_ORBIT_INCL_DEG,
+    "orbit_ecc": 0.0,
+    "orbit_apo_alt_km": None,
+    "orbit_tle": [],
+    "orbit_burn_sec": None,
+    "orbit_burn_dv_mps": None,
+}
+
+
+class PlatformSpec(BaseModel):
+    """平台公共字段；直接构造时按 domain 分派到具体域模型。"""
+
+    name: str
+    side: Side
+    role: str | None = None
+    model: str | None = None
+    domain: Domain = "air"
+    count: int = Field(default=1, ge=1, le=MAX_PLATFORM_COUNT)
+    heading_deg: float | None = Field(default=None, ge=0, lt=360)
+    route: list[Waypoint] = Field(default_factory=list)
+    equipment: list[ComponentRef] = Field(default_factory=list)
+    commander: bool = False
+    relative: RelativePlacement | None = None
+    spacing_km: float = Field(default=1.0, ge=0, le=200)
+    spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
+    member_roles: list[MemberSlot] = Field(default_factory=list)
+    altitude_profile: Literal["low", "medium", "high"] | None = None
+    _compat_values: dict[str, Any] = PrivateAttr(default_factory=dict)
+
+    def __new__(cls, **kwargs):
+        if cls is PlatformSpec:
+            return object.__new__(_platform_class(kwargs.get("domain", "air")))
+        return object.__new__(cls)
+
+    def __getattr__(self, name: str):
+        if name in _DOMAIN_DEFAULTS:
+            values = getattr(self, "_compat_values", {})
+            return copy.deepcopy(values.get(name, _DOMAIN_DEFAULTS[name]))
+        return super().__getattr__(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in _DOMAIN_DEFAULTS and name not in type(self).model_fields:
+            getattr(self, "_compat_values")[name] = value
+            return
+        if name == "domain" and hasattr(self, "domain") and value != self.domain:
+            data = self.model_dump()
+            data.update(getattr(self, "_compat_values", {}))
+            data["domain"] = value
+            replacement = _platform_class(value).model_validate(data)
+            self.__dict__ = replacement.__dict__
+            self.__pydantic_fields_set__ = replacement.__pydantic_fields_set__
+            self.__pydantic_extra__ = replacement.__pydantic_extra__
+            self.__pydantic_private__ = replacement.__pydantic_private__
+            self.__class__ = type(replacement)
+            return
+        super().__setattr__(name, value)
+
+    @field_validator("equipment", mode="before")
+    @classmethod
+    def normalize_equipment(cls, value):
+        if value is None:
+            return []
+        normalized = [
+            item
+            if isinstance(item, ComponentRef)
+            else ComponentRef(
+                item.get("family"), item.get("variant"), item.get("params")
+            )
+            if isinstance(item, Mapping)
+            else ComponentRef(item)
+            for item in value
+        ]
+        return list(dict.fromkeys(normalized))
+
+    @field_serializer("equipment")
+    def serialize_equipment(self, value):
+        result = []
+        for item in value:
+            if isinstance(item, ComponentRef) and (item.variant or item.params):
+                result.append(
+                    {
+                        "family": item.family,
+                        "variant": item.variant,
+                        "params": item.params,
+                    }
+                )
+            else:
+                result.append(str(item))
+        return result
 
     @model_validator(mode="after")
     def strip_duplicate_index(self) -> "PlatformSpec":
-        """把 `red_fighter_1` + count=2 这类写法还原成 `red_fighter`。
-
-        模型常把“第一架”的名字连同数量一起给，直接编号会得到
-        `red_fighter_1_1`。多平台时统一剥掉尾部序号，实例名由渲染层生成。
-        """
         if self.count > 1:
             match = re.fullmatch(r"(.+?)_\d+", self.name)
             if match:
@@ -172,36 +280,190 @@ class PlatformSpec(BaseModel):
         return self
 
 
+class AirPlatformSpec(PlatformSpec, WaveFields, WeaponLoadout):
+    domain: Literal["air"] = "air"
+
+
+class GroundPlatformSpec(PlatformSpec, WaveFields, WeaponLoadout, GroundOrgFields):
+    domain: Literal["ground"] = "ground"
+
+
+class SurfacePlatformSpec(PlatformSpec, WaveFields, WeaponLoadout):
+    domain: Literal["surface"] = "surface"
+
+
+class SubsurfacePlatformSpec(PlatformSpec, WaveFields, WeaponLoadout):
+    domain: Literal["subsurface"] = "subsurface"
+
+
+class SpacePlatformSpec(PlatformSpec, WaveFields, WeaponLoadout, SpaceFields):
+    domain: Literal["space"] = "space"
+
+
+_PLATFORM_CLASSES: dict[str, type[PlatformSpec]] = {
+    "air": AirPlatformSpec,
+    "ground": GroundPlatformSpec,
+    "surface": SurfacePlatformSpec,
+    "subsurface": SubsurfacePlatformSpec,
+    "space": SpacePlatformSpec,
+}
+PLATFORM_FIELDS = frozenset(
+    field
+    for platform_class in _PLATFORM_CLASSES.values()
+    for field in platform_class.model_fields
+)
+
+
+def _platform_class(domain: str) -> type[PlatformSpec]:
+    return _PLATFORM_CLASSES.get(domain, AirPlatformSpec)
+
+
+PlatformUnion = Annotated[
+    Union[
+        AirPlatformSpec,
+        GroundPlatformSpec,
+        SurfacePlatformSpec,
+        SubsurfacePlatformSpec,
+        SpacePlatformSpec,
+    ],
+    Field(discriminator="domain"),
+]
+
+
+class GeoPoint(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class CircleArea(BaseModel):
+    shape: Literal["circle"] = "circle"
+    center: GeoPoint
+    radius_km: float = Field(gt=0, le=2000)
+
+
+class PolygonArea(BaseModel):
+    shape: Literal["polygon"] = "polygon"
+    points: list[GeoPoint] = Field(min_length=3)
+
+
+AreaGeometry = Annotated[Union[CircleArea, PolygonArea], Field(discriminator="shape")]
+
+
+class GroupSpec(BaseModel):
+    """编组或编队；成员可引用平台声明或展开后的实例名。"""
+
+    name: str
+    members: list[str] = Field(min_length=1)
+    leader: str | None = None
+    formation: Literal["line", "column", "wedge", "echelon", "free"] = "free"
+    spacing_km: float = Field(default=1.0, ge=0, le=200)
+    spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
+    source: Literal["explicit", "derived"] = "explicit"
+
+    @model_validator(mode="after")
+    def validate_leader(self) -> "GroupSpec":
+        if self.leader is not None and self.leader not in self.members:
+            raise ValueError("group.leader 必须包含在 members 中")
+        return self
+
+
+class NetworkSpec(BaseModel):
+    """通信网或指挥链。"""
+
+    name: str
+    members: list[str] = Field(min_length=1)
+    kind: Literal["datalink", "command_chain"] = "datalink"
+    commander: str | None = None
+    source: Literal["explicit", "derived"] = "explicit"
+
+    @model_validator(mode="after")
+    def validate_commander(self) -> "NetworkSpec":
+        if self.commander is not None and self.commander not in self.members:
+            raise ValueError("network.commander 必须包含在 members 中")
+        return self
+
+
+class AreaSpec(BaseModel):
+    """任务区、巡逻区或禁区。"""
+
+    name: str
+    kind: Literal["mission", "patrol", "no_fly"] = "mission"
+    geometry: AreaGeometry
+    source: Literal["explicit", "derived"] = "explicit"
+
+
+class MissionSpec(BaseModel):
+    """任务实体；执行者可引用平台或 group，目标可引用平台或 group。"""
+
+    name: str
+    executors: list[str] = Field(min_length=1)
+    target: str | None = None
+    area: str | None = None
+    start_sec: float | None = Field(default=None, ge=0, le=86400)
+    end_sec: float | None = Field(default=None, ge=0, le=86400)
+    source: Literal["explicit", "derived"] = "explicit"
+
+    @model_validator(mode="after")
+    def validate_window(self) -> "MissionSpec":
+        if self.start_sec is not None and self.end_sec is not None and self.end_sec < self.start_sec:
+            raise ValueError("mission.end_sec 不能早于 start_sec")
+        return self
+
+
+def migrate_v1_to_v2(value: Any) -> dict:
+    """复制并升级 v1/v2 输入；不修改调用方对象。"""
+    if isinstance(value, BaseModel):
+        value = value.model_dump()
+    if not isinstance(value, Mapping):
+        raise ValueError("Laydown 必须是 JSON 对象")
+    data = copy.deepcopy(dict(value))
+    version = data.get("schema_version", 1)
+    if isinstance(version, bool) or not isinstance(version, int) or version not in {1, 2}:
+        raise ValueError(f"不支持的 Laydown schema_version：{version!r}")
+    data["schema_version"] = SCHEMA_VERSION
+    for platform in data.get("platforms") or []:
+        if isinstance(platform, Mapping):
+            platform.setdefault("domain", "air")
+    return data
+
+
+def platform_instance_names(platform: PlatformSpec) -> list[str]:
+    per_wave = -(-platform.count // platform.wave_count) if platform.wave_count > 1 else platform.count
+    total = per_wave * platform.wave_count
+    if total == 1:
+        return [platform.name]
+    return [f"{platform.name}_{index}" for index in range(1, total + 1)]
+
+
 class Laydown(BaseModel):
-    """一次部署态想定的完整描述。"""
+    """一次部署态想定的唯一事实源。"""
 
     schema_version: int = Field(default=SCHEMA_VERSION, ge=1, le=SCHEMA_VERSION)
     scenario: str = ""
     duration_sec: float = Field(default=300.0, gt=0)
-    # 所有雷达的工作频率，干扰机按这个频率对准，保证干扰真能生效
     radar_frequency_mhz: float = Field(default=9000.0, gt=0)
-    # 需求写明探测距离时用它替换模板默认的 80 nm
     radar_range_km: float | None = Field(default=None, gt=0, le=1000)
-    platforms: list[PlatformSpec] = Field(default_factory=list)
-    # 受控战术行为与未映射残差；默认空保证既有部署态快照不变
+    platforms: list[PlatformUnion] = Field(default_factory=list)
     behaviors: list[BehaviorRule] = Field(default_factory=list)
     unmapped_behaviors: list[UnmappedBehavior] = Field(default_factory=list)
-    # 结构归一化的痕迹（例如把重叠的敌对平台按默认间隔摆开），供报告追溯
+    groups: list[GroupSpec] = Field(default_factory=list)
+    networks: list[NetworkSpec] = Field(default_factory=list)
+    areas: list[AreaSpec] = Field(default_factory=list)
+    missions: list[MissionSpec] = Field(default_factory=list)
     auto_notes: list[str] = Field(default_factory=list)
     _decision_log: object | None = PrivateAttr(default=None)
 
+    @model_validator(mode="before")
+    @classmethod
+    def upgrade_input(cls, value):
+        return migrate_v1_to_v2(value)
+
     @property
     def sides(self) -> list[str]:
-        """想定里出现的阵营，按首次声明顺序。"""
         return list(dict.fromkeys(p.side for p in self.platforms))
 
     @model_validator(mode="after")
-    def normalize_anchors(self) -> "Laydown":
-        """把 `relative.anchor` 里带序号的名字还原成声明名。
-
-        模型常把参照写成 `red_fighter_1`（它以为那是第一架），而声明名在
-        多平台时会被剥成 `red_fighter`，不还原就会找不到锚点。
-        """
+    def normalize_anchors_and_entities(self) -> "Laydown":
         names = {platform.name for platform in self.platforms}
         for platform in self.platforms:
             relative = platform.relative
@@ -209,12 +471,130 @@ class Laydown(BaseModel):
                 base = re.sub(r"_\d+$", "", relative.anchor)
                 if base in names:
                     relative.anchor = base
+        self.validate_entities()
         return self
 
+    def validate_entities(self) -> None:
+        platform_names = {
+            name
+            for platform in self.platforms
+            for name in (platform.name, *platform_instance_names(platform))
+        }
+        for field in ("groups", "networks", "areas", "missions"):
+            values = getattr(self, field)
+            names = [item.name for item in values]
+            if len(names) != len(set(names)):
+                raise ValueError(f"{field} 存在重名实体")
+        group_names = {item.name for item in self.groups}
+        area_names = {item.name for item in self.areas}
+        for group in self.groups:
+            missing = set(group.members) - platform_names
+            if missing:
+                raise ValueError(f"group.{group.name} 引用未知平台：{sorted(missing)}")
+        for network in self.networks:
+            missing = set(network.members) - platform_names
+            if missing:
+                raise ValueError(f"network.{network.name} 引用未知平台：{sorted(missing)}")
+        for mission in self.missions:
+            selectable = platform_names | group_names
+            missing = set(mission.executors) - selectable
+            if missing:
+                raise ValueError(f"mission.{mission.name} 引用未知执行者：{sorted(missing)}")
+            if mission.target is not None and mission.target not in selectable:
+                raise ValueError(f"mission.{mission.name} 引用未知目标：{mission.target}")
+            if mission.area is not None and mission.area not in area_names:
+                raise ValueError(f"mission.{mission.name} 引用未知区域：{mission.area}")
+
     def of_side(self, side: str) -> list[PlatformSpec]:
-        """取某一方的全部平台。"""
         return [p for p in self.platforms if p.side == side]
 
     def has_equipment(self, side: str, item: str) -> bool:
-        """某一方是否装备了某类装备。"""
         return any(item in p.equipment for p in self.of_side(side))
+
+    def entity_summary(self) -> dict[str, int]:
+        return {
+            "groups": len(self.groups),
+            "networks": len(self.networks),
+            "areas": len(self.areas),
+            "missions": len(self.missions),
+        }
+
+    def export_v1_subset(self) -> dict:
+        """导出旧字段集合；显式组件变体保留为兼容对象。"""
+        data = self.model_dump()
+        platforms = []
+        for platform, dumped in zip(self.platforms, data["platforms"]):
+            item = dict(dumped)
+            for name, default in _DOMAIN_DEFAULTS.items():
+                item.setdefault(name, copy.deepcopy(default))
+            platforms.append(item)
+        return {
+            "schema_version": 1,
+            "scenario": data["scenario"],
+            "duration_sec": data["duration_sec"],
+            "radar_frequency_mhz": data["radar_frequency_mhz"],
+            "radar_range_km": data["radar_range_km"],
+            "platforms": platforms,
+            "behaviors": data["behaviors"],
+            "unmapped_behaviors": data["unmapped_behaviors"],
+            "auto_notes": data["auto_notes"],
+        }
+
+    @classmethod
+    def model_input_json_schema(cls) -> dict:
+        """模型仍看到 v1 平铺字段，不开放 v2 新实体。"""
+        schema = copy.deepcopy(cls.model_json_schema())
+        properties = schema["properties"]
+        properties.pop("schema_version", None)
+        for name in ("groups", "networks", "areas", "missions"):
+            properties.pop(name, None)
+        items = properties["platforms"]["items"]
+        refs = [item["$ref"] for item in items.get("oneOf", []) if "$ref" in item]
+        merged: dict[str, Any] = {"type": "object", "properties": {}}
+        for ref in refs:
+            definition = schema.get("$defs", {}).get(ref.rsplit("/", 1)[-1], {})
+            merged["properties"].update(definition.get("properties", {}))
+        merged["properties"]["equipment"] = {
+            "type": "array",
+            "items": {"type": "string", "enum": list(get_args(Equipment))},
+        }
+        merged["properties"]["domain"] = {
+            "type": "string", "enum": list(get_args(Domain)), "default": "air"
+        }
+        merged["required"] = ["name", "side"]
+        merged["additionalProperties"] = False
+        properties["platforms"]["items"] = merged
+        schema["additionalProperties"] = False
+
+        definitions = schema.get("$defs", {})
+        needed: set[str] = set()
+
+        def collect_refs(node) -> None:
+            if isinstance(node, dict):
+                ref = node.get("$ref")
+                if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                    needed.add(ref.rsplit("/", 1)[-1])
+                for value in node.values():
+                    collect_refs(value)
+            elif isinstance(node, list):
+                for value in node:
+                    collect_refs(value)
+
+        collect_refs({key: value for key, value in schema.items() if key != "$defs"})
+        pending = list(needed)
+        processed: set[str] = set()
+        while pending:
+            name = pending.pop()
+            if name in processed:
+                continue
+            processed.add(name)
+            before = set(needed)
+            collect_refs(definitions.get(name, {}))
+            pending.extend(needed - before)
+        if definitions:
+            schema["$defs"] = {key: value for key, value in definitions.items() if key in needed}
+        return schema
+
+
+def export_v1_subset(laydown: Laydown) -> dict:
+    return laydown.export_v1_subset()

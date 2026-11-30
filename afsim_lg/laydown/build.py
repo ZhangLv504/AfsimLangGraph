@@ -634,6 +634,10 @@ def _contract_of(laydown: Laydown) -> ScenarioContract:
     return ScenarioContract.from_laydown(laydown)
 
 
+def _laydown_summary(laydown: Laydown) -> dict:
+    return {"schema_version": laydown.schema_version, **laydown.entity_summary()}
+
+
 def _spec_failure_report(
     requirement: str,
     run_id: str,
@@ -653,6 +657,10 @@ def _spec_failure_report(
         "status": "failed",
         "parse_error": "",
         "laydown": Laydown(scenario=requirement.strip()[:100]).model_dump(),
+        "laydown_summary": {
+            "schema_version": SCHEMA_VERSION, "groups": 0, "networks": 0,
+            "areas": 0, "missions": 0,
+        },
         "decisions": {"version": 1, "passes": []},
         "behavior": {},
         "contract": {},
@@ -745,6 +753,7 @@ def deploy(
             "status": "failed",
             "parse_error": "",
             "laydown": laydown.model_dump(),
+            "laydown_summary": _laydown_summary(laydown),
             "decisions": _decisions(laydown),
             "behavior": behavior,
             "contract": {},
@@ -826,7 +835,8 @@ def deploy(
             "status": "failed",
             "parse_error": parse_error,
             "laydown": laydown.model_dump(),
-        "decisions": _decisions(laydown),
+            "laydown_summary": _laydown_summary(laydown),
+            "decisions": _decisions(laydown),
             "behavior": behavior,
             "contract": {},
             "mission": {"ok": False, "errors": [parse_error]},
@@ -958,6 +968,7 @@ def deploy(
         "status": status,
         "parse_error": parse_error,
         "laydown": laydown.model_dump(),
+        "laydown_summary": _laydown_summary(laydown),
         "decisions": _decisions(laydown),
         "behavior": attempt["behavior"],
         "behavior_residual": (

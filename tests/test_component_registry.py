@@ -19,6 +19,8 @@ def test_registry_contains_all_equipment_families_and_valid_evidence():
     assert expected <= set(_REGISTRY)
     assert validate_registry(get_settings().project_root) == []
     assert default_for("aam", "air").key == "aam"
+    assert default_for("atgm", "air").key == "atgm"
+    assert default_for("atgm", "ground").key == "atgm"
     with pytest.raises(KeyError, match="不支持域"):
         default_for("aam", "ground")
 

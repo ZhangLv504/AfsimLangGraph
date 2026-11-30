@@ -6,6 +6,24 @@
 """
 
 from afsim_lg.laydown.render import render, type_name
-from afsim_lg.laydown.schema import PlatformSpec, Waypoint, Laydown
+from afsim_lg.laydown.schema import (
+    AreaSpec,
+    CircleArea,
+    ComponentRef,
+    GeoPoint,
+    GroupSpec,
+    Laydown,
+    MissionSpec,
+    NetworkSpec,
+    PlatformSpec,
+    PolygonArea,
+    Waypoint,
+    export_v1_subset,
+    migrate_v1_to_v2,
+)
 
-__all__ = ["render", "type_name", "Laydown", "PlatformSpec", "Waypoint"]
+__all__ = [
+    "render", "type_name", "Laydown", "PlatformSpec", "Waypoint", "ComponentRef",
+    "GroupSpec", "NetworkSpec", "AreaSpec", "CircleArea", "PolygonArea", "GeoPoint",
+    "MissionSpec", "migrate_v1_to_v2", "export_v1_subset",
+]

@@ -33,7 +33,11 @@ class OllamaGateway:
             system,
             user,
             json_mode=True,
-            json_schema=schema.model_json_schema() if self._profile.native_json_schema else None,
+            json_schema=(
+                schema.model_input_json_schema()
+                if hasattr(schema, "model_input_json_schema")
+                else schema.model_json_schema()
+            ) if self._profile.native_json_schema else None,
             temperature=temperature,
             num_ctx=num_ctx,
             num_predict=num_predict,

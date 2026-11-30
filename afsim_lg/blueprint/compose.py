@@ -30,7 +30,7 @@ from afsim_lg.afsim_ir import (
     serialize_blueprint,
 )
 from afsim_lg.catalog import build as build_component
-from afsim_lg.catalog import default_for, get as get_component
+from afsim_lg.catalog import get as get_component
 from afsim_lg.blueprint import catalog
 from afsim_lg.blueprint.customer import CustomerComponent
 from afsim_lg.config import get_settings, render_mode
@@ -55,6 +55,7 @@ from afsim_lg.laydown.render import (
     _globals,
     _model_signature_name,
     _platform_instance,
+    build_platform_component,
     render_type_name,
     instance_creation_sec,
     instance_names,
@@ -108,28 +109,35 @@ def _scene_weapon_range(platform: PlatformSpec) -> float:
 
 def _component_for_slot(slot: str, platform: PlatformSpec, laydown: Laydown, controls=None) -> IRComponent:
     if slot in {"radar", "eoir", "esm", "jammer"}:
-        definition = default_for(slot, platform.domain)
-    else:
-        definition = get_component(slot)
-    if slot == "radar":
-        params = {
-            "range_km": _scene_radar_range(laydown, platform),
-            "frequency_mhz": laydown.radar_frequency_mhz,
-            "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
-            "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
-        }
-    elif slot == "esm":
-        params = {
-            "frequency_mhz": laydown.radar_frequency_mhz,
-            "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
-        }
-    elif slot == "jammer":
-        params = {
-            "frequency_mhz": laydown.radar_frequency_mhz,
-            "auto_start": platform.name
-            not in getattr(controls, "skip_static_jammer", frozenset()),
-        }
-    elif slot == "track_proc":
+        if slot == "radar":
+            params = {
+                "range_km": _scene_radar_range(laydown, platform),
+                "frequency_mhz": laydown.radar_frequency_mhz,
+                "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+                "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
+            }
+            protected = ("reports_side", "initially_on") if controls is not None else ()
+        elif slot == "esm":
+            params = {
+                "frequency_mhz": laydown.radar_frequency_mhz,
+                "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+            }
+            protected = ("reports_side",) if controls is not None else ()
+        elif slot == "jammer":
+            params = {
+                "frequency_mhz": laydown.radar_frequency_mhz,
+                "auto_start": platform.name
+                not in getattr(controls, "skip_static_jammer", frozenset()),
+            }
+            protected = ("auto_start",) if controls is not None else ()
+        else:
+            params = {}
+            protected = ()
+        return build_platform_component(
+            platform, slot, params, protected=protected
+        ).component
+    definition = get_component(slot)
+    if slot == "track_proc":
         params = {
             "side": platform.side,
             "reporting": "comm" in platform.equipment or platform.commander,
