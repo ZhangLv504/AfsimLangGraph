@@ -133,6 +133,18 @@ _EMCON_TIME_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:后|之后).{0,8}(?:开启|打开|恢复).{0,4}(?:雷达|radar)",
     re.IGNORECASE,
 )
+_EMCON_EXIT_RE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*(?:秒|s)|发现|探测|进入射程).{0,16}"
+    r"(?:后|之后).{0,10}(?:开启|打开|恢复|TurnOn)",
+    re.IGNORECASE,
+)
+
+
+def _has_emcon_exit_trigger(requirement: str) -> bool:
+    """判断 EMCON 需求是否写明了明确的退出静默触发条件。"""
+    return bool(
+        _EMCON_TIME_RE.search(requirement) or _EMCON_EXIT_RE.search(requirement)
+    )
 _MACRO_QUOTE_PATTERNS = {
     "low_alt_penetration": _LOW_ALT_RE,
     "targeted_attack": _TARGETED_ATTACK_RE,
@@ -282,24 +294,46 @@ def _fallback_payload(
             ]
             if positions:
                 quote_end = min(positions)
-        trigger = (
-            TriggerSpec(type="on_time", time_sec=float(timed.group(1)))
-            if timed
-            else TriggerSpec(
-                type="on_in_range",
-                target=Selector(kind="nearest_hostile", side=_opposite_side(side)),
+            rules.append(
+                BehaviorRule(
+                    id=f"emcon_ingress_{index}",
+                    source_quote=requirement[match.start() : quote_end],
+                    actor=Selector(kind="side", side=side),
+                    initial_state=["emcon_radar_off"],
+                    trigger=TriggerSpec(type="on_time", time_sec=float(timed.group(1))),
+                    macro_key="emcon_ingress",
+                )
             )
-        )
-        rules.append(
-            BehaviorRule(
-                id=f"emcon_ingress_{index}",
-                source_quote=requirement[match.start() : quote_end],
-                actor=Selector(kind="side", side=side),
-                initial_state=["emcon_radar_off"],
-                trigger=trigger,
-                macro_key="emcon_ingress",
+        elif not _has_emcon_exit_trigger(requirement):
+            # 未说明何时解除静默时按持续雷达静默近似，避免单机无友机/ESM 时
+            # 编造 on_in_range -> sensor_on 造成永久无法触发的死锁。
+            rules.append(
+                BehaviorRule(
+                    id=f"emcon_ingress_{index}",
+                    source_quote=requirement[match.start() : quote_end],
+                    actor=Selector(kind="side", side=side),
+                    initial_state=["emcon_radar_off"],
+                    trigger=TriggerSpec(type="on_start"),
+                    actions=[ActionSpec(op="sensor_off", sensor="radar")],
+                    macro_key="emcon_ingress",
+                    resolution="approximated",
+                    approximation_note="未说明何时解除静默，只能按持续雷达静默近似",
+                )
             )
-        )
+        else:
+            rules.append(
+                BehaviorRule(
+                    id=f"emcon_ingress_{index}",
+                    source_quote=requirement[match.start() : quote_end],
+                    actor=Selector(kind="side", side=side),
+                    initial_state=["emcon_radar_off"],
+                    trigger=TriggerSpec(
+                        type="on_in_range",
+                        target=Selector(kind="nearest_hostile", side=_opposite_side(side)),
+                    ),
+                    macro_key="emcon_ingress",
+                )
+            )
 
     for index, match in enumerate(_DYNAMIC_SEAD_RE.finditer(requirement), start=1):
         candidates = [
@@ -644,6 +678,18 @@ def _payload_problem(
                 )
             if rule.trigger.type == "on_time" and rule.trigger.time_sec is None:
                 raise ValueError(f"{rule.id}: on_time 缺少 time_sec")
+            if (
+                rule.macro_key == "emcon_ingress"
+                or "emcon_radar_off" in rule.initial_state
+            ) and not _has_emcon_exit_trigger(requirement):
+                if (
+                    any(action.op == "sensor_on" for action in rule.actions)
+                    or rule.trigger.type != "on_start"
+                ):
+                    raise ValueError(
+                        f"{rule.id}: 需求未说明何时解除静默，只能按持续雷达静默近似"
+                        "（trigger 必须为 on_start 且 actions 仅含 sensor_off，不得凭空添加 sensor_on）"
+                    )
             if rule.macro_key == "dynamic_sead_jamming":
                 if rule.trigger.type != "on_detect":
                     raise ValueError(f"{rule.id}: dynamic_sead_jamming 必须使用 on_detect")

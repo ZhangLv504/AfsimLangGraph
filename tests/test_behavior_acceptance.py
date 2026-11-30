@@ -359,6 +359,65 @@ def test_emcon_reports_insufficient_initial_and_trigger_evidence():
     assert "证据不足" in checks[0]["detail"]
 
 
+def sustained_emcon_rule():
+    return rule(
+        macro="emcon_ingress",
+        initial=("emcon_radar_off",),
+        trigger_type="on_start",
+        trigger_time=None,
+        actions=[SimpleNamespace(op="sensor_off", sensor="radar", target=None)],
+    )
+
+
+def test_sustained_emcon_accepts_initial_off_with_zero_detections_and_no_turn_on():
+    checks = evaluate_behaviors(
+        laydown_with(sustained_emcon_rule()),
+        EvtSummary(),
+        emcon_text("off"),
+    )
+
+    assert len(checks) == 1
+    assert checks[0]["name"] == "行为开关机"
+    assert checks[0]["ok"] is True
+    assert "持续静默" in checks[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("text_state", "detect_attempts", "sensor_events", "fragment"),
+    [
+        ("on", [], [], "初始传感器未关闭"),
+        (
+            "off",
+            [{"time": 12.0, "actor": "red_fighter", "target": "blue_fighter_1", "detected": False}],
+            [],
+            "主动探测",
+        ),
+        (
+            "off",
+            [],
+            [{"time": 12.0, "actor": "red_fighter", "sensor": "radar", "state": "on"}],
+            "SENSOR_TURNED_ON",
+        ),
+    ],
+)
+def test_sustained_emcon_rejects_initial_on_active_detect_or_turn_on(
+    text_state, detect_attempts, sensor_events, fragment
+):
+    evt = EvtSummary(
+        detect_attempts=detect_attempts,
+        sensor_events=sensor_events,
+    )
+    checks = evaluate_behaviors(
+        laydown_with(sustained_emcon_rule()),
+        evt,
+        emcon_text(text_state),
+    )
+
+    assert checks[0]["name"] == "行为开关机"
+    assert checks[0]["ok"] is False
+    assert fragment in checks[0]["detail"]
+
+
 def dynamic_sead_rule(*, bandwidth_mhz=None):
     return rule(
         rule_id="red_dynamic_sead",

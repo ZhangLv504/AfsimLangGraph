@@ -322,9 +322,24 @@ def _add_declared_platform(
     name = base
     index = 2
     existing = {platform.name for platform in laydown.platforms}
+    existing.update(
+        instance
+        for platform in laydown.platforms
+        for instance in instance_names(platform)
+    )
     # 名字不能以“_数字”结尾：`strip_duplicate_index` 会把 count>1 的
     # `red_fighter_2` 再剥成 `red_fighter`，等于自己造出一个重名
-    while name in existing:
+    while True:
+        candidate = PlatformSpec(
+            name=name,
+            side=side,
+            role=role.key,
+            domain=role.domain,
+            model=model_key,
+            count=count,
+        )
+        if name not in existing and not (set(instance_names(candidate)) & existing):
+            break
         name = f"{base}_unit{index}"
         index += 1
     route: list[Waypoint] = []

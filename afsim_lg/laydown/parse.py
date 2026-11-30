@@ -10,7 +10,7 @@ from afsim_lg.ports.model import ModelOutputError
 from afsim_lg.laydown.schema import PlatformSpec
 from afsim_lg.domain.tactics import UnmappedBehavior
 from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT
-from afsim_lg.laydown.render import total_instances
+from afsim_lg.laydown.render import instance_names, total_instances
 from afsim_lg.domain.rules.geometry import _complete_declared_units_spec
 from afsim_lg.domain.rules.geometry import _order_by_anchors
 from afsim_lg.laydown.roles import ROLES
@@ -532,6 +532,17 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
         return (
             f"平台名重复：{'、'.join(sorted(duplicated))}；"
             "同型多平台请用一个对象配 count，不要重复声明"
+        )
+    instances = [
+        instance
+        for platform in laydown.platforms
+        for instance in instance_names(platform)
+    ]
+    duplicated_instances = {name for name in instances if instances.count(name) > 1}
+    if duplicated_instances:
+        return (
+            f"平台实例名重复：{'、'.join(sorted(duplicated_instances))}；"
+            "请调整 name 或 count，避免多平台展开后重名"
         )
     # 相对部署的锚点必须在前文声明过，否则渲染时拿不到坐标
     declared: set[str] = set()

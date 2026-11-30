@@ -563,6 +563,47 @@ def _emcon_check(laydown, rule, evt: EvtSummary | None, files_text: str) -> dict
         elif fallback and all(state is True for state in fallback):
             initial_state = True
 
+    has_sensor_on = any(
+        _behavior_field(action, "op") == "sensor_on" for action in actions
+    )
+    if not has_sensor_on:
+        problems = []
+        if initial_state is not True:
+            problems.append(
+                "初始传感器未关闭或证据不足"
+                if initial_state is False
+                else "证据不足：未找到传感器初始 off 声明或关机事件"
+            )
+        if evt is None:
+            problems.append("证据不足：缺少 evt")
+        else:
+            active_attempts = [
+                row
+                for row in evt.detect_attempts
+                if row.get("actor") in actors
+                and (not row.get("sensor") or row.get("sensor") == sensor)
+            ]
+            if active_attempts:
+                problems.append(
+                    f"持续静默期间出现 {len(active_attempts)} 次主动探测"
+                )
+            turned_on = [
+                row["time"]
+                for row in state_events
+                if row.get("state") == "on"
+            ]
+            if turned_on:
+                problems.append(
+                    f"持续静默期间出现 SENSOR_TURNED_ON（{min(turned_on):g}s）"
+                )
+        ok = initial_state is True and not problems
+        detail = (
+            f"{label}：sensor={sensor}，初始 off，全程保持持续静默（0 次主动探测与开机）"
+            if ok
+            else f"{label}：" + "；".join(problems)
+        )
+        return _check("行为开关机", ok, detail)
+
     problems = []
     success = []
     if initial_state is not True:

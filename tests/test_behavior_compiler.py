@@ -1341,3 +1341,46 @@ def test_compile_still_rejects_tier_three_macro(monkeypatch):
     assert result.fragment == ""
     assert result.edited_platforms == []
     assert any("unsupported macro tier 3" in error for error in result.errors)
+
+
+def test_parse_unbounded_emcon_rejects_in_range_sensor_on_and_keeps_sustained_off():
+    """无明确退出触发的 EMCON 不得编造 on_in_range -> sensor_on，必须保持持续静默。"""
+    requirement = "红方 1 架战斗机电磁静默接近蓝方 1 架战斗机，仿真 120 秒"
+    laydown = make_laydown()
+    bad = {
+        "behaviors": [
+            {
+                "id": "emcon_ingress_1",
+                "source_quote": "电磁静默",
+                "actor": {"kind": "side", "side": "red"},
+                "initial_state": ["emcon_radar_off"],
+                "trigger": {
+                    "type": "on_in_range",
+                    "target": {"kind": "nearest_hostile", "side": "blue"},
+                },
+                "macro_key": "emcon_ingress",
+            }
+        ]
+    }
+    gateway = FakeGateway(structured=[bad, bad, bad])
+
+    payload, error = parse_behaviors(requirement, laydown, gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert len(payload.behaviors) == 1
+    emcon_rule = payload.behaviors[0]
+    assert emcon_rule.macro_key == "emcon_ingress"
+    assert emcon_rule.trigger.type == "on_start"
+    assert [action.op for action in emcon_rule.actions] == ["sensor_off"]
+    assert emcon_rule.resolution == "approximated"
+    assert "持续雷达静默近似" in (emcon_rule.approximation_note or "")
+    assert "持续雷达静默近似" in gateway.structured_calls[1]["system"]
+
+    laydown.behaviors = payload.behaviors
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    assert "TurnOn()" not in compiled.fragment
+    assert "MasterTrackList" not in compiled.fragment
+    assert "trigger: on_start" in compiled.fragment
+    assert check_builtin_types({"behavior.txt": compiled.fragment}) == []

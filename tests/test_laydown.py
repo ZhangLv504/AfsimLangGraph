@@ -2419,6 +2419,79 @@ def test_merge_same_name_across_sides_renames():
     assert [p.name for p in laydown.platforms] == ["fighter", "fighter_2"]
 
 
+def test_add_declared_platform_avoids_expanded_instance_collision():
+    """补多实例平台时要避开已有声明展开后的实例名。"""
+    laydown = Laydown(
+        scenario="g26",
+        duration_sec=180.0,
+        platforms=[
+            P(
+                name="red_fighter_1",
+                side="red",
+                role="recon_aircraft",
+                domain="air",
+                count=1,
+            )
+        ],
+    )
+    added = geometry_rules._add_declared_platform(
+        laydown,
+        "red",
+        geometry_rules.role_by_key("fighter"),
+        None,
+        2,
+        laydown.platforms[0],
+    )
+    assert added.name == "red_fighter_unit2"
+    assert instance_names(added) == ["red_fighter_unit2_1", "red_fighter_unit2_2"]
+    names = [name for platform in laydown.platforms for name in instance_names(platform)]
+    assert len(names) == len(set(names))
+
+
+def test_semantic_problem_detects_expanded_instance_name_collision():
+    """声明名不同但 count 展开后撞实例名时也要在重试前报出来。"""
+    laydown = Laydown(
+        scenario="g26",
+        duration_sec=180.0,
+        platforms=[
+            P(
+                name="red_fighter_1",
+                side="red",
+                role="recon_aircraft",
+                domain="air",
+                count=1,
+            ),
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                domain="air",
+                count=2,
+            ),
+        ],
+    )
+    problem = build._semantic_problem(
+        laydown, "红方 2 架战斗机只负责侦察、不携带导弹，仿真 180 秒"
+    )
+    assert "平台实例名重复" in problem
+    assert "red_fighter_1" in problem
+
+
+def test_semantic_problem_keeps_declaration_name_duplicate_check():
+    """声明名重复即使展开实例名不同，也仍应走原有重试提示。"""
+    laydown = Laydown(
+        scenario="声明名重复",
+        duration_sec=180.0,
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", domain="air", count=1),
+            P(name="red_fighter", side="red", role="fighter", domain="air", count=2),
+        ],
+    )
+    problem = build._semantic_problem(laydown, "红方 3 架战斗机巡逻")
+    assert "平台名重复" in problem
+    assert "red_fighter" in problem
+
+
 def test_count_hint_skips_per_batch():
     """“每批 2 架”是单批兵力，总数已由“6 架”给过，不能再数一遍。"""
     assert build._platform_count_hint(
