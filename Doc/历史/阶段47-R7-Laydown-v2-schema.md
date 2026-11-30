@@ -77,7 +77,7 @@
 
 ## 提交
 
-- R7 Laydown v2 schema：`待回填`。
+- R7 Laydown v2 schema：`7c780e86`。
 
 ## 附录：`架构.md` R7 增量 diff
 
