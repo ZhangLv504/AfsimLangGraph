@@ -17,11 +17,13 @@ class ModelProfile(BaseModel):
 
 
 class ModelOutputError(ValueError):
-    """模型输出不是可用的 JSON 对象。"""
+    """模型输出不是可用的 JSON 对象；truncated 表示疑似因长度上限截断。"""
 
-    def __init__(self, validation_error: object):
+    def __init__(self, validation_error: object, *, truncated: bool = False):
+        """记录原始诊断与截断标记。"""
         super().__init__(f"model output is not a JSON object: {validation_error}")
         self.validation_error = validation_error
+        self.truncated = truncated
 
 
 class ModelGateway(Protocol):
@@ -54,12 +56,15 @@ class ModelGateway(Protocol):
     ) -> str: ...
 
 
-def decode_json_object(raw: str) -> dict[str, Any]:
-    """解码 JSON 对象；领域模型的清洗与 Pydantic 校验仍由调用方完成。"""
+def decode_json_object(raw: str, *, truncated: bool = False) -> dict[str, Any]:
+    """解码 JSON 对象；长输出的尾部错误或未闭合字符串标记为疑似截断。"""
     try:
         value = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise ModelOutputError(exc) from exc
+        tail_truncated = len(raw) >= 3000 and (
+            exc.pos >= len(raw) - 16 or exc.msg.startswith("Unterminated string")
+        )
+        raise ModelOutputError(exc, truncated=truncated or tail_truncated) from exc
     if not isinstance(value, dict):
         raise ModelOutputError("top-level JSON value must be an object")
     return value

@@ -12,6 +12,7 @@ from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown import build
 from afsim_lg.laydown import behavior
+from afsim_lg.laydown.parse import LAYDOWN_SYSTEM
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 from afsim_lg.llm import LLMError, chat
 from afsim_lg.ports.model import ModelOutputError, ModelProfile, decode_json_object
@@ -30,6 +31,10 @@ def laydown_payload() -> dict:
             }
         ]
     }
+
+
+def long_truncated_json() -> str:
+    return '{"scenario":"' + "x" * 3100
 
 
 def make_laydown() -> Laydown:
@@ -64,6 +69,66 @@ def test_parse_laydown_keeps_three_attempt_budget(first):
     assert laydown.platforms
     assert len(gateway.structured_calls) == 2
     assert "上一次校验失败" in gateway.structured_calls[1]["system"]
+    assert gateway.structured_calls[0]["temperature"] == 0.2
+    assert gateway.structured_calls[1]["temperature"] == 0.2
+
+
+def test_parse_laydown_truncation_retry_uses_concise_route_hint():
+    gateway = FakeGateway(structured=[long_truncated_json(), laydown_payload()])
+
+    requirement = "红方 1 架战斗机以 900 公里/小时速度向东飞行，第 120 秒减速"
+    laydown, error = build.parse_laydown(
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
+    )
+
+    assert error == ""
+    assert laydown.platforms
+    assert len(gateway.structured_calls) == 2
+    first, second = gateway.structured_calls
+    assert "上一次校验失败" not in first["system"]
+    assert first["temperature"] == 0.2
+    assert second["temperature"] == 0.3
+    assert "输出过长被截断" in second["system"]
+    assert "只给起点和终点" in second["system"]
+    assert "Expecting value" not in second["system"]
+
+
+def test_parse_laydown_keeps_route_hint_after_repeated_truncation():
+    gateway = FakeGateway(
+        structured=[long_truncated_json(), long_truncated_json(), laydown_payload()]
+    )
+
+    requirement = "红方战斗机向东飞行"
+    laydown, error = build.parse_laydown(
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
+    )
+
+    assert error == ""
+    assert laydown.platforms
+    assert len(gateway.structured_calls) == 3
+    for call in gateway.structured_calls[1:]:
+        assert call["temperature"] == 0.3
+        assert "严禁按等步长密铺坐标" in call["system"]
+
+
+def test_parse_laydown_preserves_truncation_diagnostic_after_three_failures():
+    gateway = FakeGateway(structured=[long_truncated_json() for _ in range(3)])
+
+    requirement = "红方战斗机向东飞行"
+    laydown, error = build.parse_laydown(
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
+    )
+
+    assert not laydown.platforms
+    assert "Unterminated string" in error
+    assert "输出可能因达到上限被截断" in error
+    assert len(gateway.structured_calls) == 3
+
+
+def test_laydown_system_limits_route_density():
+    assert "未明确列出途经点就只给起点和终点" in LAYDOWN_SYSTEM
+    assert "含定时变速或延时转向时先给 2 点" in LAYDOWN_SYSTEM
+    assert "严禁按等步长密铺" in LAYDOWN_SYSTEM
 
 
 def test_parse_laydown_stops_after_three_failures():
@@ -185,6 +250,70 @@ def test_decode_json_object_rejects_non_object():
         decode_json_object("[]")
     with pytest.raises(ModelOutputError):
         decode_json_object("not-json")
+
+
+def test_decode_json_object_marks_long_tail_truncation():
+    with pytest.raises(ModelOutputError) as caught:
+        decode_json_object(long_truncated_json())
+    assert caught.value.truncated is True
+
+    with pytest.raises(ModelOutputError) as caught:
+        decode_json_object(
+            '{"scenario":"ok","padding":"' + "x" * 3100 + '","platforms":['
+        )
+    assert caught.value.truncated is True
+
+    with pytest.raises(ModelOutputError) as caught:
+        decode_json_object("not-json")
+    assert caught.value.truncated is False
+
+    with pytest.raises(ModelOutputError) as caught:
+        decode_json_object('{"scenario": ' + "x" * 3100)
+    assert caught.value.truncated is False
+
+    with pytest.raises(ModelOutputError) as caught:
+        decode_json_object("not-json", truncated=True)
+    assert caught.value.truncated is True
+
+
+@pytest.mark.parametrize(
+    ("content", "json_mode", "truncated"),
+    [
+        ('{"platforms":', True, True),
+        ('{"platforms": []}', True, False),
+        ("plain text", False, False),
+    ],
+)
+def test_chat_handles_length_finish_without_changing_return_type(
+    monkeypatch, content, json_mode, truncated
+):
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, *, json):
+            return SimpleNamespace(
+                raise_for_status=lambda: None,
+                json=lambda: {
+                    "message": {"content": content},
+                    "done_reason": "length",
+                },
+            )
+
+    monkeypatch.setattr("afsim_lg.llm.httpx.Client", FakeClient)
+
+    if truncated:
+        with pytest.raises(ModelOutputError) as caught:
+            chat("system", "user", json_mode=json_mode)
+        assert caught.value.truncated is True
+    else:
+        assert chat("system", "user", json_mode=json_mode) == content
 
 
 def test_chat_sends_native_schema_and_keeps_sampling(monkeypatch):

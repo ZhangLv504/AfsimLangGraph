@@ -1,8 +1,11 @@
 """Ollama 对话接口的薄封装。"""
 
+import json
+
 import httpx
 
 from afsim_lg.config import get_settings
+from afsim_lg.ports.model import ModelOutputError
 
 
 class LLMError(RuntimeError):
@@ -37,6 +40,7 @@ def chat(
 
     Raises:
         LLMError: 模型返回空内容。
+        ModelOutputError: JSON 模式输出达到长度上限且无法解码。
     """
     settings = get_settings()
     payload = {
@@ -60,8 +64,14 @@ def chat(
     with httpx.Client(base_url=settings.ollama_host, timeout=timeout, trust_env=False) as client:
         response = client.post("/api/chat", json=payload)
         response.raise_for_status()
-        content = response.json().get("message", {}).get("content", "")
+        body = response.json()
+        content = body.get("message", {}).get("content", "")
     if not content.strip():
         # 空回复按调用失败处理，让上层走重试或降级而不是把它当成有效输出
         raise LLMError("empty response from model")
+    if json_mode and body.get("done_reason") == "length":
+        try:
+            json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ModelOutputError(exc, truncated=True) from exc
     return content

@@ -6,6 +6,7 @@ from afsim_lg.laydown.roles import role_mentioned
 from afsim_lg.domain.rules.equipment import _upgrade_declared_roles_spec
 from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
 from afsim_lg.ports.model import ModelGateway
+from afsim_lg.ports.model import ModelOutputError
 from afsim_lg.laydown.schema import PlatformSpec
 from afsim_lg.domain.tactics import UnmappedBehavior
 from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT
@@ -72,7 +73,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
-- 需求提到"路径 / 航线 / 巡逻 / 突防"就给 route 至少两个点，首点必须带 speed_kts；只是"部署 / 驻守 / 阵地"就给一个点。
+- 需求提到"路径 / 航线 / 巡逻 / 突防 / 飞行"时，未明确列出途经点就只给起点和终点（2 个点，首点必须带 speed_kts）；含定时变速或延时转向时先给 2 点，由系统展开。明确列出的关键途经点不得省略，但严禁按等步长密铺大量航路点；只是"部署 / 驻守 / 阵地"就给一个点。
 - 需求写明“朝北/朝南/朝向 45 度/航向 090”这类绝对朝向时，给对应平台填 heading_deg（正北 0，顺时针 0-360）；只写“向东飞行/巡逻”时用 route 表达，不要填 heading_deg。
 - 需求写编制（“1 个装甲营下辖 3 个坦克连，每连 3 辆坦克”“2 个机步连，每连 4 辆步战车”）时，按**兵种**各输出一个平台对象即可（坦克→tank、机步/装步→ifv、炮兵→spg、火箭炮→mlrs），count 写需求里最后一个数字也行、写 1 也行——营/连/每连数量由系统按编制展开，不要自己乘出总数，也不要为每个连各写一个对象。
 - 高度：飞机 6000-12000 米，地面与水面 0 米，潜艇 -100 米左右。
@@ -400,12 +401,15 @@ def parse_laydown(
     prompt = f"【用户想定】\n{requirement}"
     model = gateway or build.get_gateway()
     error = ""
+    retry_feedback = ""
+    truncated_retry = False
     for _ in range(3):
         try:
             payload = model.structured(
-                LAYDOWN_SYSTEM + (f"\n上一次校验失败：{error}" if error else ""),
+                LAYDOWN_SYSTEM + (f"\n上一次校验失败：{retry_feedback}" if retry_feedback else ""),
                 prompt,
                 schema=Laydown,
+                temperature=0.3 if truncated_retry else 0.2,
             )
             laydown = Laydown.model_validate(_sanitize_payload(payload))
             # 需求没写探测距离时清掉模型自填的值，避免把默认参数当成需求
@@ -430,16 +434,31 @@ def parse_laydown(
             problem = _order_by_anchors(laydown)
             if problem:
                 error = problem
+                retry_feedback = problem
+                truncated_retry = False
                 continue
         except (json.JSONDecodeError, ValueError) as exc:
             # 模型 JSON/结构与 pydantic ValidationError 都按解析失败处理
             error = str(exc)[:500]
+            if isinstance(exc, ModelOutputError) and exc.truncated:
+                error += "（输出可能因达到上限被截断）"
+                retry_feedback = (
+                    "上一次 JSON 可能因输出过长被截断（通常是 route 航路点重复过多）。"
+                    "请严格精简：没有明确途经点要求时，每个平台 route 只给起点和终点（2 点）；"
+                    "明确列出的关键途经点不得省略，但严禁按等步长密铺坐标，不要输出多余字段。"
+                )
+                truncated_retry = True
+            else:
+                retry_feedback = error
+                truncated_retry = False
             continue
         problem = _semantic_problem(laydown, requirement)
         if not problem:
             build._normalize(laydown, spec)
             return laydown, ""
         error = problem
+        retry_feedback = problem
+        truncated_retry = False
     return Laydown(scenario=requirement.strip()[:100]), error
 
 
