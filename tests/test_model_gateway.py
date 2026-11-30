@@ -1,5 +1,6 @@
 """模型端口、能力分支与离线重试测试。"""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,7 @@ from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown import build
 from afsim_lg.laydown import behavior
 from afsim_lg.laydown.parse import LAYDOWN_SYSTEM
-from afsim_lg.laydown.schema import Laydown, PlatformSpec
+from afsim_lg.laydown.schema import Laydown, PlatformSpec, SinglePointLaydown
 from afsim_lg.llm import LLMError, chat
 from afsim_lg.ports.model import ModelOutputError, ModelProfile, decode_json_object
 
@@ -52,7 +53,7 @@ def test_fake_gateway_parses_without_ollama():
     assert error == ""
     assert [platform.name for platform in laydown.platforms] == ["red_fighter"]
     assert len(gateway.structured_calls) == 1
-    assert gateway.structured_calls[0]["schema"] is Laydown
+    assert gateway.structured_calls[0]["schema"] is SinglePointLaydown
     assert gateway.structured_calls[0]["temperature"] == 0.2
 
 
@@ -206,6 +207,7 @@ def test_parse_laydown_uses_single_point_prompt_and_expands_g122_without_route_a
     )
 
     assert error == ""
+    assert gateway.structured_calls[0]["schema"] is SinglePointLaydown
     assert '不要输出 "route" 数组' in gateway.structured_calls[0]["system"]
     route = laydown.platforms[0].route
     assert len(route) == 3
@@ -248,6 +250,7 @@ def test_parse_laydown_uses_multi_waypoint_prompt_when_user_provides_waypoints()
     )
 
     assert error == ""
+    assert gateway.structured_calls[0]["schema"] is Laydown
     assert gateway.structured_calls[0]["system"] == build.LAYDOWN_SYSTEM
     assert [(round(pt.lat, 2), round(pt.lon, 2)) for pt in laydown.platforms[0].route] == [
         (30.0, 120.0),
@@ -328,6 +331,75 @@ def test_ollama_gateway_uses_v1_input_schema_for_laydown(monkeypatch):
     assert result == {"platforms": []}
     assert calls[0]["json_schema"] == Laydown.model_input_json_schema()
     assert "groups" not in calls[0]["json_schema"]["properties"]
+
+
+def test_ollama_gateway_native_schema_matches_single_point_and_multi_waypoint_prompts(monkeypatch):
+    calls = []
+    single_response = {
+        "scenario": "单点巡逻",
+        "duration_sec": 300,
+        "platforms": [
+            {
+                "name": "red_fighter",
+                "side": "red",
+                "domain": "air",
+                "role": "fighter",
+                "count": 1,
+                "equipment": ["radar", "comm"],
+                "commander": True,
+                "position": {"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
+            }
+        ],
+    }
+    multi_response = {
+        "scenario": "多点航线",
+        "duration_sec": 240,
+        "platforms": [
+            {
+                "name": "red_fighter",
+                "side": "red",
+                "domain": "air",
+                "role": "fighter",
+                "count": 1,
+                "equipment": ["radar", "comm"],
+                "commander": True,
+                "route": [
+                    {"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 450},
+                    {"lat": 30.2, "lon": 120.2, "alt_m": 8000},
+                    {"lat": 30.5, "lon": 120.5, "alt_m": 8000},
+                ],
+            }
+        ],
+    }
+    responses = [json.dumps(single_response), json.dumps(multi_response)]
+
+    def fake_chat(system, user, **kwargs):
+        calls.append({"system": system, **kwargs})
+        return responses.pop(0)
+
+    monkeypatch.setattr("afsim_lg.adapters.models.ollama.chat", fake_chat)
+    gateway = OllamaGateway(ModelProfile(native_json_schema=True))
+
+    single_req = "红方 1 架战斗机向东飞行 200 秒"
+    single_laydown, single_err = build.parse_laydown(
+        single_req, gateway=gateway, spec=extract_requirement_spec(single_req)[0]
+    )
+    multi_req = "红方 1 架战斗机从 30 度北 120 度东飞往 30.5 度北 120.5 度东，途经 30.2 度北 120.2 度东，仿真 240 秒"
+    multi_laydown, multi_err = build.parse_laydown(
+        multi_req, gateway=gateway, spec=extract_requirement_spec(multi_req)[0]
+    )
+
+    assert single_err == ""
+    assert multi_err == ""
+    assert len(calls) == 2
+    assert calls[0]["json_schema"] == SinglePointLaydown.model_input_json_schema()
+    single_props = calls[0]["json_schema"]["properties"]["platforms"]["items"]["properties"]
+    assert "position" in single_props and "route" not in single_props
+    assert calls[1]["json_schema"] == Laydown.model_input_json_schema()
+    multi_props = calls[1]["json_schema"]["properties"]["platforms"]["items"]["properties"]
+    assert "route" in multi_props and "position" not in multi_props
+    assert isinstance(single_laydown, Laydown) and len(single_laydown.platforms[0].route) >= 2
+    assert isinstance(multi_laydown, Laydown) and len(multi_laydown.platforms[0].route) == 3
 
 
 def test_legacy_gateway_calls_chat_without_schema(monkeypatch):

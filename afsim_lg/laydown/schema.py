@@ -599,7 +599,7 @@ class Laydown(BaseModel):
         }
 
     @classmethod
-    def model_input_json_schema(cls) -> dict:
+    def model_input_json_schema(cls, *, single_point: bool = False) -> dict:
         """模型仍看到 v1 平铺字段，不开放 v2 新实体。"""
         schema = copy.deepcopy(cls.model_json_schema())
         properties = schema["properties"]
@@ -619,6 +619,13 @@ class Laydown(BaseModel):
         merged["properties"]["domain"] = {
             "type": "string", "enum": list(get_args(Domain)), "default": "air"
         }
+        if single_point:
+            # 单点提示词要求输出 position 对象且禁止 route 数组，原生 JSON Schema 需同步对齐
+            merged["properties"].pop("route", None)
+            merged["properties"]["position"] = {
+                "anyOf": [{"$ref": "#/$defs/Waypoint"}, {"type": "null"}],
+                "default": None,
+            }
         merged["required"] = ["name", "side"]
         merged["additionalProperties"] = False
         properties["platforms"]["items"] = merged
@@ -652,6 +659,15 @@ class Laydown(BaseModel):
         if definitions:
             schema["$defs"] = {key: value for key, value in definitions.items() if key in needed}
         return schema
+
+
+class SinglePointLaydown(Laydown):
+    """无多点途经航路时的原生输入 schema 入口。"""
+
+    @classmethod
+    def model_input_json_schema(cls) -> dict:
+        """返回暴露 position、移除 route 的单点模式输入 schema。"""
+        return Laydown.model_input_json_schema(single_point=True)
 
 
 def export_v1_subset(laydown: Laydown) -> dict:

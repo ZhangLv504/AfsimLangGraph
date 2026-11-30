@@ -26,6 +26,7 @@ from afsim_lg.laydown.schema import (
     NetworkSpec,
     PlatformSpec,
     PolygonArea,
+    SinglePointLaydown,
     SpacePlatformSpec,
     Waypoint,
     migrate_v1_to_v2,
@@ -286,8 +287,26 @@ def test_model_schema_stays_on_v1_subset():
             "artillery", "rocket", "mortar", "spaa", "atgm", "arm", "tbm",
         ],
     }
+    assert "route" in platform["properties"]
+    assert "position" not in platform["properties"]
     assert "orbit_alt_km" in platform["properties"]
     assert "org_per_unit" in platform["properties"]
+
+
+def test_single_point_model_schema_exposes_position_instead_of_route():
+    schema = SinglePointLaydown.model_input_json_schema()
+    assert schema == Laydown.model_input_json_schema(single_point=True)
+    assert "schema_version" not in schema["properties"]
+    assert not {"groups", "networks", "areas", "missions"} & set(schema["properties"])
+    assert "Waypoint" in schema.get("$defs", {})
+    assert not {"GroupSpec", "NetworkSpec", "AreaSpec", "MissionSpec"} & set(schema.get("$defs", {}))
+    platform = schema["properties"]["platforms"]["items"]
+    assert platform["additionalProperties"] is False
+    assert "route" not in platform["properties"]
+    assert platform["properties"]["position"] == {
+        "anyOf": [{"$ref": "#/$defs/Waypoint"}, {"type": "null"}],
+        "default": None,
+    }
 
 
 def test_manifest_laydown_summary_reports_schema_and_entities():

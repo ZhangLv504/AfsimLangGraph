@@ -28,7 +28,7 @@ from afsim_lg.laydown.behavior_compiler import apply_behavior_payload
 import re
 from afsim_lg.laydown.platforms import catalog_text as model_catalog_text
 import json
-from afsim_lg.laydown.schema import Laydown
+from afsim_lg.laydown.schema import Laydown, SinglePointLaydown
 from afsim_lg.domain.rules.geometry import _normalize_anchors
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.capability import split_clauses
@@ -461,11 +461,13 @@ def parse_laydown(
     from afsim_lg.laydown import build
 
     prompt = f"【用户想定】\n{requirement}"
+    explicit_waypoints = _has_explicit_waypoints(requirement, spec)
     base_system = (
         LAYDOWN_SYSTEM
-        if _has_explicit_waypoints(requirement, spec)
+        if explicit_waypoints
         else LAYDOWN_SYSTEM_SINGLE_POINT
     )
+    request_schema: type[Laydown] = Laydown if explicit_waypoints else SinglePointLaydown
     model = gateway or build.get_gateway()
     error = ""
     retry_feedback = ""
@@ -480,7 +482,7 @@ def parse_laydown(
             payload = model.structured(
                 base_system + (f"\n上一次校验失败：{retry_feedback}" if retry_feedback else ""),
                 user_prompt,
-                schema=Laydown,
+                schema=request_schema,
                 temperature=0.3 if truncated_retry else 0.2,
             )
             laydown = Laydown.model_validate(_sanitize_payload(payload))
