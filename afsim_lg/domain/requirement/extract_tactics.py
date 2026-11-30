@@ -5,7 +5,7 @@ import re
 from afsim_lg.domain.requirement.common import role_at, source_ref
 from afsim_lg.domain.requirement.model import TacticFact
 from afsim_lg.domain.requirement.vocab import EXPLICIT_ALTITUDE_RE, nearest_side
-from afsim_lg.domain.tactics import TACTIC_MACROS
+from afsim_lg.domain.tactics import CONTROLLED_TACTIC_REGEXES, TACTIC_MACROS
 
 
 MEMBER_SLOT_RE = re.compile(r"(长机|僚机)")
@@ -74,4 +74,26 @@ def extract_tactics(raw: str) -> list[TacticFact]:
                 side_ref=source_ref(raw, *side_span) if side_span else None,
             )
         )
+    for key, pattern in CONTROLLED_TACTIC_REGEXES:
+        macro = next(item for item in TACTIC_MACROS if item.key == key)
+        for match in pattern.finditer(raw):
+            start, end = match.span()
+            if any(fact.ref.start < end and start < fact.ref.end for fact in facts):
+                continue
+            side, side_span = nearest_side(raw, start)
+            role = role_at(raw, start)
+            alias = match.group(0)
+            facts.append(
+                TacticFact(
+                    key=key,
+                    alias=alias,
+                    tier=macro.tier,
+                    grounding_level=macro.grounding_level,
+                    side=side,
+                    role_key=role.key if role else None,
+                    value=_tactic_value(raw, key, alias, start),
+                    ref=source_ref(raw, start, end),
+                    side_ref=source_ref(raw, *side_span) if side_span else None,
+                )
+            )
     return sorted(facts, key=lambda fact: fact.ref.start)

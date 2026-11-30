@@ -672,6 +672,83 @@ def test_deploy_soft_unsupported_keeps_artifacts(tmp_path, monkeypatch):
     assert report["attempts"] == 1
 
 
+def test_deploy_legacy_fallback_is_approximated_and_records_residual(tmp_path, monkeypatch):
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    laydown = Laydown(
+        platforms=[P(name="red_fighter", side="red", role="fighter", equipment=["aam"])]
+    )
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (laydown, ""))
+
+    def fake_attempt(current, requirement, run_dir, with_behavior, *args, **kwargs):
+        return {
+            "files": {"main.txt": "platform red_fighter RED_AIR_F\n"},
+            "behavior": {
+                "mode": "legacy",
+                "resolution": "approximated",
+                "edited_platforms": ["red_fighter"],
+            },
+            "mission": {"ok": True, "errors": []},
+            "checks": [],
+            "evidence": {},
+            "contract": build._contract_of(current),
+            "passed": True,
+        }
+
+    monkeypatch.setattr(build, "_attempt", fake_attempt)
+    requirement = (
+        "红方 1 架战斗机携带导弹巡逻；"
+        "红方雷达发现目标后随后发射导弹，仿真 120 秒"
+    )
+
+    report = build.deploy(requirement, run_id="legacy-fallback", with_behavior=True)
+
+    assert report["status"] == "failed"
+    assert report["mission"]["ok"] is True
+    assert report["behavior"]["mode"] == "legacy"
+    assert report["behavior"]["resolution"] == "approximated"
+    assert report["behavior_residual"]["unmapped"] == 1
+    assert report["behavior"]["unmapped"][0]["text"] == "红方雷达发现目标后随后发射导弹"
+    assert any(
+        item["category"] == "behavior_fallback" and item["status"] == "approximated"
+        for item in report["capabilities"]["items"]
+    )
+    assert report["attempts"] == 1
+
+
+def test_deploy_controlled_residual_is_approximated_without_legacy(tmp_path, monkeypatch):
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    laydown = Laydown(platforms=[P(name="red_fighter", side="red", role="fighter")])
+    monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (laydown, ""))
+    requirement = "红方 1 架战斗机电磁静默接近，随后实施未受控机动，仿真 120 秒"
+    monkeypatch.setattr(
+        build,
+        "_prepare_behaviors",
+        lambda requirement, current: (None, build.audit_residual(requirement), ""),
+    )
+
+    def fake_attempt(current, requirement, run_dir, with_behavior, *args, **kwargs):
+        return {
+            "files": {"main.txt": "platform red_fighter RED_AIR_F\n"},
+            "behavior": {"mode": "controlled", "rules": []},
+            "mission": {"ok": True, "errors": []},
+            "checks": [],
+            "evidence": {},
+            "contract": build._contract_of(current),
+            "passed": True,
+        }
+
+    monkeypatch.setattr(build, "_attempt", fake_attempt)
+
+    report = build.deploy(requirement, run_id="controlled-residual", with_behavior=True)
+
+    assert report["status"] == "failed"
+    assert report["behavior"]["mode"] == "controlled"
+    assert report["capabilities"]["approximated"] >= 1
+    assert report["behavior_residual"]["unmapped"] >= 1
+
+
 def test_relative_placement_uses_bearing_and_distance():
     """相对部署要按大圆公式换算，不能沿用模型随手写的占位坐标。"""
     laydown = Laydown(

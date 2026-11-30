@@ -53,10 +53,10 @@
 | `platforms` | `list[PlatformUnion]` | 按 `domain` 判别；缺省 `air` | `[]` | 平台声明列表，公共字段在 `PlatformSpec`，域字段由五域具体模型承载（见 1.2） |
 | `behaviors` | `list[BehaviorRule]` | 受控行为 IR | `[]` | 战术规则，继续由行为编译器消费 |
 | `unmapped_behaviors` | `list[UnmappedBehavior]` | 未映射行为残差 | `[]` | 显式记录未闭环写法 |
-| `groups` | `list[GroupSpec]` | 成员引用平台声明或实例 | `[]` | 编组/编队；归一化可派生 `source=derived` 实体 |
+| `groups` | `list[GroupSpec]` | 成员引用平台声明或实例 | `[]` | 编组/编队；归一化可派生 `source=derived` 实体，`behavior_ids` 反向关联根行为规则 |
 | `networks` | `list[NetworkSpec]` | `datalink` / `command_chain` | `[]` | 通信网或指挥链；归一化按 `comm/commander` 派生 |
 | `areas` | `list[AreaSpec]` | 圆或多边形 | `[]` | 任务区、巡逻区、禁区；闭环巡逻航路可派生多边形 |
-| `missions` | `list[MissionSpec]` | 执行者、目标、区域、时间窗 | `[]` | R9 新想定族挂载点；R7 不从模型自动发明任务 |
+| `missions` | `list[MissionSpec]` | 执行者、目标、区域、时间窗 | `[]` | R9 新想定族挂载点；R8 只关联既有任务，不从模型自动发明任务 |
 | `auto_notes` | `list[str]` | — | `[]` | 结构归一化的留痕（例如"双方初始重合，已按 40 km 默认间隔分开"），报告里有同名检查项 |
 
 ### 1.2 `PlatformSpec`（`platforms[]` 元素）
@@ -102,12 +102,12 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 
 | 实体 | 关键字段 | 校验与来源 |
 | --- | --- | --- |
-| `GroupSpec` | `name`、`members`、`leader?`、`formation`、`spacing_km`、`spacing_bearing_deg`、`source` | 成员必须引用平台声明或实例；leader 必须在 members 中 |
+| `GroupSpec` | `name`、`members`、`leader?`、`formation`、`spacing_km`、`spacing_bearing_deg`、`source`、`behavior_ids` | 成员必须引用平台声明或实例；leader 必须在 members 中；behavior_ids 必须引用根 `behaviors` 的规则 ID |
 | `NetworkSpec` | `name`、`members`、`kind`、`commander?`、`source` | 成员必须引用平台；commander 必须在 members 中 |
 | `AreaSpec` | `name`、`kind`、`geometry`、`source` | `geometry` 为 circle（中心+半径）或 polygon（至少 3 点） |
-| `MissionSpec` | `name`、`executors`、`target?`、`area?`、`start_sec?`、`end_sec?`、`source` | 执行者/目标引用平台或 group，区域引用 area；结束时间不得早于开始时间 |
+| `MissionSpec` | `name`、`executors`、`target?`、`area?`、`start_sec?`、`end_sec?`、`source`、`behavior_ids` | 执行者/目标引用平台或 group，区域引用 area；结束时间不得早于开始时间；behavior_ids 必须引用根 `behaviors` 的规则 ID |
 
-`source=explicit` 由调用方显式提供；`source=derived` 由末尾的 `project_v2_entities` Pass 重建。该 Pass 只把既有 `member_roles`/多实例编队投影为 group，把 `comm/commander` 投影为 network，把有明确巡逻事实的闭环航路投影为 patrol area；不凭空生成 mission。
+`source=explicit` 由调用方显式提供；`source=derived` 由末尾的 `project_v2_entities` Pass 重建。该 Pass 只把既有 `member_roles`/多实例编队投影为 group，把 `comm/commander` 投影为 network，把有明确巡逻事实的闭环航路投影为 patrol area；不凭空生成 mission。R8 起，根 `behaviors` 仍是规则唯一事实源，`GroupSpec/MissionSpec.behavior_ids` 按执行者与成员/任务执行者交集重建反向索引，不复制规则，也不把索引编译成新 AFSIM 行为。
 
 `Laydown.model_validate` 的 before validator 调用 `migrate_v1_to_v2()`：接受 v1/v2，拒绝未来版本，给旧平台补 `domain=air`，并把装备字符串规范为 `ComponentRef`。`export_v1_subset()` 导出旧字段集合与域默认值，用于修复提示和旧模型回放；v1 → v2 → 导出 v1 子集在规范化口径下幂等。显式组件变体无法压成旧字符串，导出时保留兼容对象。
 
@@ -434,8 +434,8 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 | `parse_error` | `str` | 模型解析/语义校验最终失败时的错误文本；成功为 `""` |
 | `laydown` | `object` | 第 1 节的完整结构 |
 | `laydown_summary` | `object` | `schema_version` 与 `groups/networks/areas/missions` 数量，供 GUI 和审计快速读取 |
-| `behavior` | `object` | 行为通道审计：`mode`、`edited_platforms`、`rules`、`altitude_profiles`、`macro_expansions`、`unmapped`；动态 SEAD 的宏展开 `parameters` 含 `frequency_source/bandwidth_mhz/bandwidth_source`；编译失败时有 `error` |
-| `behavior_residual` | `object` | 子句级残差审计：`clauses[]`（`text/span/kind/consumed/source`）与未映射数量 `unmapped` |
+| `behavior` | `object` | 行为通道审计：`mode`（controlled/legacy）、`resolution`、`edited_platforms`、`rules`、`altitude_profiles`、`macro_expansions`、`unmapped`；legacy 固定为 `resolution=approximated`；动态 SEAD 的宏展开 `parameters` 含 `frequency_source/bandwidth_mhz/bandwidth_source`；编译失败时有 `error` |
+| `behavior_residual` | `object` | 子句级残差审计：`clauses[]`（`text/span/kind/consumed/source`）与未映射数量 `unmapped`；legacy 直接使用 RequirementSpec 的行为残差，避免把普通部署小句误列为残差 |
 | `contract` | `object` | 第 2 节的契约 |
 | `mission` | `object` | 见 4.2 |
 | `checks` | `list[object]` | 见 4.3 |
@@ -625,7 +625,7 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 
 ### 5.1 GUI 审计展示
 
-PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，直接展示 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 中既有信息，不在 UI 内重算结论。摘要新增 `Schema / 实体`，读取 `laydown_summary` 展示 v2 版本和四类实体数量。第 3 梯队门禁显示 `dynamic_sead_jamming` 已准入为 `approximated`，并展示频率来源、带宽值与带宽来源；`cooperative_engagement` 已准入为 `exact`。
+PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，直接展示 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 中既有信息，不在 UI 内重算结论。legacy 通道显示为 `approximated`，明确标注“自由片段仅为近似兜底”。摘要新增 `Schema / 实体`，读取 `laydown_summary` 展示 v2 版本和四类实体数量。第 3 梯队门禁显示 `dynamic_sead_jamming` 已准入为 `approximated`，并展示频率来源、带宽值与带宽来源；`cooperative_engagement` 已准入为 `exact`。
 
 ---
 
@@ -681,7 +681,7 @@ PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，
 17. **`weapon_quantity`/`weapon_range_km` 写 0 会被静默剔除**：`_sanitize_payload` 在 `model_validate` 前把非正数删键，退回默认值（2 枚 / 12 km）。这条是为“只有雷达和干扰机、没有火力”的需求准备的——7B 偶尔给干扰机补 `weapon_quantity: 0`，而字段约束是 ≥1，三轮重试会照抄同一个 0，整条需求直接废掉。
 18. **绝对朝向只在点名时落地**：需求写「朝北/朝向 N 度/航向 N 度」才填 `heading_deg`；`_prune_heading` 在单方向写法下只保留被点名阵营的值，其它阵营被模型补上的值会清空并留痕。多方向描述（“红方朝北、蓝方朝南”）只取第一处做验收，不逐方校验。
 19. **单平台实例上限 200**：`count` 与同名合并结果都受 `MAX_PLATFORM_COUNT` 约束；超过时截断并在 `auto_notes` 留痕，需求数量检查会因“少给”判失败，不会静默通过。
-20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的不可展开编制、各射表带外射程、空间站/交会对接/不带原文的 TLE、声呐等目录外装备、区域尺寸、队形形状、目录外装备否定、“其中 N 架”真子集行为，以及舰载机起降和缺参数轨道机动的近似写法；表外语义仍可能漏报。`unsupported` 分两级：**硬拦**在解析前直接失败，`attempts=0`；**软拦**（不可展开编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
+20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的不可展开编制、各射表带外射程、空间站/交会对接/不带原文的 TLE、声呐等目录外装备、区域尺寸、队形形状、目录外装备否定、“其中 N 架”真子集行为，以及舰载机起降和缺参数轨道机动的近似写法；R8 起还把 Spec 中未被受控战术覆盖的行为残差标为 `approximated`。`unsupported` 分两级：**硬拦**在解析前直接失败，`attempts=0`；**软拦**（不可展开编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
 22. **间瞄射表的命名是硬约束**：`fires_table`（火箭炮为 `fires_elevation_angle_table`）、`weapon` 与弹丸 `platform_type` 必须同名（`ARTY_152` / `ROCKET_220`），发射计算机叫 `<KEY>_LC`、战斗部 `<KEY>_EFFECTS`。写成 `<KEY>_TABLE` 或把弹丸改名 `<KEY>_SHELL` 会在初始化时只报 `Platform component failed phase one initialization`，不指原因。
 23. **火箭炮的 elevation 表与齐射**：表体每行是“射程 射角 飞行时间”，没有 `range_values`；`FireSalvo(trk,4)` 产生 4 个独立 `Engagement`，单目标场景下通常只有第 1 发命中。脚本块结束标记必须是 `end_on_update`，写成 `end_update` 会报 `Unexpected End Of Data` 到文件末尾。
 24. **反辐射弹的被动导引头**：ESM 的 `frame_time`/`maximum_range` 必须写进 `mode_template`（写在 sensor 级会隐式建 mode 并报错）；`processor <name>` 链接在 sensor 级；平台实例用 `add sensor`；默认灵敏度探不到 80 km，要显式 `detection_sensitivity -180 dbw`；模式名不能叫 `Default`。

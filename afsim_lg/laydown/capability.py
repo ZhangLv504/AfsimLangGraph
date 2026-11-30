@@ -260,6 +260,34 @@ def scan(spec: RequirementSpec | str) -> CapabilityReport:
             continue
         seen.add(key)
         items.append(_item_from_flag(flag))
+    for fact in spec.residual:
+        if fact.kind != "behavior":
+            continue
+        if spec.controlled_tactics and any(
+            flag.status == "approximated" for flag in spec.capability_flags
+        ):
+            continue
+        items.append(
+            CapabilityItem(
+                status="approximated",
+                category=(
+                    "behavior_residual" if spec.controlled_tactics else "behavior_fallback"
+                ),
+                text=(
+                    "受控行为存在未映射残差"
+                    if spec.controlled_tactics
+                    else "自由行为片段兜底"
+                ),
+                reason=(
+                    "受控战术未覆盖该行为小句"
+                    if spec.controlled_tactics
+                    else "当前受控词库未覆盖，只能使用显式标注的自由行为片段兜底"
+                ),
+                span=(fact.ref.start, fact.ref.end),
+                blocking="none",
+                afsim_side="unknown",
+            )
+        )
     items.sort(key=lambda item: item.span[0])
     return CapabilityReport(tuple(items))
 

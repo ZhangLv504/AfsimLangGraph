@@ -302,6 +302,19 @@ def test_scan_surface_cooperative_engagement_remains_hard_unsupported():
     ]
 
 
+def test_scan_marks_behavior_fallback_and_controlled_residual():
+    fallback = scan(
+        "红方 1 个地面雷达站和 1 个指挥所在 34 度北 119 度东组网，"
+        "雷达站发现目标后上报给指挥所，仿真 120 秒"
+    )
+    controlled = scan(
+        "红方 1 架战斗机定向目标攻击，随后实施未受控机动，仿真 120 秒"
+    )
+
+    assert [item.category for item in fallback.approximated] == ["behavior_fallback"]
+    assert [item.category for item in controlled.approximated] == ["behavior_residual"]
+
+
 def test_scan_dynamic_sead_is_approximated_after_probe_evidence():
     report = scan("红方电子战飞机发现辐射源后实施动态电子压制，仿真 120 秒")
     assert report.hard == ()
@@ -382,7 +395,7 @@ def test_scan_spec_matches_gold_boundary_statuses():
         else:
             assert report.approximated, case["id"]
         checked += 1
-    assert checked == 32
+    assert checked == 33
 
 
 def test_scan_uses_capability_flags_instead_of_raw_text():

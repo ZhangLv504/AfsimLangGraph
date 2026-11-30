@@ -3512,7 +3512,10 @@
     {
       "id": "g123-c2-chain",
       "requirement": "红方 1 个地面雷达站和 1 个指挥所在 34 度北 119 度东组网，雷达站发现目标后上报给指挥所；蓝方 1 架战斗机在正东 80 公里外接近，仿真 240 秒",
-      "expected_status": "supported",
+      "expected_status": "approximated",
+      "unsupported_items": [
+        "发现目标后上报：当前受控词库未覆盖，使用显式标注的自由行为片段兜底"
+      ],
       "sides": [
         "red",
         "blue"
@@ -3544,7 +3547,7 @@
         }
       ],
       "duration_sec": 240,
-      "note": "L2 链闭合：雷达站形成航迹→数据链上报→指挥所接收；链路闭合检查必须判红方闭合"
+      "note": "R8：雷达站形成航迹→数据链上报→指挥所接收；上报行为走自由片段兜底，整体必须报 approximated"
     },
     {
       "id": "g124-engage-no-geometry",

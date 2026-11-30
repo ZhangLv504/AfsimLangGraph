@@ -885,11 +885,45 @@ def test_requirement_spec_rejects_source_that_does_not_match_raw():
         RequirementSpec.model_validate(payload)
 
 
-def test_residual_keeps_only_wholly_unclaimed_clause():
+def test_residual_keeps_unclaimed_non_behavior_clause():
     spec, error = extract_requirement_spec("红方 1 架战斗机巡逻，未知动作")
 
     assert error == ""
     assert [item.text for item in spec.residual] == ["未知动作"]
+
+
+def test_residual_keeps_behavior_signal_consumed_by_non_tactic_facts():
+    spec, error = extract_requirement_spec(
+        "红方 1 架战斗机携带导弹巡逻；红方雷达发现目标后随后发射导弹，仿真 120 秒"
+    )
+
+    assert error == ""
+    assert [item.text for item in spec.residual if item.kind == "behavior"] == [
+        "红方雷达发现目标后随后发射导弹"
+    ]
+
+
+def test_tactic_facts_cover_regex_only_controlled_behaviors():
+    targeted, error = extract_requirement_spec(
+        "蓝方 1 架战斗机进入射程后攻击红方预警机，仿真 120 秒"
+    )
+    counterattack, counter_error = extract_requirement_spec(
+        "红方 1 架战斗机发现目标后实施反击，仿真 120 秒"
+    )
+
+    assert error == counter_error == ""
+    assert [fact.key for fact in targeted.tactics] == ["targeted_attack"]
+    assert [fact.key for fact in counterattack.tactics] == ["detect_and_counterattack"]
+
+
+def test_controlled_phrase_masks_its_span_from_behavior_residual():
+    spec, error = extract_requirement_spec(
+        "红方 1 架战斗机电磁静默接近，10 秒后开启雷达搜索，仿真 120 秒"
+    )
+
+    assert error == ""
+    assert [fact.key for fact in spec.tactics] == ["emcon_ingress"]
+    assert not [item for item in spec.residual if item.kind == "behavior"]
 
 
 def test_compare_reports_category_metrics_and_residual():

@@ -231,3 +231,8 @@ class RequirementSpec(BaseModel):
     def summary(self) -> dict[str, int]:
         """返回 manifest 使用的各类事实条数。"""
         return {field: len(getattr(self, field)) for field in _FACT_FIELDS}
+
+    @property
+    def controlled_tactics(self) -> list[TacticFact]:
+        """返回会触发行为编译的战术事实，排除纯编队槽位。"""
+        return [fact for fact in self.tactics if fact.key != "leader_wingman_slots"]

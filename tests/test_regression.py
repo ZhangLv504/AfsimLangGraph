@@ -26,6 +26,13 @@ def _patch_settings(monkeypatch, tmp_path):
     )
 
 
+def test_formation_case_does_not_assume_detection_without_distance():
+    case = next(item for item in regression.CASES if item["name"] == "laydown-formation")
+
+    assert "metrics" not in case
+    assert case["route"] == "laydown"
+
+
 def test_run_all_writes_reports(tmp_path, monkeypatch):
     """报告应统计通过率并写出 JSON 与 Markdown。"""
     _patch_settings(monkeypatch, tmp_path)

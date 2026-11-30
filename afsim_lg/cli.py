@@ -9,6 +9,7 @@ from pathlib import Path
 from afsim_lg.afsim.runner import check_env, run_mission
 from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.build import deploy
 from afsim_lg.missile_probe import run_probe
 from afsim_lg.regression import CASES, run_all
@@ -197,7 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if summary["status"] == "passed" else 1
 
     if args.command == "build":
-        mode, reason = detect_mode(args.requirement)
+        spec, _ = extract_requirement_spec(args.requirement)
+        mode, reason = detect_mode(spec)
         if mode == "laydown":
             summary = _laydown_summary(
                 deploy(args.requirement, args.run_id), args.explain

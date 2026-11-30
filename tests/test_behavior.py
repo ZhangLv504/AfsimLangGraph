@@ -1,6 +1,6 @@
 """行为层片段的校验与合并测试。"""
 
-from afsim_lg.laydown.behavior import check_fragment, merge
+from afsim_lg.laydown.behavior import BEHAVIOR_SYSTEM, check_fragment, merge
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.laydown.schema import PlatformSpec as P
 from afsim_lg.laydown.schema import Waypoint as W
@@ -106,6 +106,26 @@ def test_whitelist_accepts_documented_platform_methods():
         "      end_on_update\n   end_processor\nend_platform"
     )
     assert check_fragment(fragment, make_laydown()) == ""
+
+
+def test_behavior_prompt_uses_documented_comm_api():
+    assert 'PLATFORM.Comm("comm")' in BEHAVIOR_SYSTEM
+    assert "tx.SendMessage(msg, rx)" in BEHAVIOR_SYSTEM
+    assert "不要编辑接收平台" in BEHAVIOR_SYSTEM
+    assert "禁止使用 SendData" in BEHAVIOR_SYSTEM
+
+
+def test_comm_rejects_receive_message_method():
+    fragment = (
+        "edit platform red_fighter\n   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      on_update\n"
+        "         WsfComm rx = PLATFORM.Comm(\"comm\");\n"
+        "         rx.ReceiveMessage();\n"
+        "      end_on_update\n"
+        "   end_processor\nend_platform"
+    )
+
+    assert "WsfComm 上不存在" in check_fragment(fragment, make_laydown())
 
 
 def test_whitelist_blocks_invented_platform_methods():

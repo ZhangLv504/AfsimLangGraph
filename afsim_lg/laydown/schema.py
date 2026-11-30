@@ -359,6 +359,7 @@ class GroupSpec(BaseModel):
     spacing_km: float = Field(default=1.0, ge=0, le=200)
     spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
     source: Literal["explicit", "derived"] = "explicit"
+    behavior_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_leader(self) -> "GroupSpec":
@@ -402,6 +403,7 @@ class MissionSpec(BaseModel):
     start_sec: float | None = Field(default=None, ge=0, le=86400)
     end_sec: float | None = Field(default=None, ge=0, le=86400)
     source: Literal["explicit", "derived"] = "explicit"
+    behavior_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_window(self) -> "MissionSpec":
@@ -474,6 +476,57 @@ class Laydown(BaseModel):
         self.validate_entities()
         return self
 
+    def link_behaviors_to_entities(self) -> None:
+        """按行为执行者与编组成员、任务执行者的交集重建反向关联。"""
+
+        def actor_names(rule: BehaviorRule) -> set[str]:
+            selector = rule.actor
+            if selector.platform_name is not None:
+                platform = next(
+                    (item for item in self.platforms if item.name == selector.platform_name),
+                    None,
+                )
+                if platform is None:
+                    return set()
+                names = platform_instance_names(platform)
+                if selector.kind == "slot" and selector.slot is not None:
+                    return {
+                        name
+                        for name, role in zip(names, platform.member_roles)
+                        if role == selector.slot
+                    }
+                return set(names)
+            if selector.kind == "side" and selector.side is not None:
+                return {
+                    name
+                    for platform in self.platforms
+                    if platform.side == selector.side
+                    for name in platform_instance_names(platform)
+                }
+            return set()
+
+        actors = {rule.id: actor_names(rule) for rule in self.behaviors}
+        for group in self.groups:
+            members = set(group.members)
+            for platform in self.platforms:
+                if platform.name in members:
+                    members.update(platform_instance_names(platform))
+            group.behavior_ids = [
+                rule.id for rule in self.behaviors if actors[rule.id] & members
+            ]
+        for mission in self.missions:
+            selectable = set(mission.executors)
+            for group in self.groups:
+                if group.name in selectable:
+                    selectable.update(group.members)
+            for platform in self.platforms:
+                if platform.name in selectable:
+                    selectable.update(platform_instance_names(platform))
+            mission.behavior_ids = [
+                rule.id for rule in self.behaviors if actors[rule.id] & selectable
+            ]
+        self.validate_entities()
+
     def validate_entities(self) -> None:
         platform_names = {
             name
@@ -487,6 +540,11 @@ class Laydown(BaseModel):
                 raise ValueError(f"{field} 存在重名实体")
         group_names = {item.name for item in self.groups}
         area_names = {item.name for item in self.areas}
+        behavior_ids = {rule.id for rule in self.behaviors}
+        for entity in (*self.groups, *self.missions):
+            missing = set(entity.behavior_ids) - behavior_ids
+            if missing:
+                raise ValueError(f"{entity.name} 引用未知行为：{sorted(missing)}")
         for group in self.groups:
             missing = set(group.members) - platform_names
             if missing:

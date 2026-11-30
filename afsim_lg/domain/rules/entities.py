@@ -96,7 +96,7 @@ def _project_v2_entities_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         None,
     )
     if patrol is None:
-        laydown.validate_entities()
+        laydown.link_behaviors_to_entities()
         return
     area_names = {item.name for item in laydown.areas}
     for platform in laydown.platforms:
@@ -119,4 +119,4 @@ def _project_v2_entities_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             )
         )
         area_names.add(name)
-    laydown.validate_entities()
+    laydown.link_behaviors_to_entities()

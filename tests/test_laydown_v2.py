@@ -10,6 +10,7 @@ from afsim_lg import SCHEMA_VERSION
 from afsim_lg.blueprint.compose import render_blueprint
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.domain.rules.entities import _project_v2_entities_spec
+from afsim_lg.domain.tactics import ActionSpec, BehaviorRule, Selector, TriggerSpec
 from afsim_lg.laydown.build import _laydown_summary
 from afsim_lg.laydown.render import render
 from afsim_lg.laydown.schema import (
@@ -211,6 +212,49 @@ def test_entity_projection_is_derived_from_spec_and_idempotent():
     assert laydown.areas[0].kind == "patrol"
     assert laydown.missions[0].name == "explicit"
     assert all(item.source == "derived" for item in (*laydown.groups, *laydown.networks, *laydown.areas))
+
+
+def test_behavior_ids_link_groups_and_missions_without_copying_rules():
+    rule = BehaviorRule(
+        id="wingman_cover",
+        source_quote="僚机掩护",
+        actor=Selector(kind="slot", platform_name="red_fighter", slot="wingman"),
+        trigger=TriggerSpec(type="on_start"),
+        actions=[ActionSpec(op="hold_fire")],
+    )
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                count=2,
+                member_roles=["leader", "wingman"],
+            )
+        ],
+        behaviors=[rule],
+        groups=[
+            GroupSpec(
+                name="pair",
+                members=["red_fighter_1", "red_fighter_2"],
+                leader="red_fighter_1",
+            )
+        ],
+        missions=[MissionSpec(name="cover", executors=["pair"])],
+    )
+
+    laydown.link_behaviors_to_entities()
+    first = laydown.model_dump()
+    laydown.link_behaviors_to_entities()
+
+    assert laydown.model_dump() == first
+    assert laydown.groups[0].behavior_ids == ["wingman_cover"]
+    assert laydown.missions[0].behavior_ids == ["wingman_cover"]
+    assert len(laydown.behaviors) == 1
+    with pytest.raises(ValidationError):
+        Laydown(
+            platforms=[PlatformSpec(name="red_fighter", side="red")],
+            groups=[GroupSpec(name="pair", members=["red_fighter"], behavior_ids=["missing"])],
+        )
 
 
 def test_all_v1_golden_fixtures_migrate_and_export_idempotently():

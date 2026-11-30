@@ -62,9 +62,16 @@ end_platform
 - 取平台：WsfPlatform p = WsfSimulation.FindPlatform("red_fighter");
 - 距离：PLATFORM.SlantRangeTo(p)（单位米）
 - 时间：TIME_NOW
-禁止使用 PLATFORM.Radar(...)、PLATFORM.Comm(...)、SendData(...)、DistanceTo(...)，
-这些方法在 AFSIM 2.9 里不存在；也不要判断目标类型（IsAir / IsMissile 之类），
-需要区分敌我时直接比 PLATFORM.Side()。
+- 上报/通信：WsfComm tx = PLATFORM.Comm("comm");
+  WsfPlatform rxPlat = WsfSimulation.FindPlatform("接收平台名");
+  WsfComm rx = rxPlat.Comm("comm");
+  WsfMessage msg = WsfMessage();
+  msg.SetType("REPORT");
+  tx.SendMessage(msg, rx);
+  接收平台名和通信设备名必须来自下方清单，发送前确认双方都有 comm。
+  上报只在发送平台的 edit 块里调用 tx.SendMessage；不要编辑接收平台，也不要在 WsfComm 上调用 ReceiveMessage。
+禁止使用 SendData(...)、DistanceTo(...)，这些方法在 AFSIM 2.9 里不存在；
+也不要判断目标类型（IsAir / IsMissile 之类），需要区分敌我时直接比 PLATFORM.Side()。
 """
 
 # 片段里不允许出现的顶层命令：出现即说明模型又在重写整个工程
@@ -105,6 +112,9 @@ def _typed_call_problems(text: str) -> list[str]:
         # 基类成员任意对象都有；文档里存在但不在该类里的放行，
         # 只拦“所有脚本类里都找不到”的名字，避免把文档滞后当成错误
         if method in BASE_METHODS or method in CLASS_MEMBERS.get(cls, frozenset()):
+            continue
+        if cls == "WsfComm" and method not in CLASS_MEMBERS["WsfComm"]:
+            problems.append(f"{name}.{method}() 在 WsfComm 上不存在")
             continue
         if method in ALL_METHODS:
             continue

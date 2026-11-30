@@ -13,14 +13,20 @@ from typing import Any
 
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.tactics import (
+    COOPERATIVE_RE as _COOPERATIVE_RE,
+    COUNTERATTACK_RE as _COUNTERATTACK_RE,
+    DYNAMIC_SEAD_RE as _DYNAMIC_SEAD_RE,
     TACTIC_MACROS,
     TACTIC_MACRO_BY_KEY,
+    TARGETED_ATTACK_RE as _TARGETED_ATTACK_RE,
+    WINGMAN_COVER_RE as _WINGMAN_COVER_RE,
     ActionSpec,
     AltitudeProfileSpec,
     BehaviorRule,
     BehaviorSpecPayload,
     Selector,
     TriggerSpec,
+    has_controlled_tactic,
 )
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 from afsim_lg.ports.model import ModelGateway
@@ -44,42 +50,8 @@ SUPPORTED_ACTIONS = frozenset(
     }
 )
 _RULE_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-
-# 只取注册表第 1/2 梯队的明确别名；刻意不匹配单独“攻击”、“交战”或“搜索”，
-# 否则既有 gold 的普通交战需求会被整体行为化。
-_CONTROLLED_PHRASES = tuple(
-    sorted(
-        {
-            alias
-            for macro in TACTIC_MACROS
-            if macro.tier <= 2 or macro.key in {"dynamic_sead_jamming", "cooperative_engagement"}
-            for alias in macro.aliases
-        },
-        key=len,
-        reverse=True,
-    )
-)
-_TARGETED_ATTACK_RE = re.compile(
-    r"(?:攻击|打击|优先攻击|优先打击)\s*(?:红方|蓝方|绿方|白方)?\s*"
-    r"(?:长机|僚机|预警机|高价值目标|指定目标)"
-)
-_COUNTERATTACK_RE = re.compile(
-    r"(?:发现|探测)(?:到)?目标后[\s，,；;]*(?:再|立即|随即|实施|进行)*\s*"
-    r"(?:反击|交战|迎击|开火)"
-)
-_WINGMAN_COVER_RE = re.compile(
-    r"(?:僚机掩护|由僚机[^。；;\n]{0,40}?掩护[^。；;\n]{0,40}?反击)"
-)
-_DYNAMIC_SEAD_RE = re.compile(
-    r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
-    re.IGNORECASE,
-)
 _DYNAMIC_BANDWIDTH_RE = re.compile(
     r"(?:带宽|bandwidth)\s*(?:为|是|=|:)?\s*(\d+(?:\.\d+)?)\s*(?:MHz|Mhz|mhz|兆赫)",
-    re.IGNORECASE,
-)
-_COOPERATIVE_RE = re.compile(
-    r"A\s*射\s*B\s*导|协同制导|协同接战|协同交战|中继制导|\bCEC\b",
     re.IGNORECASE,
 )
 
@@ -149,20 +121,8 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
 
 
 def has_controlled_behavior(requirement: str) -> bool:
-    """只识别第 1/2 梯队明确短语，避免把普通交战需求全量行为化。"""
-    if not requirement:
-        return False
-    lowered = requirement.lower()
-    if any(phrase.lower() in lowered for phrase in _CONTROLLED_PHRASES):
-        return True
-    return bool(
-        _TARGETED_ATTACK_RE.search(requirement)
-        or _COUNTERATTACK_RE.search(requirement)
-        or _WINGMAN_COVER_RE.search(requirement)
-        or _DYNAMIC_SEAD_RE.search(requirement)
-        or _COOPERATIVE_RE.search(requirement)
-        or re.search(r"\bEMCON\b", requirement, re.IGNORECASE)
-    )
+    """只识别现有受控战术，避免把普通交战需求全量行为化。"""
+    return has_controlled_tactic(requirement)
 
 
 _SIDE_WORDS = {"红方": "red", "蓝方": "blue", "绿方": "green", "白方": "white"}
@@ -849,6 +809,7 @@ def apply_behavior_payload(
     laydown.unmapped_behaviors = [
         item.model_copy(deep=True) for item in payload.unmapped_behaviors
     ]
+    laydown.link_behaviors_to_entities()
 
 
 def _expanded_actions(rule: BehaviorRule) -> list[ActionSpec]:
@@ -1210,17 +1171,6 @@ def _maneuver_once_lines(
     indent = "         "
     if action.op == "share_track":
         return [_comment("share_track：由渲染侧 comm/track_proc 实现航迹共享", indent)]
-    if action.op == "maneuver_escort":
-        leader = _leader_instance(actor_instance, laydown)
-        if leader == actor_instance:
-            raise ValueError(f"{actor_instance} 是 leader，不能执行 maneuver_escort")
-        return [
-            f'{indent}WsfPlatform leader = WsfSimulation.FindPlatform("{leader}");',
-            f"{indent}if (leader.IsValid())",
-            f"{indent}{{",
-            f"{indent}   PLATFORM.GoToLocation(leader.Latitude()+0.01, leader.Longitude(), leader.Altitude());",
-            f"{indent}}}",
-        ]
     if action.op == "maneuver_intercept":
         target = _effective_target(rule, action)
         condition = _target_condition(target, laydown, actor_names)
@@ -1237,6 +1187,26 @@ def _maneuver_once_lines(
     return []
 
 
+def _escort_follow_lines(
+    laydown: Laydown, actor_instance: str, indent: str
+) -> list[str]:
+    """触发后每周期重取长机位置，避免一次性目标点让僚机掉队。"""
+    leader = _leader_instance(actor_instance, laydown)
+    if leader == actor_instance:
+        raise ValueError(f"{actor_instance} 是 leader，不能执行 maneuver_escort")
+    return [
+        _comment("maneuver_escort：每周期跟随长机当前位置", indent),
+        f"{indent}if (triggered)",
+        f"{indent}{{",
+        f'{indent}   WsfPlatform leader = WsfSimulation.FindPlatform("{leader}");',
+        f"{indent}   if (leader.IsValid())",
+        f"{indent}   {{",
+        f"{indent}      PLATFORM.GoToLocation(leader.Latitude()+0.01, leader.Longitude(), leader.Altitude());",
+        f"{indent}   }}",
+        f"{indent}}}",
+    ]
+
+
 def _rule_block(
     rule: BehaviorRule,
     actor_instance: str,
@@ -1251,6 +1221,7 @@ def _rule_block(
         if action.op == "engage_target"
     ]
     jam_actions = [(index, action) for index, action in enumerate(actions) if action.op == "jam_on"]
+    escort_actions = [action for action in actions if action.op == "maneuver_escort"]
     once_lines: list[str] = []
     skipped_initial_off = False
     for action in actions:
@@ -1262,7 +1233,7 @@ def _rule_block(
             once_lines.append(
                 _comment("hold_fire：默认 shooter 已关闭，发射等待本规则触发", "         ")
             )
-        elif action.op in {"share_track", "maneuver_intercept", "maneuver_escort"}:
+        elif action.op in {"share_track", "maneuver_intercept"}:
             once_lines.extend(
                 _maneuver_once_lines(
                     rule, action, laydown, actor_instance, actor_names
@@ -1341,6 +1312,8 @@ def _rule_block(
                 "         ",
             )
         )
+        for action in escort_actions:
+            lines.extend(_escort_follow_lines(laydown, actor_instance, "         "))
     for index, action in engage_actions:
         lines.extend(
             _engage_lines(

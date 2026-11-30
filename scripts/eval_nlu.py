@@ -30,10 +30,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from afsim_lg.config import get_settings
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.build import deploy
 from afsim_lg.laydown.render import resolve_routes, wave_gaps
 from afsim_lg.laydown.roles import role_by_name
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
+from afsim_lg.router import detect_mode
 
 
 def _load_gold(path: Path) -> list[dict]:
@@ -120,8 +122,15 @@ def _evaluate_case(case: dict, run_id: str) -> dict:
         # 否则一条异常会让整份报告写不出来（历史上踩过）
         "coverage": 0.0,
     }
+    mode = "laydown"
     try:
-        report = deploy(case["requirement"], run_id=run_id)
+        spec, _ = extract_requirement_spec(case["requirement"])
+        mode, _ = detect_mode(spec)
+        report = deploy(
+            case["requirement"],
+            run_id=run_id,
+            with_behavior=mode != "laydown",
+        )
         laydown = Laydown.model_validate(report["laydown"])
     except Exception as exc:  # noqa: BLE001 - 单例异常不能中断整批
         result["error"] = f"{type(exc).__name__}: {exc}"
@@ -136,6 +145,16 @@ def _evaluate_case(case: dict, run_id: str) -> dict:
             "run_dir": report.get("run_dir", ""),
             "attempts": report.get("attempts", 0),
             "capabilities": capabilities,
+            "route_mode": mode,
+            "behavior_mode": (report.get("behavior") or {}).get("mode", ""),
+            "behavior_resolution": (report.get("behavior") or {}).get("resolution", ""),
+            "behavior_error": (report.get("behavior") or {}).get("error", ""),
+            "behavior_checks_ok": all(
+                check.get("ok", False)
+                for check in report.get("checks") or []
+                if str(check.get("name") or "").startswith("行为")
+            ),
+            "behavior_residual": report.get("behavior_residual") or {},
             "unsupported_reported": bool(capabilities.get("unsupported")),
             "approximation_reported": bool(capabilities.get("approximated")),
         }
@@ -375,7 +394,12 @@ def _case_ok(case: dict, result: dict) -> bool:
             check["ok"] for check in result.get("checks", [])
         )
     if expected == "approximated":
-        return bool(result.get("approximation_reported"))
+        return (
+            bool(result.get("approximation_reported"))
+            and bool(result.get("mission_ok"))
+            and not result.get("behavior_error")
+            and result.get("behavior_checks_ok", True)
+        )
     return bool(result.get("unsupported_reported")) and not result.get(
         "silent_unsupported"
     )

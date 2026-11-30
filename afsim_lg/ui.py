@@ -418,12 +418,19 @@ class MainWindow(QMainWindow):
         behavior = report.get("behavior") or {}
         residual = report.get("behavior_residual") or {}
         mode = str(behavior.get("mode") or "未启用")
+        resolution = str(behavior.get("resolution") or "")
         edited = behavior.get("edited_platforms") or []
+        channel_status = resolution if mode == "legacy" and resolution else mode
+        channel_detail = (
+            "编辑平台：" + "、".join(edited) if edited else "没有平台级行为片段"
+        )
+        if mode == "legacy":
+            channel_detail += "；自由片段仅为近似兜底"
         channel = self._add_behavior_item(
             None,
             "行为通道",
-            mode,
-            "编辑平台：" + "、".join(edited) if edited else "没有平台级行为片段",
+            channel_status,
+            channel_detail,
         )
         channel.setExpanded(True)
 

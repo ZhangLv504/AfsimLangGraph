@@ -1236,7 +1236,7 @@ def test_behavior_controls_report_tracks_and_skip_only_controlled_shooters(
     assert controls.radar_off == set()
 
 
-def test_compile_wingman_cover_uses_real_tracks_one_escort_and_telemetry():
+def test_compile_wingman_cover_uses_real_tracks_periodic_escort_and_telemetry():
     laydown = make_laydown()
     payload = BehaviorSpecPayload(behaviors=[wingman_rule()])
     apply_behavior_payload(laydown, payload, "由僚机掩护并反击")
@@ -1258,6 +1258,11 @@ def test_compile_wingman_cover_uses_real_tracks_one_escort_and_telemetry():
     assert result.fragment.count(
         "PLATFORM.GoToLocation(leader.Latitude()+0.01, leader.Longitude(), leader.Altitude());"
     ) == 1
+    assert "maneuver_escort：每周期跟随长机当前位置" in result.fragment
+    assert "         if (triggered)" in result.fragment
+    assert result.fragment.index("         if (triggered)") < result.fragment.index(
+        "PLATFORM.GoToLocation(leader.Latitude()+0.01"
+    )
     assert result.fragment.index("trigger_matched = true") < result.fragment.index(
         "PLATFORM.GoToLocation(leader.Latitude()+0.01"
     )

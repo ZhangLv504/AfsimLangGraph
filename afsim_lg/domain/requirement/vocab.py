@@ -10,6 +10,13 @@ EXPLICIT_ALTITUDE_RE = re.compile(
     re.IGNORECASE,
 )
 ROUTE_HEADING_RE = re.compile(r"(向东|向西)飞行")
+BEHAVIOR_CLAUSE_PATTERNS = (
+    re.compile(r"(发现|探测|识别|定位|确认|告警).{0,8}(后|之后|以后)"),
+    re.compile(r"(一旦|随后|然后|接着|紧接着)"),
+    re.compile(r"(先.{0,12}再|依次|逐个)"),
+    re.compile(r"(协同|接力|转火|接管|交替)"),
+    re.compile(r"(每隔|定时|每\s*\d+\s*秒|周期)"),
+)
 TURN_DELAY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*秒")
 TIMED_TURN_SECONDS_RE = re.compile(r"\d+(?:\.\d+)?\s*秒")
 DETOUR_CLEARANCE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")

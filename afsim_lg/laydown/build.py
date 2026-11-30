@@ -44,6 +44,8 @@ from afsim_lg.laydown.behavior_compiler import compile_behaviors
 from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
 from afsim_lg.laydown.behavior_compiler import parse_behaviors
 from afsim_lg.laydown.capability import CapabilityReport
+from afsim_lg.laydown.capability import ClauseSpan
+from afsim_lg.laydown.capability import ResidualAudit
 from afsim_lg.laydown.capability import audit_residual
 from afsim_lg.laydown.capability import scan
 from afsim_lg.laydown.capability import split_clauses
@@ -468,7 +470,14 @@ def _attempt(
     routes = resolve_routes(laydown)
     fragment = ""
     behavior: dict = {}
-    controlled_channel = has_controlled_behavior(requirement)
+    if requirement_spec is None:
+        controlled_channel = has_controlled_behavior(requirement)
+        legacy_channel = with_behavior and not controlled_channel
+    else:
+        controlled_channel = bool(requirement_spec.controlled_tactics)
+        legacy_channel = with_behavior and not controlled_channel and any(
+            fact.kind == "behavior" for fact in requirement_spec.residual
+        )
     if compiled is not None and not compiled.errors and not compiler_errors:
         fragment = compiled.fragment
         behavior = {
@@ -485,12 +494,20 @@ def _attempt(
         }
     elif controlled_channel:
         behavior = {"mode": "controlled", "error": "；".join(compiler_errors) or "未生成行为"}
-    elif with_behavior:
+    elif legacy_channel:
         fragment, behavior_error = generate_behavior(requirement, laydown)
         if fragment:
-            behavior = {"mode": "legacy", **describe_behavior(laydown, fragment)}
+            behavior = {
+                "mode": "legacy",
+                "resolution": "approximated",
+                **describe_behavior(laydown, fragment),
+            }
         else:
-            behavior = {"mode": "legacy", "error": behavior_error}
+            behavior = {
+                "mode": "legacy",
+                "resolution": "approximated",
+                "error": behavior_error,
+            }
     if fragment:
         files["behavior.txt"] = fragment
         files["main.txt"] = merge_behavior(files["main.txt"], fragment)
@@ -604,7 +621,7 @@ def _attempt(
                 checks += _behavior_checks(
                     fragment, files["main.txt"], evidence, requirement_spec
                 )
-    elif with_behavior and not controlled_channel:
+    elif legacy_channel:
         checks.append(
             _check("行为片段", False, behavior.get("error", "未生成行为片段"))
         )
@@ -798,6 +815,12 @@ def deploy(
         )
 
     capability = scan(requirement_spec)
+    legacy_residual = [
+        fact for fact in requirement_spec.residual if fact.kind == "behavior"
+    ]
+    legacy_fallback = (
+        with_behavior and not requirement_spec.controlled_tactics and bool(legacy_residual)
+    )
     (run_dir / "capabilities.json").write_text(
         json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -858,6 +881,19 @@ def deploy(
     _behavior_payload, behavior_residual, behavior_error = (
         _prepare_behaviors(requirement, laydown) if not parse_error else (None, None, "")
     )
+    if legacy_fallback:
+        behavior_residual = ResidualAudit(
+            tuple(
+                ClauseSpan(
+                    text=fact.text,
+                    span=(fact.ref.start, fact.ref.end),
+                    kind=fact.kind,
+                    consumed=False,
+                    source="requirement_spec",
+                )
+                for fact in legacy_residual
+            )
+        )
     (run_dir / "laydown.json").write_text(
         laydown.model_dump_json(indent=1), encoding="utf-8"
     )
@@ -874,6 +910,11 @@ def deploy(
         requirement_spec,
         spec_error,
     )
+    if legacy_fallback:
+        attempt["behavior"]["resolution"] = "approximated"
+        attempt["behavior"]["unmapped"] = [
+            clause.as_dict() for clause in behavior_residual.unmapped
+        ]
     if capability.approximated:
         # 近似项仍允许生成工程用于查看，但不能判通过
         check = _capability_check(capability, capability.approximated)

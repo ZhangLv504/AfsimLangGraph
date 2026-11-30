@@ -33,6 +33,7 @@ CASES = [
         # 主线行为用例：态势模板 + edit platform 片段，要求真的发射
         "name": "laydown-fire",
         "route": "laydown+behavior",
+        "expected_status": "approximated",
         "requirement": "红方 1 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近；红方雷达发现目标后随后发射导弹，仿真 120 秒",
         "metrics": {"fires_min": 1},
     },
@@ -40,6 +41,7 @@ CASES = [
         # S9 行为 A/B：近距单发，检查行为片段在目标进入包线后完成发射
         "name": "laydown-behavior-close-fire",
         "route": "laydown+behavior",
+        "expected_status": "approximated",
         "requirement": "红方 1 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在 20 公里外接近；红方雷达发现目标后发射一枚导弹，仿真 120 秒",
         "metrics": {"fires_min": 1},
     },
@@ -47,6 +49,7 @@ CASES = [
         # S9 行为 A/B：多实例行为，检查片段能分别编辑两架已展开的战斗机
         "name": "laydown-behavior-pair-fire",
         "route": "laydown+behavior",
+        "expected_status": "approximated",
         "requirement": "红方 2 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近；每架红方战斗机发现目标后各发射一枚导弹，仿真 120 秒",
         "metrics": {"fires_min": 1},
     },
@@ -58,11 +61,10 @@ CASES = [
         "metrics": {"detect_attempts_min": 1},
     },
     {
-        # 编队用例：4 机按 5 公里展开，不能叠在一个点
+        # 编队用例：4 机按 5 公里展开、双方迎面航向；未给红蓝距离，不要求探测或交战
         "name": "laydown-formation",
         "route": "laydown",
         "requirement": "红方 4 架战斗机编队飞行，间距 5 公里，蓝方 2 架战斗机迎面接近，仿真 180 秒",
-        "metrics": {"detect_attempts_min": 1},
     },
     {
         # 火力参数用例：弹量与射程要进结构，且真的开火

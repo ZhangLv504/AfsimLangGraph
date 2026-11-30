@@ -1,5 +1,6 @@
 """阶段 46 战术行为 IR：纯领域结构，不依赖部署、渲染或模型端口。"""
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -243,6 +244,55 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
 TACTIC_MACRO_BY_KEY: dict[str, TacticMacro] = {
     macro.key: macro for macro in TACTIC_MACROS
 }
+
+CONTROLLED_PHRASES = tuple(
+    sorted(
+        {
+            alias
+            for macro in TACTIC_MACROS
+            if macro.tier <= 2 or macro.key in {"dynamic_sead_jamming", "cooperative_engagement"}
+            for alias in macro.aliases
+        },
+        key=len,
+        reverse=True,
+    )
+)
+TARGETED_ATTACK_RE = re.compile(
+    r"(?:攻击|打击|优先攻击|优先打击)\s*(?:红方|蓝方|绿方|白方)?\s*"
+    r"(?:长机|僚机|预警机|高价值目标|指定目标)"
+)
+COUNTERATTACK_RE = re.compile(
+    r"(?:发现|探测)(?:到)?目标后[\s，,；;]*(?:再|立即|随即|实施|进行)*\s*"
+    r"(?:反击|交战|迎击|开火)"
+)
+WINGMAN_COVER_RE = re.compile(
+    r"(?:僚机掩护|由僚机[^。；;\n]{0,40}?掩护[^。；;\n]{0,40}?反击)"
+)
+DYNAMIC_SEAD_RE = re.compile(
+    r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
+    re.IGNORECASE,
+)
+COOPERATIVE_RE = re.compile(
+    r"A\s*射\s*B\s*导|协同制导|协同接战|协同交战|中继制导|\bCEC\b",
+    re.IGNORECASE,
+)
+CONTROLLED_TACTIC_REGEXES = (
+    ("targeted_attack", TARGETED_ATTACK_RE),
+    ("detect_and_counterattack", COUNTERATTACK_RE),
+    ("wingman_cover", WINGMAN_COVER_RE),
+    ("dynamic_sead_jamming", DYNAMIC_SEAD_RE),
+    ("cooperative_engagement", COOPERATIVE_RE),
+)
+
+
+def has_controlled_tactic(raw: str) -> bool:
+    """判断是否命中现有受控战术，不把普通攻击或交战整体行为化。"""
+    if not raw:
+        return False
+    lowered = raw.lower()
+    return any(phrase.lower() in lowered for phrase in CONTROLLED_PHRASES) or any(
+        pattern.search(raw) for _, pattern in CONTROLLED_TACTIC_REGEXES
+    ) or bool(re.search(r"\bEMCON\b", raw, re.IGNORECASE))
 
 TIER3_GATES: dict[str, str] = {
     "dynamic_sead_jamming": (
