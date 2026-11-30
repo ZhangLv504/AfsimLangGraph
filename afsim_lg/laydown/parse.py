@@ -1,6 +1,7 @@
 """自然语言需求到部署结构的解析、清洗与语义校验。"""
 
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.domain.requirement.vocab import EXPLICIT_WAYPOINT_RE
 from afsim_lg.laydown.roles import catalog_text
 from afsim_lg.laydown.roles import role_mentioned
 from afsim_lg.domain.rules.equipment import _upgrade_declared_roles_spec
@@ -13,6 +14,7 @@ from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT
 from afsim_lg.laydown.render import instance_names, total_instances
 from afsim_lg.domain.rules.geometry import _complete_declared_units_spec
 from afsim_lg.domain.rules.geometry import _order_by_anchors
+from afsim_lg.domain.rules.geometry import _point_distance
 from afsim_lg.laydown.roles import ROLES
 from afsim_lg.domain.rules.quantities import _declared_role_counts
 from afsim_lg.laydown.capability import audit_residual
@@ -106,6 +108,62 @@ LAYDOWN_SYSTEM += (
 )
 
 
+def _build_single_point_prompt(multi_prompt: str) -> str:
+    """无多点途经航路需求时，只要求模型输出单个 position 对象，从语法上消除 route 数组死循环。"""
+    replacements = (
+        (
+            '     "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},\n'
+            '               {"lat": 30.3, "lon": 120.2, "alt_m": 8000}]},',
+            '     "position": {"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420}},',
+        ),
+        (
+            '     "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 10000, "speed_kts": 350}]}',
+            '     "position": {"lat": 30.0, "lon": 120.0, "alt_m": 10000, "speed_kts": 350}}',
+        ),
+        (
+            "- 只输出上述 v1 子集字段；不要输出 schema_version、groups、networks、areas、missions，也不要把 equipment 写成对象。",
+            '- 只输出上述 v1 子集字段；不要输出 schema_version、groups、networks、areas、missions，不要输出 "route" 数组，也不要把 equipment 写成对象。',
+        ),
+        (
+            '- 需求提到"路径 / 航线 / 巡逻 / 突防 / 飞行"时，未明确列出途经点就只给起点和终点（2 个点，首点必须带 speed_kts）；含定时变速或延时转向时先给 2 点，由系统展开。明确列出的关键途经点不得省略，但严禁按等步长密铺大量航路点；只是"部署 / 驻守 / 阵地"就给一个点。',
+            '- 本想定未指定多点途经航路，每个平台只输出单个 "position" 对象（不要输出 "route" 数组）；移动平台（飞行/巡逻/突防/航行/潜航）填写 speed_kts，静止平台（部署/驻守/阵地/卫星）可省略 speed_kts；航向、巡逻闭环、迎面接近、转向与中途变速均由系统自动展开航路。',
+        ),
+        (
+            "卫星（role 为 satellite / recon_satellite）：domain 填 space，route 只写**一个**星下点（lat/lon，不写 speed_kts、不写多点航路）。",
+            "卫星（role 为 satellite / recon_satellite）：domain 填 space，position 只写星下点（lat/lon，不写 speed_kts）。",
+        ),
+        (
+            "此时 route 只保留一个点，经纬度由系统覆盖，写参照平台的坐标即可，同样不要写 0,0。",
+            "此时 position 写参照平台的坐标即可，同样不要写 0,0。",
+        ),
+    )
+    prompt = multi_prompt
+    for old, new in replacements:
+        assert old in prompt, f"LAYDOWN_SYSTEM 缺少片段: {old[:30]}"
+        prompt = prompt.replace(old, new, 1)
+    return prompt
+
+
+LAYDOWN_SYSTEM_SINGLE_POINT = _build_single_point_prompt(LAYDOWN_SYSTEM)
+
+
+def _has_explicit_waypoints(requirement: str, spec: RequirementSpec) -> bool:
+    """判断需求是否明确提供了多点途经航路；否则改走单点 position 抽取。"""
+    if EXPLICIT_WAYPOINT_RE.search(requirement):
+        return True
+    grouped: dict[tuple[str | None, str], list[tuple[float, float]]] = {}
+    for fact in spec.positions:
+        if fact.role_key is None or fact.lat is None or fact.lon is None:
+            continue
+        bucket = grouped.setdefault((fact.side, fact.role_key), [])
+        point = (float(fact.lat), float(fact.lon))
+        if all(_point_distance(lat, lon, point[0], point[1]) >= 0.1 for lat, lon in bucket):
+            bucket.append(point)
+            if len(bucket) >= 2:
+                return True
+    return False
+
+
 def _sanitize_payload(data: dict) -> dict:
     """清掉模型写在火力参数上的 0，避免整份想定被一个 0 否掉。
 
@@ -124,6 +182,10 @@ def _sanitize_payload(data: dict) -> dict:
     for platform in data.get("platforms") or []:
         if not isinstance(platform, dict):
             continue
+        # 无路径点模式下模型输出单个 position 对象，这里统一折叠成单点 route
+        position = platform.pop("position", None)
+        if isinstance(position, dict) and not platform.get("route"):
+            platform["route"] = [position]
         for key in ("weapon_quantity", "weapon_range_km"):
             value = platform.get(key)
             # bool 是 int 的子类，显式排除，避免 True/False 落进来
@@ -399,15 +461,25 @@ def parse_laydown(
     from afsim_lg.laydown import build
 
     prompt = f"【用户想定】\n{requirement}"
+    base_system = (
+        LAYDOWN_SYSTEM
+        if _has_explicit_waypoints(requirement, spec)
+        else LAYDOWN_SYSTEM_SINGLE_POINT
+    )
     model = gateway or build.get_gateway()
     error = ""
     retry_feedback = ""
     truncated_retry = False
     for _ in range(3):
         try:
+            user_prompt = (
+                f"{prompt}\n\n【注意】{retry_feedback}"
+                if truncated_retry and retry_feedback
+                else prompt
+            )
             payload = model.structured(
-                LAYDOWN_SYSTEM + (f"\n上一次校验失败：{retry_feedback}" if retry_feedback else ""),
-                prompt,
+                base_system + (f"\n上一次校验失败：{retry_feedback}" if retry_feedback else ""),
+                user_prompt,
                 schema=Laydown,
                 temperature=0.3 if truncated_retry else 0.2,
             )

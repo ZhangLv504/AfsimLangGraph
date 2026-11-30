@@ -82,7 +82,7 @@ def extract_motion(raw: str) -> list[MotionFact]:
                 kind="heading",
                 value={
                     "phrase": match.group(0),
-                    "heading_deg": 90.0 if match.group(1) == "向东" else 270.0,
+                    "heading_deg": COMPASS[match.group(1)],
                     "route_only": True,
                     "engagement_heading": engagement_heading,
                 },

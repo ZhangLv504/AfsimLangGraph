@@ -810,6 +810,15 @@ def _clean_routes(laydown: Laydown) -> None:
         if removed:
             laydown.auto_notes.append(f"{platform.name} 合并 {removed} 个重合航路点")
         if len(unique) == 1 and platform.domain == "air":
+            if unique[0].speed_kts is None:
+                role = role_by_key(platform.role)
+                default_speed = (
+                    round(0.5 * (role.speed_kts[0] + role.speed_kts[1]), 1)
+                    if role and role.speed_kts[1] > 0
+                    else 420.0
+                )
+                unique[0] = unique[0].model_copy(update={"speed_kts": default_speed})
+                start = unique[0]
             heading = _enemy_bearing(laydown, platform, actual_start, resolved)
             lat, lon = destination(
                 actual_start.lat, actual_start.lon, heading, HEADING_RUN_KM
@@ -823,6 +832,7 @@ def _clean_routes(laydown: Laydown) -> None:
                     }
                 )
             )
+            platform.route = unique
             laydown.auto_notes.append(
                 f"{platform.name} 单点航路，沿 {heading:.0f}° 补 {HEADING_RUN_KM:g} km"
             )
@@ -887,8 +897,20 @@ def _apply_explicit_heading(laydown: Laydown) -> None:
         )
 
 
+def _default_route_speed_kts(platform: PlatformSpec) -> float:
+    """按平台角色或域返回默认巡航速度（节），供单点展开使用。"""
+    role = role_by_key(platform.role)
+    if role and role.speed_kts[1] > 0:
+        return round(0.5 * (role.speed_kts[0] + role.speed_kts[1]), 1)
+    if platform.domain == "air":
+        return 420.0
+    if platform.domain in ("surface", "subsurface"):
+        return 15.0
+    return 20.0
+
+
 def _apply_explicit_heading_spec(laydown: Laydown, spec: RequirementSpec) -> None:
-    """用 Spec 的绝对航向覆盖模型值，再落到航路首段。"""
+    """用 Spec 的绝对航向覆盖模型值，并按路线方向词展开或对齐两段航路。"""
     for fact in spec.motion:
         if fact.kind != "heading" or fact.value.get("route_only") is True:
             continue
@@ -897,6 +919,50 @@ def _apply_explicit_heading_spec(laydown: Laydown, spec: RequirementSpec) -> Non
             if fact.side is None or platform.side == fact.side:
                 platform.heading_deg = heading
     _apply_explicit_heading(laydown)
+
+    for fact in spec.motion:
+        if fact.kind != "heading" or fact.value.get("route_only") is not True:
+            continue
+        heading = float(fact.value["heading_deg"])
+        for platform in laydown.platforms:
+            if fact.side is not None and platform.side != fact.side:
+                continue
+            if (
+                platform.domain == "space"
+                or not platform.route
+                or platform.heading_deg is not None
+                or len(platform.route) >= 3
+            ):
+                continue
+            role = role_by_key(platform.role)
+            if platform.domain == "ground" and role is not None and role.speed_kts == (0.0, 0.0):
+                continue
+            if len(platform.route) == 1:
+                start = platform.route[0]
+                if start.speed_kts is None:
+                    start = start.model_copy(
+                        update={"speed_kts": _default_route_speed_kts(platform)}
+                    )
+                run_km = HEADING_RUN_KM if platform.domain == "air" else 10.0
+                lat, lon = destination(start.lat, start.lon, heading, run_km)
+                end = start.model_copy(update={"lat": lat, "lon": lon, "speed_kts": None})
+                platform.route = [start, end]
+                laydown.auto_notes.append(
+                    f"{platform.name} 按需求方向 {heading:g}° 补齐 {run_km:g} km 航路"
+                )
+            else:
+                start, second = platform.route[0], platform.route[1]
+                current = _point_bearing(start.lat, start.lon, second.lat, second.lon)
+                if _angle_diff(current, heading) > 15.0:
+                    length = max(
+                        _point_distance(start.lat, start.lon, second.lat, second.lon),
+                        1.0,
+                    )
+                    lat, lon = destination(start.lat, start.lon, heading, length)
+                    platform.route[1] = second.model_copy(update={"lat": lat, "lon": lon})
+                    laydown.auto_notes.append(
+                        f"{platform.name} 按需求方向 {heading:g}° 调整航路方向"
+                    )
 
 
 def _normalize_headings(laydown: Laydown, requirement: str) -> None:
@@ -2177,7 +2243,8 @@ def _apply_declared_positions_core(
     laydown: Laydown,
     positions: list[tuple[float, float, str | None, str | None]],
 ) -> None:
-    """把已抽取坐标按角色与阵营落到平台航路。"""
+    """把已抽取坐标按角色与阵营落到平台航路；同一平台多途经点只用首点落位。"""
+    anchored: set[str] = set()
     for lat, lon, role_key, side in positions:
         role = role_by_key(role_key) if role_key else None
         if role is None or role.domain == "space":
@@ -2189,8 +2256,9 @@ def _apply_declared_positions_core(
             and (side is None or platform.side == side)
         ]
         for platform in targets:
-            if platform.relative:
+            if platform.relative or platform.name in anchored:
                 continue
+            anchored.add(platform.name)
             if not platform.route:
                 platform.route = [Waypoint(lat=lat, lon=lon)]
                 laydown.auto_notes.append(

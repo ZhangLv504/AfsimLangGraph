@@ -325,12 +325,22 @@ def _apply_speed_values(
     for platform in laydown.platforms:
         if side and platform.side != side:
             continue
+        updated = False
         for point in platform.route:
             if point.speed_kts is None:
                 continue
             point.speed_kts = want
             touched += 1
+            updated = True
             break
+        if (
+            not updated
+            and platform.domain != "space"
+            and platform.route
+            and (platform.domain != "ground" or len(platform.route) >= 2)
+        ):
+            platform.route[0].speed_kts = want
+            touched += 1
     if touched:
         laydown.auto_notes.append(
             f"需求 {value_text} 公里/小时 → {want:g} kt，"

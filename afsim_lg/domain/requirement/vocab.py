@@ -9,7 +9,14 @@ EXPLICIT_ALTITUDE_RE = re.compile(
     r"(?:高度|altitude)\s*(?:为|是)?\s*(\d+(?:\.\d+)?)\s*(?:米|m)\b",
     re.IGNORECASE,
 )
-ROUTE_HEADING_RE = re.compile(r"(向东|向西)飞行")
+ROUTE_HEADING_RE = re.compile(
+    r"向(东北|东南|西北|西南|东|西|南|北)(?:方向)?(?:飞行|巡逻|突防|航行|机动|推进|进发|前进|潜航)"
+)
+EXPLICIT_WAYPOINT_RE = re.compile(
+    r"(?:途经|经由|飞经|经过|依次(?:飞|经|到|前往)|航路点|路径点|多点航线"
+    r"|先(?:飞|到|前往).{0,20}再(?:飞|到|前往)"
+    r"|从.{0,24}(?:飞往|飞向|前往|驶向|到达))"
+)
 BEHAVIOR_CLAUSE_PATTERNS = (
     re.compile(r"(发现|探测|识别|定位|确认|告警).{0,8}(后|之后|以后)"),
     re.compile(r"(一旦|随后|然后|接着|紧接着)"),

@@ -331,6 +331,7 @@ def _clause_spans(requirement: str) -> list[tuple[int, int]]:
 
 def _apply_declared_positions(laydown: Laydown, requirement: str) -> None:
     """需求写了绝对坐标时，按子句把对应平台落到需求坐标。"""
+    anchored: set[str] = set()
     for match in DECLARED_POINT_RE.finditer(requirement):
         lat = float(match.group(1)) * (1.0 if match.group(2) == "北" else -1.0)
         lon = float(match.group(3)) * (1.0 if match.group(4) == "东" else -1.0)
@@ -346,8 +347,9 @@ def _apply_declared_positions(laydown: Laydown, requirement: str) -> None:
             and (side is None or platform.side == side)
         ]
         for platform in targets:
-            if platform.relative:
+            if platform.relative or platform.name in anchored:
                 continue
+            anchored.add(platform.name)
             if not platform.route:
                 platform.route = [Waypoint(lat=lat, lon=lon)]
                 laydown.auto_notes.append(

@@ -5996,3 +5996,78 @@ def test_engagement_geometry_keeps_explicit_heading():
         red.route[0].lat, red.route[0].lon, red.route[1].lat, red.route[1].lon
     )
     assert abs(bearing - 90.0) > 30.0 or len(red.route) == 2
+
+
+def test_explicit_heading_spec_expands_single_point_and_aligns_two_point_route_idempotently():
+    """route_only 方向词应展开单点舰船/对齐双点航向，保持幂等且不覆盖三点用户航路。"""
+    ship_req = "红方 1 艘驱逐舰在 30 度北 122 度东向北航行，仿真 120 秒"
+    ship_laydown = Laydown(
+        duration_sec=120.0,
+        platforms=[
+            P(
+                name="red_destroyer",
+                side="red",
+                role="destroyer",
+                domain="surface",
+                route=[W(lat=30.0, lon=122.0, alt_m=0.0)],
+            )
+        ],
+    )
+    ship_spec = _spec(ship_req)
+    geometry_rules._apply_explicit_heading_spec(ship_laydown, ship_spec)
+    ship = ship_laydown.platforms[0]
+    assert ship.heading_deg is None
+    assert len(ship.route) == 2
+    assert ship.route[0].speed_kts == 16.0
+    assert abs(_point_bearing(ship.route[0].lat, ship.route[0].lon, ship.route[1].lat, ship.route[1].lon)) < 1.0
+
+    # 二点航向错误时对齐正西，且再次执行幂等
+    air_req = "红方 1 架战斗机向西飞行，仿真 180 秒"
+    air_laydown = Laydown(
+        duration_sec=180.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                domain="air",
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000.0, speed_kts=420.0),
+                    W(lat=30.0, lon=120.3, alt_m=8000.0),
+                ],
+            )
+        ],
+    )
+    air_spec = _spec(air_req)
+    geometry_rules._apply_explicit_heading_spec(air_laydown, air_spec)
+    first_dump = air_laydown.model_dump()
+    assert air_laydown.platforms[0].heading_deg is None
+    assert abs(_point_bearing(
+        air_laydown.platforms[0].route[0].lat,
+        air_laydown.platforms[0].route[0].lon,
+        air_laydown.platforms[0].route[1].lat,
+        air_laydown.platforms[0].route[1].lon,
+    ) - 270.0) < 1.0
+    geometry_rules._apply_explicit_heading_spec(air_laydown, air_spec)
+    assert air_laydown.model_dump() == first_dump
+
+    # 三点用户路径不得被方向词覆盖
+    three_pt_laydown = Laydown(
+        duration_sec=180.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                domain="air",
+                route=[
+                    W(lat=30.0, lon=120.0, alt_m=8000.0, speed_kts=420.0),
+                    W(lat=30.2, lon=120.2, alt_m=8000.0),
+                    W(lat=30.4, lon=120.4, alt_m=8000.0),
+                ],
+            )
+        ],
+    )
+    before_three = three_pt_laydown.model_dump()
+    geometry_rules._apply_explicit_heading_spec(three_pt_laydown, air_spec)
+    assert three_pt_laydown.model_dump() == before_three

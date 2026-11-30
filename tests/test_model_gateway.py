@@ -131,6 +131,131 @@ def test_laydown_system_limits_route_density():
     assert "严禁按等步长密铺" in LAYDOWN_SYSTEM
 
 
+def test_sanitize_payload_normalizes_position_object_to_single_point_route():
+    from afsim_lg.laydown.parse import _sanitize_payload
+
+    payload = {
+        "platforms": [
+            {
+                "name": "red_fighter",
+                "side": "red",
+                "position": {"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
+            },
+            {
+                "name": "blue_fighter",
+                "side": "blue",
+                "position": {"lat": 30.0, "lon": 121.0, "alt_m": 8000},
+                "route": [
+                    {"lat": 30.0, "lon": 121.0, "alt_m": 8000, "speed_kts": 400},
+                    {"lat": 30.2, "lon": 121.0, "alt_m": 8000},
+                ],
+            },
+        ]
+    }
+
+    cleaned = _sanitize_payload(payload)
+
+    assert "position" not in cleaned["platforms"][0]
+    assert cleaned["platforms"][0]["route"] == [
+        {"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420}
+    ]
+    assert "position" not in cleaned["platforms"][1]
+    assert len(cleaned["platforms"][1]["route"]) == 2
+
+
+def test_has_explicit_waypoints_distinguishes_multi_platform_coords_from_multi_waypoint_route():
+    from afsim_lg.laydown.parse import _has_explicit_waypoints
+
+    two_ship_req = "红方 1 艘电子侦察船在 30 度北 122 度东，蓝方 1 艘驱逐舰在 30 度北 123 度东，仿真 120 秒"
+    assert _has_explicit_waypoints(two_ship_req, extract_requirement_spec(two_ship_req)[0]) is False
+
+    waypoint_req = "红方 1 架战斗机从 30 度北 120 度东飞往 30.5 度北 120.5 度东，途经 30.2 度北 120.2 度东，仿真 240 秒"
+    assert _has_explicit_waypoints(waypoint_req, extract_requirement_spec(waypoint_req)[0]) is True
+
+    same_unit_two_pts = "红方 1 架战斗机在 30 度北 120 度东起飞后到达 30.5 度北 120.5 度东，仿真 240 秒"
+    assert _has_explicit_waypoints(same_unit_two_pts, extract_requirement_spec(same_unit_two_pts)[0]) is True
+
+
+def test_parse_laydown_uses_single_point_prompt_and_expands_g122_without_route_array():
+    from afsim_lg.domain.rules.geometry import _point_bearing
+
+    requirement = "红方 1 架战斗机以 900 公里/小时速度在 30 度北 120 度东空域向东飞行，第 120 秒减速到 0.8 马赫，仿真 240 秒"
+    gateway = FakeGateway(
+        structured=[
+            {
+                "scenario": "g122",
+                "duration_sec": 240,
+                "platforms": [
+                    {
+                        "name": "red_fighter",
+                        "side": "red",
+                        "domain": "air",
+                        "role": "fighter",
+                        "count": 1,
+                        "equipment": ["radar", "comm"],
+                        "commander": True,
+                        "position": {"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
+                    }
+                ],
+            }
+        ]
+    )
+
+    laydown, error = build.parse_laydown(
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
+    )
+
+    assert error == ""
+    assert '不要输出 "route" 数组' in gateway.structured_calls[0]["system"]
+    route = laydown.platforms[0].route
+    assert len(route) == 3
+    assert route[0].speed_kts == 486.0
+    assert route[1].speed_kts == 458.4
+    assert route[2].speed_kts == 458.4
+    assert abs(_point_bearing(route[0].lat, route[0].lon, route[1].lat, route[1].lon) - 90.0) < 1.0
+
+
+def test_parse_laydown_uses_multi_waypoint_prompt_when_user_provides_waypoints():
+    requirement = "红方 1 架战斗机从 30 度北 120 度东飞往 30.5 度北 120.5 度东，途经 30.2 度北 120.2 度东，仿真 240 秒"
+    user_route = [
+        {"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 450},
+        {"lat": 30.2, "lon": 120.2, "alt_m": 8000},
+        {"lat": 30.5, "lon": 120.5, "alt_m": 8000},
+    ]
+    gateway = FakeGateway(
+        structured=[
+            {
+                "scenario": "多点航线",
+                "duration_sec": 240,
+                "platforms": [
+                    {
+                        "name": "red_fighter",
+                        "side": "red",
+                        "domain": "air",
+                        "role": "fighter",
+                        "count": 1,
+                        "equipment": ["radar", "comm"],
+                        "commander": True,
+                        "route": user_route,
+                    }
+                ],
+            }
+        ]
+    )
+
+    laydown, error = build.parse_laydown(
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
+    )
+
+    assert error == ""
+    assert gateway.structured_calls[0]["system"] == build.LAYDOWN_SYSTEM
+    assert [(round(pt.lat, 2), round(pt.lon, 2)) for pt in laydown.platforms[0].route] == [
+        (30.0, 120.0),
+        (30.2, 120.2),
+        (30.5, 120.5),
+    ]
+
+
 def test_parse_laydown_stops_after_three_failures():
     gateway = FakeGateway(structured=["not-json", "not-json", "not-json"])
 
