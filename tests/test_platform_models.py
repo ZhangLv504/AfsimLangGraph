@@ -57,6 +57,23 @@ def test_apply_models_derives_role_and_equipment() -> None:
     assert any("歼-20" in note for note in laydown.auto_notes)
 
 
+def test_fighter_role_preserves_explicit_3000m_altitude() -> None:
+    laydown = _laydown(
+        PlatformSpec(
+            name="blue_fighter",
+            side="blue",
+            domain="air",
+            role="fighter",
+            route=[Waypoint(lat=34.0, lon=119.0, alt_m=3000, speed_kts=350)],
+        )
+    )
+
+    _apply_roles(laydown)
+
+    assert laydown.platforms[0].route[0].alt_m == 3000.0
+    assert not any("高度" in note and "夹到" in note for note in laydown.auto_notes)
+
+
 def test_apply_models_clamps_to_model_envelope() -> None:
     """机型包线优先于角色包线：歼-20 升限 18000 m 不能被角色夹到 13000。"""
     laydown = _laydown(

@@ -16,7 +16,7 @@ from afsim_lg.domain.rules.geometry import _complete_declared_units_spec
 from afsim_lg.domain.rules.geometry import _order_by_anchors
 from afsim_lg.domain.rules.geometry import _point_distance
 from afsim_lg.laydown.roles import ROLES
-from afsim_lg.domain.rules.quantities import _declared_role_counts
+from afsim_lg.domain.rules.quantities import _apply_declared_counts_spec, _declared_role_counts
 from afsim_lg.laydown.capability import audit_residual
 from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.domain.rules.equipment import RADAR_RANGE_RE
@@ -505,6 +505,9 @@ def parse_laydown(
             # 补平台必须早于语义检查：模型把两个型号并成一条声明时，
             # 语义检查直接报“只解析出 N 个”，根本轮不到后面的归一化
             _complete_declared_units_spec(laydown, spec)
+            # 数量是需求侧事实，必须先于语义检查生效；否则“4 架分 2 批”被模型
+            # 写成每批 2 架时，语义检查会把可确定性修正的数量偏差当成解析失败。
+            _apply_declared_counts_spec(laydown, spec)
             problem = _order_by_anchors(laydown)
             if problem:
                 error = problem

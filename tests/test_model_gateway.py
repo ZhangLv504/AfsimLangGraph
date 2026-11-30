@@ -217,6 +217,40 @@ def test_parse_laydown_uses_single_point_prompt_and_expands_g122_without_route_a
     assert abs(_point_bearing(route[0].lat, route[0].lon, route[1].lat, route[1].lon) - 90.0) < 1.0
 
 
+def test_parse_laydown_applies_declared_count_before_semantic_check():
+    requirement = "红方 4 架战斗机分 2 批进入，每批 2 架，间隔 60 秒，编队间距 3 公里，在 30 度北 120 度东空域巡逻，仿真 300 秒"
+    gateway = FakeGateway(
+        structured=[
+            {
+                "scenario": "波次编队",
+                "duration_sec": 300,
+                "platforms": [
+                    {
+                        "name": "red_fighter",
+                        "side": "red",
+                        "domain": "air",
+                        "role": "fighter",
+                        "count": 2,
+                        "equipment": ["radar", "comm"],
+                        "position": {"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
+                    }
+                ],
+            }
+        ]
+    )
+
+    laydown, error = build.parse_laydown(
+        requirement, gateway=gateway, spec=extract_requirement_spec(requirement)[0]
+    )
+
+    assert error == ""
+    platform = laydown.platforms[0]
+    assert platform.count == 4
+    assert platform.wave_count == 2
+    assert platform.wave_interval_sec == 60.0
+    assert platform.spacing_km == 3.0
+
+
 def test_parse_laydown_uses_multi_waypoint_prompt_when_user_provides_waypoints():
     requirement = "红方 1 架战斗机从 30 度北 120 度东飞往 30.5 度北 120.5 度东，途经 30.2 度北 120.2 度东，仿真 240 秒"
     user_route = [
