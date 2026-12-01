@@ -22,6 +22,7 @@ from afsim_lg.config import get_settings
 from afsim_lg.contract import ScenarioContract
 from afsim_lg.acceptance.checks import evaluate
 from afsim_lg.acceptance.checks import evaluate_behaviors
+from afsim_lg.acceptance.iads_checks import evaluate_iads_chain
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spec
 from afsim_lg.domain.requirement import write_requirement_spec
@@ -558,6 +559,7 @@ def _attempt(
         checks += evaluate_behaviors(
             laydown, summary, _files_text(files), evidence.get("air_samples")
         )
+    checks += evaluate_iads_chain(laydown, summary)
     checks += _function_checks(laydown, evidence, routes, requirement)
     # 逐段检查都通过、链路却可能是断的：这里按同一阵营把四段串起来验收
     checks += _chain_checks(laydown, evidence, routes, requirement)

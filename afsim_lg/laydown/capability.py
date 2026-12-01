@@ -8,12 +8,25 @@ from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
 
 
-_SOFT_CATEGORIES = frozenset({"organization"})
+_SOFT_CATEGORIES = frozenset(
+    {
+        "organization",
+        "iads_chain_incomplete",
+        "iads_multi",
+        "iads_multi_target",
+        "iads_variant",
+    }
+)
 _AFSIM_SIDE: dict[str, str] = {
     "weapon_or_sensor": "partial",
     "space": "has",
     "space_orbit": "has",
     "cooperative_engagement_domain": "partial",
+    "iads_chain_incomplete": "has",
+    "iads_multi": "has",
+    "iads_multi_target": "has",
+    "iads_variant": "has",
+    "iads_iff": "has",
     "countermeasure": "has",
     "air_refueling": "partial",
     "satcom_relay": "unknown",

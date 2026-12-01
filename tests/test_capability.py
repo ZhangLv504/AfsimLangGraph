@@ -395,7 +395,7 @@ def test_scan_spec_matches_gold_boundary_statuses():
         else:
             assert report.approximated, case["id"]
         checked += 1
-    assert checked == 33
+    assert checked == 36
 
 
 def test_scan_uses_capability_flags_instead_of_raw_text():

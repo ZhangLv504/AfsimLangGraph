@@ -3,6 +3,7 @@
 import re
 
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.rules.quantities import (
     COUNT_EXCLUDES,
     COUNT_RE,
@@ -19,6 +20,8 @@ def _platform_count_hint(requirement: str) -> int:
         r"(?:架|艘|辆|台|部|门|枚)",
         requirement,
     ):
+        return 0
+    if any(fact.complete for fact in extract_iads(requirement)):
         return 0
     if scan(requirement).has_org_or_vehicle or plan_organizations(requirement, _side_before):
         return 0

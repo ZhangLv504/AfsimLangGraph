@@ -116,6 +116,13 @@ def _mentioned_roles(quote: str) -> set[str]:
 
 
 def _role_words(quote: str, role_key: str) -> tuple[str, str | None]:
+    if role_key == "sam_battalion":
+        word = _longest_alias(quote, ("防空导弹营", "防空营"))
+        if word is None:
+            raise ValueError(f"quote 中没有防空营：{quote}")
+        if _mentioned_roles(quote) != {role_key}:
+            raise ValueError(f"sam_battalion quote 不得夹带其他平台角色：{quote}")
+        return word, None
     if role_key == "battalion":
         word = _longest_alias(
             quote,
@@ -153,10 +160,10 @@ def _role_words(quote: str, role_key: str) -> tuple[str, str | None]:
 def _per_unit(quote: str, role_key: str) -> int | None:
     matches = list(_PER_UNIT_RE.finditer(quote))
     if not matches:
-        if role_key != "battalion" and "每连" in quote:
+        if role_key not in {"battalion", "sam_battalion"} and "每连" in quote:
             raise ValueError(f"quote 有“每连”但无法解析每连数量：{quote}")
         return None
-    if role_key == "battalion":
+    if role_key in {"battalion", "sam_battalion"}:
         raise ValueError("battalion 是建制事实，不能把每连数量挂到建制上")
     values = {_number(match.group("number")) for match in matches}
     if len(values) != 1 or next(iter(values)) <= 0:
@@ -166,9 +173,9 @@ def _per_unit(quote: str, role_key: str) -> int | None:
 
 def _direct_count(quote: str, role_key: str) -> int | None:
     per_unit_matches = list(_PER_UNIT_RE.finditer(quote))
-    if role_key != "battalion" and re.search(r"[营连旅团]", quote) and not re.search(
-        r"[辆门台部]", quote
-    ):
+    if role_key not in {"battalion", "sam_battalion"} and re.search(
+        r"[营连旅团]", quote
+    ) and not re.search(r"[辆门台部]", quote):
         raise ValueError(f"编制短语不是平台数量事实：{quote}")
     matches = []
     for match in _COUNT_RE.finditer(quote):
@@ -177,7 +184,7 @@ def _direct_count(quote: str, role_key: str) -> int | None:
         if "每" in quote[max(0, match.start() - 2) : match.start()]:
             continue
         tail = quote[match.end() :]
-        if role_key != "battalion" and re.match(
+        if role_key not in {"battalion", "sam_battalion"} and re.match(
             r"\s*(?:\S{0,6})?(?:营|连|旅|团|批)", tail
         ):
             continue
@@ -463,6 +470,10 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
             lead = requirement[max(0, match.start() - 3) : match.start()]
             if any(word in lead for word in ROLE_COUNT_EXCLUDES):
                 continue
+            if role_key == "command_post" and "防空" in match.group(0):
+                continue
+            if role_key == "sam_site" and ("发射车" in match.group(0) or "发射器" in match.group(0)):
+                continue
             if not _side_before(requirement, match.start()):
                 continue
             if re.match(r"\s*(?:营|连|旅|团|批)", requirement[match.end() :]):
@@ -479,6 +490,12 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
             for match in pattern.finditer(requirement):
                 lead = requirement[max(0, match.start() - 3) : match.start()]
                 if any(word in lead for word in ROLE_COUNT_EXCLUDES if word != "另"):
+                    continue
+                if role.key == "command_post" and "防空" in match.group(0):
+                    continue
+                if role.key == "sam_site" and (
+                    "发射车" in match.group(0) or "发射器" in match.group(0)
+                ):
                     continue
                 if not _side_before(requirement, match.start()):
                     continue
@@ -502,7 +519,8 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
         requirement,
     ):
         if _side_before(requirement, match.start()):
-            candidates.append((match.start(), match.end(), 2, "battalion", match.group(0)))
+            role_key = "sam_battalion" if "防空" in match.group(2) else "battalion"
+            candidates.append((match.start(), match.end(), 2, role_key, match.group(0)))
     per_unit_matches = list(_PER_UNIT_RE.finditer(requirement))
     for match in per_unit_matches:
         role = role_at(requirement[match.end() : match.end() + 10], 10) or role_at(requirement, match.end())

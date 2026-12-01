@@ -60,7 +60,7 @@ ROLES: tuple[Role, ...] = (
     ),
     Role(
         "uav", "无人机",
-        ("无人机", "uav", "drone"),
+        ("无人作战飞机", "无人机", "UCAV", "uav", "drone"),
         "air", ("radar", "comm"), (200.0, 9000.0), (60.0, 260.0),
     ),
     Role(
@@ -185,13 +185,43 @@ ROLES: tuple[Role, ...] = (
     ),
     Role(
         "sam_site", "地空导弹阵地",
-        ("地空导弹", "防空阵地", "sam site", "防空导弹阵地"),
+        ("地空导弹阵地", "防空阵地", "sam site", "防空导弹阵地"),
         "ground", ("radar", "sam"), (0.0, 0.0), (0.0, 0.0),
     ),
     Role(
         "command_post", "指挥所",
         ("指挥所", "指挥中心", "command post"),
         "ground", ("comm", "radar"), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "iads_cmdr", "IADS 防空指挥所",
+        ("防空指挥所", "防空指挥中心", "防空指挥节点", "IADS 指挥所"),
+        "ground", ("comm",), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "sam_battalion", "防空营",
+        ("防空导弹营", "防空营"),
+        "ground", ("comm",), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "ew_radar", "预警雷达",
+        ("早期预警雷达", "预警雷达站", "预警雷达", "EW 雷达"),
+        "ground", ("radar", "comm"), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "acq_radar", "搜索雷达",
+        ("目标指示雷达", "目标捕获雷达", "搜索雷达", "警戒雷达"),
+        "ground", ("radar", "comm"), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "ttr", "跟踪雷达",
+        ("跟踪照射雷达", "跟踪雷达", "制导雷达", "火控雷达"),
+        "ground", ("radar", "comm"), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "sam_launcher", "防空导弹发射器",
+        ("防空导弹发射器", "地空导弹发射器", "防空导弹发射车", "地空导弹发射车", "SAM 发射器"),
+        "ground", ("sam", "comm"), (0.0, 0.0), (0.0, 0.0),
     ),
     # 下面三类是固定站点里“只做保障、不带火力”的形态，构件全部复用现有
     # 组件，差别只在必备装备与别名；速度包线为 0，渲染成定点平台
@@ -217,11 +247,19 @@ ROLES: tuple[Role, ...] = (
 )
 
 ROLE_BY_KEY = {role.key: role for role in ROLES}
+IADS_ROLES = frozenset(
+    {
+        "iads_cmdr", "sam_battalion", "ew_radar",
+        "acq_radar", "ttr", "sam_launcher",
+    }
+)
 
 # 需求里出现这些角色词时，至少要有一个平台声明该角色（“干扰机”不算，
 # 它既可能是空中平台也可能是地面站，由装备检查负责）
 REQUIRED_ROLE_WORDS = tuple(
-    role for role in ROLES if role.key not in {"ew_aircraft"}
+    role
+    for role in ROLES
+    if role.key not in {"ew_aircraft"} and role.key not in IADS_ROLES
 )
 
 

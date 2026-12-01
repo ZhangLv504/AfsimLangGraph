@@ -3,6 +3,7 @@
 from importlib import import_module
 
 __all__ = [
+    "IadsFact",
     "REQUIREMENT_SPEC_SYSTEM",
     "RequirementSpec",
     "RequirementSpecPayload",
@@ -19,6 +20,7 @@ _EXPORTS = {
     "aggregate_unit_counts": (".extract_units", "aggregate_unit_counts"),
     "extract_requirement_spec": (".extractor", "extract_requirement_spec"),
     "write_requirement_spec": (".extractor", "write_requirement_spec"),
+    "IadsFact": (".model", "IadsFact"),
     "RequirementSpec": (".model", "RequirementSpec"),
     "RequirementSpecPayload": (".model", "RequirementSpecPayload"),
     "SourceRef": (".model", "SourceRef"),

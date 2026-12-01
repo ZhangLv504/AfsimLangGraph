@@ -42,4 +42,4 @@ def test_fixture_set_matches_cases():
 
 def test_snapshot_set_matches_cases():
     assert set(SNAPSHOTS) == {case["name"] for case in CASES}
-    assert len(CASES) == 22
+    assert len(CASES) == 23

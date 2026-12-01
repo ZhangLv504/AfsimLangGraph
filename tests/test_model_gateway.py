@@ -13,7 +13,7 @@ from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown import build
 from afsim_lg.laydown import behavior
-from afsim_lg.laydown.parse import LAYDOWN_SYSTEM
+from afsim_lg.laydown.parse import LAYDOWN_SYSTEM, _sanitize_payload
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, SinglePointLaydown
 from afsim_lg.llm import LLMError, chat
 from afsim_lg.ports.model import ModelOutputError, ModelProfile, decode_json_object
@@ -40,6 +40,54 @@ def long_truncated_json() -> str:
 
 def make_laydown() -> Laydown:
     return Laydown(platforms=[PlatformSpec(name="red_fighter", side="red", role="fighter")])
+
+
+def test_sanitize_lifts_relative_from_route_point():
+    """模型把 relative 塞进航路点时应提升到平台级，不能整份解析失败。"""
+    data = {
+        "platforms": [
+            {
+                "name": "blue_fighter",
+                "side": "blue",
+                "route": [
+                    {
+                        "relative": {
+                            "anchor": "red_fighter",
+                            "bearing_deg": 90,
+                            "distance_km": 40,
+                        },
+                        "speed_kts": 420,
+                    }
+                ],
+            }
+        ]
+    }
+
+    direct = {
+        "platforms": [
+            {
+                "name": "blue_fighter",
+                "side": "blue",
+                "route": [
+                    {
+                        "anchor": "red_fighter",
+                        "bearing_deg": 90,
+                        "distance_km": 40,
+                    }
+                ],
+            }
+        ]
+    }
+
+    cleaned = _sanitize_payload(data)
+    platform = cleaned["platforms"][0]
+    assert platform["relative"]["anchor"] == "red_fighter"
+    assert platform["route"] == []
+
+    cleaned = _sanitize_payload(direct)
+    platform = cleaned["platforms"][0]
+    assert platform["relative"]["anchor"] == "red_fighter"
+    assert platform["route"] == []
 
 
 def test_fake_gateway_parses_without_ollama():

@@ -13,6 +13,7 @@ from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.domain.rules import entities as entities_rules
 from afsim_lg.domain.rules import geometry as geometry_rules
+from afsim_lg.domain.rules import iads as iads_rules
 from afsim_lg.domain.rules import tactics as tactics_rules
 from afsim_lg.issues import Issue
 from afsim_lg.laydown import Laydown, PlatformSpec, render
@@ -2865,8 +2866,8 @@ def test_pipeline_contract_and_decision_log():
     log = build._normalize(laydown, _spec("红方 2 架战斗机巡逻，仿真 180 秒"))
 
     assert validate_pipeline(PASSES, SEED_FIELDS) == []
-    assert len(PIPELINE) == 37
-    assert [entry.name for entry in log.entries[:37]] == list(PIPELINE)
+    assert len(PIPELINE) == 38
+    assert [entry.name for entry in log.entries[:38]] == list(PIPELINE)
     assert PASSES[PIPELINE[0]].kind == "IDENTITY"
     assert laydown._decision_log is log
     assert any(entry.changed_paths for entry in log.entries)
@@ -2910,6 +2911,7 @@ EXPECTED_PIPELINE = (
     "apply_speed_events",
     "apply_tactics",
     "project_v2_entities",
+    "apply_iads_chain",
 )
 
 
@@ -2945,6 +2947,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
         "project_v2_entities": {
             "spec.motion", "platforms", "equipment", "commander", "route", "formation"
         },
+        "apply_iads_chain": {"spec.iads", "spec.positions", "platforms", "side", "route"},
         "prune_equipment": {"spec.equipment", "role", "equipment"},
         "apply_fire_equipment": {
             "spec.equipment", "equipment", "role", "domain"
@@ -2963,6 +2966,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
     assert PASSES["apply_speed_events"].run is _apply_speed_events_spec
     assert PASSES["apply_tactics"].run is tactics_rules._apply_tactics_spec
     assert PASSES["project_v2_entities"].run is entities_rules._project_v2_entities_spec
+    assert PASSES["apply_iads_chain"].run is iads_rules._apply_iads_chain_spec
     assert PASSES["prune_equipment"].run is _prune_equipment_spec
     assert PASSES["apply_fire_equipment"].run is _apply_fire_equipment_spec
     assert PASSES["apply_negations"].run is _apply_negations_spec
@@ -3940,7 +3944,7 @@ def test_write_decisions_json(tmp_path):
     payload = json.loads((tmp_path / "decisions.json").read_text(encoding="utf-8"))
 
     assert payload["version"] == 1
-    assert [entry["name"] for entry in payload["passes"][:37]] == list(PIPELINE)
+    assert [entry["name"] for entry in payload["passes"][:38]] == list(PIPELINE)
 
 
 def test_apply_formation_spacing_from_requirement():

@@ -168,6 +168,53 @@ class TacticFact(SourcedFact):
     value: dict = Field(default_factory=dict)
 
 
+class IadsFact(SourcedFact):
+    """显式 IADS 单链的节点计数；缺项由能力边界报告。"""
+
+    side: Side | None = None
+    commander: int = Field(default=0, ge=0)
+    battalions: int = Field(default=0, ge=0)
+    early_warning_radars: int = Field(default=0, ge=0)
+    acquisition_radars: int = Field(default=0, ge=0)
+    tracking_radars: int = Field(default=0, ge=0)
+    launchers: int = Field(default=0, ge=0)
+    target_side: Side | None = None
+    target_role: str | None = None
+    target_bearing_deg: float = Field(default=90.0, ge=0.0, lt=360.0)
+    target_distance_km: float = Field(default=400.0, gt=0.0)
+
+    @property
+    def complete(self) -> bool:
+        """五个节点和敌方目标齐全时才算可编译单链。"""
+        return (
+            self.side is not None
+            and self.commander == 1
+            and self.battalions == 1
+            and self.early_warning_radars == 1
+            and self.acquisition_radars == 1
+            and self.tracking_radars == 1
+            and self.launchers == 1
+            and self.target_side is not None
+            and self.target_side != self.side
+            and self.target_role is not None
+        )
+
+    @property
+    def multiple(self) -> bool:
+        """任一节点超过 1 个时不属于 P1 单链。"""
+        return any(
+            count > 1
+            for count in (
+                self.commander,
+                self.battalions,
+                self.early_warning_radars,
+                self.acquisition_radars,
+                self.tracking_radars,
+                self.launchers,
+            )
+        )
+
+
 class CapabilityFlagFact(SourcedFact):
     """能力边界扫描命中项。"""
 
@@ -188,7 +235,7 @@ class ResidualFact(SourcedFact):
 
 _FACT_FIELDS = (
     "units", "sides", "positions", "relations", "equipment", "weapon_params",
-    "motion", "timing", "organization", "orbit", "sensing", "tactics",
+    "motion", "timing", "organization", "orbit", "sensing", "tactics", "iads",
     "capability_flags", "residual",
 )
 
@@ -209,6 +256,7 @@ class RequirementSpec(BaseModel):
     orbit: list[OrbitFact] = Field(default_factory=list)
     sensing: list[SensingFact] = Field(default_factory=list)
     tactics: list[TacticFact] = Field(default_factory=list)
+    iads: list[IadsFact] = Field(default_factory=list)
     capability_flags: list[CapabilityFlagFact] = Field(default_factory=list)
     residual: list[ResidualFact] = Field(default_factory=list)
     platform_count_hint: int | None = Field(default=None, ge=0)

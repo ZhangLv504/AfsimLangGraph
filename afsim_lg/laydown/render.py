@@ -26,8 +26,11 @@ def build_ir(laydown: Laydown) -> Scenario:
         from afsim_lg.laydown.behavior_compiler import behavior_controls
 
         controls = behavior_controls(laydown)
+    iads_names = iads_platform_names(laydown)
     seen: dict[str, PlatformSpec] = {}
     for platform in laydown.platforms:
+        if platform.name in iads_names:
+            continue
         seen.setdefault(render_type_name(platform, controls), platform)
 
     platform_types: list[PlatformType] = []
@@ -50,9 +53,15 @@ def build_ir(laydown: Laydown) -> Scenario:
                 components=parse_type_components(tuple(block_lines)),
             )
         )
+    for platform_type in iads_platform_types(laydown):
+        lines += list(platform_type.lines)
+        lines.append("")
+        platform_types.append(platform_type)
 
     platforms: list[PlatformInstance] = []
     for platform in laydown.platforms:
+        if platform.name in iads_names:
+            continue
         route = routes[platform.name]
         for index, name in enumerate(instance_names(platform)):
             placed = offset_route(
@@ -77,8 +86,14 @@ def build_ir(laydown: Laydown) -> Scenario:
                     lines=tuple(instance_lines),
                 )
             )
+    for platform in iads_instances(laydown):
+        lines += list(platform.lines)
+        lines.append("")
+        platforms.append(platform)
 
     event_names = list(EVENT_ENABLES)
+    if iads_chains(laydown):
+        event_names += IADS_EVENT_NAMES
     if getattr(laydown, "behaviors", None):
         event_names += ["SENSOR_TURNED_OFF", "SENSOR_TURNED_ON"]
     if any(

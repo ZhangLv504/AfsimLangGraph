@@ -17,9 +17,10 @@ from afsim_lg.catalog.components import (
     spaa,
     tbm,
 )
-from afsim_lg.catalog.components import processors
+from afsim_lg.catalog.components import iads, processors
 
 __all__ = [
     "aam", "arm", "artillery", "atgm", "comm", "eoir", "esm", "gun",
-    "jammer", "mortar", "radar", "rocket", "sam", "spaa", "tbm", "processors",
+    "iads", "jammer", "mortar", "radar", "rocket", "sam", "spaa", "tbm",
+    "processors",
 ]

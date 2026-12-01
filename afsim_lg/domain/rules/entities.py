@@ -1,6 +1,7 @@
 """把既有部署事实确定性投影为 Laydown v2 关系实体。"""
 
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.laydown.roles import IADS_ROLES
 from afsim_lg.laydown.schema import (
     AreaSpec,
     GeoPoint,
@@ -30,8 +31,29 @@ def _closed_patrol_points(platform):
     return points if len(points) >= 3 else []
 
 
+def _iads_names(laydown: Laydown) -> set[str]:
+    names: set[str] = set()
+    for mission in laydown.missions:
+        if mission.iads is None:
+            continue
+        chain = mission.iads
+        names.update(
+            {
+                chain.commander,
+                chain.battalion,
+                chain.early_warning_radar,
+                chain.acquisition_radar,
+                chain.tracking_radar,
+                chain.launcher,
+                chain.target,
+            }
+        )
+    return names
+
+
 def _project_v2_entities_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     """保留显式实体，重建可由现有平台和 Spec 推导的实体。"""
+    iads_names = _iads_names(laydown)
     laydown.groups = [item for item in laydown.groups if item.source != "derived"]
     laydown.networks = [item for item in laydown.networks if item.source != "derived"]
     laydown.areas = [item for item in laydown.areas if item.source != "derived"]
@@ -64,7 +86,9 @@ def _project_v2_entities_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         members = [
             platform.name
             for platform in laydown.of_side(side)
-            if "comm" in platform.equipment or platform.commander
+            if platform.name not in iads_names
+            and platform.role not in IADS_ROLES
+            and ("comm" in platform.equipment or platform.commander)
         ]
         if not members:
             continue

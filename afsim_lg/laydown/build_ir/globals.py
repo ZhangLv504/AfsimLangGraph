@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 from afsim_lg.laydown.platforms import PlatformModel, model_by_key
+from afsim_lg.laydown.build_ir.iads import (
+    iads_chains,
+    iads_globals,
+    iads_platform_names,
+)
 from afsim_lg.laydown.build_ir.common import ARTILLERY_TABLES, MISSILE_WEAPON, MORTAR_TABLES, ROCKET_TABLES, SPACE_START_DATE, SPACE_START_TIME, artillery_table, mortar_table, rocket_table
 
 
@@ -586,7 +591,13 @@ def _globals(laydown: Laydown) -> list[str]:
         "",
     ]
     # 火力构件只在真的挂载时输出，避免空工程里塞一堆没用的导弹定义
-    equipment = {item for platform in laydown.platforms for item in platform.equipment}
+    iads_names = iads_platform_names(laydown)
+    equipment = {
+        item
+        for platform in laydown.platforms
+        if platform.name not in iads_names
+        for item in platform.equipment
+    }
     lines += _missile_globals(equipment)
     if any(
         rule.macro_key == "cooperative_engagement"
@@ -622,16 +633,23 @@ def _globals(laydown: Laydown) -> list[str]:
     }
     if indirect_keys:
         lines += _indirect_globals(indirect_keys)
+    if iads_chains(laydown):
+        lines += iads_globals()
 
     # 任一方有通信需求才建网络，否则 group 会成为空壳
-    if any(platform.commander or "comm" in platform.equipment for platform in laydown.platforms):
+    if any(
+        (platform.commander or "comm" in platform.equipment)
+        and platform.name not in iads_names
+        for platform in laydown.platforms
+    ):
         # 组模板与组实例必须不同名，CreateGroup 的第二个参数是模板
         lines.append("group NET_TPL WSF_GROUP end_group")
         lines.append("")
         lines.append("script void CreateGroups()")
         for side in laydown.sides:
             if any(
-                p.commander or "comm" in p.equipment for p in laydown.of_side(side)
+                (p.commander or "comm" in p.equipment) and p.name not in iads_names
+                for p in laydown.of_side(side)
             ):
                 lines.append(
                     f'   WsfSimulation.CreateGroup("{side.upper()}_NET", "NET_TPL");'

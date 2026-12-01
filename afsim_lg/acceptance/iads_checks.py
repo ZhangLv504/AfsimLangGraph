@@ -1,0 +1,190 @@
+"""IADS 单链的事件因果验收。"""
+
+from afsim_lg.afsim.evt import EvtSummary
+
+
+def _check(name: str, ok: bool, detail: str) -> dict:
+    return {"name": name, "ok": ok, "detail": detail}
+
+
+def _first_time(events: list[dict], predicate) -> float | None:
+    times = [event["time"] for event in events if predicate(event)]
+    return min(times) if times else None
+
+
+def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
+    """逐链检查传感、提示、分配、状态、发射与终端。"""
+    chains = [
+        (mission, mission.iads)
+        for mission in getattr(laydown, "missions", [])
+        if getattr(mission, "iads", None) is not None
+    ]
+    if not chains:
+        return []
+    if evt is None:
+        return [
+            _check("IADS 事件链", False, "缺少 events.evt，无法验证 IADS 因果链")
+        ]
+    checks: list[dict] = []
+    for mission, chain in chains:
+        target = chain.target
+        side = next(
+            (platform.side for platform in laydown.platforms if platform.name == chain.launcher),
+            "",
+        )
+        sensor_time = _first_time(
+            evt.sensor_detections,
+            lambda row: row["actor"]
+            in {chain.early_warning_radar, chain.acquisition_radar, chain.tracking_radar}
+            and row["target"] == target,
+        )
+        cue = next(
+            (
+                row
+                for row in evt.bm_cues
+                if row["target"] == target
+                and row["actor_side"] == side
+                and row["sensor_type"] in {"EW", "TAR", "TTR"}
+            ),
+            None,
+        )
+        assignment = next(
+            (
+                row
+                for row in evt.bm_assignments
+                if row["target"] == target
+                and row["target_side"] != side
+                and row["assigning_side"] == side
+                and row["weapon_type"] == "sam"
+                and row["track_id"].split(":", 1)[0] == chain.launcher
+            ),
+            None,
+        )
+        assignment_time = assignment["time"] if assignment else None
+        wilco = next(
+            (
+                row
+                for row in evt.bm_statuses
+                if row["status"] == "Wilco"
+                and row["asset"] == chain.launcher
+                and row["target"] == target
+                and assignment_time is not None
+                and row["time"] >= assignment_time
+            ),
+            None,
+        )
+        firing = next(
+            (
+                row
+                for row in evt.bm_statuses
+                if row["status"] == "Firing"
+                and row["asset"] == chain.launcher
+                and row["target"] == target
+                and assignment_time is not None
+                and row["time"] >= assignment_time
+            ),
+            None,
+        )
+        request = next(
+            (
+                row
+                for row in evt.fire_requests
+                if row["actor"] == chain.launcher and row["target"] == target
+            ),
+            None,
+        )
+        request_time = request["time"] if request else None
+        fired = _first_time(
+            evt.fires,
+            lambda row: row["actor"] == chain.launcher
+            and row["target"] == target
+            and (request_time is None or row["time"] >= request_time),
+        )
+        terminal = None
+        if fired is not None:
+            terminal = next(
+                (
+                    row
+                    for row in [*evt.hits, *evt.misses]
+                    if row["actor"] == chain.launcher
+                    and row["target"] == target
+                    and row["time"] >= fired
+                ),
+                None,
+            )
+        timeline = [
+            ("传感器航迹", sensor_time),
+            ("BM 提示", cue["time"] if cue else None),
+            ("BM 分配", assignment_time),
+            ("Wilco", wilco["time"] if wilco else None),
+            ("Firing", firing["time"] if firing else None),
+            ("开火请求", request_time),
+            ("实际发射", fired),
+            ("终端事件", terminal["time"] if terminal else None),
+        ]
+        times = [time for _, time in timeline if time is not None]
+        ordered = times == sorted(times) and len(times) == len(timeline)
+        checks.extend(
+            [
+                _check(
+                    "IADS 传感",
+                    sensor_time is not None,
+                    f"{mission.name}：预警/搜索/跟踪雷达建立目标航迹"
+                    if sensor_time is not None
+                    else f"{mission.name}：未观察到 IADS 雷达航迹",
+                ),
+                _check(
+                    "IADS 提示",
+                    cue is not None
+                    and (sensor_time is None or cue["time"] >= sensor_time),
+                    f"{mission.name}：{cue['sensor_type']} 提示目标"
+                    if cue
+                    else f"{mission.name}：未观察到 BM_SENSOR_CUE",
+                ),
+                _check(
+                    "IADS 分配",
+                    assignment is not None,
+                    f"{mission.name}：分配 {chain.launcher} 使用 sam"
+                    if assignment
+                    else f"{mission.name}：未观察到指向发射器的 SAM 分配",
+                ),
+                _check(
+                    "IADS 状态",
+                    wilco is not None and firing is not None,
+                    f"{mission.name}：发射器确认 Wilco 并进入 Firing"
+                    if wilco and firing
+                    else f"{mission.name}：缺少 Wilco/Firing 状态",
+                ),
+                _check(
+                    "IADS 开火",
+                    request is not None,
+                    f"{mission.name}：发射器发出开火请求"
+                    if request
+                    else f"{mission.name}：未观察到 WEAPON_FIRE_REQUESTED",
+                ),
+                _check(
+                    "IADS 发射",
+                    fired is not None,
+                    f"{mission.name}：已实际发射 SAM"
+                    if fired is not None
+                    else f"{mission.name}：未观察到 WEAPON_FIRED",
+                ),
+                _check(
+                    "IADS 终端",
+                    terminal is not None,
+                    (
+                        f"{mission.name}：终端事件 {terminal['result']}"
+                        if terminal
+                        else f"{mission.name}：未观察到 HIT/MISSED"
+                    ),
+                ),
+                _check(
+                    "IADS 时序",
+                    ordered,
+                    f"{mission.name}：传感→提示→分配→状态→开火→终端顺序正确"
+                    if ordered
+                    else f"{mission.name}：事件链不完整或顺序错误",
+                ),
+            ]
+        )
+    return checks

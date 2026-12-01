@@ -49,6 +49,28 @@ RECEIVER_LLA_RE = re.compile(
     r"Rcvr:.*?LLA:\s*(\d+):(\d+):([\d.]+)([nNsS])\s+"
     r"(\d+):(\d+):([\d.]+)([eEwW])\s+(-?[\d.]+)\s*m"
 )
+BM_CUE_RE = re.compile(
+    r"^(?P<sensor_type>\w+)\s+(?P<actor>\S+)\s+\((?P<actor_side>\w+)\)\s+"
+    r"(?P<target>\S+)\s+\((?P<target_side>\w+)\)\s+"
+    r"(?P<assigning>\S+)\s+\((?P<assigning_side>\w+)\).*?TrackId:\s*(?P<track_id>\S+)"
+)
+BM_ASSIGNMENT_RE = re.compile(
+    r"^(?P<assigned>\S+)\s+(?P<target>\S+)\s+\((?P<target_side>\w+)\)\s+"
+    r"(?P<assigning>\S+)\s+\((?P<assigning_side>\w+)\)\s+TrackId:\s*(?P<track_id>\S+).*?"
+    r"Start_Time:\s*(?P<start_time>\S+)\s+(?P<assign_type>\w+).*?"
+    r"Sensor_Type:\s*(?P<sensor_type>\w+)\s+Weapon_Type:\s*(?P<weapon_type>\w+).*?"
+    r"Source_TrackId:\s*(?P<source_track_id>\S+)\s+(?P<doctrine>\S+)"
+)
+BM_STATUS_RE = re.compile(
+    r"^(?P<status>Wilco|Firing|Havco)(?:\s+(?P<outcome>Success|Failure))?\s+"
+    r"(?P<asset>\S+)\s+(?P<target>\S+)\s+\((?P<target_side>\w+)\)\s+"
+    r"(?P<assigning>\S+)\s+\((?P<assigning_side>\w+)\)\s+TrackId:\s*(?P<track_id>\S+).*?"
+    r"Start_Time:\s*(?P<start_time>\S+).*?Weapon_Type:\s*(?P<weapon_type>\w+)"
+)
+FIRE_REQUEST_RE = re.compile(
+    r"^(?P<actor>\S+)\s+(?P<target>\S+)\s+Weapon:\s*(?P<weapon>\S+)\s+"
+    r"Target_Track:\s*(?P<track_id>\S+)\s+Quantity:\s*(?P<quantity>\d+)"
+)
 
 
 def _dms_to_deg(deg: str, minute: str, second: str, hemi: str) -> float:
@@ -116,6 +138,10 @@ class EvtSummary:
     jammings: list[dict] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
     detect_attempts: list[dict] = field(default_factory=list)
+    bm_cues: list[dict] = field(default_factory=list)
+    bm_assignments: list[dict] = field(default_factory=list)
+    bm_statuses: list[dict] = field(default_factory=list)
+    fire_requests: list[dict] = field(default_factory=list)
     # 按平台记尝试次数：混编场景里卫星与地面雷达都在探测，验收要能分开算
     attempts_by_actor: Counter = field(default_factory=Counter)
     # 真正被判定为“探测到”的尝试次数与首末时刻。明细列表有上限（MAX_DETAILS），
@@ -147,6 +173,10 @@ class EvtSummary:
             "jammings": self.jammings,
             "messages": self.messages,
             "detect_attempts": self.detect_attempts,
+            "bm_cues": self.bm_cues,
+            "bm_assignments": self.bm_assignments,
+            "bm_statuses": self.bm_statuses,
+            "fire_requests": self.fire_requests,
             "attempts_by_actor": dict(self.attempts_by_actor),
             "detected_attempts": self.detected_attempts,
             "first_detected_sec": self.first_detected_sec,
@@ -249,6 +279,22 @@ def parse_evt(path: Path) -> EvtSummary:
             platform_type = BROKEN_TYPE_RE.search(rest)
             if platform_type:
                 summary.platform_types[tokens[0]] = platform_type.group(1)
+        elif event == "BM_SENSOR_CUE":
+            match = BM_CUE_RE.match(rest)
+            if match and len(summary.bm_cues) < MAX_DETAILS:
+                summary.bm_cues.append({"time": timestamp, **match.groupdict()})
+        elif event == "BM_ASSIGNMENT_CREATION":
+            match = BM_ASSIGNMENT_RE.match(rest)
+            if match and len(summary.bm_assignments) < MAX_DETAILS:
+                summary.bm_assignments.append({"time": timestamp, **match.groupdict()})
+        elif event == "BM_ASSIGNMENT_STATUS":
+            match = BM_STATUS_RE.match(rest)
+            if match and len(summary.bm_statuses) < MAX_DETAILS:
+                summary.bm_statuses.append({"time": timestamp, **match.groupdict()})
+        elif event == "WEAPON_FIRE_REQUESTED":
+            match = FIRE_REQUEST_RE.match(rest)
+            if match and len(summary.fire_requests) < MAX_DETAILS:
+                summary.fire_requests.append({"time": timestamp, **match.groupdict()})
         elif event in {"LOCAL_TRACK_INITIATED", "LOCAL_TRACK_UPDATED"} and len(tokens) >= 2:
             source = SOURCE_TRACK_ID_RE.search(rest)
             if len(summary.track_updates) < MAX_DETAILS:

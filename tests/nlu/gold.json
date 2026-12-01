@@ -3895,6 +3895,254 @@
       ],
       "duration_sec": 120,
       "note": "S46-5：动态 ESM→Jamming 生产闭环，固定 3 MHz 带宽必须作为近似披露"
+    },
+    {
+      "id": "g136-iads-chain",
+      "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署；蓝方 1 架无人机从东侧远距离接近；仿真 1800 秒",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "iads_cmdr",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "sam_battalion",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ew_radar",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "acq_radar",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ttr",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "sam_launcher",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "uav",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "sam_launcher",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 1800,
+      "note": "IADS P1 显式六节点单链；固定官方 UCAV 靶路与处理器参数，先按 approximated 交付。"
+    },
+    {
+      "id": "g137-iads-chain-alias",
+      "requirement": "红方 1 个防空指挥中心、1 个防空导弹营、1 部早期预警雷达、1 部目标指示雷达、1 部跟踪照射雷达、1 个地空导弹发射器在 34 度北 119 度东部署；蓝方 1 架无人作战飞机从东侧远距离接近；仿真 30 分钟",
+      "expected_status": "supported",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "iads_cmdr",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "sam_battalion",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ew_radar",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "acq_radar",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ttr",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "sam_launcher",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "uav",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "sam_launcher",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 1800,
+      "note": "IADS 同义槽位覆盖；仍只按官方六节点单链模板生成。"
+    },
+    {
+      "id": "g138-iads-blue-chain",
+      "requirement": "蓝方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署；红方 1 架无人机从东侧远距离接近；仿真 1800 秒",
+      "expected_status": "supported",
+      "sides": [
+        "blue",
+        "red"
+      ],
+      "entities": [
+        {
+          "side": "blue",
+          "role": "iads_cmdr",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "sam_battalion",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "ew_radar",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "acq_radar",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "ttr",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "sam_launcher",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "uav",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "blue",
+          "role": "sam_launcher",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 1800,
+      "note": "蓝方 IADS 单链，红方 UCAV 为靶；验证阵营对称性。"
+    },
+    {
+      "id": "g139-iads-iff",
+      "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署，并具备敌我识别能力；蓝方 1 架无人机从东侧远距离接近；仿真 1800 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red",
+        "blue"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "iads_cmdr",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "sam_battalion",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ew_radar",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "acq_radar",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ttr",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "sam_launcher",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "uav",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "sam_launcher",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 1800,
+      "note": "IADS 链本身可生成，但 P1 未验证友方/中立/未知目标的 IFF 过滤，必须报告近似。"
+    },
+    {
+      "id": "g140-iads-multi",
+      "requirement": "红方 2 个防空营、1 个防空指挥所、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署；蓝方 1 架无人机从东侧远距离接近；仿真 1800 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "IADS 单链"
+      ],
+      "duration_sec": 1800,
+      "note": "P1 只支持单防空营；多营必须保持 unsupported。"
+    },
+    {
+      "id": "g141-iads-incomplete",
+      "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 个防空导弹发射器在 34 度北 119 度东部署；蓝方 1 架无人机从东侧远距离接近；仿真 1800 秒",
+      "expected_status": "unsupported",
+      "unsupported_items": [
+        "IADS 单链"
+      ],
+      "duration_sec": 1800,
+      "note": "缺少跟踪雷达，不能编成完整 IADS 单链。"
     }
   ]
 }

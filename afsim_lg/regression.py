@@ -201,6 +201,13 @@ CASES = [
         "expected_status": "approximated",
         "metrics": {"messages_min": 1, "fires_min": 1},
     },
+    {
+        "name": "laydown-iads-chain",
+        "route": "laydown",
+        "expected_status": "supported",
+        "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署；蓝方 1 架无人机从东侧远距离接近；仿真 1800 秒",
+        "metrics": {"bm_assignments_min": 1, "fires_min": 1},
+    },
 ]
 
 # 指标键由“证据字段 + 方向后缀”组成，方向只能是 min/max

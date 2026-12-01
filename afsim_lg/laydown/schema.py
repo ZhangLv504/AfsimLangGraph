@@ -393,6 +393,21 @@ class AreaSpec(BaseModel):
     source: Literal["explicit", "derived"] = "explicit"
 
 
+class IadsChainSpec(BaseModel):
+    """一条显式 IADS 单链的节点引用；只由归一化 Pass 生成。"""
+
+    template: Literal["single_chain"] = "single_chain"
+    commander: str
+    battalion: str
+    early_warning_radar: str
+    acquisition_radar: str
+    tracking_radar: str
+    launcher: str
+    target: str
+    weapon_quantity: int = Field(default=4, ge=1, le=8)
+    weapon_range_km: float | None = Field(default=None, gt=0)
+
+
 class MissionSpec(BaseModel):
     """任务实体；执行者可引用平台或 group，目标可引用平台或 group。"""
 
@@ -404,11 +419,14 @@ class MissionSpec(BaseModel):
     end_sec: float | None = Field(default=None, ge=0, le=86400)
     source: Literal["explicit", "derived"] = "explicit"
     behavior_ids: list[str] = Field(default_factory=list)
+    iads: IadsChainSpec | None = None
 
     @model_validator(mode="after")
     def validate_window(self) -> "MissionSpec":
         if self.start_sec is not None and self.end_sec is not None and self.end_sec < self.start_sec:
             raise ValueError("mission.end_sec 不能早于 start_sec")
+        if self.iads is not None and self.target is not None and self.iads.target != self.target:
+            raise ValueError("mission.iads.target 必须与 mission.target 一致")
         return self
 
 
@@ -464,6 +482,13 @@ def _normalize_duplicate_index_names(data: dict) -> None:
         mission["executors"] = [remap(item) for item in mission.get("executors") or []]
         if mission.get("target") is not None:
             mission["target"] = remap(mission["target"])
+        if isinstance(mission.get("iads"), Mapping):
+            for key in (
+                "commander", "battalion", "early_warning_radar",
+                "acquisition_radar", "tracking_radar", "launcher", "target",
+            ):
+                if mission["iads"].get(key) is not None:
+                    mission["iads"][key] = remap(mission["iads"][key])
     for behavior in data.get("behaviors") or []:
         if not isinstance(behavior, Mapping):
             continue
@@ -599,11 +624,12 @@ class Laydown(BaseModel):
         self.validate_entities()
 
     def validate_entities(self) -> None:
-        platform_names = {
-            name
+        platform_sides = {
+            name: platform.side
             for platform in self.platforms
             for name in (platform.name, *platform_instance_names(platform))
         }
+        platform_names = set(platform_sides)
         for field in ("groups", "networks", "areas", "missions"):
             values = getattr(self, field)
             names = [item.name for item in values]
@@ -633,6 +659,32 @@ class Laydown(BaseModel):
                 raise ValueError(f"mission.{mission.name} 引用未知目标：{mission.target}")
             if mission.area is not None and mission.area not in area_names:
                 raise ValueError(f"mission.{mission.name} 引用未知区域：{mission.area}")
+            if mission.iads is not None:
+                iads = mission.iads
+                refs = (
+                    iads.commander,
+                    iads.battalion,
+                    iads.early_warning_radar,
+                    iads.acquisition_radar,
+                    iads.tracking_radar,
+                    iads.launcher,
+                    iads.target,
+                )
+                missing = set(refs) - platform_names
+                if missing:
+                    raise ValueError(
+                        f"mission.{mission.name} 的 IADS 链引用未知平台：{sorted(missing)}"
+                    )
+                chain = refs[:-1]
+                chain_sides = {platform_sides[name] for name in chain}
+                if len(chain_sides) != 1:
+                    raise ValueError(f"mission.{mission.name} 的 IADS 链节点必须同阵营")
+                if platform_sides[iads.target] in chain_sides:
+                    raise ValueError(f"mission.{mission.name} 的 IADS 目标必须属于敌方")
+                if iads.launcher not in mission.executors:
+                    raise ValueError(f"mission.{mission.name} 的发射器必须列入 executors")
+                if mission.target != iads.target:
+                    raise ValueError(f"mission.{mission.name} 的 target 必须等于 IADS 目标")
 
     def of_side(self, side: str) -> list[PlatformSpec]:
         return [p for p in self.platforms if p.side == side]
@@ -641,12 +693,16 @@ class Laydown(BaseModel):
         return any(item in p.equipment for p in self.of_side(side))
 
     def entity_summary(self) -> dict[str, int]:
-        return {
+        summary = {
             "groups": len(self.groups),
             "networks": len(self.networks),
             "areas": len(self.areas),
             "missions": len(self.missions),
         }
+        iads = sum(1 for mission in self.missions if mission.iads is not None)
+        if iads:
+            summary["iads"] = iads
+        return summary
 
     def export_v1_subset(self) -> dict:
         """导出旧字段集合；显式组件变体保留为兼容对象。"""

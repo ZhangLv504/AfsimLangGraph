@@ -104,9 +104,18 @@ from afsim_lg.laydown.build_ir.platforms import (
     _platform_type_block,
     command_chain_target,
 )
+from afsim_lg.laydown.build_ir.iads import (
+    IADS_EVENT_NAMES,
+    iads_chains,
+    iads_globals,
+    iads_instances,
+    iads_platform_names,
+    iads_platform_types,
+)
 
 __all__ = [
     "ARTILLERY_TABLES",
+    "IADS_EVENT_NAMES",
     "DEFAULT_ARM_RANGE_KM",
     "DEFAULT_ARTILLERY_FIRE_GAP_SEC",
     "DEFAULT_ARTILLERY_RANGE_KM",
@@ -182,6 +191,11 @@ __all__ = [
     "component_ref",
     "destination",
     "geocentric_radius_km",
+    "iads_chains",
+    "iads_globals",
+    "iads_instances",
+    "iads_platform_names",
+    "iads_platform_types",
     "instance_creation_sec",
     "instance_names",
     "instances_per_wave",

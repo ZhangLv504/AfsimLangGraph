@@ -1,6 +1,7 @@
 """自然语言需求到部署结构的解析、清洗与语义校验。"""
 
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.vocab import EXPLICIT_WAYPOINT_RE
 from afsim_lg.laydown.roles import catalog_text
 from afsim_lg.laydown.roles import role_mentioned
@@ -164,6 +165,49 @@ def _has_explicit_waypoints(requirement: str, spec: RequirementSpec) -> bool:
     return False
 
 
+def _lift_route_relative(platform: dict) -> None:
+    """把误写进 route 点的 relative 提升到平台级，丢掉无坐标的航路点。
+
+    7B 在“从某平台方位 N 公里外接近”时，偶尔把 relative 写进 route[0]，
+    航路点因此缺 lat/lon，整份 Laydown 校验失败。relative 的语义属于平台
+    而不是航路点；提升后由几何 Pass 正常展开首点。
+    """
+    route = platform.get("route")
+    if not isinstance(route, list):
+        return
+    lifted = None
+    cleaned: list = []
+    for point in route:
+        if not isinstance(point, dict):
+            cleaned.append(point)
+            continue
+        relative = point.get("relative")
+        if not isinstance(relative, dict) and all(
+            key in point for key in ("anchor", "bearing_deg", "distance_km")
+        ):
+            relative = {
+                key: point[key]
+                for key in ("anchor", "bearing_deg", "distance_km")
+            }
+        if not isinstance(relative, dict):
+            cleaned.append(point)
+            continue
+        if lifted is None and not isinstance(platform.get("relative"), dict):
+            lifted = relative
+        if "lat" in point and "lon" in point:
+            cleaned.append(
+                {
+                    key: value
+                    for key, value in point.items()
+                    if key not in {"relative", "anchor", "bearing_deg", "distance_km"}
+                }
+            )
+    if lifted is not None:
+        platform["relative"] = lifted
+    if cleaned != route:
+        platform["route"] = cleaned
+
+
 def _sanitize_payload(data: dict) -> dict:
     """清掉模型写在火力参数上的 0，避免整份想定被一个 0 否掉。
 
@@ -186,6 +230,7 @@ def _sanitize_payload(data: dict) -> dict:
         position = platform.pop("position", None)
         if isinstance(position, dict) and not platform.get("route"):
             platform["route"] = [position]
+        _lift_route_relative(platform)
         for key in ("weapon_quantity", "weapon_range_km"):
             value = platform.get(key)
             # bool 是 int 的子类，显式排除，避免 True/False 落进来
@@ -660,11 +705,16 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
     for role in ROLES:
         if any(key in effective for key in role.covers):
             effective.add(role.key)
-    missing_roles = [
-        role
-        for role in REQUIRED_ROLE_WORDS
-        if role_mentioned(requirement, role) and role.key not in effective
-    ]
+    iads_complete = any(fact.complete for fact in extract_iads(requirement))
+    missing_roles = (
+        []
+        if iads_complete
+        else [
+            role
+            for role in REQUIRED_ROLE_WORDS
+            if role_mentioned(requirement, role) and role.key not in effective
+        ]
+    )
     if missing_roles:
         keys = "、".join(role.key for role in missing_roles)
         labels = "、".join(role.label for role in missing_roles)

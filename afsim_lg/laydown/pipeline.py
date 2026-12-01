@@ -7,6 +7,7 @@ from typing import Callable, Literal
 
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.rules.entities import _project_v2_entities_spec
+from afsim_lg.domain.rules.iads import _apply_iads_chain_spec
 from afsim_lg.domain.rules.equipment import (
     _apply_fire_equipment_spec,
     _apply_indirect_range_spec,
@@ -350,6 +351,15 @@ PASSES: dict[str, Pass] = {
         writes=("groups", "networks", "areas"),
         after=("apply_tactics",),
     ),
+    "apply_iads_chain": _pass(
+        "apply_iads_chain", "STRUCT", _apply_iads_chain_spec,
+        reads=("spec.iads", "spec.positions", "platforms", "side", "route"),
+        writes=(
+            "platforms", "role", "equipment", "route", "weapon",
+            "groups", "networks", "missions",
+        ),
+        after=("project_v2_entities",),
+    ),
 }
 
 PIPELINE: tuple[str, ...] = tuple(PASSES)
@@ -357,7 +367,7 @@ SEED_FIELDS = frozenset(
     {
         "spec.units", "spec.sides", "spec.organization",
         "spec.equipment", "spec.weapon_params", "spec.orbit", "spec.timing", "spec.motion",
-        "spec.tactics", "spec.positions", "spec.relations",
+        "spec.tactics", "spec.positions", "spec.relations", "spec.iads",
         "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",

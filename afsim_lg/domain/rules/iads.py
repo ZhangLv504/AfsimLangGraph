@@ -1,0 +1,260 @@
+"""IADS 单链归一化：把显式五节点事实落成平台、指挥组和拦截任务。"""
+
+import math
+
+from afsim_lg.domain.requirement.model import RequirementSpec
+from afsim_lg.laydown.roles import IADS_ROLES, role_by_key
+from afsim_lg.laydown.schema import (
+    GroupSpec,
+    IadsChainSpec,
+    Laydown,
+    MissionSpec,
+    NetworkSpec,
+    PlatformSpec,
+    Waypoint,
+)
+
+_EARTH_RADIUS_KM = 6371.0088
+_TARGET_ALT_M = 10668.0
+_TARGET_SPEED_KTS = 460.0
+_TARGET_LEG_KM = 400.0
+
+
+def _destination(lat: float, lon: float, bearing_deg: float, distance_km: float) -> tuple[float, float]:
+    """按球面公式求目标点，避免规则层依赖渲染层。"""
+    lat1 = math.radians(lat)
+    lon1 = math.radians(lon)
+    bearing = math.radians(bearing_deg)
+    angular = distance_km / _EARTH_RADIUS_KM
+    lat2 = math.asin(
+        math.sin(lat1) * math.cos(angular)
+        + math.cos(lat1) * math.sin(angular) * math.cos(bearing)
+    )
+    lon2 = lon1 + math.atan2(
+        math.sin(bearing) * math.sin(angular) * math.cos(lat1),
+        math.cos(angular) - math.sin(lat1) * math.sin(lat2),
+    )
+    return math.degrees(lat2), math.degrees(lon2)
+
+
+def _unique_name(laydown: Laydown, base: str) -> str:
+    names = {platform.name for platform in laydown.platforms}
+    if base not in names:
+        return base
+    index = 2
+    while f"{base}_{index}" in names:
+        index += 1
+    return f"{base}_{index}"
+
+
+def _chain_point(laydown: Laydown, spec: RequirementSpec, side: str) -> tuple[float, float]:
+    for fact in spec.positions:
+        if fact.side == side and (fact.role_key in IADS_ROLES or fact.role_key is None):
+            return fact.lat, fact.lon
+    for platform in laydown.platforms:
+        if platform.side == side and platform.role in IADS_ROLES and platform.route:
+            return platform.route[0].lat, platform.route[0].lon
+    for platform in laydown.of_side(side):
+        if platform.route:
+            return platform.route[0].lat, platform.route[0].lon
+    return 34.0, 119.0
+
+
+def _ensure_platform(
+    laydown: Laydown,
+    role_key: str,
+    side: str,
+    point: tuple[float, float],
+) -> PlatformSpec:
+    role = role_by_key(role_key)
+    if role is None:
+        raise ValueError(f"未知 IADS 角色：{role_key}")
+    existing = next(
+        (
+            platform
+            for platform in laydown.platforms
+            if platform.side == side and platform.role == role_key
+        ),
+        None,
+    )
+    if existing is None:
+        existing = PlatformSpec(
+            name=_unique_name(laydown, f"{side}_{role_key}"),
+            side=side,
+            role=role_key,
+            domain="ground",
+            count=1,
+            equipment=list(role.equipment),
+            route=[Waypoint(lat=point[0], lon=point[1], alt_m=0.0)],
+        )
+        laydown.platforms.append(existing)
+    else:
+        existing.domain = "ground"
+        existing.role = role_key
+        existing.count = 1
+        existing.route = [Waypoint(lat=point[0], lon=point[1], alt_m=0.0)]
+        existing.equipment = list(role.equipment)
+    existing.heading_deg = None
+    existing.relative = None
+    existing.member_roles = []
+    existing.altitude_profile = None
+    existing.weapon_quantity = 4 if role_key == "sam_launcher" else 2
+    existing.magazine_depth = 2
+    existing.reload_increment = None
+    existing.wave_count = 1
+    existing.wave_interval_sec = 0.0
+    existing.wave_intervals = []
+    existing.wave_start_sec = 0.0
+    return existing
+
+
+def _ensure_target(laydown: Laydown, side: str, point: tuple[float, float]) -> PlatformSpec:
+    target = next(
+        (
+            platform
+            for platform in laydown.platforms
+            if platform.side == side and platform.role == "uav"
+        ),
+        None,
+    )
+    if target is None:
+        target = PlatformSpec(
+            name=_unique_name(laydown, f"{side}_ucav"),
+            side=side,
+            role="uav",
+            domain="air",
+            count=1,
+            equipment=[],
+        )
+        laydown.platforms.append(target)
+    else:
+        target.domain = "air"
+        target.role = "uav"
+        target.count = 1
+        target.equipment = []
+    target.heading_deg = None
+    target.relative = None
+    target.member_roles = []
+    target.altitude_profile = None
+    target.weapon_quantity = 2
+    target.magazine_depth = 2
+    target.reload_increment = None
+    target.wave_count = 1
+    target.wave_interval_sec = 0.0
+    target.wave_intervals = []
+    target.wave_start_sec = 0.0
+    east = _destination(point[0], point[1], 90.0, _TARGET_LEG_KM)
+    west = _destination(point[0], point[1], 270.0, _TARGET_LEG_KM)
+    target.route = [
+        Waypoint(lat=east[0], lon=east[1], alt_m=_TARGET_ALT_M, speed_kts=_TARGET_SPEED_KTS),
+        Waypoint(lat=west[0], lon=west[1], alt_m=_TARGET_ALT_M, speed_kts=_TARGET_SPEED_KTS),
+    ]
+    return target
+
+
+def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """在官方 P0 构型上生成单链；非完整单链交给能力边界处理。"""
+    if len(spec.iads) != 1 or not spec.iads[0].complete:
+        return
+    fact = spec.iads[0]
+    side = fact.side
+    target_side = fact.target_side
+    if side is None or target_side is None:
+        return
+    for timing in spec.timing:
+        if timing.kind == "duration":
+            duration = timing.value.get("duration_sec") or timing.value.get("seconds")
+            if duration:
+                laydown.duration_sec = float(duration)
+    point = _chain_point(laydown, spec, side)
+    commander = _ensure_platform(laydown, "iads_cmdr", side, point)
+    battalion = _ensure_platform(laydown, "sam_battalion", side, point)
+    ew_radar = _ensure_platform(laydown, "ew_radar", side, point)
+    tar = _ensure_platform(laydown, "acq_radar", side, point)
+    ttr = _ensure_platform(laydown, "ttr", side, point)
+    launcher = _ensure_platform(laydown, "sam_launcher", side, point)
+    target = _ensure_target(laydown, target_side, point)
+    iads_names = {
+        commander.name, battalion.name, ew_radar.name,
+        tar.name, ttr.name, launcher.name, target.name,
+    }
+    laydown.auto_notes[:] = [
+        note
+        for note in laydown.auto_notes
+        if "不需要交战" not in note
+        and "交战但没给方位" not in note
+        and not any(name in note for name in iads_names)
+    ]
+
+    group_names = {f"{side}_iads_c2", f"{side}_iads_battalion"}
+    network_names = {f"{side}_iads_c2_net", f"{side}_iads_battalion_net"}
+    mission_names = {f"{side}_iads_intercept"}
+    laydown.groups = [
+        item
+        for item in laydown.groups
+        if not (item.source == "derived" and item.name in group_names)
+    ]
+    laydown.networks = [
+        item
+        for item in laydown.networks
+        if not (item.source == "derived" and item.name in network_names)
+    ]
+    laydown.missions = [
+        item
+        for item in laydown.missions
+        if not (item.source == "derived" and item.name in mission_names)
+    ]
+
+    laydown.groups += [
+        GroupSpec(
+            name=f"{side}_iads_c2",
+            members=[commander.name, battalion.name, ew_radar.name],
+            leader=commander.name,
+            formation="line",
+            source="derived",
+        ),
+        GroupSpec(
+            name=f"{side}_iads_battalion",
+            members=[battalion.name, tar.name, ttr.name, launcher.name],
+            leader=battalion.name,
+            formation="line",
+            source="derived",
+        ),
+    ]
+    laydown.networks += [
+        NetworkSpec(
+            name=f"{side}_iads_c2_net",
+            members=[commander.name, battalion.name, ew_radar.name],
+            kind="command_chain",
+            commander=commander.name,
+            source="derived",
+        ),
+        NetworkSpec(
+            name=f"{side}_iads_battalion_net",
+            members=[battalion.name, tar.name, ttr.name, launcher.name],
+            kind="command_chain",
+            commander=battalion.name,
+            source="derived",
+        ),
+    ]
+    laydown.missions.append(
+        MissionSpec(
+            name=f"{side}_iads_intercept",
+            executors=[launcher.name],
+            target=target.name,
+            iads=IadsChainSpec(
+                commander=commander.name,
+                battalion=battalion.name,
+                early_warning_radar=ew_radar.name,
+                acquisition_radar=tar.name,
+                tracking_radar=ttr.name,
+                launcher=launcher.name,
+                target=target.name,
+            ),
+            source="derived",
+        )
+    )
+    laydown.auto_notes.append(
+        "IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定 UCAV 靶路"
+    )
+    laydown.link_behaviors_to_entities()

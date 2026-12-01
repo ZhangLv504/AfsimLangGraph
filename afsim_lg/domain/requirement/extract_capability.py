@@ -3,6 +3,7 @@
 import re
 
 from afsim_lg.domain.requirement.common import source_ref
+from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
 from afsim_lg.domain.tactics import TIER3_GATES
 from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
@@ -147,6 +148,10 @@ _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         TIER3_GATES["dynamic_sead_jamming"],
     ),
 )
+
+_IADS_WORD_RE = re.compile(r"\bIADS\b", re.IGNORECASE)
+_IADS_IFF_RE = re.compile(r"(友方|友军|中立|敌我识别|\bIFF\b|未知目标)", re.IGNORECASE)
+_IADS_MULTI_TARGET_RE = re.compile(r"(多目标|多个目标|同时拦截|分批拦截|多批目标)")
 
 _EMCON_BOUNDARY_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达)")
 _EMCON_EXIT_RE = re.compile(
@@ -332,6 +337,7 @@ def _orbit_flags(raw: str) -> list[CapabilityFlagFact]:
 
 def _organization_flags(raw: str) -> list[CapabilityFlagFact]:
     flags: list[CapabilityFlagFact] = []
+    iads_spans = [(fact.ref.start, fact.ref.end) for fact in extract_iads(raw)]
     covered: list[tuple[int, int]] = []
     mixed = mixed_battalion_span(raw)
     if mixed:
@@ -354,6 +360,10 @@ def _organization_flags(raw: str) -> list[CapabilityFlagFact]:
     for pattern in (_ORG_UNIT_COUNT, _ORG_LEVEL_WORDS):
         for match in pattern.finditer(raw):
             start, end = match.span()
+            if "防空" in match.group(0):
+                continue
+            if any(outer[0] < end and start < outer[1] for outer in iads_spans):
+                continue
             if any(outer[0] <= start and end <= outer[1] for outer in covered):
                 continue
             covered.append((start, end))
@@ -368,6 +378,73 @@ def _organization_flags(raw: str) -> list[CapabilityFlagFact]:
                     blocking="soft",
                 )
             )
+    return flags
+
+
+def _iads_flags(raw: str) -> list[CapabilityFlagFact]:
+    facts = extract_iads(raw)
+    if not facts:
+        match = _IADS_WORD_RE.search(raw)
+        if match is None:
+            return []
+        return [
+            _flag(
+                raw,
+                "unsupported",
+                "iads_variant",
+                "IADS 只支持显式五节点单链模板，当前写法不在支持范围",
+                match.span(),
+                blocking="soft",
+            )
+        ]
+    fact = facts[0]
+    span = (fact.ref.start, fact.ref.end)
+    if fact.multiple:
+        return [
+            _flag(
+                raw,
+                "unsupported",
+                "iads_multi",
+                "IADS P1 只支持单指挥所、单防空营、单预警雷达、单 TAR/TTR/发射器",
+                span,
+                blocking="soft",
+            )
+        ]
+    if not fact.complete:
+        return [
+            _flag(
+                raw,
+                "unsupported",
+                "iads_chain_incomplete",
+                "IADS 单链需要同时显式给出防空指挥所、防空营、预警雷达、搜索雷达、"
+                "跟踪雷达、防空导弹发射器和敌方无人机目标",
+                span,
+                blocking="soft",
+            )
+        ]
+    flags: list[CapabilityFlagFact] = []
+    if _IADS_IFF_RE.search(raw):
+        flags.append(
+            _flag(
+                raw,
+                "approximated",
+                "iads_iff",
+                "P1 未验证友方/中立/未知目标的 IFF 过滤，只按官方敌我权限生成",
+                span,
+                blocking="none",
+            )
+        )
+    if _IADS_MULTI_TARGET_RE.search(raw):
+        flags.append(
+            _flag(
+                raw,
+                "unsupported",
+                "iads_multi_target",
+                "IADS P1 只支持单目标交战，不支持多目标/分批拦截",
+                span,
+                blocking="soft",
+            )
+        )
     return flags
 
 
@@ -393,6 +470,7 @@ def extract_capability_flags(raw: str) -> list[CapabilityFlagFact]:
     flags.extend(_range_flags(raw))
     flags.extend(_orbit_flags(raw))
     flags.extend(_organization_flags(raw))
+    flags.extend(_iads_flags(raw))
     flags.extend(
         _regex_flags(raw, _APPROXIMATED_RULES, "approximated", blocking="none")
     )

@@ -56,7 +56,7 @@
 | `groups` | `list[GroupSpec]` | 成员引用平台声明或实例 | `[]` | 编组/编队；归一化可派生 `source=derived` 实体，`behavior_ids` 反向关联根行为规则 |
 | `networks` | `list[NetworkSpec]` | `datalink` / `command_chain` | `[]` | 通信网或指挥链；归一化按 `comm/commander` 派生 |
 | `areas` | `list[AreaSpec]` | 圆或多边形 | `[]` | 任务区、巡逻区、禁区；闭环巡逻航路可派生多边形 |
-| `missions` | `list[MissionSpec]` | 执行者、目标、区域、时间窗 | `[]` | R9 新想定族挂载点；R8 只关联既有任务，不从模型自动发明任务 |
+| `missions` | `list[MissionSpec]` | 执行者、目标、区域、时间窗、可选 `iads` 链 | `[]` | R9 新想定族挂载点；R8 只关联既有任务，R9-IADS 由确定性 Pass 生成 IADS 单链任务 |
 | `auto_notes` | `list[str]` | — | `[]` | 结构归一化的留痕（例如"双方初始重合，已按 40 km 默认间隔分开"），报告里有同名检查项 |
 
 ### 1.2 `PlatformSpec`（`platforms[]` 元素）
@@ -105,9 +105,28 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 | `GroupSpec` | `name`、`members`、`leader?`、`formation`、`spacing_km`、`spacing_bearing_deg`、`source`、`behavior_ids` | 成员必须引用平台声明或实例；leader 必须在 members 中；behavior_ids 必须引用根 `behaviors` 的规则 ID |
 | `NetworkSpec` | `name`、`members`、`kind`、`commander?`、`source` | 成员必须引用平台；commander 必须在 members 中 |
 | `AreaSpec` | `name`、`kind`、`geometry`、`source` | `geometry` 为 circle（中心+半径）或 polygon（至少 3 点） |
-| `MissionSpec` | `name`、`executors`、`target?`、`area?`、`start_sec?`、`end_sec?`、`source`、`behavior_ids` | 执行者/目标引用平台或 group，区域引用 area；结束时间不得早于开始时间；behavior_ids 必须引用根 `behaviors` 的规则 ID |
+| `MissionSpec` | `name`、`executors`、`target?`、`area?`、`start_sec?`、`end_sec?`、`source`、`behavior_ids`、`iads?` | 执行者/目标引用平台或 group，区域引用 area；结束时间不得早于开始时间；behavior_ids 必须引用根 `behaviors` 的规则 ID；`iads` 只由 `apply_iads_chain` 生成 |
 
 `source=explicit` 由调用方显式提供；`source=derived` 由末尾的 `project_v2_entities` Pass 重建。该 Pass 只把既有 `member_roles`/多实例编队投影为 group，把 `comm/commander` 投影为 network，把有明确巡逻事实的闭环航路投影为 patrol area；不凭空生成 mission。R8 起，根 `behaviors` 仍是规则唯一事实源，`GroupSpec/MissionSpec.behavior_ids` 按执行者与成员/任务执行者交集重建反向索引，不复制规则，也不把索引编译成新 AFSIM 行为。
+
+#### 1.2.2 `IadsChainSpec`（`MissionSpec.iads`）
+
+IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、搜索雷达、跟踪雷达、防空导弹发射器和敌方无人机目标时，由 `apply_iads_chain` Pass 生成；模型输入 schema 不暴露该字段。
+
+| 字段 | 类型 | 约束 | 含义 |
+| --- | --- | --- | --- |
+| `template` | 枚举 | 当前只有 `single_chain` | 单链模板版本 |
+| `commander` | `str` | 引用平台 | IADS 指挥所 |
+| `battalion` | `str` | 引用平台 | 防空营/资产与传感器管理节点 |
+| `early_warning_radar` | `str` | 引用平台 | 预警雷达；BM 的初始航迹来源 |
+| `acquisition_radar` | `str` | 引用平台 | 目标指示/搜索雷达 |
+| `tracking_radar` | `str` | 引用平台 | 跟踪/制导雷达 |
+| `launcher` | `str` | 引用平台 | SAM 发射器，必须列入 `executors` |
+| `target` | `str` | 引用敌方平台 | 必须与 `mission.target` 一致 |
+| `weapon_quantity` | `int` | `1–8`，默认 4 | 发射器弹量 |
+| `weapon_range_km` | `float \| None` | `> 0` | 预留给后续射程参数；P1 仍用官方模板 |
+
+校验：C2/营/三部雷达/发射器必须同阵营；目标必须异阵营；发射器必须在 `executors`；`mission.target` 必须等于 `iads.target`。P1 只支持单指挥所、单营、单预警雷达、单 TAR/TTR/发射器的精确模板；IFF、多目标、多营和分布式 C2 不在支持范围。
 
 `Laydown.model_validate` 的 before validator 调用 `migrate_v1_to_v2()`：接受 v1/v2，拒绝未来版本，给旧平台补 `domain=air`，并把装备字符串规范为 `ComponentRef`。`export_v1_subset()` 导出旧字段集合与域默认值，用于修复提示和旧模型回放；v1 → v2 → 导出 v1 子集在规范化口径下幂等。显式组件变体无法压成旧字符串，导出时保留兼容对象。
 
@@ -149,7 +168,7 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 
 - `equipment` 先规范为 `ComponentRef`，再按 family 去重并保持声明顺序；纯 family 字符串序列化仍输出字符串，显式 variant/params 输出对象。
 - v1 输入自动迁移到 v2；`schema_version=1/2` 都可读，未来版本拒绝。`export_v1_subset()` 提供旧字段投影。
-- 37 个显式 Pass 的最后一步 `project_v2_entities` 只投影关系实体，不改 AFSIM 文本；新实体默认不参与渲染。
+- 38 个显式 Pass 中，`project_v2_entities` 只投影通用关系实体；最后的 `apply_iads_chain` 再生成 IADS 单链的组、网、任务和平台，两者都不改通用 AFSIM 文本。
 - 解析后的 `_normalize` 还会按需求补装备、夹包线、写波次、清掉未点名阵营的多余朝向、按显式朝向重设航路首段、重建航向、分离重叠、避陆、按公里/小时换算速度等；这些都是确定性默认值，全部写 `auto_notes`。
 - 数值越界（`lat`/`lon`/`alt_m`/`speed_kts`/`count`/`duration_sec`/`radar_frequency_mhz`）由 pydantic 拒绝，`ValidationError` 属于 `ValueError`。
 - 解析失败最多重试 **3 次**（`laydown.build.parse_laydown`），从第二次起把上一次的错误文本回传给模型。
