@@ -5,6 +5,7 @@ import re
 from collections import Counter
 
 from afsim_lg.afsim.evt import EvtSummary
+from afsim_lg.acceptance.spec_utils import _fire_range_km
 from afsim_lg.contract import Expectation, ScenarioContract
 from afsim_lg.laydown.render import instance_names
 
@@ -85,9 +86,29 @@ WEAPON_DEF_RE = re.compile(
 )
 
 
-def _check(name: str, ok: bool, detail: str) -> dict:
-    """构造统一结构的检查项，便于汇总和留痕。"""
-    return {"name": name, "ok": ok, "detail": detail}
+def _check(
+    name: str,
+    ok: bool,
+    detail: str,
+    *,
+    severity: str | None = None,
+    code: str | None = None,
+) -> dict:
+    """构造统一结构的检查项，便于汇总和留痕。
+
+    Args:
+        name: 检查项名称。
+        ok: 是否通过；`severity="warning"` 时仍为 True，只表达“需要显式告警”。
+        detail: 可读的判定说明。
+        severity: 可选严重级别；`warning` 表示不阻断通过但必须展示。
+        code: 可选稳定问题码，供修复分流与统计使用。
+    """
+    item = {"name": name, "ok": ok, "detail": detail}
+    if severity:
+        item["severity"] = severity
+    if code:
+        item["code"] = code
+    return item
 
 
 def parse_end_time(files_text: str) -> tuple[float, str] | None:
@@ -351,6 +372,58 @@ def _rule_label(rule) -> str:
     return str(_behavior_field(rule, "id", "") or _behavior_field(rule, "macro_key", "") or "未命名")
 
 
+def _platform_of_instance(laydown, name: str):
+    """按实例名找回平台声明；找不到返回 None。"""
+    for platform in laydown.platforms:
+        if name in instance_names(platform):
+            return platform
+    return None
+
+
+def _engage_range_verdict(
+    laydown, evt: EvtSummary, actors: set[str], targets: set[str]
+) -> tuple[str, float | None, float | None]:
+    """用引擎探测采样判定“零发射”是否属于物理未进入射程。
+
+    不猜几何：只读真实 `SENSOR_DETECTION_ATTEMPT` 的距离采样；没有采样就返回
+    `unknown`，保持原有失败，避免把“雷达静默/无航迹”当成物理不可达放行。
+
+    Args:
+        laydown: 部署结构，用于把实例名映射回平台并取有效射程。
+        evt: 引擎事件聚合结果。
+        actors: 规则解析出的本方实例名。
+        targets: 规则解析出的目标实例名。
+
+    Returns:
+        `(verdict, min_km, range_km)`；verdict 为 `out_of_range`、`in_range`
+        或 `unknown`。
+    """
+    if not targets:
+        return "unknown", None, None
+    worst_min = None
+    max_range = None
+    for actor in sorted(actors):
+        platform = _platform_of_instance(laydown, actor)
+        if platform is None:
+            return "unknown", None, None
+        rows = [
+            row
+            for row in evt.detect_attempts
+            if row.get("actor") == actor
+            and row.get("target") in targets
+            and row.get("range_km") is not None
+        ]
+        if not rows:
+            return "unknown", None, None
+        actor_min = min(row["range_km"] for row in rows)
+        actor_range = _fire_range_km(platform)
+        if actor_min <= actor_range:
+            return "in_range", actor_min, actor_range
+        worst_min = actor_min if worst_min is None else min(worst_min, actor_min)
+        max_range = actor_range if max_range is None else max(max_range, actor_range)
+    return "out_of_range", worst_min, max_range
+
+
 def _engage_target_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     actions = [
         action
@@ -386,7 +459,34 @@ def _engage_target_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
                 False,
                 f"{label}：存在越界发射（actor 不匹配）：" + "、".join(pairs),
             )
-        return _check("行为目标", False, f"{label}：证据不足，本方尚无 WEAPON_FIRED")
+        if not allowed:
+            return _check("行为目标", False, f"{label}：证据不足，目标选择器未解析出实例")
+        # 零发射先分清“生成有 bug”与“物理进不了射程”：只有真实探测采样
+        # 全程都在有效射程外，才允许判通过并挂 warning；有采样进过圈就仍判失败
+        verdict, min_km, range_km = _engage_range_verdict(
+            laydown, evt, actors, allowed
+        )
+        if verdict == "out_of_range":
+            return _check(
+                "行为目标",
+                True,
+                f"{label}：物理未进入射程（最近 {min_km:.1f} km > 有效射程 "
+                f"{range_km:g} km，仿真 {evt.last_time_sec:g} s，未触发发射）",
+                severity="warning",
+                code="engagement_out_of_range",
+            )
+        if verdict == "in_range":
+            return _check(
+                "行为目标",
+                False,
+                f"{label}：已进入射程但未发射（最近 {min_km:.1f} km ≤ 有效射程 "
+                f"{range_km:g} km）",
+            )
+        return _check(
+            "行为目标",
+            False,
+            f"{label}：证据不足，无法判定是否进入射程（无探测采样）",
+        )
     fired_targets = {row.get("target", "") for row in actor_fires}
     missing = [index + 1 for index, targets in enumerate(expected) if not targets & fired_targets]
     wrong = [row for row in actor_fires if row.get("target", "") not in allowed]
@@ -432,6 +532,35 @@ def _counterattack_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     if not detections:
         return _check("行为时序", False, f"{label}：证据不足，本方没有首次探测记录")
     if not fires:
+        # 触发器的 target 可能为空，真正的目标写在 engage_target 动作上
+        target_selector = _behavior_field(trigger, "target")
+        if target_selector is None:
+            for action in _behavior_field(rule, "actions", []) or []:
+                if _behavior_field(action, "op") == "engage_target":
+                    target_selector = _behavior_field(action, "target")
+                    break
+        targets, dynamic = _selector_names(laydown, target_selector)
+        if dynamic:
+            targets = _dynamic_targets(evt, actors)
+        verdict, min_km, range_km = _engage_range_verdict(
+            laydown, evt, actors, targets
+        )
+        if verdict == "out_of_range":
+            return _check(
+                "行为时序",
+                True,
+                f"{label}：物理未进入射程（最近 {min_km:.1f} km > 有效射程 "
+                f"{range_km:g} km，仿真 {evt.last_time_sec:g} s，未触发发射）",
+                severity="warning",
+                code="engagement_out_of_range",
+            )
+        if verdict == "in_range":
+            return _check(
+                "行为时序",
+                False,
+                f"{label}：已进入射程但未发射（最近 {min_km:.1f} km ≤ 有效射程 "
+                f"{range_km:g} km）",
+            )
         return _check("行为时序", False, f"{label}：证据不足，本方没有发射记录")
     first_detect = min(row["time"] for row in detections)
     first_fire = min(row["time"] for row in fires)

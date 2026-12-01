@@ -6,13 +6,12 @@ import re
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
     DEFAULT_ATGM_RANGE_KM,
-    DEFAULT_GUN_RANGE_KM,
     DEFAULT_MORTAR_RANGE_KM,
     DEFAULT_SPAA_RANGE_KM,
     DEFAULT_TBM_RANGE_KM,
-    DEFAULT_WEAPON_RANGE_KM,
     EARTH_RADIUS_KM,
     artillery_table,
+    default_fire_range_km,
     destination,
     instance_names,
     mortar_table,
@@ -112,6 +111,4 @@ def _fire_range_km(platform: PlatformSpec) -> float:
         return min(platform.weapon_range_km or table.max_km, table.max_km)
     if platform.weapon_range_km:
         return platform.weapon_range_km
-    if "gun" in platform.equipment and not ({"aam", "sam"} & set(platform.equipment)):
-        return DEFAULT_GUN_RANGE_KM
-    return DEFAULT_WEAPON_RANGE_KM
+    return default_fire_range_km(platform.equipment)

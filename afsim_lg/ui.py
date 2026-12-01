@@ -413,14 +413,17 @@ class MainWindow(QMainWindow):
         self.checks_tree.clear()
         for check in report.get("checks") or []:
             ok = bool(check.get("ok"))
+            warning = check.get("severity") == "warning"
             item = QTreeWidgetItem(
                 [
                     str(check.get("name", "")),
-                    "通过" if ok else "失败",
+                    "警告" if warning else ("通过" if ok else "失败"),
                     str(check.get("detail", "")),
                 ]
             )
-            item.setForeground(1, QColor("#15803d" if ok else "#b91c1c"))
+            # 警示色只用于“显式告警”：它不阻断通过，但必须让人看见
+            color = "#b45309" if warning else ("#15803d" if ok else "#b91c1c")
+            item.setForeground(1, QColor(color))
             self.checks_tree.addTopLevelItem(item)
         self._render_behaviors(report)
         self.open_dir_button.setEnabled(run_dir is not None and run_dir.is_dir())

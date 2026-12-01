@@ -399,6 +399,26 @@ def new_run_id(prefix: str = "laydown") -> str:
     return f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}"
 
 
+def _warnings_of(checks: list[dict]) -> list[dict]:
+    """把检查项里的 `severity=warning` 抽成 manifest 级告警。
+
+    Args:
+        checks: 已汇总的检查项。
+
+    Returns:
+        形如 `{name, code, detail}` 的告警列表；没有告警时为空列表。
+    """
+    return [
+        {
+            "name": item.get("name", ""),
+            "code": item.get("code", ""),
+            "detail": item.get("detail", ""),
+        }
+        for item in checks
+        if item.get("severity") == "warning"
+    ]
+
+
 def _capability_check(
     capability: CapabilityReport,
     items: tuple | None = None,
@@ -1143,6 +1163,8 @@ def deploy(
         "contract": attempt["contract"].model_dump(),
         "mission": attempt["mission"],
         "checks": attempt["checks"],
+        # 显式告警不阻断通过，但必须进 manifest 供 GUI/CLI/回归统计读取
+        "warnings": _warnings_of(attempt["checks"]),
         "issues": [issue.as_dict() for issue in issues_from_attempt(attempt)],
         "evidence": attempt["evidence"],
         "repairs": repairs,

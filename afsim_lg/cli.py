@@ -44,6 +44,7 @@ def _laydown_summary(report: dict, explain: bool = False) -> dict:
         "sides": sorted({p["side"] for p in report["laydown"]["platforms"]}),
         "mission": report["mission"],
         "checks": report["checks"],
+        "warnings": report.get("warnings", []),
         "evidence": report["evidence"],
         "capabilities": report.get("capabilities", {}),
         "manifest": str(Path(report["run_dir"]) / "manifest.json"),
