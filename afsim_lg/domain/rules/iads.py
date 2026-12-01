@@ -16,6 +16,10 @@ from afsim_lg.laydown.schema import (
 
 _EARTH_RADIUS_KM = 6371.0088
 _TARGET_ALT_M = 10668.0
+# 官方 IFF 探针的中立对照绿方 UCAV 用 34000 ft；生产再加南向偏移，
+# 避免与敌方靶机同点起飞被「初始间距」判重叠
+_NEUTRAL_ALT_M = 10363.2
+_NEUTRAL_LAT_OFFSET_DEG = -0.15
 _TARGET_SPEED_KTS = 460.0
 _TARGET_LEG_KM = 400.0
 
@@ -108,7 +112,14 @@ def _ensure_platform(
     return existing
 
 
-def _ensure_target(laydown: Laydown, side: str, point: tuple[float, float]) -> PlatformSpec:
+def _ensure_ucav(
+    laydown: Laydown,
+    side: str,
+    point: tuple[float, float],
+    alt_m: float,
+    lat_offset_deg: float = 0.0,
+) -> PlatformSpec:
+    """复用或创建固定靶路 UCAV；敌方目标与中立对照共用同一模板。"""
     target = next(
         (
             platform
@@ -143,13 +154,18 @@ def _ensure_target(laydown: Laydown, side: str, point: tuple[float, float]) -> P
     target.wave_interval_sec = 0.0
     target.wave_intervals = []
     target.wave_start_sec = 0.0
-    east = _destination(point[0], point[1], 90.0, _TARGET_LEG_KM)
-    west = _destination(point[0], point[1], 270.0, _TARGET_LEG_KM)
+    base_lat = point[0] + lat_offset_deg
+    east = _destination(base_lat, point[1], 90.0, _TARGET_LEG_KM)
+    west = _destination(base_lat, point[1], 270.0, _TARGET_LEG_KM)
     target.route = [
-        Waypoint(lat=east[0], lon=east[1], alt_m=_TARGET_ALT_M, speed_kts=_TARGET_SPEED_KTS),
-        Waypoint(lat=west[0], lon=west[1], alt_m=_TARGET_ALT_M, speed_kts=_TARGET_SPEED_KTS),
+        Waypoint(lat=east[0], lon=east[1], alt_m=alt_m, speed_kts=_TARGET_SPEED_KTS),
+        Waypoint(lat=west[0], lon=west[1], alt_m=alt_m, speed_kts=_TARGET_SPEED_KTS),
     ]
     return target
+
+
+def _ensure_target(laydown: Laydown, side: str, point: tuple[float, float]) -> PlatformSpec:
+    return _ensure_ucav(laydown, side, point, _TARGET_ALT_M)
 
 
 def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
@@ -174,10 +190,23 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     ttr = _ensure_platform(laydown, "ttr", side, point)
     launcher = _ensure_platform(laydown, "sam_launcher", side, point)
     target = _ensure_target(laydown, target_side, point)
+    neutral = (
+        _ensure_ucav(
+            laydown,
+            fact.neutral_side,
+            point,
+            _NEUTRAL_ALT_M,
+            _NEUTRAL_LAT_OFFSET_DEG,
+        )
+        if fact.neutral_side is not None
+        else None
+    )
     iads_names = {
         commander.name, battalion.name, ew_radar.name,
         tar.name, ttr.name, launcher.name, target.name,
     }
+    if neutral is not None:
+        iads_names.add(neutral.name)
     laydown.auto_notes[:] = [
         note
         for note in laydown.auto_notes
@@ -189,15 +218,24 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     group_names = {f"{side}_iads_c2", f"{side}_iads_battalion"}
     network_names = {f"{side}_iads_c2_net", f"{side}_iads_battalion_net"}
     mission_names = {f"{side}_iads_intercept"}
+    # 通用实体投影在本 Pass 之前执行；若模型给 UAV 挂了 comm/编制，会留下
+    # 成员全是 IADS 平台的 derived 组/网，这里一并清掉，避免 manifest 与
+    # 二次归一化不一致
     laydown.groups = [
         item
         for item in laydown.groups
-        if not (item.source == "derived" and item.name in group_names)
+        if not (
+            item.source == "derived"
+            and (item.name in group_names or set(item.members) <= iads_names)
+        )
     ]
     laydown.networks = [
         item
         for item in laydown.networks
-        if not (item.source == "derived" and item.name in network_names)
+        if not (
+            item.source == "derived"
+            and (item.name in network_names or set(item.members) <= iads_names)
+        )
     ]
     laydown.missions = [
         item
@@ -250,6 +288,8 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                 tracking_radar=ttr.name,
                 launcher=launcher.name,
                 target=target.name,
+                neutral_target=neutral.name if neutral is not None else None,
+                iff=neutral is not None,
             ),
             source="derived",
         )
@@ -257,4 +297,8 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     laydown.auto_notes.append(
         "IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定 UCAV 靶路"
     )
+    if neutral is not None:
+        laydown.auto_notes.append(
+            f"IADS IFF：生成官方 iff_mapping，{fact.neutral_side} 方 UCAV 仅作中立负向对照"
+        )
     laydown.link_behaviors_to_entities()

@@ -524,7 +524,7 @@ def compose(
 ) -> Blueprint:
     """默认通过 IR 序列化蓝图；AFSIM_RENDER=legacy 保留旧文本装配。"""
     if any(mission.iads is not None for mission in laydown.missions):
-        raise ValueError("IADS P1 只支持单文件链路，蓝图链路尚未实现")
+        raise ValueError("IADS 只支持单文件链路，蓝图链路尚未实现")
     settings = get_settings()
     legacy = _compose_legacy(laydown, overrides, root)
     if render_mode(settings) == "legacy":

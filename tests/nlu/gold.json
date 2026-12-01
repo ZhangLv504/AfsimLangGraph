@@ -4122,7 +4122,7 @@
         }
       ],
       "duration_sec": 1800,
-      "note": "IADS 链本身可生成，但 P1 未验证友方/中立/未知目标的 IFF 过滤，必须报告近似。"
+      "note": "IADS 链本身可生成；需求没给非敌对目标，IFF 过滤无法验证，必须报告近似。"
     },
     {
       "id": "g140-iads-multi",
@@ -4143,6 +4143,69 @@
       ],
       "duration_sec": 1800,
       "note": "缺少跟踪雷达，不能编成完整 IADS 单链。"
+    },
+    {
+      "id": "g142-iads-iff-neutral",
+      "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署，具备敌我识别能力；蓝方 1 架无人机从东侧远距离接近；绿方 1 架无人机从东侧远距离接近；仿真 1800 秒",
+      "expected_status": "approximated",
+      "sides": [
+        "red",
+        "blue",
+        "green"
+      ],
+      "entities": [
+        {
+          "side": "red",
+          "role": "iads_cmdr",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "sam_battalion",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ew_radar",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "acq_radar",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "ttr",
+          "count": 1
+        },
+        {
+          "side": "red",
+          "role": "sam_launcher",
+          "count": 1
+        },
+        {
+          "side": "blue",
+          "role": "uav",
+          "count": 1
+        },
+        {
+          "side": "green",
+          "role": "uav",
+          "count": 1
+        }
+      ],
+      "positions": [
+        {
+          "side": "red",
+          "role": "sam_launcher",
+          "lat": 34.0,
+          "lon": 119.0,
+          "tol_deg": 0.25
+        }
+      ],
+      "duration_sec": 1800,
+      "note": "P2：有显式中立目标时生成官方 iff_mapping；蓝方敌机正常交战，绿方中立目标只做负向验证；友方/中立实弹与 unknown 未支持，整体仍报近似。"
     }
   ]
 }

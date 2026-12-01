@@ -124,6 +124,46 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
         ]
         times = [time for _, time in timeline if time is not None]
         ordered = times == sorted(times) and len(times) == len(timeline)
+        if chain.iff and chain.neutral_target is not None:
+            neutral = chain.neutral_target
+            neutral_tracked = _first_time(
+                evt.sensor_detections,
+                lambda row: row["target"] == neutral
+                and row["actor"]
+                in {chain.early_warning_radar, chain.acquisition_radar, chain.tracking_radar},
+            )
+            neutral_assignments = [
+                row
+                for row in evt.bm_assignments
+                if row["target"] == neutral and row["assigning_side"] == side
+            ]
+            neutral_fires = [
+                row
+                for row in evt.fires
+                if row["actor"] == chain.launcher and row["target"] == neutral
+            ]
+            # 中立目标必须先被雷达看见，负向结论才有意义；否则“没分配”可能只是没发现
+            checks.extend(
+                [
+                    _check(
+                        "IADS IFF 中立目标可见",
+                        neutral_tracked is not None,
+                        f"{mission.name}：中立目标 {neutral} 已被 IADS 雷达跟踪"
+                        if neutral_tracked is not None
+                        else f"{mission.name}：中立目标 {neutral} 未被跟踪，IFF 负向判定无效",
+                    ),
+                    _check(
+                        "IADS IFF 中立目标不交战",
+                        not neutral_assignments and not neutral_fires,
+                        f"{mission.name}：中立目标未被分配、未被发射"
+                        if not neutral_assignments and not neutral_fires
+                        else (
+                            f"{mission.name}：中立目标出现分配 "
+                            f"{len(neutral_assignments)} 次、发射 {len(neutral_fires)} 次"
+                        ),
+                    ),
+                ]
+            )
         checks.extend(
             [
                 _check(

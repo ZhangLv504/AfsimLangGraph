@@ -48,6 +48,8 @@ def _iads_names(laydown: Laydown) -> set[str]:
                 chain.target,
             }
         )
+        if chain.neutral_target is not None:
+            names.add(chain.neutral_target)
     return names
 
 

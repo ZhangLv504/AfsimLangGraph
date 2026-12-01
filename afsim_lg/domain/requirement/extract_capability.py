@@ -424,12 +424,21 @@ def _iads_flags(raw: str) -> list[CapabilityFlagFact]:
         ]
     flags: list[CapabilityFlagFact] = []
     if _IADS_IFF_RE.search(raw):
+        # 有中立目标时 P2 会生成 iff_mapping 并做负向验收；友方/中立实弹
+        # 权限与 unknown IFF 仍未证实，所以整体仍按近似报告
+        if fact.neutral_side is not None:
+            reason = (
+                "IFF 已按官方 iff_mapping 生成 hostiles-only 权限，中立目标只做"
+                "负向验收；友方/中立实弹权限与未知目标 IFF 仍不支持"
+            )
+        else:
+            reason = "未提供非敌对目标，IFF 过滤无法验证，只按官方敌我权限生成"
         flags.append(
             _flag(
                 raw,
                 "approximated",
                 "iads_iff",
-                "P1 未验证友方/中立/未知目标的 IFF 过滤，只按官方敌我权限生成",
+                reason,
                 span,
                 blocking="none",
             )

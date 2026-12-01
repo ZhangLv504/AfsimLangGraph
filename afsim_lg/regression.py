@@ -208,6 +208,15 @@ CASES = [
         "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署；蓝方 1 架无人机从东侧远距离接近；仿真 1800 秒",
         "metrics": {"bm_assignments_min": 1, "fires_min": 1},
     },
+    {
+        # IFF：官方 iff_mapping + hostiles-only；绿方中立 UCAV 只做负向验证，
+        # 需求没给友方/中立实弹或 unknown 目标，整体仍按 approximated 验收
+        "name": "laydown-iads-iff",
+        "route": "laydown",
+        "expected_status": "approximated",
+        "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署，具备敌我识别能力；蓝方 1 架无人机从东侧远距离接近；绿方 1 架无人机从东侧远距离接近；仿真 1800 秒",
+        "metrics": {"bm_assignments_min": 1, "fires_min": 1},
+    },
 ]
 
 # 指标键由“证据字段 + 方向后缀”组成，方向只能是 min/max

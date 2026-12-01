@@ -634,7 +634,7 @@ def _globals(laydown: Laydown) -> list[str]:
     if indirect_keys:
         lines += _indirect_globals(indirect_keys)
     if iads_chains(laydown):
-        lines += iads_globals()
+        lines += iads_globals(laydown)
 
     # 任一方有通信需求才建网络，否则 group 会成为空壳
     if any(

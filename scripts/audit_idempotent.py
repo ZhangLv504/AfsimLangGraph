@@ -1,4 +1,4 @@
-"""对 22 份固定输入逐 pass 执行两次，审计归一化幂等性。"""
+"""对全部 L2 固定输入逐 pass 执行两次，审计归一化幂等性。"""
 
 import argparse
 import json

@@ -21,6 +21,59 @@ _NODES = {
     ),
 }
 _TARGET = re.compile(r"无人机|UCAV|无人作战飞机", re.IGNORECASE)
+# 只有需求显式写 IFF/敌我识别/中立时才区分中立目标；否则维持首个无人机口径
+_IFF_NEUTRAL_RE = re.compile(r"敌我识别|\bIFF\b|中立", re.IGNORECASE)
+_CLAUSE_SPLIT_RE = re.compile(r"[；;。]")
+
+
+def _clause_prefix(raw: str, position: int) -> str:
+    """取 position 所在小句的前缀，供“中立”等修饰词回看。"""
+    return _CLAUSE_SPLIT_RE.split(raw[:position])[-1]
+
+
+def _select_targets(
+    raw: str, chain_side: str | None
+) -> tuple[re.Match | None, str | None, re.Match | None, str | None]:
+    """区分敌方目标与中立目标；无 IFF 写法时保持既有“首个无人机”口径。
+
+    中立目标只认绿方或未标阵营但同句写“中立”的无人机；白方属于 unknown，
+    探针未证实，不能按中立处理。中立目标存在时，敌方目标取第一个非中立、
+    非本链阵营的无人机，避免把绿方对照误当交战目标。
+    """
+    matches = list(_TARGET.finditer(raw))
+    if not matches:
+        return None, None, None, None
+    if not _IFF_NEUTRAL_RE.search(raw):
+        return matches[0], side_at(raw, matches[0].start()), None, None
+    neutral = None
+    neutral_side = None
+    for match in matches:
+        side = side_at(raw, match.start())
+        is_neutral = side == "green" or (
+            side is None and "中立" in _clause_prefix(raw, match.start())
+        )
+        # 链本身在绿方时，同阵营无人机不能当“中立对照”，按普通目标忽略
+        if not is_neutral or side == chain_side:
+            continue
+        neutral = match
+        neutral_side = "green"
+        break
+    hostile = None
+    for match in matches:
+        if match is neutral:
+            continue
+        side = side_at(raw, match.start())
+        if side is not None and side != chain_side:
+            hostile = match
+            break
+    if hostile is None and neutral is None:
+        hostile = matches[0]
+    return (
+        hostile,
+        side_at(raw, hostile.start()) if hostile else None,
+        neutral,
+        neutral_side,
+    )
 
 
 def _number(text: str) -> int:
@@ -62,9 +115,8 @@ def extract_iads(raw: str) -> list[IadsFact]:
     if not starts:
         return []
     first, last = min(starts), max(ends)
-    target = _TARGET.search(raw)
-    target_side = side_at(raw, target.start()) if target else None
     side = side_at(raw, first)
+    target, target_side, _neutral, neutral_side = _select_targets(raw, side)
     fact = IadsFact(
         side=side,
         side_ref=side_ref(raw, first) if side else None,
@@ -76,6 +128,7 @@ def extract_iads(raw: str) -> list[IadsFact]:
         launchers=counts["launchers"],
         target_side=target_side,
         target_role="uav" if target else None,
+        neutral_side=neutral_side,
         target_bearing_deg=90.0,
         target_distance_km=400.0,
         ref=source_ref(raw, first, last),

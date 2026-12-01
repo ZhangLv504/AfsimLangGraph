@@ -11,12 +11,18 @@ from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.capability import scan
 from afsim_lg.laydown.pipeline import run_pipeline
 from afsim_lg.laydown.render import render
-from afsim_lg.laydown.schema import Laydown
+from afsim_lg.laydown.schema import IadsChainSpec, Laydown
 
 REQUIREMENT = (
     "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
     "1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署；"
     "蓝方 1 架无人机从东侧远距离接近；仿真 1800 秒"
+)
+IFF_REQUIREMENT = (
+    "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
+    "1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署，具备敌我识别能力；"
+    "蓝方 1 架无人机从东侧远距离接近；绿方 1 架无人机从东侧远距离接近；"
+    "仿真 1800 秒"
 )
 IADS_ROLE_SET = {
     "iads_cmdr",
@@ -105,6 +111,135 @@ def test_blueprint_refuses_iads_chain():
         render_blueprint(laydown)
 
 
+def _build_iff():
+    spec, error = extract_requirement_spec(IFF_REQUIREMENT)
+    assert error == ""
+    laydown = Laydown(platforms=[])
+    run_pipeline(laydown, spec)
+    return spec, laydown
+
+
+def test_extract_iff_neutral_fact():
+    spec, _ = extract_requirement_spec(IFF_REQUIREMENT)
+    fact = spec.iads[0]
+    assert fact.complete
+    assert fact.target_side == "blue"
+    assert fact.neutral_side == "green"
+
+
+def test_iff_neutral_target_can_appear_first():
+    requirement = (
+        "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
+        "1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署，具备敌我识别能力；"
+        "绿方 1 架无人机从东侧远距离接近；蓝方 1 架无人机从东侧远距离接近；"
+        "仿真 1800 秒"
+    )
+    spec, _ = extract_requirement_spec(requirement)
+    fact = spec.iads[0]
+    assert fact.target_side == "blue"
+    assert fact.neutral_side == "green"
+
+
+def test_iff_neutral_on_chain_side_is_ignored():
+    requirement = (
+        "绿方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
+        "1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署，具备敌我识别能力；"
+        "红方 1 架无人机从东侧远距离接近；绿方 1 架无人机从东侧远距离接近；"
+        "仿真 1800 秒"
+    )
+    spec, _ = extract_requirement_spec(requirement)
+    fact = spec.iads[0]
+    assert fact.side == "green"
+    assert fact.target_side == "red"
+    assert fact.neutral_side is None
+
+
+def test_iff_requirement_reports_approximation():
+    spec, _ = extract_requirement_spec(IFF_REQUIREMENT)
+    report = scan(spec)
+    assert [item.category for item in report.approximated] == ["iads_iff"]
+    assert "中立目标" in report.approximated[0].reason
+    assert report.unsupported == ()
+
+
+def test_iff_without_neutral_keeps_old_reason():
+    spec, _ = extract_requirement_spec(REQUIREMENT.replace("部署；", "部署，具备敌我识别能力；"))
+    report = scan(spec)
+    assert "未提供非敌对目标" in report.approximated[0].reason
+
+
+def test_pipeline_builds_iff_chain_and_neutral_target():
+    _, laydown = _build_iff()
+    mission = next(mission for mission in laydown.missions if mission.iads)
+    assert mission.iads.iff
+    assert mission.iads.target == "blue_ucav"
+    assert mission.iads.neutral_target == "green_ucav"
+    neutral = next(platform for platform in laydown.platforms if platform.name == "green_ucav")
+    hostile = next(platform for platform in laydown.platforms if platform.name == "blue_ucav")
+    assert neutral.side == "green"
+    assert neutral.role == "uav"
+    assert neutral.route[0].alt_m != hostile.route[0].alt_m
+    assert neutral.route[0].lat != hostile.route[0].lat
+
+
+def test_iff_pipeline_is_idempotent():
+    spec, laydown = _build_iff()
+    first = laydown.model_dump()
+    run_pipeline(laydown, spec)
+    assert laydown.model_dump() == first
+
+
+def test_render_contains_iff_mapping():
+    _, laydown = _build_iff()
+    text = render(laydown)["main.txt"]
+    assert "iff_mapping" in text
+    assert "reports friend for_side red" in text
+    assert "reports foe for_side blue" in text
+    assert "reports neutral for_side green" in text
+    assert "platform green_ucav UCAV" in text
+    assert "hostiles true" in text
+
+
+def test_schema_rejects_iff_without_neutral():
+    with pytest.raises(ValueError, match="成对"):
+        IadsChainSpec(
+            commander="a",
+            battalion="b",
+            early_warning_radar="c",
+            acquisition_radar="d",
+            tracking_radar="e",
+            launcher="f",
+            target="g",
+            iff=True,
+        )
+
+
+def test_schema_rejects_neutral_on_chain_side():
+    _, laydown = _build_iff()
+    data = laydown.model_dump(mode="json")
+    mission = next(item for item in data["missions"] if item.get("iads"))
+    mission["iads"]["neutral_target"] = "red_ew_radar"
+    with pytest.raises(ValueError, match="不同阵营"):
+        Laydown.model_validate(data)
+
+
+def test_green_target_without_iff_words_keeps_old_behavior():
+    requirement = (
+        "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
+        "1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署；"
+        "蓝方 1 架无人机从东侧远距离接近；绿方 1 架无人机从东侧远距离接近；"
+        "仿真 1800 秒"
+    )
+    spec, _ = extract_requirement_spec(requirement)
+    assert spec.iads[0].neutral_side is None
+    assert scan(spec).approximated == ()
+    laydown = Laydown(platforms=[])
+    run_pipeline(laydown, spec)
+    mission = next(item for item in laydown.missions if item.iads)
+    assert not mission.iads.iff
+    assert "iff_mapping" not in render(laydown)["main.txt"]
+
+
 EVT_TEXT = """
 1500.0 SENSOR_TRACK_INITIATED red_ew_radar blue_ucav Sensor: ew_radar TrackId: red_ew_radar.1
 1522.0 BM_SENSOR_CUE TAR red_acq_radar (red) blue_ucav (blue) red_sam_battalion (red) Type: acq_radar TrackId: red_sam_battalion:1 TruthId: 32
@@ -145,3 +280,47 @@ def test_acceptance_fails_without_fire(tmp_path: Path):
     _, laydown = _build()
     checks = evaluate_iads_chain(laydown, summary)
     assert any(not check["ok"] for check in checks)
+
+
+IFF_TRACK_TEXT = (
+    "1490.0 SENSOR_TRACK_INITIATED red_ew_radar green_ucav "
+    "Sensor: ew_radar TrackId: red_ew_radar.2"
+)
+IFF_NEUTRAL_ASSIGNMENT = (
+    "1522.0 BM_ASSIGNMENT_CREATION red_iads_cmdr green_ucav (green) red_iads_cmdr (red) "
+    "TrackId: red_sam_launcher:1 Start_Time: 1522 COMMANDED Truth: LLA: 34 119 0 "
+    "Sensor_Type: EW Weapon_Type: sam Source_TrackId: red_iads_cmdr:1 Shoot-2"
+)
+
+
+def test_acceptance_iff_negative_passes(tmp_path: Path):
+    path = tmp_path / "iff.evt"
+    path.write_text(EVT_TEXT + "\n" + IFF_TRACK_TEXT, encoding="utf-8")
+    summary = parse_evt(path)
+    _, laydown = _build_iff()
+    checks = evaluate_iads_chain(laydown, summary)
+    assert checks
+    assert all(check["ok"] for check in checks)
+
+
+def test_acceptance_iff_requires_neutral_track(tmp_path: Path):
+    path = tmp_path / "iff.evt"
+    path.write_text(EVT_TEXT, encoding="utf-8")
+    summary = parse_evt(path)
+    _, laydown = _build_iff()
+    checks = evaluate_iads_chain(laydown, summary)
+    failing = {check["name"] for check in checks if not check["ok"]}
+    assert failing == {"IADS IFF 中立目标可见"}
+
+
+def test_acceptance_iff_flags_neutral_assignment(tmp_path: Path):
+    path = tmp_path / "iff.evt"
+    path.write_text(
+        "\n".join([EVT_TEXT, IFF_TRACK_TEXT, IFF_NEUTRAL_ASSIGNMENT]),
+        encoding="utf-8",
+    )
+    summary = parse_evt(path)
+    _, laydown = _build_iff()
+    checks = evaluate_iads_chain(laydown, summary)
+    failing = {check["name"] for check in checks if not check["ok"]}
+    assert failing == {"IADS IFF 中立目标不交战"}

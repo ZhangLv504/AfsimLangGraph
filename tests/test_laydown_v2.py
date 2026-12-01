@@ -310,7 +310,7 @@ def test_behavior_ids_link_groups_and_missions_without_copying_rules():
 
 def test_all_v1_golden_fixtures_migrate_and_export_idempotently():
     fixtures = sorted((ROOT / "tests" / "golden" / "fixtures").glob("*.json"))
-    assert len(fixtures) == 23
+    assert len(fixtures) == 24
     for path in fixtures:
         payload = json.loads(path.read_text(encoding="utf-8"))
         first = Laydown.model_validate(payload).export_v1_subset()

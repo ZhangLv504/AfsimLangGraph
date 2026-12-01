@@ -404,8 +404,17 @@ class IadsChainSpec(BaseModel):
     tracking_radar: str
     launcher: str
     target: str
+    # IFF 只支持 hostiles-only + 显式中立目标负向验收；两者必须成对出现
+    neutral_target: str | None = None
+    iff: bool = False
     weapon_quantity: int = Field(default=4, ge=1, le=8)
     weapon_range_km: float | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def validate_iff(self) -> "IadsChainSpec":
+        if self.iff != (self.neutral_target is not None):
+            raise ValueError("iads.iff 与 neutral_target 必须成对出现")
+        return self
 
 
 class MissionSpec(BaseModel):
@@ -486,6 +495,7 @@ def _normalize_duplicate_index_names(data: dict) -> None:
             for key in (
                 "commander", "battalion", "early_warning_radar",
                 "acquisition_radar", "tracking_radar", "launcher", "target",
+                "neutral_target",
             ):
                 if mission["iads"].get(key) is not None:
                     mission["iads"][key] = remap(mission["iads"][key])
@@ -681,6 +691,20 @@ class Laydown(BaseModel):
                     raise ValueError(f"mission.{mission.name} 的 IADS 链节点必须同阵营")
                 if platform_sides[iads.target] in chain_sides:
                     raise ValueError(f"mission.{mission.name} 的 IADS 目标必须属于敌方")
+                if iads.neutral_target is not None:
+                    if iads.neutral_target not in platform_names:
+                        raise ValueError(
+                            f"mission.{mission.name} 的 IFF 中立目标引用未知平台：{iads.neutral_target}"
+                        )
+                    neutral_side = platform_sides[iads.neutral_target]
+                    if neutral_side in chain_sides:
+                        raise ValueError(
+                            f"mission.{mission.name} 的 IFF 中立目标必须与链不同阵营"
+                        )
+                    if neutral_side == platform_sides[iads.target]:
+                        raise ValueError(
+                            f"mission.{mission.name} 的 IFF 中立目标必须与敌方目标不同阵营"
+                        )
                 if iads.launcher not in mission.executors:
                     raise ValueError(f"mission.{mission.name} 的发射器必须列入 executors")
                 if mission.target != iads.target:

@@ -1,0 +1,408 @@
+{
+ "schema_version": 2,
+ "scenario": "红方部署防空设施，蓝绿方无人机远距离接近",
+ "duration_sec": 1800.0,
+ "radar_frequency_mhz": 9000.0,
+ "radar_range_km": null,
+ "platforms": [
+  {
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "name": "red_iads_cmdr",
+   "side": "red",
+   "role": "iads_cmdr",
+   "model": "",
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.0,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "equipment": [
+    "comm"
+   ],
+   "commander": true,
+   "relative": null,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "member_roles": [],
+   "altitude_profile": null
+  },
+  {
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "name": "red_sam_battalion",
+   "side": "red",
+   "role": "sam_battalion",
+   "model": "",
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.0,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "equipment": [
+    "comm"
+   ],
+   "commander": false,
+   "relative": null,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "member_roles": [],
+   "altitude_profile": null
+  },
+  {
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "name": "red_ew_radar",
+   "side": "red",
+   "role": "ew_radar",
+   "model": "",
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.0,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "relative": null,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "member_roles": [],
+   "altitude_profile": null
+  },
+  {
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "name": "red_acq_radar",
+   "side": "red",
+   "role": "acq_radar",
+   "model": "",
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.0,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "relative": null,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "member_roles": [],
+   "altitude_profile": null
+  },
+  {
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "name": "red_ttr",
+   "side": "red",
+   "role": "ttr",
+   "model": "",
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.0,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "equipment": [
+    "radar",
+    "comm"
+   ],
+   "commander": false,
+   "relative": null,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "member_roles": [],
+   "altitude_profile": null
+  },
+  {
+   "org_unit": null,
+   "org_companies": 0,
+   "org_battalions": 0,
+   "org_per_unit": 0,
+   "weapon_quantity": 4,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "name": "red_sam_launcher",
+   "side": "red",
+   "role": "sam_launcher",
+   "model": "",
+   "domain": "ground",
+   "count": 1,
+   "heading_deg": null,
+   "route": [
+    {
+     "lat": 34.0,
+     "lon": 119.0,
+     "alt_m": 0.0,
+     "speed_kts": null
+    }
+   ],
+   "equipment": [
+    "sam",
+    "comm"
+   ],
+   "commander": false,
+   "relative": null,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "member_roles": [],
+   "altitude_profile": null
+  },
+  {
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "name": "blue_uav",
+   "side": "blue",
+   "role": "uav",
+   "model": null,
+   "domain": "air",
+   "count": 1,
+   "heading_deg": null,
+   "route": [
+    {
+     "lat": 33.92388914740481,
+     "lon": 123.33651635841679,
+     "alt_m": 10668.0,
+     "speed_kts": 460.0
+    },
+    {
+     "lat": 33.92388914740481,
+     "lon": 114.66348364158321,
+     "alt_m": 10668.0,
+     "speed_kts": 460.0
+    }
+   ],
+   "equipment": [],
+   "commander": false,
+   "relative": null,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "member_roles": [],
+   "altitude_profile": null
+  },
+  {
+   "weapon_quantity": 2,
+   "weapon_range_km": null,
+   "magazine_depth": 2,
+   "reload_increment": null,
+   "wave_count": 1,
+   "wave_interval_sec": 0.0,
+   "wave_intervals": [],
+   "wave_start_sec": 0.0,
+   "name": "green_uav",
+   "side": "green",
+   "role": "uav",
+   "model": null,
+   "domain": "air",
+   "count": 1,
+   "heading_deg": null,
+   "route": [
+    {
+     "lat": 33.77431782293083,
+     "lon": 123.32891602369048,
+     "alt_m": 10363.2,
+     "speed_kts": 460.0
+    },
+    {
+     "lat": 33.77431782293083,
+     "lon": 114.67108397630953,
+     "alt_m": 10363.2,
+     "speed_kts": 460.0
+    }
+   ],
+   "equipment": [],
+   "commander": false,
+   "relative": null,
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "member_roles": [],
+   "altitude_profile": null
+  }
+ ],
+ "behaviors": [],
+ "unmapped_behaviors": [],
+ "groups": [
+  {
+   "name": "red_iads_c2",
+   "members": [
+    "red_iads_cmdr",
+    "red_sam_battalion",
+    "red_ew_radar"
+   ],
+   "leader": "red_iads_cmdr",
+   "formation": "line",
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "source": "derived",
+   "behavior_ids": []
+  },
+  {
+   "name": "red_iads_battalion",
+   "members": [
+    "red_sam_battalion",
+    "red_acq_radar",
+    "red_ttr",
+    "red_sam_launcher"
+   ],
+   "leader": "red_sam_battalion",
+   "formation": "line",
+   "spacing_km": 1.0,
+   "spacing_bearing_deg": 90.0,
+   "source": "derived",
+   "behavior_ids": []
+  }
+ ],
+ "networks": [
+  {
+   "name": "red_iads_c2_net",
+   "members": [
+    "red_iads_cmdr",
+    "red_sam_battalion",
+    "red_ew_radar"
+   ],
+   "kind": "command_chain",
+   "commander": "red_iads_cmdr",
+   "source": "derived"
+  },
+  {
+   "name": "red_iads_battalion_net",
+   "members": [
+    "red_sam_battalion",
+    "red_acq_radar",
+    "red_ttr",
+    "red_sam_launcher"
+   ],
+   "kind": "command_chain",
+   "commander": "red_sam_battalion",
+   "source": "derived"
+  }
+ ],
+ "areas": [],
+ "missions": [
+  {
+   "name": "red_iads_intercept",
+   "executors": [
+    "red_sam_launcher"
+   ],
+   "target": "blue_uav",
+   "area": null,
+   "start_sec": null,
+   "end_sec": null,
+   "source": "derived",
+   "behavior_ids": [],
+   "iads": {
+    "template": "single_chain",
+    "commander": "red_iads_cmdr",
+    "battalion": "red_sam_battalion",
+    "early_warning_radar": "red_ew_radar",
+    "acquisition_radar": "red_acq_radar",
+    "tracking_radar": "red_ttr",
+    "launcher": "red_sam_launcher",
+    "target": "blue_uav",
+    "neutral_target": "green_uav",
+    "iff": true,
+    "weapon_quantity": 4,
+    "weapon_range_km": null
+   }
+  }
+ ],
+ "auto_notes": [
+  "IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定 UCAV 靶路",
+  "IADS IFF：生成官方 iff_mapping，green 方 UCAV 仅作中立负向对照"
+ ]
+}

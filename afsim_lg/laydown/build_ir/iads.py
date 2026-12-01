@@ -40,6 +40,8 @@ def iads_platform_names(laydown: Laydown) -> set[str]:
                 chain.target,
             }
         )
+        if chain.neutral_target is not None:
+            names.add(chain.neutral_target)
     return names
 
 
@@ -326,21 +328,48 @@ def iads_instances(laydown: Laydown) -> list[PlatformInstance]:
                     name=platform.name, type_name=label, lines=tuple(lines)
                 )
             )
-        target = next(item for item in laydown.platforms if item.name == chain.target)
-        lines = [
-            f"platform {target.name} UCAV",
-            f"   side {target.side}",
-            *_route_block(target.route, "   "),
-            "end_platform",
-        ]
-        instances.append(
-            PlatformInstance(name=target.name, type_name="UCAV", lines=tuple(lines))
-        )
+        target_names = [chain.target]
+        if chain.neutral_target is not None:
+            target_names.append(chain.neutral_target)
+        for target_name in target_names:
+            target = next(item for item in laydown.platforms if item.name == target_name)
+            lines = [
+                f"platform {target.name} UCAV",
+                f"   side {target.side}",
+                *_route_block(target.route, "   "),
+                "end_platform",
+            ]
+            instances.append(
+                PlatformInstance(name=target.name, type_name="UCAV", lines=tuple(lines))
+            )
     return instances
 
 
-def iads_globals() -> list[str]:
-    return [
+def _iff_mapping(laydown: Laydown) -> list[str]:
+    """带 IFF 的链输出官方映射：链阵营 friend、敌方 foe、中立目标 neutral。"""
+    for _, chain in iads_chains(laydown):
+        if not chain.iff or chain.neutral_target is None:
+            continue
+        sides = {platform.name: platform.side for platform in laydown.platforms}
+        side = sides[chain.launcher]
+        foe = sides[chain.target]
+        neutral = sides[chain.neutral_target]
+        return [
+            "iff_mapping",
+            f"   side {side}",
+            f"      reports friend for_side {side}",
+            f"      reports foe for_side {foe}",
+            f"      reports neutral for_side {neutral}",
+            "   end_side",
+            "end_iff_mapping",
+            "",
+        ]
+    return []
+
+
+def iads_globals(laydown: Laydown) -> list[str]:
+    lines: list[str] = _iff_mapping(laydown)
+    lines += [
         "infrared_signature VEHICLE_INFRARED_SIGNATURE",
         "   constant 1000 watts/steradian",
         "end_infrared_signature",
@@ -596,3 +625,4 @@ def iads_globals() -> list[str]:
         "end_script",
         "",
     ]
+    return lines

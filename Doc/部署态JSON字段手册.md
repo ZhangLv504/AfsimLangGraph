@@ -123,10 +123,12 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 | `tracking_radar` | `str` | 引用平台 | 跟踪/制导雷达 |
 | `launcher` | `str` | 引用平台 | SAM 发射器，必须列入 `executors` |
 | `target` | `str` | 引用敌方平台 | 必须与 `mission.target` 一致 |
+| `neutral_target` | `str \| None` | 引用中立平台，需与 `iff` 成对 | IFF 负向验收的中立 UCAV；必须与链和目标都不同阵营 |
+| `iff` | `bool` | 默认 `false`，需与 `neutral_target` 成对 | 生成官方 `iff_mapping`（friend/foe/neutral），权限保持 hostiles-only |
 | `weapon_quantity` | `int` | `1–8`，默认 4 | 发射器弹量 |
 | `weapon_range_km` | `float \| None` | `> 0` | 预留给后续射程参数；P1 仍用官方模板 |
 
-校验：C2/营/三部雷达/发射器必须同阵营；目标必须异阵营；发射器必须在 `executors`；`mission.target` 必须等于 `iads.target`。P1 只支持单指挥所、单营、单预警雷达、单 TAR/TTR/发射器的精确模板；IFF、多目标、多营和分布式 C2 不在支持范围。
+校验：C2/营/三部雷达/发射器必须同阵营；目标必须异阵营；发射器必须在 `executors`；`mission.target` 必须等于 `iads.target`；`iff` 与 `neutral_target` 必须成对出现，中立目标必须与链和目标都不同阵营。P1 只支持单指挥所、单营、单预警雷达、单 TAR/TTR/发射器的精确模板；P2 起 IFF 只支持 hostiles-only + 显式中立目标负向验收，友方/中立实弹权限、unknown、多目标、多营和分布式 C2 不在支持范围。
 
 `Laydown.model_validate` 的 before validator 调用 `migrate_v1_to_v2()`：接受 v1/v2，拒绝未来版本，给旧平台补 `domain=air`，并把装备字符串规范为 `ComponentRef`。`export_v1_subset()` 导出旧字段集合与域默认值，用于修复提示和旧模型回放；v1 → v2 → 导出 v1 子集在规范化口径下幂等。显式组件变体无法压成旧字符串，导出时保留兼容对象。
 

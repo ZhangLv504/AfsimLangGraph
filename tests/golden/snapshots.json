@@ -2701,6 +2701,170 @@
           "detail": "IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定 UCAV 靶路"
         }
       ]
+    },
+    "laydown-iads-iff": {
+      "files": {
+        "main.txt": "# 想定：红方部署防空设施，蓝绿方无人机远距离接近\n# 生成方式：部署态模板渲染（确定性），时长 1800 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\niff_mapping\n   side red\n      reports friend for_side red\n      reports foe for_side blue\n      reports neutral for_side green\n   end_side\nend_iff_mapping\n\ninfrared_signature VEHICLE_INFRARED_SIGNATURE\n   constant 1000 watts/steradian\nend_infrared_signature\n\noptical_signature VEHICLE_OPTICAL_SIGNATURE\n   constant 10 m^2\nend_optical_signature\n\nradar_signature VEHICLE_RADAR_SIGNATURE\n   constant 10 m^2\nend_radar_signature\n\ninfrared_signature UCAV_INFRARED_SIGNATURE\n   constant 10 watts/steradian\nend_infrared_signature\n\noptical_signature UCAV_OPTICAL_SIGNATURE\n   constant 1 m^2\nend_optical_signature\n\nradar_signature UCAV_RADAR_SIGNATURE\n   constant 1 m^2\nend_radar_signature\n\ninfrared_signature SAM_INFRARED_SIGNATURE\n   constant 1 watts/steradian\nend_infrared_signature\n\noptical_signature SAM_OPTICAL_SIGNATURE\n   constant 1 m^2\nend_optical_signature\n\nradar_signature SAM_RADAR_SIGNATURE\n   constant 1 m^2\nend_radar_signature\n\ncomm RED_DATALINK WSF_COMM_TRANSCEIVER\n   transfer_rate 100 mbits/sec\nend_comm\n\nantenna_pattern EW_RADAR_ANTENNA\n   genap_pattern\n      peak_gain 20 dB\n      minimum_gain -10.0 db\n      aperture_shape elliptical\n      azimuth_distribution cosine\n      azimuth_beamwidth 10 deg\n      azimuth_exponent 1.0\n      elevation_distribution cosine\n      elevation_beamwidth 20 deg\n      elevation_exponent 1.0\nend_antenna_pattern\n\nsensor EW_RADAR WSF_RADAR_SENSOR\n   category EW\n   one_m2_detect_range 100.0 nm\n   antenna_height 6.0 m\n   frame_time 20.0 sec\n   scan_mode azimuth\n   azimuth_scan_limits -180 deg 180 deg\n   transmitter\n      antenna_pattern EW_RADAR_ANTENNA\n      beam_tilt 10.0 deg\n      power 1000.0 kw\n      frequency 200 mhz\n      internal_loss 2 db\n   end_transmitter\n   receiver\n      antenna_pattern EW_RADAR_ANTENNA\n      beam_tilt 10.0 deg\n      bandwidth 2.0 mhz\n      noise_power -160 dBw\n      internal_loss 7 dB\n   end_receiver\n   probability_of_false_alarm 1.0e-6\n   required_pd 0.5\n   swerling_case 1\n   hits_to_establish_track 3 5\n   hits_to_maintain_track 1 3\n   track_quality 0.5\n   reports_location\n   reports_velocity\n   reports_type\n   reports_iff\nend_sensor\n\nantenna_pattern ACQ_RADAR_ANTENNA\n   genap_pattern\n      peak_gain 30 dB\n      minimum_gain -10.0 db\n      aperture_shape rectangular\n      azimuth_distribution cosine\n      azimuth_beamwidth 5 deg\n      azimuth_exponent 1.0\n      elevation_distribution cosine\n      elevation_beamwidth 5 deg\n      elevation_exponent 1.0\nend_antenna_pattern\n\nsensor ACQ_RADAR WSF_RADAR_SENSOR\n   category TAR\n   one_m2_detect_range 50.0 nm\n   antenna_height 5.0 m\n   frame_time 10.0 sec\n   scan_mode azimuth_and_elevation\n   azimuth_scan_limits -180 deg 180 deg\n   elevation_scan_limits 0.0 deg 50.0 deg\n   send_track_drop_on_turn_off true\n   transmitter\n      antenna_pattern ACQ_RADAR_ANTENNA\n      power 1000.0 kw\n      frequency 3000 mhz\n      internal_loss 2 db\n   end_transmitter\n   receiver\n      antenna_pattern ACQ_RADAR_ANTENNA\n      bandwidth 2.0 mhz\n      noise_power -160 dBw\n      internal_loss 7 dB\n   end_receiver\n   probability_of_false_alarm 1.0e-6\n   required_pd 0.5\n   swerling_case 1\n   hits_to_establish_track 3 5\n   hits_to_maintain_track 1 3\n   track_quality 0.8\n   reports_range\n   reports_bearing\n   reports_elevation\n   reports_iff\nend_sensor\n\nantenna_pattern TTR_RADAR_ANTENNA\n   sine_pattern\n      peak_gain 35 dB\n      minimum_gain -10.0 db\n      azimuth_beamwidth 1 deg\n      elevation_beamwidth 1 deg\n   end_sine_pattern\nend_antenna_pattern\n\nsensor TTR_RADAR WSF_RADAR_SENSOR\n   category TTR\n   selection_mode multiple\n   slew_mode azimuth_and_elevation\n   azimuth_slew_limits -180 deg 180 deg\n   elevation_slew_limits 0.0 deg 80.0 deg\n   send_track_drop_on_turn_off true\n   mode_template\n      one_m2_detect_range 35.0 nm\n      antenna_height 4.0 m\n      transmitter\n         antenna_pattern TTR_RADAR_ANTENNA\n         power 1000.0 kw\n         frequency 9500 mhz\n         internal_loss 2 db\n      end_transmitter\n      receiver\n         antenna_pattern TTR_RADAR_ANTENNA\n         bandwidth 500.0 khz\n         noise_power -160 dBw\n         internal_loss 7 dB\n      end_receiver\n      probability_of_false_alarm 1.0e-6\n      required_pd 0.5\n      swerling_case 1\n      reports_range\n      reports_bearing\n      reports_elevation\n      reports_velocity\n   end_mode_template\n   mode ACQUIRE\n      maximum_request_count 1\n      scan_mode azimuth_and_elevation\n      azimuth_scan_limits -5 deg 5 deg\n      elevation_scan_limits -5 deg 5 deg\n      frame_time 2.0 sec\n      hits_to_establish_track 3 5\n      hits_to_maintain_track 1 3\n      track_quality 0.9\n      on_success TRACK\n   end_mode\n   mode TRACK\n      maximum_request_count 6\n      scan_mode azimuth_and_elevation\n      azimuth_scan_limits -1 deg 1 deg\n      elevation_scan_limits -1 deg 1 deg\n      frame_time 1.0 sec\n      hits_to_establish_track 3 5\n      hits_to_maintain_track 1 3\n      track_quality 1.0\n   end_mode\nend_sensor\n\nplatform_type IADS_SAM WSF_PLATFORM\n   icon SA-10_Missile\n   infrared_signature SAM_INFRARED_SIGNATURE\n   optical_signature SAM_OPTICAL_SIGNATURE\n   radar_signature SAM_RADAR_SIGNATURE\n   mover WSF_STRAIGHT_LINE_MOVER\n      average_speed 2643.0 kts\n      maximum_lateral_acceleration 20.0 g\n      guidance_mode lead_pursuit\n   end_mover\n   processor fuse WSF_AIR_TARGET_FUSE\n      max_time_of_flight_to_detonate 27.0 sec\n   end_processor\n   processor seeker WSF_PERFECT_TRACKER\n      update_interval 0.5 s\n   end_processor\nend_platform_type\n\nweapon_effects IADS_SAM_EFFECT WSF_GRADUATED_LETHALITY\n   radius_and_pk 100.0 m 0.7\nend_weapon_effects\n\nweapon IADS_SAM_WEAPON WSF_EXPLICIT_WEAPON\n   launched_platform_type IADS_SAM\n   weapon_effects IADS_SAM_EFFECT\n   quantity 4\n   firing_delay 0.5 sec\n   salvo_interval 5.0 sec\n   slew_mode azimuth_and_elevation\n   azimuth_slew_limits -180.0 deg 180.0 deg\n   elevation_slew_limits 10.0 deg 70.0 deg\nend_weapon\n\nscript WsfBMInterceptCalcResult SAM_LaunchComputer(WsfTrack aTrack,\n                                                          WsfPlatform aLauncher,\n                                                          string aEnvelopeName,\n                                                          double aLaunchDelay)\n   WsfBMInterceptCalcResult result = WsfBMInterceptCalcResult();\n   result.SetCantIntercept();\n   double tgtAlt = aLauncher.RelativeAltitudeOf(aTrack);\n   double maxTOF = 27.0;\n   double avgSpd = 2643.0 * 1852.0 / 3600.0;\n   double maxRng = maxTOF * avgSpd;\n   WsfWaypoint intercept = WsfWaypoint();\n   double tti = WsfBMUtils.InterceptLocation2DNoProject(aTrack, aLauncher, intercept, avgSpd);\n   if ((tti > 0.0) && (tti < maxTOF))\n   {\n      result.SetCanIntercept (true);\n      result.SetTTI (tti);\n      double lat = intercept.Latitude();\n      double lon = intercept.Longitude();\n      WsfGeoPoint point;\n      point = point.Construct(lat, lon, tgtAlt);\n      result.SetPredPoint (point);\n      result.SetWeaponMaxRange (maxRng);\n      result.SetEstimatedPK (0.7);\n   }\n   return result;\nend_script\n\nplatform_type RED_IADS_CMDR WSF_PLATFORM\n   icon TWIN_BOX\n   category ENGAGEMENT\n   infrared_signature VEHICLE_INFRARED_SIGNATURE\n   optical_signature VEHICLE_OPTICAL_SIGNATURE\n   radar_signature VEHICLE_RADAR_SIGNATURE\n   comm sub_net RED_DATALINK\n      network_name <local:master>\n      internal_link track_manager\n      internal_link dissemination\n   end_comm\n   processor track_manager WSF_TRACK_PROCESSOR\n      purge_interval 60 seconds\n      circular_report_rejection on\n   end_processor\n   processor battle_manager WSF_UNCLASS_BM\n      update_interval 1 sec\n      commit_authority true\n      project_tracks_by_delays enable\n      stale_asset_time 60 secs\n      shot_doctrine Shoot-2\n      max_firing_time 360 secs\n      weapon_table\n         speed_attributes\n            attrib slow 0 kts < 250 kts\n            attrib med 250 kts < 600 kts\n            attrib fast 600 kts < 2000 kts\n         end_speed_attributes\n         altitude_attributes\n            attrib low 0 ft < 1000 ft\n            attrib med 1000 ft < 30000 ft\n            attrib high 30000 ft < 100000 ft\n         end_altitude_attributes\n         weapon_rows\n            target_pref priority 1 \"UCAV\" \"Any\" med high 0.7 1 1 0\n         end_weapon_rows\n      end_weapon_table\n      scoring_factors\n         weapon_type 1\n         weapon_subtype 1\n         intercept_range 1\n         intercept_time 1\n         pk 1\n         workload 1\n      end_scoring_factors\n      engage_iff_permissions\n         unknowns false\n         neutrals false\n         friendlies false\n         hostiles true\n      end_engage_iff_permissions\n   end_processor\n   processor dissemination WSF_UNCLASS_DISSEMINATE_C2\n      update_interval 0.5 sec\n      routing_table\n         track_updates none\n         assign_track_updates dynamic\n         assignments dynamic\n         assignment_status dynamic\n         assignment_cancel dynamic\n         status commander\n      end_routing_table\n   end_processor\n   processor asset_manager WSF_UNCLASS_ASSET_MANAGER\n      update_interval 1 sec\n      status_settings\n         subord_yellow_timeout 40 secs\n         subord_red_timeout 60 secs\n      end_status_settings\n      assignment_delay 0 seconds\n      log_status off\n      filter_dead_tracks on\n      max_assignments 10\n   end_processor\nend_platform_type\n\nplatform_type RED_SAM_BATTALION WSF_PLATFORM\n   icon TWIN_BOX\n   category ENGAGEMENT\n   infrared_signature VEHICLE_INFRARED_SIGNATURE\n   optical_signature VEHICLE_OPTICAL_SIGNATURE\n   radar_signature VEHICLE_RADAR_SIGNATURE\n   comm cmdr_net RED_DATALINK\n      network_name <local:slave>\n      internal_link data_mgr\n      internal_link dissemination\n   end_comm\n   comm sub_net RED_DATALINK\n      network_name <local:master>\n      internal_link data_mgr\n      internal_link dissemination\n   end_comm\n   processor data_mgr WSF_TRACK_PROCESSOR\n      purge_interval 60 seconds\n      report_interval 1 sec\n      fused_track_reporting on\n      raw_track_reporting off\n      unchanged_track_reporting disable\n      circular_report_rejection on\n      report_to commander via cmdr_net to sub_net\n   end_processor\n   processor asset_manager WSF_UNCLASS_ASSET_MANAGER\n      update_interval 1 sec\n      status_settings\n         subord_yellow_timeout 40 secs\n         subord_red_timeout 60 secs\n      end_status_settings\n      assignment_delay 0 seconds\n      log_status off\n      filter_dead_tracks on\n      max_assignments 10\n   end_processor\n   processor sensors_manager WSF_SIMPLE_SENSORS_MANAGER\n      update_interval 1 sec\n      max_tar_acquisition_time 60 seconds\n      max_ttr_acquisition_time 60 seconds\n      turn_off_tar_if_no_tracks true\n      turn_off_ttr_if_no_tracks true\n   end_processor\n   processor dissemination WSF_UNCLASS_DISSEMINATE_C2\n      update_interval 0.5 sec\n      routing_table\n         track_updates none\n         assign_track_updates dynamic\n         assignments dynamic\n         assignment_status dynamic\n         assignment_cancel dynamic\n         status commander\n      end_routing_table\n   end_processor\nend_platform_type\n\nplatform_type RED_EW_RADAR WSF_PLATFORM\n   icon Ground_Radar\n   category 2D_RADAR\n   infrared_signature VEHICLE_INFRARED_SIGNATURE\n   optical_signature VEHICLE_OPTICAL_SIGNATURE\n   radar_signature VEHICLE_RADAR_SIGNATURE\n   comm sub_net RED_DATALINK\n      network_name <local:slave>\n      internal_link dissemination\n   end_comm\n   sensor ew_radar EW_RADAR\n      on\n      internal_link data_mgr\n      ignore_same_side\n   end_sensor\n   processor data_mgr WSF_LINKED_PROCESSOR\n      report_to commander via sub_net\n   end_processor\n   processor asset_manager WSF_UNCLASS_ASSET_MANAGER\n      update_interval 1 sec\n      status_settings\n         subord_yellow_timeout 40 secs\n         subord_red_timeout 60 secs\n      end_status_settings\n      assignment_delay 0 seconds\n      log_status off\n      filter_dead_tracks on\n      max_assignments 10\n   end_processor\n   processor dissemination WSF_UNCLASS_DISSEMINATE_C2\n      update_interval 0.5 sec\n      routing_table\n         track_updates none\n         assign_track_updates dynamic\n         assignments dynamic\n         assignment_status dynamic\n         assignment_cancel dynamic\n         status commander\n      end_routing_table\n   end_processor\nend_platform_type\n\nplatform_type RED_ACQ_RADAR WSF_PLATFORM\n   icon Ground_Radar\n   category ACQUISITION\n   infrared_signature VEHICLE_INFRARED_SIGNATURE\n   optical_signature VEHICLE_OPTICAL_SIGNATURE\n   radar_signature VEHICLE_RADAR_SIGNATURE\n   comm sub_net RED_DATALINK\n      network_name <local:slave>\n      internal_link dissemination\n   end_comm\n   sensor acq_radar ACQ_RADAR\n      off\n      internal_link data_mgr\n      ignore_same_side\n   end_sensor\n   processor data_mgr WSF_LINKED_PROCESSOR\n      report_to commander via sub_net\n   end_processor\n   processor asset_manager WSF_UNCLASS_ASSET_MANAGER\n      update_interval 1 sec\n      status_settings\n         subord_yellow_timeout 40 secs\n         subord_red_timeout 60 secs\n      end_status_settings\n      assignment_delay 0 seconds\n      log_status off\n      filter_dead_tracks on\n      max_assignments 10\n   end_processor\n   processor dissemination WSF_UNCLASS_DISSEMINATE_C2\n      update_interval 0.5 sec\n      routing_table\n         track_updates none\n         assign_track_updates dynamic\n         assignments dynamic\n         assignment_status dynamic\n         assignment_cancel dynamic\n         status commander\n      end_routing_table\n   end_processor\n   aux_data\n      double max_range = 92600\n   end_aux_data\nend_platform_type\n\nplatform_type RED_TTR WSF_PLATFORM\n   icon Flap_Lid\n   category FIRE_CONTROL\n   infrared_signature VEHICLE_INFRARED_SIGNATURE\n   optical_signature VEHICLE_OPTICAL_SIGNATURE\n   radar_signature VEHICLE_RADAR_SIGNATURE\n   comm datalink RED_DATALINK\n      network_name <local:slave>\n      internal_link dissemination\n   end_comm\n   sensor ttr TTR_RADAR\n      off\n      internal_link data_mgr\n      ignore_same_side\n   end_sensor\n   processor data_mgr WSF_LINKED_PROCESSOR\n      report_to commander via datalink to sub_net\n   end_processor\n   processor dissemination WSF_UNCLASS_DISSEMINATE_C2\n      update_interval 0.5 sec\n      routing_table\n         track_updates none\n         assign_track_updates dynamic\n         assignments dynamic\n         assignment_status dynamic\n         assignment_cancel dynamic\n         status commander\n      end_routing_table\n   end_processor\n   processor asset_manager WSF_UNCLASS_ASSET_MANAGER\n      update_interval 1 sec\n      status_settings\n         subord_yellow_timeout 40 secs\n         subord_red_timeout 60 secs\n      end_status_settings\n      assignment_delay 0 seconds\n      log_status off\n      filter_dead_tracks on\n      max_assignments 10\n   end_processor\n   aux_data\n      double max_range = 64820\n      double pk = .7\n   end_aux_data\nend_platform_type\n\nplatform_type RED_SAM_LAUNCHER WSF_PLATFORM\n   icon SA-10_Launcher\n   infrared_signature VEHICLE_INFRARED_SIGNATURE\n   optical_signature VEHICLE_OPTICAL_SIGNATURE\n   radar_signature VEHICLE_RADAR_SIGNATURE\n   comm cmdr_net RED_DATALINK\n      network_name <local:slave>\n      internal_link data_mgr\n      internal_link dissemination\n   end_comm\n   processor data_mgr WSF_TRACK_PROCESSOR\n      purge_interval 60 seconds\n      report_interval 1 sec\n      fused_track_reporting on\n      raw_track_reporting off\n      unchanged_track_reporting disable\n      circular_report_rejection on\n   end_processor\n   processor dissemination WSF_UNCLASS_DISSEMINATE_C2\n      update_interval 0.5 sec\n      routing_table\n         track_updates none\n         assign_track_updates dynamic\n         assignments dynamic\n         assignment_status dynamic\n         assignment_cancel dynamic\n         status commander\n      end_routing_table\n   end_processor\n   processor asset_manager WSF_UNCLASS_ASSET_MANAGER\n      update_interval 1 sec\n      status_settings\n         subord_yellow_timeout 40 secs\n         subord_red_timeout 60 secs\n      end_status_settings\n      assignment_delay 0 seconds\n      log_status off\n      filter_dead_tracks on\n      max_assignments 10\n   end_processor\n   processor weapons_manager WSF_WEAPONS_MANAGER_SAM\n      update_interval 1 sec\n      haveco_reporting_strategy on_detonate\n      engagement_settings\n         ew_targets false\n         tar_targets false\n         ttr_targets true\n         engage_local_ttr_targets_only true\n      end_engagement_settings\n      delays\n         time_between_engagements 0 seconds\n         expected_sensor_acquisition 0 seconds\n      end_delays\n   end_processor\n   weapon sam IADS_SAM_WEAPON\n      quantity 4\n   end_weapon\n   script WsfBMInterceptCalcResult can_intercept(WsfWeapon weapon, WsfTrack track)\n      WsfBMInterceptCalcResult result = SAM_LaunchComputer (track, weapon.Platform(), \"no-zone\", 0);\n      return result;\n   end_script\nend_platform_type\n\nplatform_type UCAV WSF_PLATFORM\n   icon UCAV\n   infrared_signature UCAV_INFRARED_SIGNATURE\n   optical_signature UCAV_OPTICAL_SIGNATURE\n   radar_signature UCAV_RADAR_SIGNATURE\n   aux_data\n      string TARGET_SUBTYPE = \"ucav\"\n   end_aux_data\n   mover WSF_AIR_MOVER\n      default_radial_acceleration 1.5 g\n      at_end_of_path remove\n   end_mover\nend_platform_type\n\nplatform red_iads_cmdr RED_IADS_CMDR\n   side red\n   commander SELF\n   command_chain ARMY SELF\n   position 34:00:00.00n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_sam_battalion RED_SAM_BATTALION\n   side red\n   commander red_iads_cmdr\n   command_chain ARMY red_iads_cmdr\n   position 34:00:00.00n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_ew_radar RED_EW_RADAR\n   side red\n   commander red_iads_cmdr\n   command_chain ARMY red_iads_cmdr\n   position 34:00:00.00n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_acq_radar RED_ACQ_RADAR\n   side red\n   commander red_sam_battalion\n   command_chain ARMY red_sam_battalion\n   position 34:00:00.00n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_ttr RED_TTR\n   side red\n   commander red_sam_battalion\n   command_chain ARMY red_sam_battalion\n   position 34:00:00.00n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_sam_launcher RED_SAM_LAUNCHER\n   side red\n   commander red_sam_battalion\n   command_chain ARMY red_sam_battalion\n   position 34:00:00.00n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform blue_uav UCAV\n   side blue\n   route\n      position 33:55:26.00n 123:20:11.46e altitude 10668 m msl speed 460 kts\n      position 33:55:26.00n 114:39:48.54e altitude 10668 m msl speed 460 kts\n   end_route\nend_platform\n\nplatform green_uav UCAV\n   side green\n   route\n      position 33:46:27.54n 123:19:44.10e altitude 10363.2 m msl speed 460 kts\n      position 33:46:27.54n 114:40:15.90e altitude 10363.2 m msl speed 460 kts\n   end_route\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\n   enable BM_SENSOR_CUE\n   enable BM_SENSOR_DROP_CUE\n   enable BM_SENSOR_TRACKING\n   enable BM_ASSIGNMENT_CREATION\n   enable BM_ASSIGNMENT_STATUS\n   enable BM_ASSIGNMENT_CANCEL\n   enable BM_CANTCO_ASSIGNMENT\n   enable WEAPON_FIRE_REQUESTED\nend_event_output\n\nend_time 1800 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "红方部署防空设施，蓝绿方无人机远距离接近",
+        "duration_sec": 1800.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "ground",
+            "count": 1,
+            "main_entity": "red_iads_cmdr",
+            "sensors": [],
+            "weapons": []
+          },
+          {
+            "side": "red",
+            "domain": "ground",
+            "count": 1,
+            "main_entity": "red_sam_battalion",
+            "sensors": [],
+            "weapons": []
+          },
+          {
+            "side": "red",
+            "domain": "ground",
+            "count": 1,
+            "main_entity": "red_ew_radar",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          },
+          {
+            "side": "red",
+            "domain": "ground",
+            "count": 1,
+            "main_entity": "red_acq_radar",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          },
+          {
+            "side": "red",
+            "domain": "ground",
+            "count": 1,
+            "main_entity": "red_ttr",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          },
+          {
+            "side": "red",
+            "domain": "ground",
+            "count": 1,
+            "main_entity": "red_sam_launcher",
+            "sensors": [],
+            "weapons": [
+              "武器"
+            ]
+          },
+          {
+            "side": "blue",
+            "domain": "air",
+            "count": 1,
+            "main_entity": "blue_uav",
+            "sensors": [],
+            "weapons": []
+          },
+          {
+            "side": "green",
+            "domain": "air",
+            "count": 1,
+            "main_entity": "green_uav",
+            "sensors": [],
+            "weapons": []
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 1800s，实际 1800s（end_time 1800 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 8 个 platform 实例，实际 8"
+        },
+        {
+          "name": "平台域",
+          "ok": true,
+          "detail": "平台域标记齐全"
+        },
+        {
+          "name": "装备:传感器",
+          "ok": true,
+          "detail": "已包含 雷达"
+        },
+        {
+          "name": "装备:武器",
+          "ok": true,
+          "detail": "已包含 武器"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方、蓝方、绿方 都有平台"
+        },
+        {
+          "name": "需求装备",
+          "ok": true,
+          "detail": "需求提到的装备都已挂载"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 8 个平台，部署 8 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 8 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": true,
+          "detail": "需求 1800 秒，部署 1800 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "初始间距",
+          "ok": true,
+          "detail": "跨阵营最近 16.6 km"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定 UCAV 靶路；IADS IFF：生成官方 iff_mapping，green 方 UCAV 仅作中立负向对照"
+        }
+      ]
     }
   }
 }
