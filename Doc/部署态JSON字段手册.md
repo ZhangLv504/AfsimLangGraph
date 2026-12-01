@@ -94,7 +94,7 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 | `orbit_burn_sec` | `float \| None` | `0 ≤ 值 ≤ 86400` | `None` | 单次切向变轨的点火时刻（秒）。与 `orbit_burn_dv_mps` 必须成对出现 |
 | `orbit_burn_dv_mps` | `float \| None` | `0 < 值 ≤ 3000` | `None` | 变轨速度增量（米/秒）。脚本用 `WsfTangentManeuver` 沿速度方向施加 |
 | `weapon_quantity` | `int` | `1 ≤ 值 ≤ 48` | `2` | 单机载弹总量。参与 `platform_type` 命名，渲染时按 `magazine_depth` 拆成挂架与备弹 |
-| `weapon_range_km` | `float \| None` | `0 < 值 ≤ 500` | `None` | 武器交战门限（公里）。渲染成交战脚本里的 `MAX_RANGE`；`None` 时用 `DEFAULT_WEAPON_RANGE_KM`（12 km）。脚本另按导弹包线（40 km）取小值再发射 |
+| `weapon_range_km` | `float \| None` | `0 < 值 ≤ 500` | `None` | 武器交战门限（公里），**只承载需求写明的射程**。需求没写时为 `None`，由弹种默认表决定（aam/sam 40、arm 40、tbm 300、atgm 4、spaa 6、gun 3；间瞄按射表）；模型自行填的值会被归一化清空并留痕。渲染成交战脚本里的 `MAX_RANGE`，自动射手再按模板包线取小值发射 |
 | `magazine_depth` | `int` | `1 ≤ 值 ≤ 24` | `2` | 挂架深度。总弹量大于它时会有多轮“打空 → 装填”；≥ 弹量则无备弹 |
 | `reload_increment` | `int \| None` | `1 ≤ 值 ≤ 24` | `None` | 每次装填几枚；`None` 表示等于 `magazine_depth`。填得更大就是“打 2 装 3” |
 
@@ -287,7 +287,7 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 - 与域矛盾的装备（潜艇挂 `radar`、空中平台挂 `gun`）与需求未提及的 `jammer`/`aam`/`sam` 会被移除并留痕。
 - 需求写“迎面/对飞/相向”时按双方代表点重建两点航路，令双方相向；写“追击/尾追/同向”则同向；“背向/撤离”则各自背离。
 - 需求要求火力但全场没有武器时，按域给该方补 `aam`（空中）或 `sam`（地面/水面）并留痕；坦克/步战车的 `gun` 由角色补齐，不参与这一步。
-- 需求写“携带 N 枚”时把所有火力平台的 `weapon_quantity` 设为 N，写“射程 N 公里”时设 `weapon_range_km`；调整写进 `auto_notes`。
+- 需求写“携带 N 枚”时把所有火力平台的 `weapon_quantity` 设为 N，写“射程 N 公里”时设 `weapon_range_km`；需求没写射程时清空模型填的 `weapon_range_km`，渲染与行为统一走弹种默认表（见 1.4 字段说明）。调整写进 `auto_notes`。
 - 需求写明“相距/某方向 N 公里”时，保留模型给的方位、用需求距离把敌方平台摆到位；只有模型给了 `relative` 时才按参照平台换算。
 - 需求写“分 N 批/波次”时设置 `wave_count` 与 `wave_interval_sec`，写“每批 N 架”时把总数改成 N×批数，写“间隔分别是 30 秒和 60 秒”时逐批间隔落到 `wave_intervals`；模型按批拆开的同型声明会合并；
 - 舰船（驱逐舰/护卫舰/两栖舰/导弹艇/潜艇）落在陆地时，整个想定平移到最近海面，相对距离与方位不变。
@@ -699,7 +699,7 @@ PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，
 14. **波次用 `creation_time` 表达**：固定间隔（`wave_interval_sec`）、逐批间隔（`wave_intervals`）与首批绝对时刻（`wave_start_sec`）都支持；解析还接受“第 2 批 30 秒、第 3 批 90 秒入场”并换算成间隔。间隔可写秒/分钟/小时，最多 12 批、单项间隔 ≤86400 s。第 k 批时刻为 `wave_start_sec` 加前 k-1 段间隔之和；只写“第 3 批 90 秒入场”时前两批的间隔无从确定，会忽略这条；逐批间隔多写会截断、少写会重复最后一项；同方同型同批的重复声明会合并。
 15. **事件顺序只比首次时间**：相等算满足（同一时刻探测与干扰都发生在 0s），后续重复事件不参与；动作词表只有探测/干扰/发射/摧毁四类。
 16. **报告不含行级事件明细**：明细限 2000 条且只在内存，报告里只有计数与三个标量指标。
-17. **`weapon_quantity`/`weapon_range_km` 写 0 会被静默剔除**：`_sanitize_payload` 在 `model_validate` 前把非正数删键，退回默认值（2 枚 / 12 km）。这条是为“只有雷达和干扰机、没有火力”的需求准备的——7B 偶尔给干扰机补 `weapon_quantity: 0`，而字段约束是 ≥1，三轮重试会照抄同一个 0，整条需求直接废掉。
+17. **`weapon_quantity`/`weapon_range_km` 写 0 会被静默剔除**：`_sanitize_payload` 在 `model_validate` 前把非正数删键，退回默认值（2 枚；射程为 `None`，由弹种默认表决定）。这条是为“只有雷达和干扰机、没有火力”的需求准备的——7B 偶尔给干扰机补 `weapon_quantity: 0`，而字段约束是 ≥1，三轮重试会照抄同一个 0，整条需求直接废掉。
 18. **绝对朝向只在点名时落地**：需求写「朝北/朝向 N 度/航向 N 度」才填 `heading_deg`；`_prune_heading` 在单方向写法下只保留被点名阵营的值，其它阵营被模型补上的值会清空并留痕。多方向描述（“红方朝北、蓝方朝南”）只取第一处做验收，不逐方校验。
 19. **单平台实例上限 200**：`count` 与同名合并结果都受 `MAX_PLATFORM_COUNT` 约束；超过时截断并在 `auto_notes` 留痕，需求数量检查会因“少给”判失败，不会静默通过。
 20. **能力边界是规则扫描，不是完整 RequirementSpec**：`capability.py` 只匹配当前已知的不可展开编制、各射表带外射程、空间站/交会对接/不带原文的 TLE、声呐等目录外装备、区域尺寸、队形形状、目录外装备否定、“其中 N 架”真子集行为，以及舰载机起降和缺参数轨道机动的近似写法；R8 起还把 Spec 中未被受控战术覆盖的行为残差标为 `approximated`。`unsupported` 分两级：**硬拦**在解析前直接失败，`attempts=0`；**软拦**（不可展开编制）继续生成降级工程，追加「能力边界（软拦）」检查并置 `status=unsupported`。`approximated` 生成后判失败；三者都写 `capabilities.json` 与 `manifest.capabilities`。
