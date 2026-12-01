@@ -53,7 +53,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
      "role": "fighter", "model": "j20",
      "equipment": ["radar", "comm"], "commander": false,
      "wave_count": 1, "wave_interval_sec": 0, "wave_intervals": [],
-     "weapon_quantity": 4, "weapon_range_km": 80,
+     "weapon_quantity": 4,
      "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 8000, "speed_kts": 420},
                {"lat": 30.3, "lon": 120.2, "alt_m": 8000}]},
     {"name": "blue_awacs", "side": "blue", "domain": "air",
@@ -75,7 +75,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 反辐射导弹挂 arm（只挂空中平台），需求写“反辐射/压制防空/SEAD”时才挂；挂 arm 后不要再加 aam/sam。它只打雷达/传感器开机的目标，雷达关机的目标不会发射。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
-- 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。没写就不要填，默认 2 枚 / 12 km。
+- 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。需求没写射程就不要填 weapon_range_km，系统按弹种默认（AAM/SAM 40 km、反辐射 40 km、弹道导弹 300 km、反坦克导弹 4 km、高炮 6 km、直瞄炮 3 km）；弹量没写默认 2 枚。
 - 需求提到"路径 / 航线 / 巡逻 / 突防 / 飞行"时，未明确列出途经点就只给起点和终点（2 个点，首点必须带 speed_kts）；含定时变速或延时转向时先给 2 点，由系统展开。明确列出的关键途经点不得省略，但严禁按等步长密铺大量航路点；只是"部署 / 驻守 / 阵地"就给一个点。
 - 需求写明“朝北/朝南/朝向 45 度/航向 090”这类绝对朝向时，给对应平台填 heading_deg（正北 0，顺时针 0-360）；只写“向东飞行/巡逻”时用 route 表达，不要填 heading_deg。
 - 需求写编制（“1 个装甲营下辖 3 个坦克连，每连 3 辆坦克”“2 个机步连，每连 4 辆步战车”）时，按**兵种**各输出一个平台对象即可（坦克→tank、机步/装步→ifv、炮兵→spg、火箭炮→mlrs），count 写需求里最后一个数字也行、写 1 也行——营/连/每连数量由系统按编制展开，不要自己乘出总数，也不要为每个连各写一个对象。

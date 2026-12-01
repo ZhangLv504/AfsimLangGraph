@@ -5,7 +5,23 @@ from __future__ import annotations
 from afsim_lg.catalog import build as build_component
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 from afsim_lg.laydown.platforms import model_by_key
-from afsim_lg.laydown.build_ir.common import DEFAULT_ARM_RANGE_KM, DEFAULT_ATGM_RANGE_KM, DEFAULT_FIRE_GAP_SEC, DEFAULT_GUN_RANGE_KM, DEFAULT_SPAA_RANGE_KM, DEFAULT_TBM_RANGE_KM, DEFAULT_WEAPON_RANGE_KM, FIRE_ITEMS, MISSILE_LAUNCH_ENVELOPE_KM, ROCKET_SALVO, _route_block, _route_with_profile, artillery_table, build_platform_component, instance_names, mortar_table, mover_of, rocket_table, to_dms, total_instances, type_name
+from afsim_lg.laydown.build_ir.common import (
+    DEFAULT_FIRE_GAP_SEC,
+    FIRE_ITEMS,
+    ROCKET_SALVO,
+    _route_block,
+    _route_with_profile,
+    artillery_table,
+    build_platform_component,
+    default_fire_range_km,
+    instance_names,
+    mortar_table,
+    mover_of,
+    rocket_table,
+    to_dms,
+    total_instances,
+    type_name,
+)
 from afsim_lg.laydown.build_ir.globals import _model_signature_name
 from afsim_lg.laydown.build_ir.weapons import _artillery_block
 from afsim_lg.laydown.build_ir.space import _space_instance_block, _space_type_block
@@ -108,20 +124,8 @@ def _platform_type_block(
             protected=("weapon_range_km",),
         ).lines
         lines += _artillery_block(table, platform.weapon_range_km or table.max_km)
-    # 直瞄火炮的交战距离由炮口决定，不能沿用导弹的 12 km 默认值
-    default_range_km = (
-        DEFAULT_TBM_RANGE_KM
-        if "tbm" in fire_items
-        else DEFAULT_WEAPON_RANGE_KM
-        if set(fire_items) & {"aam", "sam"}
-        else DEFAULT_ARM_RANGE_KM
-        if "arm" in fire_items
-        else DEFAULT_SPAA_RANGE_KM
-        if "spaa" in fire_items
-        else DEFAULT_ATGM_RANGE_KM
-        if "atgm" in fire_items
-        else DEFAULT_GUN_RANGE_KM
-    )
+    # 需求没写射程时用弹种默认表；与验收、行为编译共用同一份定义
+    default_range_km = default_fire_range_km(fire_items)
     weapon_range_m = (platform.weapon_range_km or default_range_km) * 1000.0
     for item in fire_items:
         lines += build_platform_component(
@@ -141,20 +145,7 @@ def _platform_type_block(
         primary = fire_items[0]
         direct = primary in ("gun", "spaa")
         anti_radiation = primary == "arm"
-        ballistic = primary == "tbm"
-        envelope_km = (
-            DEFAULT_SPAA_RANGE_KM
-            if primary == "spaa"
-            else DEFAULT_ATGM_RANGE_KM
-            if primary == "atgm"
-            else DEFAULT_GUN_RANGE_KM
-            if primary == "gun"
-            else DEFAULT_ARM_RANGE_KM
-            if anti_radiation
-            else DEFAULT_TBM_RANGE_KM
-            if ballistic
-            else MISSILE_LAUNCH_ENVELOPE_KM
-        )
+        envelope_km = default_fire_range_km([primary])
         fire_gap_sec = (
             1.0
             if primary == "spaa"

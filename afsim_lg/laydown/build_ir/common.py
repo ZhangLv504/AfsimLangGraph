@@ -81,6 +81,38 @@ DEFAULT_ARM_RANGE_KM = 40.0
 
 DEFAULT_TBM_RANGE_KM = 300.0
 
+# 需求没写射程时的唯一默认表。aam/sam 取模板导弹真正能打到的包线，
+# 不沿用 12 km 的通用兜底——那会让“导弹”比直瞄炮还近，语义不对。
+# 间瞄三族不在这里：它们由射表按最近敌方距离选择（`_apply_indirect_range_spec`）。
+WEAPON_DEFAULT_RANGE_KM = {
+    "aam": MISSILE_LAUNCH_ENVELOPE_KM,
+    "sam": MISSILE_LAUNCH_ENVELOPE_KM,
+    "arm": DEFAULT_ARM_RANGE_KM,
+    "tbm": DEFAULT_TBM_RANGE_KM,
+    "atgm": DEFAULT_ATGM_RANGE_KM,
+    "spaa": DEFAULT_SPAA_RANGE_KM,
+    "gun": DEFAULT_GUN_RANGE_KM,
+}
+
+# 混装平台取哪一个弹种的默认射程：与验收 `_fire_range_km` 的优先顺序一致
+_WEAPON_RANGE_PRIORITY = ("tbm", "arm", "atgm", "spaa", "sam", "aam", "gun")
+
+
+def default_fire_range_km(equipment) -> float:
+    """按已挂装备给默认交战射程（km）。
+
+    Args:
+        equipment: 平台装备列表/集合；只看弹种，不读需求原文。
+
+    Returns:
+        第一个命中弹种的默认射程；没有火力装备时回落到通用兜底 12 km。
+    """
+    items = set(equipment)
+    for item in _WEAPON_RANGE_PRIORITY:
+        if item in items:
+            return WEAPON_DEFAULT_RANGE_KM[item]
+    return DEFAULT_WEAPON_RANGE_KM
+
 @dataclass(frozen=True)
 class FireTable:
     """一张间瞄射表：名字、射程带与查表数据。

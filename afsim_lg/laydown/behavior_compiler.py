@@ -29,9 +29,9 @@ from afsim_lg.domain.tactics import (
     has_controlled_tactic,
 )
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
+from afsim_lg.laydown.build_ir.common import default_fire_range_km
 from afsim_lg.ports.model import ModelGateway
 
-DEFAULT_WEAPON_RANGE_KM = 12.0
 FIRE_EQUIPMENT = ("aam", "sam", "gun", "spaa", "atgm", "arm", "tbm")
 SUPPORTED_TRIGGERS = frozenset(
     {"on_start", "on_time", "on_detect", "on_in_range", "on_track_received"}
@@ -486,7 +486,8 @@ def _platform_catalog(laydown: Laydown) -> str:
         equipment = ",".join(platform.equipment) or "none"
         lines.append(
             f"- {platform.name}: side={platform.side}; instances={';'.join(slots)}; "
-            f"equipment={equipment}; weapon_range_km={platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM:g}"
+            f"equipment={equipment}; "
+            f"weapon_range_km={platform.weapon_range_km or default_fire_range_km(platform.equipment):g}"
         )
     return "\n".join(lines) or "（空）"
 
@@ -958,7 +959,11 @@ def _weapon_for(platform: PlatformSpec, action: ActionSpec) -> str:
 
 
 def _range_km(rule: BehaviorRule, platform: PlatformSpec) -> float:
-    return rule.trigger.range_km or platform.weapon_range_km or DEFAULT_WEAPON_RANGE_KM
+    return (
+        rule.trigger.range_km
+        or platform.weapon_range_km
+        or default_fire_range_km(platform.equipment)
+    )
 
 
 def _target_condition(

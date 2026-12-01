@@ -22,12 +22,11 @@ from afsim_lg.laydown.platforms import model_by_key, model_by_name, model_mentio
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
     DEFAULT_ATGM_RANGE_KM,
-    DEFAULT_GUN_RANGE_KM,
     DEFAULT_MORTAR_RANGE_KM,
     DEFAULT_SPAA_RANGE_KM,
     DEFAULT_TBM_RANGE_KM,
-    DEFAULT_WEAPON_RANGE_KM,
     artillery_table,
+    default_fire_range_km,
     mortar_table,
     rocket_table,
     resolve_routes,
@@ -129,6 +128,30 @@ FIRE_EQUIPMENT = (
 )
 
 
+def _clear_unrequested_ranges(laydown: Laydown) -> None:
+    """需求没写射程时清掉模型填的射程，让渲染与行为统一走弹种默认表。
+
+    射程是场景事实：同一句“发现目标后迎击”，模型可能填 80、也可能填 200，
+    两次运行的交战距离就完全不同。需求没写时由 `default_fire_range_km`
+    按弹种给默认值，模型值只作为“被忽略”的证据留痕。
+
+    Args:
+        laydown: 部署结构，就地修改。
+    """
+    for platform in laydown.platforms:
+        if platform.weapon_range_km is None:
+            continue
+        if not set(FIRE_EQUIPMENT) & set(platform.equipment):
+            continue
+        previous = platform.weapon_range_km
+        default = default_fire_range_km(platform.equipment)
+        platform.weapon_range_km = None
+        laydown.auto_notes.append(
+            f"{platform.name} 需求未写射程，忽略模型给的 {previous:g} km，"
+            f"按弹种默认 {default:g} km"
+        )
+
+
 def _role_aam_policy(platform: PlatformSpec) -> str:
     """平台的空空导弹许可档位。
 
@@ -195,9 +218,7 @@ def _fire_range_km(platform: PlatformSpec) -> float:
         return min(platform.weapon_range_km or table.max_km, table.max_km)
     if platform.weapon_range_km:
         return platform.weapon_range_km
-    if "gun" in platform.equipment and not ({"aam", "sam"} & set(platform.equipment)):
-        return DEFAULT_GUN_RANGE_KM
-    return DEFAULT_WEAPON_RANGE_KM
+    return default_fire_range_km(platform.equipment)
 
 
 # 对地攻击语义：武直/攻击机要挂反坦克导弹，而不是空空导弹
@@ -350,6 +371,9 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
         for platform in laydown.platforms
         if {"aam", "sam", "atgm", "arm", "tbm"} & set(platform.equipment)
     ]
+    range_km = _weapon_range(requirement)
+    if not range_km:
+        _clear_unrequested_ranges(laydown)
     if not fire:
         return
     quantity = _missile_quantity(requirement)
@@ -371,7 +395,6 @@ def _apply_weapon_params(laydown: Laydown, requirement: str) -> None:
                 laydown.auto_notes.append(
                     f"{platform.name} 载弹量按需求设为 {quantity} 枚"
                 )
-    range_km = _weapon_range(requirement)
     if range_km:
         for platform in fire:
             if platform.weapon_range_km != range_km:
@@ -1038,6 +1061,11 @@ def _apply_weapon_params_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         for platform in laydown.platforms
         if {"aam", "sam", "atgm", "arm", "tbm"} & set(platform.equipment)
     ]
+    # 需求没写射程时先清掉模型值：即使本函数没有导弹平台可处理（只有炮/间瞄），
+    # 也不能让模型填的数字留在 Laydown 里影响渲染与行为
+    range_km = _weapon_range_from_spec(spec)
+    if not range_km:
+        _clear_unrequested_ranges(laydown)
     if not fire:
         return
     quantity = _missile_quantity_from_spec(spec)
@@ -1057,7 +1085,6 @@ def _apply_weapon_params_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                 laydown.auto_notes.append(
                     f"{platform.name} 载弹量按需求设为 {quantity} 枚"
                 )
-    range_km = _weapon_range_from_spec(spec)
     if range_km:
         for platform in fire:
             if platform.weapon_range_km != range_km:

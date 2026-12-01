@@ -810,7 +810,8 @@ def test_compile_counterattack_is_gated_by_detection_and_uses_platform_range():
     assert "trigger: on_detect" in result.fragment
     assert "PLATFORM.MasterTrackList().TrackCount()" in result.fragment
     assert "trk.SideValid()" in result.fragment
-    assert "PLATFORM.SlantRangeTo(trk) <= 12000" in result.fragment
+    # 平台没写射程时走弹种默认表：aam = 模板包线 40 km（不再是旧的 12 km 兜底）
+    assert "PLATFORM.SlantRangeTo(trk) <= 40000" in result.fragment
     assert "if (triggered && shots_1 < 1" in result.fragment
     assert result.fragment.index("trigger_matched = true") < result.fragment.index(
         "wpn.CueToTarget(trk)"

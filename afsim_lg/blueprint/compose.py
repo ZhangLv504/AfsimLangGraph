@@ -36,15 +36,10 @@ from afsim_lg.blueprint.customer import CustomerComponent
 from afsim_lg.config import get_settings, render_mode
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
-    DEFAULT_ARM_RANGE_KM,
-    DEFAULT_ATGM_RANGE_KM,
     DEFAULT_MORTAR_RANGE_KM,
-    DEFAULT_SPAA_RANGE_KM,
-    DEFAULT_TBM_RANGE_KM,
-    DEFAULT_GUN_RANGE_KM,
-    DEFAULT_WEAPON_RANGE_KM,
     FIRE_ITEMS,
     ROCKET_SALVO,
+    default_fire_range_km,
     _artillery_block,
     _artillery_weapon_block,
     _space_type_block,
@@ -92,19 +87,10 @@ def _scene_radar_range(laydown: Laydown, platform: PlatformSpec) -> float | None
 
 
 def _scene_weapon_range(platform: PlatformSpec) -> float:
-    """交战门限（米）：与单文件链路同一套默认值（直瞄 3 km，导弹 12 km）。"""
+    """交战门限（米）：与单文件链路共用弹种默认射程表。"""
     if platform.weapon_range_km:
         return platform.weapon_range_km * 1000.0
-    if "tbm" in platform.equipment:
-        return DEFAULT_TBM_RANGE_KM * 1000.0
-    if "arm" in platform.equipment:
-        return DEFAULT_ARM_RANGE_KM * 1000.0
-    if "spaa" in platform.equipment:
-        return DEFAULT_SPAA_RANGE_KM * 1000.0
-    if "atgm" in platform.equipment:
-        return DEFAULT_ATGM_RANGE_KM * 1000.0
-    direct = "gun" in platform.equipment and not ({"aam", "sam"} & set(platform.equipment))
-    return (DEFAULT_GUN_RANGE_KM if direct else DEFAULT_WEAPON_RANGE_KM) * 1000.0
+    return default_fire_range_km(platform.equipment) * 1000.0
 
 
 def _component_for_slot(slot: str, platform: PlatformSpec, laydown: Laydown, controls=None) -> IRComponent:
