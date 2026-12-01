@@ -8,7 +8,7 @@
 2. 新增中立 UCAV 作为负向验收对象：必须被 IADS 雷达跟踪（负向判定要有意义），且不得出现 BM 分配或发射；
 3. 只写 IFF 但不给非敌对目标时，链照常生成，但明确报告“未提供非敌对目标，IFF 过滤无法验证”，不再沿用“P1 未验证”的旧理由。
 
-IFF 整体仍保持 `approximated`：友方/中立实弹权限与 unknown 目标未证实，严格范围是否升级为 `supported` 由用户单独拍板。
+IFF 整体仍保持 `approximated`：友方/中立实弹权限与 unknown 目标未证实；2026-12-01 用户决定严格范围暂不升级为 `supported`。
 
 ## 支持范围
 
@@ -87,7 +87,7 @@ IFF 整体仍保持 `approximated`：友方/中立实弹权限与 unknown 目标
 
 - `supported` 仍只覆盖显式六节点、单目标、官方 UCAV 几何、固定处理器参数和 Pk=0.7 的模板。
 - IFF 只生产 **hostiles-only + 显式中立目标负向验收**；友方/中立实弹权限、unknown IFF、多目标、多营、分布式 C2 均不在支持范围，多目标/多营仍为 `unsupported`。
-- IFF 写法整体保持 `approximated`；严格范围是否升级为 `supported` 需用户拍板，本次不自行升级。
+- IFF 写法整体保持 `approximated`；2026-12-01 用户决定严格范围暂不升级为 `supported`，保持近似。
 - 中立靶路是固定模板（34000 ft、东—西 400 km、南偏 0.15°），不参数化距离/方位，不从需求推导。
 - 不生成蓝图链路；不新增 `Equipment` 族；不把 IADS/IFF 字段暴露给模型。
 
