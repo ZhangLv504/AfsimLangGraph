@@ -30,13 +30,18 @@ class Role:
     # 上位角色：列出的具体角色也能满足本角色（侦察卫星也是卫星）。
     # 别名有包含关系时（“侦察卫星”含“卫星”）靠它避免误报“角色未声明”
     covers: tuple[str, ...] = ()
+    # 空空导弹许可：default=默认挂载；explicit=需求要求火力时才补；
+    # never=永不补，空战行为交行为编译器 fail-closed。未知角色一律 never，
+    # 这样新增角色忘标记时是拦截而不是静默获得空战能力
+    aam_policy: str = "never"
 
 
 ROLES: tuple[Role, ...] = (
     Role(
         "fighter", "战斗机",
         ("战斗机", "歼击机", "fighter"),
-        "air", ("radar",), (3000.0, 13000.0), (300.0, 800.0),
+        "air", ("radar", "aam"), (3000.0, 13000.0), (300.0, 800.0),
+        aam_policy="default",
     ),
     Role(
         "awacs", "预警机",
@@ -52,6 +57,7 @@ ROLES: tuple[Role, ...] = (
         "ew_aircraft", "电子战飞机",
         ("电子战飞机", "电子战机", "电子对抗飞机", "ew aircraft"),
         "air", ("radar", "jammer", "comm"), (6000.0, 12000.0), (350.0, 650.0),
+        aam_policy="explicit",
     ),
     Role(
         "tanker", "加油机",
@@ -83,6 +89,8 @@ ROLES: tuple[Role, ...] = (
         ("直升机", "helicopter"),
         "air", ("radar",), (30.0, 3000.0), (0.0, 190.0),
         "WSF_ROTORCRAFT_MOVER",
+        # 武装直升机可以自卫空战，但只在需求要求火力时补，默认不挂
+        aam_policy="explicit",
     ),
     Role(
         # 电子侦察船：被动收电子情报，自己不开雷达（开雷达就成了被侦察的目标）
@@ -266,6 +274,19 @@ REQUIRED_ROLE_WORDS = tuple(
 def role_by_key(key: str | None) -> Role | None:
     """按 key 取角色；未知 key 返回 None。"""
     return ROLE_BY_KEY.get((key or "").strip().lower())
+
+
+def aam_policy_for(role_key: str | None) -> str:
+    """返回角色对空空导弹的许可档位。
+
+    Args:
+        role_key: 角色 key；None 或未知角色同样按 never 处理。
+
+    Returns:
+        `default`（默认挂载）、`explicit`（需求要求火力才补）或 `never`。
+    """
+    role = role_by_key(role_key)
+    return role.aam_policy if role is not None else "never"
 
 
 def role_by_name(name: str) -> Role | None:

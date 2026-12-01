@@ -441,12 +441,21 @@ def test_semantic_check_catches_missing_side():
     from afsim_lg.laydown.build import _semantic_problem
 
     laydown = Laydown(
-        platforms=[P(name="only_red", side="red", domain="air", route=[W(lat=30, lon=120)])]
+        platforms=[
+            P(
+                name="only_red",
+                side="red",
+                role="fighter",
+                domain="air",
+                route=[W(lat=30, lon=120)],
+            )
+        ]
     )
     problem = _semantic_problem(laydown, "红方部署战斗机，蓝方部署坦克")
     assert "蓝方" in problem
 
-    # 需求要求火力但没挂武器时不再判语义错误，改由归一化按域补齐
+    # 需求要求火力但没挂武器时不再判语义错误，改由归一化按角色补齐；
+    # 角色必须是允许空空导弹的（fighter=default），未知角色按 never 拦截
     assert _semantic_problem(laydown, "红方携带导弹巡逻") == ""
     _apply_fire_equipment(laydown, "红方携带导弹巡逻")
     assert "aam" in laydown.platforms[0].equipment

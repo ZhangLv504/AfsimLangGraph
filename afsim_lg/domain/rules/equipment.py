@@ -33,6 +33,7 @@ from afsim_lg.laydown.render import (
     resolve_routes,
 )
 from afsim_lg.laydown.roles import ROLES, role_by_key, role_by_name, role_mentioned
+from afsim_lg.laydown.roles import aam_policy_for
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 
 # 需求词 → 必须具备的装备组合（命中任一即可）。验收要对着需求原文判，
@@ -98,7 +99,12 @@ DOMAIN_FORBIDDEN = {
 # 属于机型常识，加严会误杀“战斗机默认带雷达”这类合理默认。
 EQUIPMENT_TERMS = {
     "jammer": ("干扰", "压制", "电子战", "电子对抗"),
-    "aam": ("导弹", "空空", "火力", "打击", "攻击", "反击", "交战", "发射", "开火", "击落"),
+    # “迎击/拦截/抗击”同样表示要开火：战斗机默认挂弹后靠这几个词放行，
+    # 否则“发现目标后迎击”会被当成“需求未提及武器”把默认 aam 裁掉
+    "aam": (
+        "导弹", "空空", "空对空", "火力", "打击", "攻击", "反击", "交战", "发射",
+        "开火", "击落", "迎击", "拦截", "抗击",
+    ),
     "sam": ("导弹", "地空", "防空", "火力", "打击", "攻击", "反击", "交战", "发射", "开火"),
     "rocket": ("火箭炮", "火箭弹", "齐射"),
     "arm": ("反辐射", "反辐射导弹", "压制防空", "雷达压制", "SEAD"),
@@ -109,11 +115,55 @@ EQUIPMENT_TERMS = {
 }
 
 
+# 显式点名空空导弹的写法。只有这些才允许突破角色的 never 档：
+# “开火/交战”只说明要打仗，不能证明预警机真的挂了空空导弹。
+# Spec 侧的写法是事实里的 phrase，legacy 侧直接匹配需求原文。
+EXPLICIT_AAM_TERMS = ("空空导弹", "空对空导弹")
+EXPLICIT_AAM_PHRASES = ("空空", "空对空", "空空导弹", "空对空导弹")
+
+
 # 会真的开火的装备。直瞄火炮与导弹共用交战判定，但默认射程不同——
 # 坦克主炮 3 km，导弹 12 km，混用会让“超出射程只验挂载”判错。
 FIRE_EQUIPMENT = (
     "aam", "sam", "gun", "artillery", "rocket", "mortar", "spaa", "atgm", "arm", "tbm"
 )
+
+
+def _role_aam_policy(platform: PlatformSpec) -> str:
+    """平台的空空导弹许可档位。
+
+    Args:
+        platform: 待判平台；`role` 未知时按平台名兜底识别。
+
+    Returns:
+        `default`、`explicit` 或 `never`；未知角色为 `never`。
+    """
+    role = role_by_key(platform.role) or role_by_name(platform.name)
+    return aam_policy_for(role.key if role is not None else platform.role)
+
+
+def _drop_illegal_aam(
+    platform: PlatformSpec, laydown: Laydown, *, explicit: bool
+) -> None:
+    """按角色策略移除 never 档平台上的 aam，并留痕。
+
+    Args:
+        platform: 待处理平台。
+        laydown: 部署结构；`auto_notes` 就地追加。
+        explicit: 需求是否显式点名“空空导弹/空对空导弹”；为真时保留并留痕，
+            避免把用户明确要求的挂载静默删掉。
+    """
+    if "aam" not in platform.equipment or _role_aam_policy(platform) != "never":
+        return
+    if explicit:
+        laydown.auto_notes.append(
+            f"{platform.name} 的角色不允许空空导弹，但需求显式点名，按需求保留"
+        )
+        return
+    platform.equipment.remove("aam")
+    laydown.auto_notes.append(
+        f"{platform.name} 的角色不允许空空导弹，已移除 aam"
+    )
 
 
 def _fire_range_km(platform: PlatformSpec) -> float:
@@ -270,6 +320,12 @@ def _apply_fire_equipment(laydown: Laydown, requirement: str) -> None:
             else None
         )
         if not item:
+            continue
+        # 与 Spec 入口保持同一套角色策略：never 档不补空空导弹
+        if item == "aam" and _role_aam_policy(platform) == "never":
+            laydown.auto_notes.append(
+                f"{platform.name} 的角色不允许空空导弹，未补 aam"
+            )
             continue
         platform.equipment.append(item)
         laydown.auto_notes.append(
@@ -607,6 +663,12 @@ def _prune_equipment(laydown: Laydown, requirement: str) -> None:
                 laydown.auto_notes.append(
                     f"{platform.name} 挂了需求未提及的 {item}，已移除"
                 )
+        # 与 Spec 入口一致：never 档平台不允许挂空空导弹
+        _drop_illegal_aam(
+            platform,
+            laydown,
+            explicit=any(term in requirement for term in EXPLICIT_AAM_TERMS),
+        )
 
 
 # 否定与限定：装备词之前出现这些说法时，语义是“不要”或“只要”
@@ -851,6 +913,18 @@ def _prune_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                 laydown.auto_notes.append(
                     f"{platform.name} 挂了需求未提及的 {item}，已移除"
                 )
+        # 角色策略为 never 的平台不允许挂空空导弹：模型给预警机/轰炸机
+        # 补 aam 属于臆造载机能力，除非需求显式点名“空空导弹”
+        _drop_illegal_aam(
+            platform,
+            laydown,
+            explicit=any(
+                fact.polarity == "positive"
+                and fact.item == "aam"
+                and fact.value.get("phrase") in EXPLICIT_AAM_PHRASES
+                for fact in spec.equipment
+            ),
+        )
 
 
 def _apply_fire_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:
@@ -911,6 +985,14 @@ def _apply_fire_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             else None
         )
         if not item:
+            continue
+        # 角色策略为 never 时不补空空导弹：预警机/轰炸机/无人机上的“开火”
+        # 只说明需求要打，不能据此给它们装空战武器。真要空战就让行为编译器
+        # fail-closed，而不是造一个不存在的载机能力
+        if item == "aam" and _role_aam_policy(platform) == "never":
+            laydown.auto_notes.append(
+                f"{platform.name} 的角色不允许空空导弹，未补 aam"
+            )
             continue
         platform.equipment.append(item)
         laydown.auto_notes.append(
