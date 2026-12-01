@@ -94,7 +94,7 @@ IFF 整体仍保持 `approximated`：友方/中立实弹权限与 unknown 目标
 ## 回滚
 
 - 回滚点：`4ddd2804`（IFF P0 文档提交）。
-- 实现提交：待回填。
+- 实现提交：`d6f07c49`。
 - 单提交 revert 即可移除 IFF 生产链、L2 第 24 份 fixture/快照与 gold `g142`；非 IFF 场景的渲染与既有 23 份快照不受影响。
 
 ## 附录：`架构.md` 增量 diff
