@@ -4,6 +4,7 @@ import math
 import re
 
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.domain.requirement.coords import iter_declared_points
 from afsim_lg.domain.rules.orbit import SPACE_POINT_CJK_RE, SPACE_POINT_RE
 from afsim_lg.domain.rules.quantities import (
     SIDE_WORDS,
@@ -348,11 +349,9 @@ def _add_declared_platform(
     elif point is not None:
         route = [Waypoint(lat=point[0], lon=point[1])]
     else:
-        match = DECLARED_POINT_RE.search(requirement or laydown.scenario)
-        if match:
-            lat = float(match.group(1)) * (1.0 if match.group(2) == "北" else -1.0)
-            lon = float(match.group(3)) * (1.0 if match.group(4) == "东" else -1.0)
-            route = [Waypoint(lat=lat, lon=lon)]
+        points = iter_declared_points(requirement or laydown.scenario)
+        if points:
+            route = [Waypoint(lat=points[0].lat, lon=points[0].lon)]
     # 同角色已有几台就错开几档，至少错开一档：同方重叠不会被自动分离
     offset = 2.0 * max(
         1,
@@ -401,15 +400,8 @@ def _complete_declared_units(laydown: Laydown, requirement: str) -> None:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
-    match = DECLARED_POINT_RE.search(requirement or laydown.scenario)
-    point = (
-        (
-            float(match.group(1)) * (1.0 if match.group(2) == "北" else -1.0),
-            float(match.group(3)) * (1.0 if match.group(4) == "东" else -1.0),
-        )
-        if match
-        else None
-    )
+    points = iter_declared_points(requirement or laydown.scenario)
+    point = (points[0].lat, points[0].lon) if points else None
     _complete_declared_units_core(laydown, _declared_units(requirement), point)
 
 
@@ -1981,8 +1973,13 @@ def _apply_engagement_geometry(laydown: Laydown, requirement: str) -> None:
     attacker = _side_before(requirement, min(positions)) if positions else None
     has_relation = any(word in requirement for word, _ in HEADING_RELATIONS)
     has_heading = EXPLICIT_HEADING_RE.search(requirement) is not None
+    explicit_sides = {
+        side
+        for point in iter_declared_points(requirement)
+        if (side := _side_before(requirement, point.start)) is not None
+    }
     _apply_engagement_geometry_core(
-        laydown, attacker, has_relation, has_heading
+        laydown, attacker, has_relation, has_heading, explicit_sides
     )
 
 
@@ -1991,13 +1988,23 @@ def _apply_engagement_geometry_core(
     attacker: str | None,
     has_relation: bool,
     has_heading: bool,
+    explicit_position_sides: set[str] | None = None,
 ) -> None:
-    """把交战双方摆入射程，并在未指定航向时构造成相向。"""
+    """把交战双方摆入射程，并在未指定航向时构造成相向。
+
+    双方都给了明确坐标时直接返回：坐标是硬需求，不能为了“保证交战”
+    悄悄改掉；是否打得起来交给验收如实报告。
+    """
     sides = list(laydown.sides)
     if attacker not in sides:
         attacker = sides[0]
     target = next((side for side in sides if side != attacker), None)
     if target is None:
+        return
+    if explicit_position_sides and {attacker, target} <= explicit_position_sides:
+        laydown.auto_notes.append(
+            f"双方均有明确坐标（{attacker}/{target}），跳过交战几何归一化"
+        )
         return
     shooters = [
         platform
@@ -2096,8 +2103,15 @@ def _apply_engagement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> 
         fact.kind == "heading" and fact.value.get("engagement_heading") is True
         for fact in spec.motion
     )
+    explicit_sides = {
+        fact.side for fact in spec.positions if fact.kind == "point" and fact.side
+    }
     _apply_engagement_geometry_core(
-        laydown, first_fire.side, has_relation, has_heading
+        laydown,
+        first_fire.side,
+        has_relation,
+        has_heading,
+        explicit_sides,
     )
 
 
@@ -2245,14 +2259,12 @@ def _apply_formation_spacing_spec(laydown: Laydown, spec: RequirementSpec) -> No
 def _apply_declared_positions(laydown: Laydown, requirement: str) -> None:
     """需求写了绝对坐标时，按子句把对应平台落到需求坐标。"""
     positions: list[tuple[float, float, str | None, str | None]] = []
-    for match in DECLARED_POINT_RE.finditer(requirement):
-        lat = float(match.group(1)) * (1.0 if match.group(2) == "北" else -1.0)
-        lon = float(match.group(3)) * (1.0 if match.group(4) == "东" else -1.0)
-        window = requirement[max(0, match.start() - 30) : match.start()]
+    for point in iter_declared_points(requirement):
+        window = requirement[max(0, point.start - 30) : point.start]
         role = _last_role_in(window)
         positions.append((
-            lat, lon, role.key if role else None,
-            _side_before(requirement, match.start()),
+            point.lat, point.lon, role.key if role else None,
+            _side_before(requirement, point.start),
         ))
     _apply_declared_positions_core(laydown, positions)
 

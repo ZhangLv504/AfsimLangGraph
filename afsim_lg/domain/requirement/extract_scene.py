@@ -1,9 +1,9 @@
 """阵营、绝对坐标与相对关系事实抽取。"""
 
 from afsim_lg.domain.requirement.common import role_at, side_at, side_ref, source_ref
+from afsim_lg.domain.requirement.coords import iter_declared_points
 from afsim_lg.domain.requirement.model import PositionFact, RelationFact, SideFact
 from afsim_lg.domain.requirement.raw import (
-    DECLARED_POINT_RE,
     DIRECTIONS,
     DISTANCE_RE,
     FORMATION_RE,
@@ -70,7 +70,7 @@ def extract_positions(raw: str, units: list) -> list[PositionFact]:
         [*SPACE_POINT_RE.finditer(raw), *SPACE_POINT_CJK_RE.finditer(raw)],
         key=lambda item: item.start(),
     )
-    matches = list(DECLARED_POINT_RE.finditer(raw))
+    matches = iter_declared_points(raw)
     facts: list[PositionFact] = []
     for platform in laydown.platforms:
         if not platform.route:
@@ -80,30 +80,32 @@ def extract_positions(raw: str, units: list) -> list[PositionFact]:
             (
                 item
                 for item in matches
-                if abs(float(item.group(1)) * (1.0 if item.group(2) == "北" else -1.0) - point.lat) < 1e-6
-                and abs(float(item.group(3)) * (1.0 if item.group(4) == "东" else -1.0) - point.lon) < 1e-6
+                if abs(item.lat - point.lat) < 1e-6
+                and abs(item.lon - point.lon) < 1e-6
             ),
             None,
         )
         if match is None:
             continue
-        source_pattern = (
-            "space_point"
-            if any(item.span() == match.span() for item in SPACE_POINT_RE.finditer(raw))
-            else "space_point_cjk"
-            if any(item.span() == match.span() for item in SPACE_POINT_CJK_RE.finditer(raw))
-            else "declared_point"
-        )
+        source_pattern = match.source
+        if source_pattern == "declared_point":
+            source_pattern = (
+                "space_point"
+                if any(item.span() == (match.start, match.end) for item in SPACE_POINT_RE.finditer(raw))
+                else "space_point_cjk"
+                if any(item.span() == (match.start, match.end) for item in SPACE_POINT_CJK_RE.finditer(raw))
+                else "declared_point"
+            )
         facts.append(
             PositionFact(
-                side=side_at(raw, match.start()),
+                side=side_at(raw, match.start),
                 role_key=platform.role,
                 model_key=units_by_name[platform.name].model_key,
                 lat=point.lat,
                 lon=point.lon,
                 kind="point",
                 value={
-                    "side": side_at(raw, match.start()),
+                    "side": side_at(raw, match.start),
                     "role_key": platform.role,
                     "model_key": units_by_name[platform.name].model_key,
                     "lat": point.lat,
@@ -111,8 +113,8 @@ def extract_positions(raw: str, units: list) -> list[PositionFact]:
                     "kind": "point",
                     "source_pattern": source_pattern,
                 },
-                ref=source_ref(raw, match.start(), match.end()),
-                side_ref=side_ref(raw, match.start()),
+                ref=source_ref(raw, match.start, match.end),
+                side_ref=side_ref(raw, match.start),
             )
         )
     for match in region_matches:

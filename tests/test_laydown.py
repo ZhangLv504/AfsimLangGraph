@@ -6039,6 +6039,62 @@ def test_engagement_geometry_keeps_explicit_heading():
     assert abs(bearing - 90.0) > 30.0 or len(red.route) == 2
 
 
+@pytest.mark.parametrize(
+    "apply",
+    [
+        lambda laydown, requirement, spec: geometry_rules._apply_engagement_geometry(
+            laydown, requirement
+        ),
+        lambda laydown, requirement, spec: geometry_rules._apply_engagement_geometry_spec(
+            laydown, spec
+        ),
+    ],
+    ids=["legacy", "spec"],
+)
+def test_engagement_geometry_skips_when_both_sides_have_explicit_points(apply):
+    """双方都有明确坐标时，交战几何不得再挪位置或改航向。"""
+    requirement = (
+        "红方 1 架战斗机在北纬 30 度 15 分 00 秒、"
+        "东经 120 度 00 分 00 秒空域；"
+        "蓝方 1 架战斗机在北纬 30 度 30 分 00 秒、"
+        "东经 120 度 30 分 00 秒空域，"
+        "红方发现目标后开火，仿真 300 秒"
+    )
+    spec = _spec(requirement)
+    laydown = Laydown(
+        scenario="坐标优先",
+        duration_sec=300.0,
+        platforms=[
+            P(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=1,
+                equipment=["radar", "aam", "comm"],
+                weapon_range_km=80.0,
+                route=[W(lat=30.25, lon=120.0)],
+            ),
+            P(
+                name="blue_fighter",
+                side="blue",
+                role="fighter",
+                count=1,
+                equipment=["radar", "comm"],
+                route=[W(lat=30.5, lon=120.5)],
+            ),
+        ],
+    )
+
+    apply(laydown, requirement, spec)
+
+    red, blue = laydown.platforms
+    assert red.route[0].lat == pytest.approx(30.25)
+    assert red.route[0].lon == pytest.approx(120.0)
+    assert blue.route[0].lat == pytest.approx(30.5)
+    assert blue.route[0].lon == pytest.approx(120.5)
+    assert any("跳过交战几何归一化" in note for note in laydown.auto_notes)
+
+
 def test_explicit_heading_spec_expands_single_point_and_aligns_two_point_route_idempotently():
     """route_only 方向词应展开单点舰船/对齐双点航向，保持幂等且不覆盖三点用户航路。"""
     ship_req = "红方 1 艘驱逐舰在 30 度北 122 度东向北航行，仿真 120 秒"

@@ -7,6 +7,7 @@
 import re
 from typing import NamedTuple
 
+from afsim_lg.domain.requirement.coords import iter_declared_points
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.roles import ROLES, Role, role_by_key, role_by_name
@@ -332,14 +333,14 @@ def _clause_spans(requirement: str) -> list[tuple[int, int]]:
 def _apply_declared_positions(laydown: Laydown, requirement: str) -> None:
     """需求写了绝对坐标时，按子句把对应平台落到需求坐标。"""
     anchored: set[str] = set()
-    for match in DECLARED_POINT_RE.finditer(requirement):
-        lat = float(match.group(1)) * (1.0 if match.group(2) == "北" else -1.0)
-        lon = float(match.group(3)) * (1.0 if match.group(4) == "东" else -1.0)
-        window = requirement[max(0, match.start() - 30) : match.start()]
+    for point in iter_declared_points(requirement):
+        lat = point.lat
+        lon = point.lon
+        window = requirement[max(0, point.start - 30) : point.start]
         role = _last_role_in(window)
         if role is None or role.domain == "space":
             continue
-        side = _side_before(requirement, match.start())
+        side = _side_before(requirement, point.start)
         targets = [
             platform
             for platform in laydown.platforms
