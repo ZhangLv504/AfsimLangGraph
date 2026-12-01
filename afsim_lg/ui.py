@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QButtonGroup,
+    QCheckBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -123,14 +123,19 @@ class DeployWorker(QThread):
     succeeded = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, requirement: str, with_behavior: bool):
+    def __init__(self, requirement: str, with_behavior: bool, pure: bool):
         super().__init__()
         self.requirement = requirement
         self.with_behavior = with_behavior
+        self.pure = pure
 
     def run(self) -> None:
         try:
-            report = deploy(self.requirement, with_behavior=self.with_behavior)
+            report = deploy(
+                self.requirement,
+                with_behavior=self.with_behavior,
+                pure=self.pure,
+            )
         except Exception as exc:  # noqa: BLE001 - GUI 需要把任意异常反馈给用户
             self.failed.emit(f"{type(exc).__name__}: {exc}")
             return
@@ -161,17 +166,16 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.context_label)
 
         mode_row = QHBoxLayout()
-        self.deploy_button = QPushButton("部署态", central)
-        self.behavior_button = QPushButton("部署态 + 行为片段", central)
-        self.deploy_button.setCheckable(True)
-        self.behavior_button.setCheckable(True)
-        self.deploy_button.setChecked(True)
-        self.mode_group = QButtonGroup(central)
-        self.mode_group.setExclusive(True)
-        self.mode_group.addButton(self.deploy_button)
-        self.mode_group.addButton(self.behavior_button)
-        mode_row.addWidget(self.deploy_button)
-        mode_row.addWidget(self.behavior_button)
+        self.pure_checkbox = QCheckBox("纯净基础（P0：仅部署，不含行为）", central)
+        self.pure_checkbox.setToolTip(
+            "只允许纯部署；出现任何行为、近似能力或残差时直接失败。"
+        )
+        self.legacy_checkbox = QCheckBox("允许自由行为片段", central)
+        self.legacy_checkbox.setToolTip(
+            "遇到受控词库未覆盖的行为时，允许本地模型生成近似 edit platform 片段。"
+        )
+        mode_row.addWidget(self.pure_checkbox)
+        mode_row.addWidget(self.legacy_checkbox)
         mode_row.addStretch()
         layout.addLayout(mode_row)
 
@@ -184,7 +188,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.requirement_input)
 
         action_row = QHBoxLayout()
-        self.send_button = QPushButton("发送", central)
+        self.send_button = QPushButton("生成", central)
         self.send_button.setObjectName("sendButton")
         self.clear_button = QPushButton("清空", central)
         action_row.addWidget(self.send_button)
@@ -213,6 +217,7 @@ class MainWindow(QMainWindow):
             ("mission", "mission"),
             ("evidence", "事件证据"),
             ("behavior", "战术行为"),
+            ("purity", "纯净度"),
             ("residual", "语义残差"),
             ("attempts", "尝试轮数"),
             ("run_dir", "运行目录"),
@@ -250,17 +255,40 @@ class MainWindow(QMainWindow):
         self.send_button.clicked.connect(self._send)
         self.clear_button.clicked.connect(self._clear_input)
         self.open_dir_button.clicked.connect(self._open_run_dir)
+        self.pure_checkbox.toggled.connect(self._on_pure_toggled)
+        self.legacy_checkbox.toggled.connect(self._on_legacy_toggled)
+        self._sync_controls()
 
     def _clear_input(self) -> None:
         self.requirement_input.clear()
         self.requirement_input.setFocus()
         self._set_status("就绪", "idle")
 
-    def _set_busy(self, busy: bool) -> None:
+    def _on_pure_toggled(self, checked: bool) -> None:
+        """纯净基础与自由片段互斥：勾选纯净时关闭自由片段。"""
+        if checked:
+            self.legacy_checkbox.setChecked(False)
+        self._sync_controls()
+
+    def _on_legacy_toggled(self, checked: bool) -> None:
+        """自由片段与纯净基础互斥：勾选自由片段时关闭纯净基础。"""
+        if checked:
+            self.pure_checkbox.setChecked(False)
+        self._sync_controls()
+
+    def _sync_controls(self, busy: bool | None = None) -> None:
+        """根据运行状态与互斥关系更新三个控制入口。"""
+        if busy is None:
+            busy = self.worker is not None and self.worker.isRunning()
+        pure = self.pure_checkbox.isChecked()
+        legacy = self.legacy_checkbox.isChecked()
         self.send_button.setEnabled(not busy)
         self.clear_button.setEnabled(not busy)
-        self.deploy_button.setEnabled(not busy)
-        self.behavior_button.setEnabled(not busy)
+        self.pure_checkbox.setEnabled(not busy and not legacy)
+        self.legacy_checkbox.setEnabled(not busy and not pure)
+
+    def _set_busy(self, busy: bool) -> None:
+        self._sync_controls(busy)
         self.requirement_input.setReadOnly(busy)
         self.progress.setVisible(busy)
 
@@ -298,7 +326,11 @@ class MainWindow(QMainWindow):
         self._clear_result()
         self._set_busy(True)
         self._set_status("正在解析、渲染并仿真…", "running")
-        self.worker = DeployWorker(requirement, self.behavior_button.isChecked())
+        self.worker = DeployWorker(
+            requirement,
+            self.legacy_checkbox.isChecked(),
+            self.pure_checkbox.isChecked(),
+        )
         self.worker.succeeded.connect(self._on_success)
         self.worker.failed.connect(self._on_failure)
         self.worker.finished.connect(self._on_finished)
@@ -328,6 +360,7 @@ class MainWindow(QMainWindow):
         mission = report.get("mission") or {}
         evidence = report.get("evidence") or {}
         behavior = report.get("behavior") or {}
+        purity = report.get("purity") or {}
         laydown_summary = report.get("laydown_summary") or {}
         residual = report.get("behavior_residual") or {}
         run_dir_value = str(report.get("run_dir") or "")
@@ -344,6 +377,11 @@ class MainWindow(QMainWindow):
                 ("messages", "通信"),
             )
         ]
+        purity_text = "未启用"
+        if purity.get("enabled"):
+            purity_text = "通过" if purity.get("pure") else "不通过"
+            if purity.get("violations"):
+                purity_text += f"（{len(purity['violations'])} 项违规）"
         values = {
             "status": str(report.get("status", "failed")),
             "platforms": str(len(platforms)),
@@ -358,6 +396,7 @@ class MainWindow(QMainWindow):
             "mission": "通过" if mission.get("ok") else "失败",
             "evidence": "，".join(evidence_parts),
             "behavior": f"{behavior.get('mode', '未启用')} / {len(behavior.get('rules') or [])} 条规则",
+            "purity": purity_text,
             "residual": f"{residual.get('unmapped', 0)} 条未映射",
             "attempts": str(report.get("attempts", 0)),
             "run_dir": run_dir_value or "—",

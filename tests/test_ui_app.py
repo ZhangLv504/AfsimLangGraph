@@ -75,19 +75,19 @@ def _report(tmp_path, status="passed"):
 def test_send_uses_behavior_mode_and_renders_report(qapp, tmp_path, monkeypatch):
     calls = []
 
-    def fake_deploy(requirement, *, with_behavior=False):
-        calls.append((requirement, with_behavior))
+    def fake_deploy(requirement, *, with_behavior=False, pure=False):
+        calls.append((requirement, with_behavior, pure))
         return _report(tmp_path)
 
     monkeypatch.setattr(ui, "deploy", fake_deploy)
     window = ui.MainWindow()
     window.requirement_input.setPlainText("红方战斗机发现目标后发射")
-    window.behavior_button.setChecked(True)
+    window.legacy_checkbox.setChecked(True)
 
     window.send_button.click()
 
     assert _wait_for(lambda: window.report is not None and window.send_button.isEnabled())
-    assert calls == [("红方战斗机发现目标后发射", True)]
+    assert calls == [("红方战斗机发现目标后发射", True, False)]
     assert window.summary_labels["status"].text() == "passed"
     assert window.summary_labels["platforms"].text() == "2"
     assert window.summary_labels["schema"].text() == "v2 / 编组 1、网络 1、区域 1、任务 0"
@@ -95,6 +95,67 @@ def test_send_uses_behavior_mode_and_renders_report(qapp, tmp_path, monkeypatch)
     assert window.checks_tree.topLevelItemCount() == 2
     assert window.open_dir_button.isEnabled()
     assert window.send_button.isEnabled()
+    window.close()
+
+
+def test_send_pure_mode_passes_flag_and_disables_legacy(qapp, tmp_path, monkeypatch):
+    calls = []
+
+    def fake_deploy(requirement, *, with_behavior=False, pure=False):
+        calls.append((requirement, with_behavior, pure))
+        return _report(tmp_path)
+
+    monkeypatch.setattr(ui, "deploy", fake_deploy)
+    window = ui.MainWindow()
+    window.requirement_input.setPlainText("红方 2 架战斗机巡逻，仿真 120 秒")
+    window.pure_checkbox.setChecked(True)
+
+    assert not window.legacy_checkbox.isChecked()
+    assert not window.legacy_checkbox.isEnabled()
+
+    window.send_button.click()
+
+    assert _wait_for(lambda: window.report is not None and window.send_button.isEnabled())
+    assert calls == [("红方 2 架战斗机巡逻，仿真 120 秒", False, True)]
+    window.close()
+
+
+def test_pure_and_legacy_are_mutually_exclusive(qapp):
+    window = ui.MainWindow()
+
+    window.pure_checkbox.setChecked(True)
+    assert window.pure_checkbox.isChecked()
+    assert not window.legacy_checkbox.isChecked()
+    assert not window.legacy_checkbox.isEnabled()
+
+    window.pure_checkbox.setChecked(False)
+    assert window.legacy_checkbox.isEnabled()
+
+    window.legacy_checkbox.setChecked(True)
+    assert not window.pure_checkbox.isChecked()
+    assert not window.pure_checkbox.isEnabled()
+
+    window.legacy_checkbox.setChecked(False)
+    assert window.pure_checkbox.isEnabled()
+    window.close()
+
+
+def test_purity_summary_shows_violations(qapp, tmp_path):
+    window = ui.MainWindow()
+    report = _report(tmp_path, status="failed")
+    report["purity"] = {
+        "enabled": True,
+        "level": "P0",
+        "pure": False,
+        "violations": [
+            {"category": "behavior_tactic", "detail": "low_alt_penetration"}
+        ],
+    }
+
+    window._render_report(report)
+
+    assert "不通过" in window.summary_labels["purity"].text()
+    assert "1 项违规" in window.summary_labels["purity"].text()
     window.close()
 
 
@@ -127,7 +188,7 @@ def test_worker_failure_restores_controls(qapp, monkeypatch):
     )
     assert window.report is None
     assert window.send_button.isEnabled()
-    assert window.behavior_button.isEnabled()
+    assert window.legacy_checkbox.isEnabled()
     assert window.progress.isHidden()
     window.close()
 
@@ -148,7 +209,7 @@ def test_render_without_run_dir_disables_open_button(qapp, tmp_path):
 def test_window_stays_responsive_while_worker_runs(qapp, tmp_path, monkeypatch):
     release = threading.Event()
 
-    def blocking_deploy(requirement, *, with_behavior=False):
+    def blocking_deploy(requirement, *, with_behavior=False, pure=False):
         release.wait(5)
         return _report(tmp_path)
 

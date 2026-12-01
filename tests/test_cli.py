@@ -28,3 +28,33 @@ def test_laydown_summary_exposes_behavior_rules_and_residual(tmp_path):
 
     assert summary["behavior"] == behavior
     assert summary["behavior_residual"] == residual
+    assert "purity" not in summary
+
+
+def test_laydown_summary_exposes_purity_when_enabled(tmp_path):
+    purity = {
+        "enabled": True,
+        "level": "P0",
+        "pure": False,
+        "violations": [
+            {"category": "behavior_tactic", "detail": "low_alt_penetration"}
+        ],
+    }
+    report = {
+        "run_id": "cli-purity",
+        "status": "failed",
+        "run_dir": str(tmp_path),
+        "parse_error": "",
+        "laydown": {"platforms": []},
+        "behavior": {},
+        "behavior_residual": {"clauses": [], "unmapped": 0},
+        "mission": {"ok": False},
+        "checks": [],
+        "evidence": {},
+        "capabilities": {},
+        "purity": purity,
+    }
+
+    summary = _laydown_summary(report)
+
+    assert summary["purity"] == purity

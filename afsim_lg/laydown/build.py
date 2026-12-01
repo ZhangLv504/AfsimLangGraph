@@ -68,6 +68,11 @@ from afsim_lg.laydown.render import DEFAULT_WEAPON_RANGE_KM
 from afsim_lg.laydown.render import ARTILLERY_TABLES
 from afsim_lg.laydown.render import MORTAR_TABLES
 from afsim_lg.laydown.render import ROCKET_TABLES
+from afsim_lg.purity import PurityViolation
+from afsim_lg.purity import audit as audit_purity
+from afsim_lg.purity import check as purity_check
+from afsim_lg.purity import precheck as purity_precheck
+from afsim_lg.purity import summary as purity_summary
 from afsim_lg.laydown.render import artillery_table
 from afsim_lg.laydown.render import command_chain_target
 from afsim_lg.laydown.render import mortar_table
@@ -665,9 +670,13 @@ def _spec_failure_report(
     *,
     chain: str,
     meta: dict | None,
+    pure: bool = False,
 ) -> dict:
     """需求事实抽取失败时显式终止，不拿空 Spec 或原文继续部署。"""
     check = _check("需求事实抽取", False, error)
+    purity_fields = (
+        purity_summary([PurityViolation("requirement_spec", error)]) if pure else {}
+    )
     report = {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
@@ -694,9 +703,64 @@ def _spec_failure_report(
         "attempts": 0,
         "capabilities": {},
         "run_dir": str(run_dir),
+        **purity_fields,
         **(meta if meta is not None else {}),
     }
     (run_dir / "requirement_spec.error.txt").write_text(error, encoding="utf-8")
+    (run_dir / "manifest.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return report
+
+
+def _pure_failure_report(
+    requirement: str,
+    run_id: str,
+    run_dir,
+    chain: str,
+    meta: dict | None,
+    violations: list[PurityViolation],
+    capability: CapabilityReport,
+) -> dict:
+    """P0 预检失败：不调模型、不生成工程，只留纯净度证据。"""
+    laydown = Laydown(scenario=requirement.strip()[:100])
+    check = purity_check(violations)
+    (run_dir / "laydown.json").write_text(
+        laydown.model_dump_json(indent=1), encoding="utf-8"
+    )
+    _write_decisions(run_dir, laydown)
+    (run_dir / "capabilities.json").write_text(
+        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run_id,
+        "requirement": requirement,
+        "chain": chain,
+        "status": "failed",
+        "parse_error": "",
+        "laydown": laydown.model_dump(),
+        "laydown_summary": _laydown_summary(laydown),
+        "decisions": _decisions(laydown),
+        "behavior": {},
+        "contract": {},
+        "mission": {"ok": False, "errors": [check["detail"]]},
+        "checks": annotate_checks([check]),
+        "issues": [
+            issue.as_dict()
+            for issue in issues_from_attempt(
+                {"checks": [check], "mission": {"ok": False, "errors": []}}
+            )
+        ],
+        "evidence": {},
+        "repairs": [],
+        "attempts": 0,
+        "capabilities": capability.as_dict(),
+        "run_dir": str(run_dir),
+        **purity_summary(violations),
+        **(meta if meta is not None else {}),
+    }
     (run_dir / "manifest.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -711,6 +775,7 @@ def deploy(
     chain: str = "laydown",
     meta: dict | None = None,
     check_patch=None,
+    pure: bool = False,
 ) -> dict:
     """执行一次部署态生成与验收。
 
@@ -727,6 +792,8 @@ def deploy(
         meta: 额外写进报告的字段（组件清单、客户覆盖等）。**不拷贝**：渲染器
             会把组件清单写进同一个字典，拷贝会让这些信息停在旧副本里。
         check_patch: 检查项后处理钩子，透传给 `_attempt`。
+        pure: P0 纯净基础模式；只允许纯部署，生成前拒绝行为，生成后审计
+            行为通道、近似能力与残差。默认关闭，保持既有链路不变。
 
     Returns:
         含状态、部署结构、检查项与证据的摘要字典。
@@ -759,6 +826,11 @@ def deploy(
         # 能力硬拦先于 Spec 抽取：空间站等边界外需求可能没有可抽取单位，
         # 但报告必须保留 unsupported 理由，不能被“需求事实抽取失败”覆盖。
         detail = capability.detail(hard_unsupported)
+        purity_fields = (
+            purity_summary([PurityViolation("unsupported_capability", detail)])
+            if pure
+            else {}
+        )
         laydown = Laydown(scenario=requirement.strip()[:100])
         (run_dir / "laydown.json").write_text(
             laydown.model_dump_json(indent=1), encoding="utf-8"
@@ -792,6 +864,7 @@ def deploy(
             "attempts": 0,
             "capabilities": capability.as_dict(),
             "run_dir": str(run_dir),
+            **purity_fields,
             **extra,
         }
         (run_dir / "manifest.json").write_text(
@@ -810,13 +883,42 @@ def deploy(
             f"{type(exc).__name__}: {exc}",
             chain=chain,
             meta=meta,
+            pure=pure,
         )
     if spec_error:
         return _spec_failure_report(
-            requirement, run_id, run_dir, spec_error, chain=chain, meta=meta
+            requirement,
+            run_id,
+            run_dir,
+            spec_error,
+            chain=chain,
+            meta=meta,
+            pure=pure,
         )
 
     capability = scan(requirement_spec)
+    purity_violations = (
+        purity_precheck(
+            requirement_spec,
+            capability,
+            has_controlled_phrase=has_controlled_behavior(requirement),
+        )
+        if pure
+        else []
+    )
+    if pure and purity_violations:
+        return _pure_failure_report(
+            requirement,
+            run_id,
+            run_dir,
+            chain,
+            meta,
+            purity_violations,
+            capability,
+        )
+    if pure:
+        # P0 零行为：即使预检漏掉，也不允许自由片段或受控行为进入生成。
+        with_behavior = False
     legacy_residual = [
         fact for fact in requirement_spec.residual if fact.kind == "behavior"
     ]
@@ -852,6 +954,11 @@ def deploy(
         # 解析彻底失败时不要拿空工程去跑，直接如实报错。
         # 软拦例外：需求本身就是不支持的编制，空工程正是“降级产物”，
         # 该继续走到渲染，让报告带 status=unsupported 而不是 failed。
+        purity_fields = (
+            purity_summary([PurityViolation("parse_error", parse_error)])
+            if pure
+            else {}
+        )
         report = {
             "schema_version": SCHEMA_VERSION,
             "run_id": run_id,
@@ -872,6 +979,7 @@ def deploy(
             "attempts": 0,
             "capabilities": capability.as_dict(),
             "run_dir": str(run_dir),
+            **purity_fields,
             **spec_summary_field,
             **extra,
         }
@@ -881,7 +989,9 @@ def deploy(
         return report
 
     _behavior_payload, behavior_residual, behavior_error = (
-        _prepare_behaviors(requirement, laydown) if not parse_error else (None, None, "")
+        _prepare_behaviors(requirement, laydown)
+        if not parse_error and not pure
+        else (None, None, "")
     )
     if legacy_fallback:
         behavior_residual = ResidualAudit(
@@ -996,6 +1106,17 @@ def deploy(
             }
         )
 
+    if pure:
+        purity_violations = audit_purity(
+            attempt, laydown, capability, behavior_residual
+        )
+        attempt["checks"].append(purity_check(purity_violations))
+        if purity_violations:
+            attempt["passed"] = False
+        purity_fields = purity_summary(purity_violations)
+    else:
+        purity_fields = {}
+
     passed = not parse_error and attempt["passed"]
     if soft_unsupported:
         # 软拦的工程照常产出，但结论必须如实记 unsupported；这是唯一一个
@@ -1028,6 +1149,7 @@ def deploy(
         "attempts": 1 + sum(1 for item in repairs if item["status"] == "retried"),
         "capabilities": capability.as_dict(),
         "run_dir": str(run_dir),
+        **purity_fields,
         **spec_summary_field,
         **extra,
     }

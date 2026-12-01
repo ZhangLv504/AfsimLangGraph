@@ -48,6 +48,8 @@ def _laydown_summary(report: dict, explain: bool = False) -> dict:
         "capabilities": report.get("capabilities", {}),
         "manifest": str(Path(report["run_dir"]) / "manifest.json"),
     }
+    if "purity" in report:
+        summary["purity"] = report["purity"]
     if explain:
         summary["decisions"] = report.get("decisions", {"version": 1, "passes": []})
     return summary
@@ -101,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
     laydown_parser.add_argument("requirement")
     laydown_parser.add_argument("--run-id")
     laydown_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
+    laydown_parser.add_argument(
+        "--pure", action="store_true", help="P0 纯净基础：只允许纯部署，拒绝行为与近似"
+    )
 
     blueprint_parser = sub.add_parser(
         "blueprint",
@@ -120,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("--run-id")
     build_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
     build_parser.add_argument("--max-attempts", type=int, default=3)
+    build_parser.add_argument(
+        "--pure", action="store_true", help="P0 纯净基础：只允许纯部署，拒绝行为与近似"
+    )
 
     args = parser.parse_args(argv)
     if args.command == "check-afsim":
@@ -176,7 +184,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if report["summary"]["failed"] == 0 else 1
     if args.command == "laydown":
-        summary = _laydown_summary(deploy(args.requirement, args.run_id), args.explain)
+        summary = _laydown_summary(
+            deploy(args.requirement, args.run_id, pure=args.pure), args.explain
+        )
         print(json.dumps(summary, indent=2, ensure_ascii=False))
         return 0 if summary["status"] == "passed" else 1
 
@@ -202,12 +212,18 @@ def main(argv: list[str] | None = None) -> int:
         mode, reason = detect_mode(spec)
         if mode == "laydown":
             summary = _laydown_summary(
-                deploy(args.requirement, args.run_id), args.explain
+                deploy(args.requirement, args.run_id, pure=args.pure), args.explain
             )
         else:
             # 含行为的需求也走同一套态势渲染，只是多追加一层行为片段
             summary = _laydown_summary(
-                deploy(args.requirement, args.run_id, with_behavior=True), args.explain
+                deploy(
+                    args.requirement,
+                    args.run_id,
+                    with_behavior=True,
+                    pure=args.pure,
+                ),
+                args.explain,
             )
         summary["route"] = {"mode": mode, "reason": reason}
         print(json.dumps(summary, indent=2, ensure_ascii=False))
