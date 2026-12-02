@@ -10,6 +10,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -345,9 +346,16 @@ def _candidates(profiles: list[PlatformProfile]) -> tuple[str, ...]:
     return tuple(profile.key for profile in profiles[:MAX_CANDIDATES])
 
 
+@lru_cache(maxsize=1)
+def default_catalog() -> PlatformCatalog:
+    """返回进程内缓存的默认平台资产库。"""
+    return PlatformCatalog.load()
+
+
 __all__ = [
     "CORPUS_ALIASES",
     "NON_MODEL_WORDS",
     "PlatformCatalog",
+    "default_catalog",
     "normalize",
 ]

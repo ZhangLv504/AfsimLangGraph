@@ -1,6 +1,12 @@
 """统一平台资产库：合并人工审校机型与离线装备语料。"""
 
-from afsim_lg.assets.catalog import CORPUS_ALIASES, NON_MODEL_WORDS, PlatformCatalog, normalize
+from afsim_lg.assets.catalog import (
+    CORPUS_ALIASES,
+    NON_MODEL_WORDS,
+    PlatformCatalog,
+    default_catalog,
+    normalize,
+)
 from afsim_lg.assets.compiler import (
     CatalogCompileError,
     DEFAULT_COMPILED_PATH,
@@ -32,6 +38,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "SensorSpec",
     "compile_catalog",
+    "default_catalog",
     "load_curated_overlay",
     "normalize",
     "write_compiled_catalog",

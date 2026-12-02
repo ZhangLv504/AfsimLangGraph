@@ -197,6 +197,9 @@ class PlatformSpec(BaseModel):
     side: Side
     role: str | None = None
     model: str | None = None
+    # 原文点名的装备型号原词（可超出 19 个内置机型）；asset_key 由归一化链接后写入
+    model_mention: str | None = None
+    asset_key: str | None = None
     domain: Domain = "air"
     count: int = Field(default=1, ge=1, le=MAX_PLATFORM_COUNT)
     heading_deg: float | None = Field(default=None, ge=0, lt=360)
@@ -763,6 +766,8 @@ class Laydown(BaseModel):
         for ref in refs:
             definition = schema.get("$defs", {}).get(ref.rsplit("/", 1)[-1], {})
             merged["properties"].update(definition.get("properties", {}))
+        # asset_key 只能由归一化确定性链接写入，不开放给模型输出
+        merged["properties"].pop("asset_key", None)
         merged["properties"]["equipment"] = {
             "type": "array",
             "items": {"type": "string", "enum": list(get_args(Equipment))},

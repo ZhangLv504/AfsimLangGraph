@@ -2,6 +2,7 @@
 
 import re
 
+from afsim_lg.assets import default_catalog
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.rules.geometry import (
     FIRE_WORDS,
@@ -536,47 +537,7 @@ def _apply_models(laydown: Laydown, requirement: str) -> None:
             )
             platform.model = None
             continue
-        platform.model = model.key
-        if platform.role != model.role:
-            laydown.auto_notes.append(
-                f"{platform.name} 机型为{model.label}，role 由 "
-                f"{platform.role or '空'} 纠正为 {model.role}"
-            )
-            platform.role = model.role
-        role = role_by_key(model.role)
-        if role and platform.domain != role.domain:
-            laydown.auto_notes.append(
-                f"{platform.name} 机型为{model.label}，域由 "
-                f"{platform.domain} 纠正为 {role.domain}"
-            )
-            platform.domain = role.domain
-        for item in model.equipment:
-            if item not in platform.equipment:
-                platform.equipment.append(item)
-                laydown.auto_notes.append(
-                    f"{platform.name} 机型为{model.label}，补齐 {item}"
-                )
-        if not platform.route:
-            continue
-        point = platform.route[0]
-        if model.alt_m:
-            low_alt, high_alt = model.alt_m
-            clamped_alt = min(max(point.alt_m, low_alt), high_alt)
-            if clamped_alt != point.alt_m:
-                laydown.auto_notes.append(
-                    f"{platform.name} 高度 {point.alt_m:g} m 超出{model.label}包线，"
-                    f"夹到 {clamped_alt:g} m"
-                )
-                point.alt_m = clamped_alt
-        if model.speed_kts and point.speed_kts is not None:
-            low_speed, high_speed = model.speed_kts
-            clamped_speed = min(max(point.speed_kts, low_speed), high_speed)
-            if clamped_speed != point.speed_kts:
-                laydown.auto_notes.append(
-                    f"{platform.name} 速度 {point.speed_kts:g} kt 超出{model.label}包线，"
-                    f"夹到 {clamped_speed:g} kt"
-                )
-                point.speed_kts = clamped_speed
+        _apply_curated_model(laydown, platform, model)
 
 
 def _infer_role(platform: PlatformSpec):
@@ -844,10 +805,62 @@ def _resolve_tbm_mix(laydown: Laydown) -> None:
             )
 
 
+def _append_note_once(laydown: Laydown, note: str) -> None:
+    if note not in laydown.auto_notes:
+        laydown.auto_notes.append(note)
+
+
+def _apply_curated_model(laydown: Laydown, platform: PlatformSpec, model) -> None:
+    """把 19 个内置审校机型的角色、域、固有装备与飞行包线落到平台。"""
+    platform.model = model.key
+    platform.asset_key = model.key
+    if platform.role != model.role:
+        laydown.auto_notes.append(
+            f"{platform.name} 机型为{model.label}，role 由 "
+            f"{platform.role or '空'} 纠正为 {model.role}"
+        )
+        platform.role = model.role
+    role = role_by_key(model.role)
+    if role and platform.domain != role.domain:
+        laydown.auto_notes.append(
+            f"{platform.name} 机型为{model.label}，域由 "
+            f"{platform.domain} 纠正为 {role.domain}"
+        )
+        platform.domain = role.domain
+    for item in model.equipment:
+        if item not in platform.equipment:
+            platform.equipment.append(item)
+            laydown.auto_notes.append(
+                f"{platform.name} 机型为{model.label}，补齐 {item}"
+            )
+    if not platform.route:
+        return
+    point = platform.route[0]
+    if model.alt_m:
+        low_alt, high_alt = model.alt_m
+        clamped_alt = min(max(point.alt_m, low_alt), high_alt)
+        if clamped_alt != point.alt_m:
+            laydown.auto_notes.append(
+                f"{platform.name} 高度 {point.alt_m:g} m 超出{model.label}包线，"
+                f"夹到 {clamped_alt:g} m"
+            )
+            point.alt_m = clamped_alt
+    if model.speed_kts and point.speed_kts is not None:
+        low_speed, high_speed = model.speed_kts
+        clamped_speed = min(max(point.speed_kts, low_speed), high_speed)
+        if clamped_speed != point.speed_kts:
+            laydown.auto_notes.append(
+                f"{platform.name} 速度 {point.speed_kts:g} kt 超出{model.label}包线，"
+                f"夹到 {clamped_speed:g} kt"
+            )
+            point.speed_kts = clamped_speed
+
+
 # R3.2：装备归一化只读取 RequirementSpec；原文 helper 保留给未迁移模块与 legacy。
 def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
-    """按单位事实点名的机型纠正角色、域、固有装备与飞行包线。"""
+    """按单位事实与原文点名链接统一资产库，并纠正内置机型角色与包线。"""
     declared_models = {unit.model_key for unit in spec.units if unit.model_key}
+    catalog = None
     for platform in laydown.platforms:
         model = model_by_key(platform.model) or model_by_name(platform.name)
         if model is None:
@@ -856,54 +869,56 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                     f"{platform.name} 的机型「{platform.model}」不在机型目录里，已忽略"
                 )
                 platform.model = None
-            continue
-        if model.key not in declared_models:
+        elif model.key not in declared_models:
             laydown.auto_notes.append(
                 f"{platform.name} 指向{model.label}，但需求未点名型号，按类别处理"
             )
             platform.model = None
+        else:
+            _apply_curated_model(laydown, platform, model)
             continue
-        platform.model = model.key
-        if platform.role != model.role:
-            laydown.auto_notes.append(
-                f"{platform.name} 机型为{model.label}，role 由 "
-                f"{platform.role or '空'} 纠正为 {model.role}"
-            )
-            platform.role = model.role
-        role = role_by_key(model.role)
-        if role and platform.domain != role.domain:
-            laydown.auto_notes.append(
-                f"{platform.name} 机型为{model.label}，域由 "
-                f"{platform.domain} 纠正为 {role.domain}"
-            )
-            platform.domain = role.domain
-        for item in model.equipment:
-            if item not in platform.equipment:
-                platform.equipment.append(item)
-                laydown.auto_notes.append(
-                    f"{platform.name} 机型为{model.label}，补齐 {item}"
-                )
-        if not platform.route:
+
+        if platform.asset_key is not None or not platform.model_mention:
             continue
-        point = platform.route[0]
-        if model.alt_m:
-            low_alt, high_alt = model.alt_m
-            clamped_alt = min(max(point.alt_m, low_alt), high_alt)
-            if clamped_alt != point.alt_m:
-                laydown.auto_notes.append(
-                    f"{platform.name} 高度 {point.alt_m:g} m 超出{model.label}包线，"
-                    f"夹到 {clamped_alt:g} m"
+        if catalog is None:
+            catalog = default_catalog()
+        resolution = catalog.resolve(platform.model_mention)
+        profile = resolution.profile
+        if profile is not None:
+            role_obj = role_by_key(platform.role)
+            effective_domain = role_obj.domain if role_obj is not None else platform.domain
+            if effective_domain and profile.domain != effective_domain:
+                _append_note_once(
+                    laydown,
+                    f"{platform.name} 点名「{platform.model_mention}」指向资产 "
+                    f"{profile.key}（{profile.domain}），与当前 {effective_domain} 域冲突，保持原平台",
                 )
-                point.alt_m = clamped_alt
-        if model.speed_kts and point.speed_kts is not None:
-            low_speed, high_speed = model.speed_kts
-            clamped_speed = min(max(point.speed_kts, low_speed), high_speed)
-            if clamped_speed != point.speed_kts:
-                laydown.auto_notes.append(
-                    f"{platform.name} 速度 {point.speed_kts:g} kt 超出{model.label}包线，"
-                    f"夹到 {clamped_speed:g} kt"
-                )
-                point.speed_kts = clamped_speed
+                continue
+            if profile.tier == "curated":
+                if profile.key in declared_models:
+                    curated = model_by_key(profile.key)
+                    if curated is not None:
+                        _apply_curated_model(laydown, platform, curated)
+                continue
+            platform.asset_key = profile.key
+            if (
+                not platform.role
+                and profile.role_key
+                and profile.role_key_source in {"direct", "approximate"}
+            ):
+                platform.role = profile.role_key
+            _append_note_once(
+                laydown,
+                f"{platform.name} 按点名型号「{platform.model_mention}」链接到资产 "
+                f"{profile.key}（{resolution.kind}）",
+            )
+        elif resolution.kind == "ambiguous":
+            preview = "、".join(resolution.candidates[:3])
+            _append_note_once(
+                laydown,
+                f"{platform.name} 点名型号「{platform.model_mention}」存在多个候选"
+                f"（{preview}），保持角色模板",
+            )
 
 
 def _prune_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:

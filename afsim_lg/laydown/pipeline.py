@@ -173,7 +173,7 @@ PASSES: dict[str, Pass] = {
     "apply_models": _pass(
         "apply_models", "IDENTITY", _apply_models_spec,
         reads=("spec.units", "platforms"),
-        writes=("role", "model", "domain", "equipment", "route"),
+        writes=("role", "model", "asset_key", "domain", "equipment", "route"),
     ),
     "apply_organization": _pass(
         "apply_organization", "STRUCT", _apply_organization_spec,

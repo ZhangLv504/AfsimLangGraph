@@ -1,5 +1,6 @@
 """自然语言需求到部署结构的解析、清洗与语义校验。"""
 
+from afsim_lg.assets.catalog import normalize as normalize_asset_text
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.vocab import EXPLICIT_WAYPOINT_RE
@@ -23,15 +24,14 @@ from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.domain.rules.equipment import RADAR_RANGE_RE
 from afsim_lg.laydown.roles import role_by_key
 from afsim_lg.laydown.roles import REQUIRED_ROLE_WORDS
-from afsim_lg.laydown.platforms import model_mentioned
+import re
 from afsim_lg.laydown.behavior_compiler import parse_behaviors
 from afsim_lg.laydown.behavior_compiler import apply_behavior_payload
-import re
 from afsim_lg.laydown.platforms import catalog_text as model_catalog_text
 import json
 from afsim_lg.laydown.schema import Laydown, SinglePointLaydown
 from afsim_lg.domain.rules.geometry import _normalize_anchors
-from afsim_lg.laydown.platforms import MODELS
+from afsim_lg.laydown.platforms import MODELS, model_by_key, model_mentioned
 from afsim_lg.laydown.capability import split_clauses
 from afsim_lg.domain.rules.geometry import _break_anchor_cycles_spec
 from afsim_lg.domain.rules.geometry import _relative_grants
@@ -75,6 +75,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 反辐射导弹挂 arm（只挂空中平台），需求写“反辐射/压制防空/SEAD”时才挂；挂 arm 后不要再加 aam/sam。它只打雷达/传感器开机的目标，雷达关机的目标不会发射。
 - 需求写“分 N 批次/波次”“分批进入”时，给对应平台写 wave_count N、wave_interval_sec 间隔秒数（没写默认 30）；间隔可以写秒、分钟或小时（如“间隔 1 分钟”“每批 2 小时”），系统会换算成秒。count 表示总数，分批由 wave_count 拆分（2 架分 2 批 = 每批 1 架）；需求写“每批 N 架”时 count 填 N×批数（2 架一批、共 2 批 = count 4）；逐批间隔不同时（“间隔分别是 30 秒和 60 秒”），给 wave_intervals 按顺序写各段间隔，共「批数-1」项；同一方同型平台只写一个对象，不要为每批各写一个平台。
 - 需求点名了具体机型（“歼-20”“F-35”“空警-500”这类）时填 model，取值见下面的机型清单；只写“战斗机”“预警机”这类类别时不要填 model。model 与 role 冲突时以型号为准，系统会按机型反推 role。
+- 需求点名了具体装备型号（无论是否在下方 19 个内置机型里，如 AN/FPS-132、C-130J、苏-57、伯克级），把原文里的型号原词填进 model_mention；只写“战斗机/潜艇/雷达站”等类别时留空；经纬度、数量、时长与 ESM/EOIR/SAR 等装备缩写绝不是 model_mention。
 - 需求写了弹量就填 weapon_quantity（如“4 枚”→ 4）；写了射程就填 weapon_range_km（如“射程 80 公里”→ 80）；写“每轮发射 N 枚”就在 magazine_depth 填 N，写“每次装填 M 枚”就在 reload_increment 填 M。需求没写射程就不要填 weapon_range_km，系统按弹种默认（AAM/SAM 40 km、反辐射 40 km、弹道导弹 300 km、反坦克导弹 4 km、高炮 6 km、直瞄炮 3 km）；弹量没写默认 2 枚。
 - 需求提到"路径 / 航线 / 巡逻 / 突防 / 飞行"时，未明确列出途经点就只给起点和终点（2 个点，首点必须带 speed_kts）；含定时变速或延时转向时先给 2 点，由系统展开。明确列出的关键途经点不得省略，但严禁按等步长密铺大量航路点；只是"部署 / 驻守 / 阵地"就给一个点。
 - 需求写明“朝北/朝南/朝向 45 度/航向 090”这类绝对朝向时，给对应平台填 heading_deg（正北 0，顺时针 0-360）；只写“向东飞行/巡逻”时用 route 表达，不要填 heading_deg。
@@ -208,8 +209,8 @@ def _lift_route_relative(platform: dict) -> None:
         platform["route"] = cleaned
 
 
-def _sanitize_payload(data: dict) -> dict:
-    """清掉模型写在火力参数上的 0，避免整份想定被一个 0 否掉。
+def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
+    """清掉模型写在火力参数上的 0，并锚定/清洗 `model_mention`。
 
     “只有雷达和干扰机、没有火力”的需求里，7B 模型偶尔会给干扰机补一个
     `weapon_quantity: 0` / `weapon_range_km: 0`。这两个字段的模型侧约束是
@@ -217,15 +218,22 @@ def _sanitize_payload(data: dict) -> dict:
     整条需求就废了。0 的语义本来就是“没有”，删键让默认值（2 枚 / 12 km）生效
     即可，不必再花一轮去求模型改。
 
+    同时移除模型自造的 `asset_key`，并用原文子串校验 `model_mention`（把表外
+    `model` 迁入 `model_mention`），防止模型幻觉污染资产链接。
+
     Args:
         data: 模型返回的 JSON 对象。
+        requirement: 可选用户原文；传入时强制 `model_mention` 必须在原文出现。
 
     Returns:
         就地清洗后的同一对象。
     """
+    norm_req = normalize_asset_text(requirement) if requirement is not None else None
     for platform in data.get("platforms") or []:
         if not isinstance(platform, dict):
             continue
+        # asset_key 只能由归一化阶段确定性写入
+        platform.pop("asset_key", None)
         # 无路径点模式下模型输出单个 position 对象，这里统一折叠成单点 route
         position = platform.pop("position", None)
         if isinstance(position, dict) and not platform.get("route"):
@@ -236,10 +244,32 @@ def _sanitize_payload(data: dict) -> dict:
             # bool 是 int 的子类，显式排除，避免 True/False 落进来
             if isinstance(value, (int, float)) and not isinstance(value, bool) and value <= 0:
                 platform.pop(key, None)
-        # model 只接受字符串 key；模型偶尔写成对象或 null，直接删键退回“无机型”
+        mention = platform.get("model_mention")
+        if mention is not None:
+            if not isinstance(mention, str) or not mention.strip():
+                platform.pop("model_mention", None)
+            else:
+                cleaned_mention = mention.strip()
+                norm_mention = normalize_asset_text(cleaned_mention)
+                if norm_req is not None and (not norm_mention or norm_mention not in norm_req):
+                    platform.pop("model_mention", None)
+                else:
+                    platform["model_mention"] = cleaned_mention
+        # model 只接受内置机型 key；表外型号若在原文出现过则迁入 model_mention
         model = platform.get("model")
         if model is not None and not isinstance(model, str):
             platform.pop("model", None)
+        elif isinstance(model, str):
+            stripped_model = model.strip()
+            if not stripped_model:
+                platform.pop("model", None)
+            elif model_by_key(stripped_model) is None:
+                norm_model = normalize_asset_text(stripped_model)
+                if not platform.get("model_mention") and (
+                    norm_req is None or (norm_model and norm_model in norm_req)
+                ):
+                    platform["model_mention"] = stripped_model
+                platform.pop("model", None)
         # 轨道参数越界多半是把纬度/高度写串了（实测“34 度北”被填进
         # orbit_alt_km=34）：删键回到默认值，比让整条需求重试三次强
         alt = platform.get("orbit_alt_km")
@@ -530,7 +560,7 @@ def parse_laydown(
                 schema=request_schema,
                 temperature=0.3 if truncated_retry else 0.2,
             )
-            laydown = Laydown.model_validate(_sanitize_payload(payload))
+            laydown = Laydown.model_validate(_sanitize_payload(payload, requirement=requirement))
             # 需求没写探测距离时清掉模型自填的值，避免把默认参数当成需求
             if not RADAR_RANGE_RE.search(requirement):
                 laydown.radar_range_km = None
@@ -722,9 +752,33 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
     # 机型同理：需求写“歼-20”却没有任何平台填 model=j20，渲染出来只是通用战斗机，
     # 雷达特征与包线全丢——这种“看起来生成了、实则没对上型号”的情况要早退
     declared_models = {platform.model for platform in laydown.platforms if platform.model}
+    if any(platform.model_mention for platform in laydown.platforms):
+        from afsim_lg.assets import default_catalog
+
+        catalog = default_catalog()
+        for platform in laydown.platforms:
+            if not platform.model_mention:
+                continue
+            res = catalog.resolve(platform.model_mention)
+            if res.profile is not None and res.profile.tier == "curated":
+                declared_models.add(res.profile.key)
+
+    def _model_as_facility(model) -> bool:
+        """型号后面紧跟“指挥型/雷达站”等设施词时，它是定语而不是飞机平台。"""
+        for alias in model.aliases:
+            match = re.search(re.escape(alias), requirement, re.IGNORECASE)
+            if match and any(
+                word in requirement[match.end() : match.end() + 8]
+                for word in ("指挥型", "指挥控制", "指挥中心", "地面型", "雷达站", "设施")
+            ):
+                return True
+        return False
+
     missing_models = [
         model for model in MODELS
-        if model_mentioned(requirement, model) and model.key not in declared_models
+        if model_mentioned(requirement, model)
+        and model.key not in declared_models
+        and not _model_as_facility(model)
     ]
     if missing_models:
         labels = "、".join(model.label for model in missing_models)
