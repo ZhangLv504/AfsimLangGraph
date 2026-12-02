@@ -9,7 +9,18 @@ from afsim_lg.laydown.build_ir.iads import (
     iads_globals,
     iads_platform_names,
 )
-from afsim_lg.laydown.build_ir.common import ARTILLERY_TABLES, MISSILE_WEAPON, MORTAR_TABLES, ROCKET_TABLES, SPACE_START_DATE, SPACE_START_TIME, artillery_table, mortar_table, rocket_table
+from afsim_lg.laydown.build_ir.common import (
+    ARTILLERY_TABLES,
+    MISSILE_WEAPON,
+    MORTAR_TABLES,
+    ROCKET_TABLES,
+    SPACE_START_DATE,
+    SPACE_START_TIME,
+    artillery_table,
+    mortar_table,
+    radar_antenna_pattern_name,
+    rocket_table,
+)
 
 
 def _missile_globals(equipment: set[str]) -> list[str]:
@@ -560,6 +571,37 @@ def _header(laydown: Laydown) -> list[str]:
         "",
     ]
 
+def _radar_beam_patterns(laydown: Laydown) -> list[str]:
+    """按雷达方位/俯仰波束宽度生成全局方向图并按名去重。"""
+    lines: list[str] = []
+    seen: set[str] = set()
+    for platform in laydown.platforms:
+        for item in platform.equipment:
+            if getattr(item, "family", str(item)) != "radar":
+                continue
+            params = getattr(item, "params", None) or {}
+            azimuth = params.get("azimuth_beamwidth_deg")
+            elevation = params.get("elevation_beamwidth_deg")
+            if not (azimuth and elevation):
+                continue
+            name = radar_antenna_pattern_name(float(azimuth), float(elevation))
+            if name in seen:
+                continue
+            seen.add(name)
+            lines += [
+                f"antenna_pattern {name}",
+                "   rectangular_pattern",
+                "      peak_gain 0 dB",
+                "      minimum_gain -20 dB",
+                f"      azimuth_beamwidth {float(azimuth):g} deg",
+                f"      elevation_beamwidth {float(elevation):g} deg",
+                "   end_rectangular_pattern",
+                "end_antenna_pattern",
+                "",
+            ]
+    return lines
+
+
 def _globals(laydown: Laydown) -> list[str]:
     """全局共享定义：信号特征、天线、数据链、通信组。"""
     # 平台没有通用签名：未引用 radar_signature 时引擎按默认（实测等效 1000 m^2）
@@ -586,6 +628,9 @@ def _globals(laydown: Laydown) -> list[str]:
         "   end_circular_pattern",
         "end_antenna_pattern",
         "",
+    ]
+    lines += _radar_beam_patterns(laydown)
+    lines += [
         "comm BASIC_COMM WSF_COMM_TRANSCEIVER",
         "end_comm",
         "",

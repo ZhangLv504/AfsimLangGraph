@@ -48,18 +48,21 @@ DEFAULT_ORBIT_INCL_DEG = 90.0
 
 
 class ComponentRef(str):
-    """按 family 兼容旧装备字符串，同时承载注册表变体与参数。"""
+    """按 family 兼容旧装备字符串，同时承载注册表变体、参数与多槽位名称。"""
 
     def __new__(
         cls,
         family: str,
         variant: str | None = None,
         params: Mapping[str, Any] | None = None,
+        slot: str | None = None,
     ):
         if family not in get_args(Equipment):
             raise ValueError(f"未知装备族：{family}")
         if variant is not None and (not isinstance(variant, str) or not variant):
             raise ValueError("variant 必须是非空字符串")
+        if slot is not None and (not isinstance(slot, str) or not slot):
+            raise ValueError("slot 必须是非空字符串")
         if params is not None and not isinstance(params, Mapping):
             raise ValueError("组件参数必须是对象")
         values = dict(params or {})
@@ -72,6 +75,7 @@ class ComponentRef(str):
         obj = super().__new__(cls, family)
         obj.variant = variant
         obj.params = values
+        obj.slot = slot
         return obj
 
     @property
@@ -90,6 +94,7 @@ class ComponentRef(str):
                     value.get("family"),
                     value.get("variant"),
                     value.get("params"),
+                    value.get("slot"),
                 )
             raise ValueError("装备必须是 family 字符串或 ComponentRef 对象")
 
@@ -106,6 +111,7 @@ class ComponentRef(str):
                         "family": {"type": "string", "enum": list(get_args(Equipment))},
                         "variant": {"type": "string"},
                         "params": {"type": "object"},
+                        "slot": {"type": "string"},
                     },
                     "required": ["family"],
                     "additionalProperties": False,
@@ -250,26 +256,46 @@ class PlatformSpec(BaseModel):
             item
             if isinstance(item, ComponentRef)
             else ComponentRef(
-                item.get("family"), item.get("variant"), item.get("params")
+                item.get("family"),
+                item.get("variant"),
+                item.get("params"),
+                item.get("slot"),
             )
             if isinstance(item, Mapping)
             else ComponentRef(item)
             for item in value
         ]
-        return list(dict.fromkeys(normalized))
+        # 同类多槽位：去重键要带 slot 与参数，避免第二路传感器被字符串相等折叠
+        unique = []
+        seen = set()
+        for item in normalized:
+            key = (
+                str(item),
+                getattr(item, "slot", None),
+                getattr(item, "variant", None),
+                json.dumps(getattr(item, "params", {}), ensure_ascii=False, sort_keys=True),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(item)
+        return unique
 
     @field_serializer("equipment")
     def serialize_equipment(self, value):
         result = []
         for item in value:
-            if isinstance(item, ComponentRef) and (item.variant or item.params):
-                result.append(
-                    {
-                        "family": item.family,
-                        "variant": item.variant,
-                        "params": item.params,
-                    }
-                )
+            if isinstance(item, ComponentRef) and (
+                item.variant or item.params or item.slot
+            ):
+                payload = {
+                    "family": item.family,
+                    "variant": item.variant,
+                    "params": item.params,
+                }
+                if item.slot:
+                    payload["slot"] = item.slot
+                result.append(payload)
             else:
                 result.append(str(item))
         return result

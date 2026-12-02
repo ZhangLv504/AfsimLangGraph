@@ -51,6 +51,7 @@ from afsim_lg.laydown.render import (
     _model_signature_name,
     _platform_instance,
     build_platform_component,
+    build_sensor_builds,
     render_type_name,
     instance_creation_sec,
     instance_names,
@@ -58,6 +59,7 @@ from afsim_lg.laydown.render import (
     mover_of,
     offset_route,
     resolve_routes,
+    sensor_spec_params,
     type_name,
 )
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
@@ -78,14 +80,6 @@ class Blueprint:
     ir: Scenario | None = None
 
 
-def _scene_radar_range(laydown: Laydown, platform: PlatformSpec) -> float | None:
-    """本平台的雷达探测距离：需求全局优先，其次机型指标，最后模板默认。"""
-    if laydown.radar_range_km:
-        return laydown.radar_range_km
-    model = model_by_key(platform.model)
-    return model.radar_range_km if model else None
-
-
 def _scene_weapon_range(platform: PlatformSpec) -> float:
     """交战门限（米）：与单文件链路共用弹种默认射程表。"""
     if platform.weapon_range_km:
@@ -95,32 +89,15 @@ def _scene_weapon_range(platform: PlatformSpec) -> float:
 
 def _component_for_slot(slot: str, platform: PlatformSpec, laydown: Laydown, controls=None) -> IRComponent:
     if slot in {"radar", "eoir", "esm", "jammer"}:
-        if slot == "radar":
-            params = {
-                "range_km": _scene_radar_range(laydown, platform),
-                "frequency_mhz": laydown.radar_frequency_mhz,
-                "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
-                "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
-            }
-            protected = ("reports_side", "initially_on") if controls is not None else ()
-        elif slot == "esm":
-            params = {
-                "frequency_mhz": laydown.radar_frequency_mhz,
-                "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
-            }
-            protected = ("reports_side",) if controls is not None else ()
-        elif slot == "jammer":
-            params = {
-                "frequency_mhz": laydown.radar_frequency_mhz,
-                "auto_start": platform.name
-                not in getattr(controls, "skip_static_jammer", frozenset()),
-            }
-            protected = ("auto_start",) if controls is not None else ()
-        else:
-            params = {}
-            protected = ()
+        defaults, overrides, protected = sensor_spec_params(
+            platform,
+            slot,
+            laydown.radar_frequency_mhz,
+            laydown.radar_range_km,
+            controls,
+        )
         return build_platform_component(
-            platform, slot, params, protected=protected
+            platform, slot, defaults, overrides=overrides, protected=protected
         ).component
     definition = get_component(slot)
     if slot == "track_proc":
@@ -207,6 +184,17 @@ def _mount_slot(
         }[slot]
         keyword = "sensor" if slot in {"radar", "eoir", "esm"} else "processor"
         return [f"   {keyword} {instance} {override.type_name}", f"   end_{keyword}"]
+    if slot in {"radar", "eoir", "esm", "jammer"}:
+        lines: list[str] = []
+        for built in build_sensor_builds(
+            platform,
+            slot,
+            laydown.radar_frequency_mhz,
+            laydown.radar_range_km,
+            controls,
+        ):
+            lines += collector(built.component)
+        return lines
     component = _component_for_slot(slot, platform, laydown, controls)
     return collector(component)
 

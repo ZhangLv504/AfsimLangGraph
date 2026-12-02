@@ -161,7 +161,12 @@ def test_f35a_c_level_alignment_and_degradation_report(catalog: PlatformCatalog)
     assert "constant 0.005 m^2" in main_txt
 
     assert report.slot_supported is SLOT_SUPPORTED
-    if not SLOT_SUPPORTED:
+    if SLOT_SUPPORTED:
+        assert "power 160 w" in main_txt
+        assert "antenna_pattern SEARCH_ANTENNA_B2P5X2P5" in main_txt
+        for slot in ("sensor eoir ", "sensor eoir_2 ", "sensor eoir_3 ", "sensor eoir_4 "):
+            assert slot in main_txt
+    else:
         # C 级降级：eoir 取探测距离最大的 eoir_3 (185.2 km)，跳过其余 eoir 槽位
         assert "eoir" in report.slots_skipped
         assert "eoir_3" not in report.slots_skipped["eoir"]

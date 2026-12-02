@@ -13,6 +13,7 @@ from afsim_lg.laydown.build_ir.common import (
     _route_with_profile,
     artillery_table,
     build_platform_component,
+    build_sensor_builds,
     default_fire_range_km,
     instance_names,
     mortar_table,
@@ -51,42 +52,11 @@ def _platform_type_block(
     lines.append("   end_mover")
     lines.append("")
 
-    if "radar" in platform.equipment:
-        # 探测距离优先级：需求全局 > 机型指标 > 模板默认 80 nm
-        lines += build_platform_component(
-            platform,
-            "radar",
-            {
-                "range_km": range_km or (model.radar_range_km if model else None),
-                "frequency_mhz": frequency_mhz,
-                "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
-                "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
-            },
-            protected=("reports_side", "initially_on") if controls is not None else (),
-        ).lines
-    if "eoir" in platform.equipment:
-        lines += build_platform_component(platform, "eoir", {}).lines
-    if "esm" in platform.equipment:
-        lines += build_platform_component(
-            platform,
-            "esm",
-            {
-                "frequency_mhz": frequency_mhz,
-                "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
-            },
-            protected=("reports_side",) if controls is not None else (),
-        ).lines
-    if "jammer" in platform.equipment:
-        lines += build_platform_component(
-            platform,
-            "jammer",
-            {
-                "frequency_mhz": frequency_mhz,
-                "auto_start": platform.name
-                not in getattr(controls, "skip_static_jammer", frozenset()),
-            },
-            protected=("auto_start",) if controls is not None else (),
-        ).lines
+    for family in ("radar", "eoir", "esm", "jammer"):
+        for build in build_sensor_builds(
+            platform, family, frequency_mhz, range_km, controls
+        ):
+            lines += build.lines
     # arm 优先：同一平台挂了反辐射弹时，shooter 必须先按 arm 组脚本
     fire_items = sorted(
         (item for item in FIRE_ITEMS if item in platform.equipment),

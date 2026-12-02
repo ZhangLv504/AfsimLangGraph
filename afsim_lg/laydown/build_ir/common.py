@@ -19,6 +19,15 @@ DEFAULT_RADAR_RANGE_NM = 80.0
 
 DEFAULT_RADAR_MAX_NM = 150.0
 
+
+def radar_antenna_pattern_name(azimuth_deg: float, elevation_deg: float) -> str:
+    """按波束宽度生成全局方向图名；同名在 globals 中只输出一份。"""
+
+    def _fmt(value: float) -> str:
+        return f"{value:g}".replace(".", "P")
+
+    return f"SEARCH_ANTENNA_B{_fmt(azimuth_deg)}X{_fmt(elevation_deg)}"
+
 DEFAULT_FIRE_GAP_SEC = 3.0
 
 DEFAULT_RELOAD_SEC = 15.0
@@ -677,31 +686,127 @@ def instance_creation_sec(platform: PlatformSpec, index: int) -> float:
     wave = index // instances_per_wave(platform)
     return platform.wave_start_sec + sum(wave_gaps(platform)[:wave])
 
-def component_ref(platform: PlatformSpec, family: str):
-    """取平台上的组件引用；旧字符串装备自动视为默认变体。"""
+def component_refs(platform: PlatformSpec, family: str) -> list:
+    """取平台上的同类全部组件引用；旧字符串装备自动视为默认变体。"""
     from afsim_lg.laydown.schema import ComponentRef
 
+    refs = []
     for item in platform.equipment:
         ref = item if isinstance(item, ComponentRef) else ComponentRef(item)
         if ref.family == family:
-            return ref
-    return None
+            refs.append(ref)
+    return refs
 
 
-def build_platform_component(
+def component_ref(platform: PlatformSpec, family: str):
+    """取平台上的首个同类组件引用；旧字符串装备自动视为默认变体。"""
+    refs = component_refs(platform, family)
+    return refs[0] if refs else None
+
+
+def asset_sensor_defaults(platform: PlatformSpec, family: str) -> dict:
+    """读取 `corpus` 资产的安全传感器默认参数，不覆盖审校机型且不透传高风险字段。
+
+    依据 B2 雷达探针结论：主线默认只读取 radar 的 `range_km` / `frequency_mhz`
+    与 esm/jammer 的 `frequency_mhz`，不透传未校核 `power_w` 与固定窄波束，
+    也不透传单位未核验的 `prf_hz` / `pulse_width_us`。
+    """
+    asset_key = getattr(platform, "asset_key", None)
+    if not asset_key or family not in {"radar", "esm", "jammer", "eoir"}:
+        return {}
+    from afsim_lg.assets import default_catalog
+
+    catalog = default_catalog()
+    if asset_key not in catalog:
+        return {}
+    profile = catalog.get(asset_key)
+    if profile.tier == "curated":
+        return {}
+    sensors = [sensor for sensor in profile.sensors if sensor.family == family]
+    if not sensors:
+        return {}
+    if family in {"radar", "esm", "jammer"}:
+        chosen = next(
+            (sensor for sensor in sensors if sensor.slot_id == family),
+            sensors[0],
+        )
+    else:
+        chosen = max(sensors, key=lambda item: (item.range_km or 0.0, item.slot_id))
+    defaults: dict = {}
+    if family == "radar":
+        if chosen.range_km is not None:
+            defaults["range_km"] = chosen.range_km
+        if chosen.frequency_mhz is not None:
+            defaults["frequency_mhz"] = chosen.frequency_mhz
+    elif family in {"esm", "jammer"} and chosen.frequency_mhz is not None:
+        defaults["frequency_mhz"] = chosen.frequency_mhz
+    return defaults
+
+
+def sensor_spec_params(
     platform: PlatformSpec,
     family: str,
+    frequency_mhz: float,
+    range_km: float | None,
+    controls=None,
+) -> tuple[dict, dict, tuple[str, ...]]:
+    """计算传感器的 `(defaults, overrides, protected)` 三层规格。
+
+    优先级固定为：行为保护字段 > 需求显式参数（overrides）> 显式 ComponentRef.params
+    > 资产库安全默认值 / 审校机型指标 > 组件注册表默认。
+    """
+    asset_defaults = asset_sensor_defaults(platform, family)
+    model = model_by_key(platform.model)
+    if family == "radar":
+        default_range = asset_defaults.get("range_km")
+        if default_range is None and model is not None:
+            default_range = model.radar_range_km
+        defaults = {
+            "range_km": default_range,
+            "frequency_mhz": asset_defaults.get("frequency_mhz", 9000.0),
+            "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+            "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
+        }
+        overrides: dict = {}
+        if range_km is not None:
+            overrides["range_km"] = range_km
+        if frequency_mhz != 9000.0:
+            overrides["frequency_mhz"] = frequency_mhz
+        protected = ("reports_side", "initially_on") if controls is not None else ()
+        return defaults, overrides, protected
+    if family == "esm":
+        defaults = {
+            "frequency_mhz": asset_defaults.get("frequency_mhz", 9000.0),
+            "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+        }
+        overrides = {"frequency_mhz": frequency_mhz} if frequency_mhz != 9000.0 else {}
+        protected = ("reports_side",) if controls is not None else ()
+        return defaults, overrides, protected
+    if family == "jammer":
+        defaults = {
+            "frequency_mhz": asset_defaults.get("frequency_mhz", 9000.0),
+            "auto_start": platform.name
+            not in getattr(controls, "skip_static_jammer", frozenset()),
+        }
+        overrides = {"frequency_mhz": frequency_mhz} if frequency_mhz != 9000.0 else {}
+        protected = ("auto_start",) if controls is not None else ()
+        return defaults, overrides, protected
+    return {}, {}, ()
+
+
+def build_component_from_ref(
+    platform: PlatformSpec,
+    family: str,
+    ref,
     params: dict,
     *,
+    overrides: dict | None = None,
     protected: tuple[str, ...] = (),
 ):
-    """按 ComponentRef 选择注册表变体；行为控制字段优先于显式参数。"""
+    """按指定 ComponentRef 构建组件：需求显式参数优先于组件自带参数。"""
     from afsim_lg.catalog import build as build_component
     from afsim_lg.catalog import default_for, get as get_component
 
-    ref = component_ref(platform, family)
-    if ref is None and not (family == "comm" and platform.commander):
-        raise KeyError(f"平台 {platform.name} 未装备 {family}")
     definition = (
         get_component(ref.variant)
         if ref is not None and ref.variant
@@ -714,22 +819,114 @@ def build_platform_component(
     values = dict(params)
     if ref is not None:
         values.update(ref.params)
+    if overrides:
+        values.update(overrides)
     for name in protected:
         if name in params:
             values[name] = params[name]
     return build_component(definition.key, values)
 
 
+def build_platform_component(
+    platform: PlatformSpec,
+    family: str,
+    params: dict,
+    *,
+    overrides: dict | None = None,
+    protected: tuple[str, ...] = (),
+):
+    """按 ComponentRef 选择注册表变体；需求显式与行为控制字段优先于显式参数。"""
+    ref = component_ref(platform, family)
+    if ref is None and not (family == "comm" and platform.commander):
+        raise KeyError(f"平台 {platform.name} 未装备 {family}")
+    return build_component_from_ref(
+        platform, family, ref, params, overrides=overrides, protected=protected
+    )
+
+
+def rename_sensor_build(build, name: str):
+    """把传感器块与蓝图挂载的实例名改成指定槽位名，复用同一组件定义。"""
+    from dataclasses import replace
+
+    def rename_head(line: str) -> str:
+        stripped = line.lstrip()
+        if not stripped.startswith("sensor "):
+            return line
+        indent = line[: len(line) - len(stripped)]
+        newline = "\n" if line.endswith("\n") else ""
+        parts = stripped.rstrip("\n").split()
+        if len(parts) < 2:
+            return line
+        parts[1] = name
+        return indent + " ".join(parts) + newline
+
+    lines = tuple(rename_head(line) for line in build.lines)
+    mounts = []
+    for mount in build.mounts:
+        parts = mount.split()
+        if len(parts) >= 2 and parts[0] == "sensor":
+            parts[1] = name
+            mounts.append(" ".join(parts))
+        else:
+            mounts.append(mount)
+    mounts_tuple = tuple(mounts)
+    component = (
+        replace(build.component, mounts=mounts_tuple)
+        if build.component is not None
+        else None
+    )
+    return replace(build, component=component, lines=lines, mounts=mounts_tuple)
+
+
+def build_sensor_builds(
+    platform: PlatformSpec,
+    family: str,
+    frequency_mhz: float,
+    range_km: float | None,
+    controls=None,
+) -> list:
+    """按统一规格优先级与多槽位规则构建同族全部传感器组件。"""
+    defaults, overrides, protected = sensor_spec_params(
+        platform, family, frequency_mhz, range_km, controls
+    )
+    refs = component_refs(platform, family)
+    if not refs:
+        return []
+    if family == "jammer":
+        refs = refs[:1]
+    builds = []
+    used_names: set[str] = set()
+    for index, ref in enumerate(refs):
+        build = build_component_from_ref(
+            platform, family, ref, defaults, overrides=overrides, protected=protected
+        )
+        slot_name = getattr(ref, "slot", None)
+        if slot_name or len(refs) > 1:
+            if slot_name and slot_name not in used_names:
+                target = slot_name
+            elif index == 0 and family not in used_names:
+                target = family
+            else:
+                target = f"{family}_{index + 1}"
+            used_names.add(target)
+            build = rename_sensor_build(build, target)
+        builds.append(build)
+    return builds
+
+
 def _explicit_component_suffix(platform: PlatformSpec) -> str:
-    """显式变体或参数必须进入类型名，避免不同组件体共用类型。"""
+    """显式变体、参数或槽位名必须进入类型名，避免不同组件体共用类型。"""
     explicit = [
         {
             "family": str(item),
             "variant": getattr(item, "variant", None),
             "params": getattr(item, "params", {}),
+            "slot": getattr(item, "slot", None),
         }
         for item in platform.equipment
-        if getattr(item, "variant", None) or getattr(item, "params", None)
+        if getattr(item, "variant", None)
+        or getattr(item, "params", None)
+        or getattr(item, "slot", None)
     ]
     if not explicit:
         return ""
@@ -760,6 +957,10 @@ def type_name(platform: PlatformSpec) -> str:
     model = model_by_key(platform.model)
     if model:
         scope += f"_{model.key.upper()}"
+    elif getattr(platform, "asset_key", None):
+        # 不同语料资产带着不同的传感器规格，类型名必须隔离以免误合并
+        digest = hashlib.sha256(str(platform.asset_key).encode("utf-8")).hexdigest()[:8].upper()
+        scope += f"_A{digest}"
     name = f"{scope}_{_equipment_key(platform)}"
     name += _explicit_component_suffix(platform)
     if platform.domain == "space":
