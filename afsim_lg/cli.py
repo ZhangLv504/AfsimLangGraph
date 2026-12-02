@@ -56,6 +56,18 @@ def _laydown_summary(report: dict, explain: bool = False) -> dict:
     return summary
 
 
+def _split_values(values: list[str] | None) -> list[str]:
+    """拆开可重复的逗号分隔参数，保留顺序并去掉空白项。"""
+    if not values:
+        return []
+    return [
+        item.strip()
+        for value in values
+        for item in value.split(",")
+        if item.strip()
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     """解析子命令并执行。
 
@@ -97,6 +109,35 @@ def main(argv: list[str] | None = None) -> int:
     )
     probe.add_argument("--out", help="产物目录，相对路径按项目根解析")
     probe.add_argument("--timeout", type=float, default=600.0, help="mission.exe 超时秒数")
+
+    asset_parser = sub.add_parser(
+        "asset", help="统一资产库 → AFSIM 想定（main.txt + 降级报告）"
+    )
+    asset_parser.add_argument(
+        "--ids", action="append", help="精确主键或 corpus_id，可重复、可逗号分隔"
+    )
+    asset_parser.add_argument(
+        "--names", action="append", help="型号名/中文简称，可重复、可逗号分隔"
+    )
+    asset_parser.add_argument(
+        "--side", default="blue", choices=["red", "blue", "green", "white"]
+    )
+    asset_parser.add_argument("--scenario", default="asset")
+    asset_parser.add_argument("--duration", type=float, default=300.0)
+    asset_parser.add_argument("--out", help="产物目录，相对路径按项目根解析")
+    asset_parser.add_argument(
+        "--list", action="store_true", dest="list_catalog", help="只列资产库摘要"
+    )
+
+    asset_batch_parser = sub.add_parser(
+        "asset-batch", help="按角色抽样生成统一资产库批量基线（main.txt + IR 校验）"
+    )
+    asset_batch_parser.add_argument("--per-role", type=int, default=3)
+    asset_batch_parser.add_argument(
+        "--side", default="blue", choices=["red", "blue", "green", "white"]
+    )
+    asset_batch_parser.add_argument("--duration", type=float, default=300.0)
+    asset_batch_parser.add_argument("--out", help="产物目录，相对路径按项目根解析")
 
     laydown_parser = sub.add_parser(
         "laydown", help="自然语言需求 → 兵力部署态想定（模板渲染）"
@@ -235,6 +276,88 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2, ensure_ascii=False))
         # 未命中说明模板退化了，和 mission 报错一样值得让 CI 红
         return 0 if report["ok"] and report["hit"] else 1
+    if args.command == "asset":
+        from afsim_lg.assets import PlatformCatalog
+        from afsim_lg.assets.render_bridge import build_asset_scenario, select_profiles
+
+        catalog = PlatformCatalog.load()
+        if args.list_catalog:
+            print(json.dumps(catalog.summary(), indent=2, ensure_ascii=False))
+            return 0
+        if args.duration <= 0:
+            print("--duration 必须大于 0", file=sys.stderr)
+            return 2
+        try:
+            profiles, issues, matches = select_profiles(
+                catalog,
+                ids=tuple(_split_values(args.ids)),
+                names=tuple(_split_values(args.names)),
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if issues:
+            print(
+                json.dumps(
+                    {"selection": [issue.as_dict() for issue in issues]},
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                file=sys.stderr,
+            )
+            return 2
+        built = build_asset_scenario(
+            profiles,
+            side=args.side,
+            scenario=args.scenario,
+            duration_sec=args.duration,
+            queries=matches,
+        )
+        out = Path(args.out) if args.out else get_settings().runs_dir / args.scenario
+        if not out.is_absolute():
+            out = get_settings().project_root / out
+        written = built.write(out)
+        print(
+            json.dumps(
+                {**built.report["summary"], "out": str(out), "files": written},
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    if args.command == "asset-batch":
+        from afsim_lg.assets import PlatformCatalog
+        from afsim_lg.assets.render_bridge import run_asset_baseline, write_asset_baseline
+
+        if args.per_role < 1:
+            print("--per-role 必须大于 0", file=sys.stderr)
+            return 2
+        if args.duration <= 0:
+            print("--duration 必须大于 0", file=sys.stderr)
+            return 2
+        catalog = PlatformCatalog.load()
+        baseline = run_asset_baseline(
+            catalog,
+            per_role=args.per_role,
+            side=args.side,
+            duration_sec=args.duration,
+        )
+        out = (
+            Path(args.out)
+            if args.out
+            else get_settings().runs_dir / "asset-baseline"
+        )
+        if not out.is_absolute():
+            out = get_settings().project_root / out
+        written = write_asset_baseline(baseline, out)
+        print(
+            json.dumps(
+                {**baseline.summary, "out": str(out), "files": written},
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0 if baseline.summary["totals"].get("ir_errors", 0) == 0 else 1
     return 2
 
 
