@@ -20,6 +20,11 @@ from afsim_lg.laydown.render import (
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 
 SIDE_WORDS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
+SIDE_TERMS = {
+    **{word: side for side, word in SIDE_WORDS.items()},
+    "我方": "red",
+    "敌方": "blue",
+}
 FIRE_EQUIPMENT = (
     "aam", "sam", "gun", "artillery", "rocket", "mortar", "spaa", "atgm", "arm", "tbm"
 )
@@ -32,7 +37,7 @@ NAVAL_ROLES = frozenset(
 
 def _side_before(requirement: str, position: int) -> str | None:
     sentence = re.split(r"[；;。]", requirement[:position])[-1]
-    hits = [(sentence.rfind(word), side) for side, word in SIDE_WORDS.items() if word in sentence]
+    hits = [(sentence.rfind(word), side) for word, side in SIDE_TERMS.items() if word in sentence]
     return max(hits)[1] if hits else None
 
 

@@ -9,12 +9,14 @@ from afsim_lg.laydown.schema import Laydown
 def _tactic_side(requirement: str, index: int) -> str | None:
     """取战术短语之前最近声明的阵营；没有明确阵营时不猜。"""
     prefix = requirement[:index]
-    matches = list(re.finditer(r"(红方|蓝方|绿方|白方)", prefix))
+    matches = list(re.finditer(r"(红方|我方|蓝方|敌方|绿方|白方)", prefix))
     if not matches:
         return None
     return {
         "红方": "red",
+        "我方": "red",
         "蓝方": "blue",
+        "敌方": "blue",
         "绿方": "green",
         "白方": "white",
     }[matches[-1].group(1)]

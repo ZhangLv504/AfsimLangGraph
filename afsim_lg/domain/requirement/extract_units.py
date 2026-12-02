@@ -13,6 +13,7 @@ from afsim_lg.domain.requirement.model import (
 )
 from afsim_lg.domain.requirement.raw import (
     ROLE_COUNT_EXCLUDES,
+    SIDE_TERMS,
     _MODEL_COUNT_PATTERNS,
     _ROLE_COUNT_PATTERNS,
     _side_before,
@@ -84,10 +85,14 @@ def _number(text: str) -> int:
 
 
 def _alias_match(quote: str, alias: str) -> re.Match | None:
+    escaped = re.escape(alias)
     if alias.isascii():
-        pattern = rf"(?<![A-Za-z0-9-]){re.escape(alias)}(?![A-Za-z0-9-])"
+        pattern = rf"(?<![A-Za-z0-9-]){escaped}(?![A-Za-z0-9-])"
         return re.search(pattern, quote, re.IGNORECASE)
-    return re.search(re.escape(alias), quote)
+    # 混合中文与字母数字（如 轰-6K、歼-16D）需忽略大小写并锁住尾部 ASCII 边界
+    if alias and alias[-1].isascii() and alias[-1].isalnum():
+        return re.search(rf"{escaped}(?![A-Za-z0-9-])", quote, re.IGNORECASE)
+    return re.search(escaped, quote, re.IGNORECASE)
 
 
 def _longest_alias(quote: str, aliases) -> str | None:
@@ -120,7 +125,8 @@ def _role_words(quote: str, role_key: str) -> tuple[str, str | None]:
         word = _longest_alias(quote, ("防空导弹营", "防空营"))
         if word is None:
             raise ValueError(f"quote 中没有防空营：{quote}")
-        if _mentioned_roles(quote) != {role_key}:
+        # 允许“红旗-9B防空导弹营”这类带 sam_site 型号前置修饰的编制短语
+        if _mentioned_roles(quote) - {"sam_site"} != {role_key}:
             raise ValueError(f"sam_battalion quote 不得夹带其他平台角色：{quote}")
         return word, None
     if role_key == "battalion":
@@ -215,18 +221,16 @@ def _side_entry(
 def _sides(
     raw: str, quote: str, start: int, end: int, *, allow_adjacent: bool = False
 ) -> list[tuple[str, SourceRef]]:
-    side_words = (
-        ("red", "红方"),
-        ("blue", "蓝方"),
-        ("green", "绿方"),
-        ("white", "白方"),
-    )
-    present = [(side, word) for side, word in side_words if word in quote]
-    if len(present) == 2:
+    present = [(side, word) for word, side in SIDE_TERMS.items() if word in quote]
+    unique_sides = {side for side, _ in present}
+    if len(unique_sides) == 2:
         if "各" not in quote:
             raise ValueError(f"同一 quote 含两个阵营但没有“各”：{quote}")
-        return [_side_entry(raw, side, word, start, end) for side, word in present]
-    if len(present) == 1:
+        first: dict[str, str] = {}
+        for side, word in present:
+            first.setdefault(side, word)
+        return [_side_entry(raw, side, word, start, end) for side, word in first.items()]
+    if len(unique_sides) == 1:
         side, word = present[0]
         return [_side_entry(raw, side, word, start, end)]
     side_start = _last_side_start(raw, start)
@@ -238,14 +242,13 @@ def _sides(
         word in quote[:4] for word in ambiguous
     ):
         raise ValueError(f"quote 没有侧别且含歧义指代，不能继承：{quote}")
-    segment_sides = [
-        (side, word)
-        for side, word in side_words
-        if word in raw[side_start:end]
-    ]
-    if len(segment_sides) != 1:
+    segment: dict[str, str] = {}
+    for word, side in SIDE_TERMS.items():
+        if word in raw[side_start:end]:
+            segment.setdefault(side, word)
+    if len(segment) != 1:
         raise ValueError(f"quote 没有侧别且前方出现多个阵营，不能继承：{quote}")
-    side, word = segment_sides[0]
+    side, word = next(iter(segment.items()))
     return [_side_entry(raw, side, word, side_start, end)]
 
 
@@ -266,7 +269,7 @@ def _last_side_start(raw: str, before: int) -> int | None:
     sentence_start = max(raw.rfind(mark, 0, before) for mark in ("；", ";", "。"))
     candidates = [
         raw.rfind(word, sentence_start + 1, before)
-        for word in ("红方", "蓝方", "绿方", "白方")
+        for word in SIDE_TERMS
     ]
     positions = [position for position in candidates if position >= 0]
     return max(positions) if positions else None
@@ -344,7 +347,7 @@ def _build_units(
         quote = item.quote.strip()
         found = _find_source(requirement, quote, cursor)
         if found is None:
-            for word in ("红方", "蓝方", "绿方", "白方"):
+            for word in SIDE_TERMS:
                 if quote.startswith(word):
                     trimmed = quote[len(word) :].lstrip()
                     found = _find_source(requirement, trimmed, cursor)
@@ -424,14 +427,11 @@ def _build_units(
                 )
             )
         cursor = end
-    for side, word in (
-        ("red", "红方"),
-        ("blue", "蓝方"),
-        ("green", "绿方"),
-        ("white", "白方"),
-    ):
-        if word in requirement and not any(unit.side == side for unit in units):
-            raise ValueError(f"需求提到{word}，但 units 里没有该阵营的平台")
+    for side in ("red", "blue", "green", "white"):
+        words = [word for word, owner in SIDE_TERMS.items() if owner == side]
+        hit = next((word for word in words if word in requirement), None)
+        if hit and not any(unit.side == side for unit in units):
+            raise ValueError(f"需求提到{hit}，但 units 里没有该阵营的平台")
     return _mark_commanders(requirement, units)
 
 
@@ -502,7 +502,7 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
                 if re.match(r"\s*(?:营|连|旅|团|批)", requirement[match.end() :]):
                     continue
                 candidates.append((match.start(), match.end(), 2, role.key, match.group(0)))
-    side_pattern = r"(?:红方|蓝方|绿方|白方)"
+    side_pattern = r"(?:红方|我方|蓝方|敌方|绿方|白方)"
     for role in ROLES:
         for alias in role.aliases:
             if alias.isascii():
@@ -548,11 +548,41 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
                 lead = requirement[max(0, match.start() - 8) : match.start()]
                 if any(word in lead for word in ROLE_COUNT_EXCLUDES):
                     continue
-                if _side_before(requirement, match.start()):
-                    candidates.append((match.start(), match.end(), 0, role.key, match.group(0)))
+                start = match.start()
+                wider = requirement[max(0, start - 20) : start]
+                counted = re.search(
+                    r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)",
+                    wider,
+                )
+                if counted:
+                    # 数量词与角色词之间不能夹着另一个平台或分隔标点，避免跨单位借用数量
+                    gap = wider[counted.end() :]
+                    if not _mentioned_roles(gap) and not re.search(
+                        r"[，。；;、和与及]", gap
+                    ):
+                        start = max(0, start - 20) + counted.start()
+                if _side_before(requirement, start):
+                    candidates.append(
+                        (start, match.end(), 0, role.key, requirement[start : match.end()])
+                    )
     if any(priority == 1 for _, _, priority, _, _ in candidates):
         candidates = [item for item in candidates if item[3] != "battalion"]
     candidates.sort(key=lambda item: (item[0], -item[2], -(item[1] - item[0])))
+    # 同一角色的相邻别名（如“卡车后勤运输车”）合并为单个单位，避免拆成两台
+    merged: list[tuple[int, int, int, str, str]] = []
+    for candidate in candidates:
+        if merged:
+            previous = merged[-1]
+            gap = requirement[previous[1] : candidate[0]]
+            if (
+                candidate[3] == previous[3]
+                and 0 <= candidate[0] - previous[1] <= 2
+                and not _mentioned_roles(gap)
+                and not re.search(r"\d", gap)
+            ):
+                continue
+        merged.append(candidate)
+    candidates = merged
     kept: list[tuple[int, int, int, str, str]] = []
     for candidate in candidates:
         start, end, _, _, _ = candidate

@@ -4,7 +4,7 @@
     {
       "key": "j20",
       "label": "歼-20",
-      "aliases": ["歼20", "歼-20", "威龙", "j20", "j-20"],
+      "aliases": ["歼20", "歼-20", "歼20a", "歼-20a", "威龙", "j20", "j-20", "j20a", "j-20a"],
       "domain": "air",
       "role_key": "fighter",
       "corpus_id": "j_20a_mighty_dragon",
@@ -12,7 +12,8 @@
       "radar_range_km": 200.0,
       "alt_m": [5000.0, 18000.0],
       "speed_kts": [350.0, 1300.0],
-      "default_equipment": ["esm"]
+      "default_equipment": ["esm"],
+      "in_prompt": true
     },
     {
       "key": "j16",
@@ -25,7 +26,8 @@
       "radar_range_km": 150.0,
       "alt_m": [3000.0, 18000.0],
       "speed_kts": [300.0, 1300.0],
-      "default_equipment": ["esm"]
+      "default_equipment": ["esm"],
+      "in_prompt": true
     },
     {
       "key": "j10c",
@@ -38,12 +40,16 @@
       "radar_range_km": 130.0,
       "alt_m": [3000.0, 18000.0],
       "speed_kts": [300.0, 1200.0],
-      "default_equipment": []
+      "default_equipment": [],
+      "in_prompt": true
     },
     {
       "key": "kj500",
       "label": "空警-500",
-      "aliases": ["空警500", "空警-500", "kj500", "kj-500"],
+      "aliases": [
+        "空警500", "空警-500", "空警500a", "空警-500a", "空警500h", "空警-500h",
+        "kj500", "kj-500", "kj500a", "kj-500a", "kj500h", "kj-500h"
+      ],
       "domain": "air",
       "role_key": "awacs",
       "corpus_id": "kj_500_cub_gx9",
@@ -51,7 +57,8 @@
       "radar_range_km": 350.0,
       "alt_m": [7000.0, 10400.0],
       "speed_kts": [300.0, 480.0],
-      "default_equipment": ["esm"]
+      "default_equipment": ["esm"],
+      "in_prompt": true
     },
     {
       "key": "wl2",
@@ -64,7 +71,8 @@
       "radar_range_km": 50.0,
       "alt_m": [3000.0, 9000.0],
       "speed_kts": [110.0, 200.0],
-      "default_equipment": ["eoir", "comm"]
+      "default_equipment": ["eoir", "comm"],
+      "in_prompt": true
     },
     {
       "key": "f35a",
@@ -77,7 +85,8 @@
       "radar_range_km": 150.0,
       "alt_m": [3000.0, 15000.0],
       "speed_kts": [350.0, 700.0],
-      "default_equipment": ["eoir", "esm"]
+      "default_equipment": ["eoir", "esm"],
+      "in_prompt": true
     },
     {
       "key": "f22a",
@@ -90,7 +99,8 @@
       "radar_range_km": 210.0,
       "alt_m": [5000.0, 19800.0],
       "speed_kts": [350.0, 1300.0],
-      "default_equipment": []
+      "default_equipment": [],
+      "in_prompt": true
     },
     {
       "key": "f15e",
@@ -103,7 +113,8 @@
       "radar_range_km": 160.0,
       "alt_m": [3000.0, 18000.0],
       "speed_kts": [350.0, 1400.0],
-      "default_equipment": []
+      "default_equipment": [],
+      "in_prompt": true
     },
     {
       "key": "e2d",
@@ -116,7 +127,8 @@
       "radar_range_km": 300.0,
       "alt_m": [7000.0, 10500.0],
       "speed_kts": [250.0, 350.0],
-      "default_equipment": ["esm"]
+      "default_equipment": ["esm"],
+      "in_prompt": true
     },
     {
       "key": "mq9",
@@ -129,7 +141,8 @@
       "radar_range_km": 60.0,
       "alt_m": [3000.0, 15000.0],
       "speed_kts": [150.0, 240.0],
-      "default_equipment": ["eoir", "comm"]
+      "default_equipment": ["eoir", "comm"],
+      "in_prompt": true
     },
     {
       "key": "hy6",
@@ -142,7 +155,8 @@
       "radar_range_km": 120.0,
       "alt_m": [6000.0, 12000.0],
       "speed_kts": [300.0, 480.0],
-      "default_equipment": []
+      "default_equipment": [],
+      "in_prompt": true
     },
     {
       "key": "kc135r",
@@ -155,7 +169,8 @@
       "radar_range_km": 130.0,
       "alt_m": [6000.0, 12000.0],
       "speed_kts": [300.0, 500.0],
-      "default_equipment": []
+      "default_equipment": [],
+      "in_prompt": true
     },
     {
       "key": "kc46a",
@@ -168,7 +183,8 @@
       "radar_range_km": 150.0,
       "alt_m": [6000.0, 12500.0],
       "speed_kts": [300.0, 520.0],
-      "default_equipment": []
+      "default_equipment": [],
+      "in_prompt": true
     },
     {
       "key": "z9",
@@ -181,7 +197,8 @@
       "radar_range_km": 40.0,
       "alt_m": [30.0, 3000.0],
       "speed_kts": [0.0, 160.0],
-      "default_equipment": ["eoir"]
+      "default_equipment": ["eoir"],
+      "in_prompt": true
     },
     {
       "key": "z10",
@@ -194,7 +211,8 @@
       "radar_range_km": 30.0,
       "alt_m": [30.0, 3000.0],
       "speed_kts": [0.0, 170.0],
-      "default_equipment": ["eoir"]
+      "default_equipment": ["eoir"],
+      "in_prompt": true
     },
     {
       "key": "z20",
@@ -207,7 +225,8 @@
       "radar_range_km": 40.0,
       "alt_m": [30.0, 4000.0],
       "speed_kts": [0.0, 180.0],
-      "default_equipment": []
+      "default_equipment": [],
+      "in_prompt": true
     },
     {
       "key": "ah64e",
@@ -220,7 +239,8 @@
       "radar_range_km": 30.0,
       "alt_m": [30.0, 3000.0],
       "speed_kts": [0.0, 160.0],
-      "default_equipment": ["eoir"]
+      "default_equipment": ["eoir"],
+      "in_prompt": true
     },
     {
       "key": "mi17",
@@ -233,7 +253,8 @@
       "radar_range_km": 30.0,
       "alt_m": [30.0, 4000.0],
       "speed_kts": [0.0, 150.0],
-      "default_equipment": []
+      "default_equipment": [],
+      "in_prompt": true
     },
     {
       "key": "type815a",
@@ -246,7 +267,596 @@
       "radar_range_km": null,
       "alt_m": null,
       "speed_kts": null,
-      "default_equipment": ["esm", "eoir"]
+      "default_equipment": ["esm", "eoir"],
+      "in_prompt": true
+    },
+    {
+      "key": "j15",
+      "label": "歼-15",
+      "aliases": ["歼15", "歼-15", "歼15t", "歼-15t", "飞鲨", "j15", "j-15", "j15t", "j-15t"],
+      "domain": "air",
+      "role_key": "fighter",
+      "corpus_id": "j_15_flying_shark_su_33_copy",
+      "radar_rcs_m2": 4.0,
+      "radar_range_km": 150.0,
+      "alt_m": [3000.0, 18000.0],
+      "speed_kts": [300.0, 1200.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "j16d",
+      "label": "歼-16D",
+      "aliases": ["歼16d", "歼-16d", "j16d", "j-16d"],
+      "domain": "air",
+      "role_key": "ew_aircraft",
+      "corpus_id": "j_16d_roaring_wolf",
+      "radar_rcs_m2": 3.5,
+      "radar_range_km": 150.0,
+      "alt_m": [3000.0, 16000.0],
+      "speed_kts": [300.0, 1100.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "j11b",
+      "label": "歼-11B",
+      "aliases": ["歼11b", "歼-11b", "歼11bg", "歼-11bg", "j11b", "j-11b", "j11bg", "j-11bg"],
+      "domain": "air",
+      "role_key": "fighter",
+      "corpus_id": "j_11b_flanker_b_su_27sk_copy",
+      "radar_rcs_m2": 4.0,
+      "radar_range_km": 140.0,
+      "alt_m": [3000.0, 18000.0],
+      "speed_kts": [300.0, 1250.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "h6k",
+      "label": "轰-6K",
+      "aliases": ["轰6k", "轰-6k", "轰6n", "轰-6n", "h6k", "h-6k", "h6n", "h-6n"],
+      "domain": "air",
+      "role_key": "bomber",
+      "corpus_id": "h_6k_badger",
+      "radar_rcs_m2": 30.0,
+      "radar_range_km": 180.0,
+      "alt_m": [5000.0, 13000.0],
+      "speed_kts": [300.0, 560.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "yy20a",
+      "label": "运油-20A",
+      "aliases": ["运油20", "运油-20", "运油20a", "运油-20a", "yy20", "yy-20", "yy20a", "yy-20a", "y20u", "y-20u"],
+      "domain": "air",
+      "role_key": "tanker",
+      "corpus_id": "y_20u_kunpeng",
+      "radar_rcs_m2": 70.0,
+      "radar_range_km": 140.0,
+      "alt_m": [6000.0, 13000.0],
+      "speed_kts": [300.0, 500.0],
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "kj2000",
+      "label": "空警-2000",
+      "aliases": ["空警2000", "空警-2000", "kj2000", "kj-2000"],
+      "domain": "air",
+      "role_key": "awacs",
+      "corpus_id": "kj_2000_mainring_a_50",
+      "radar_rcs_m2": 80.0,
+      "radar_range_km": 400.0,
+      "alt_m": [7000.0, 11000.0],
+      "speed_kts": [300.0, 480.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "kj600",
+      "label": "空警-600",
+      "aliases": ["空警600", "空警-600", "kj600", "kj-600"],
+      "domain": "air",
+      "role_key": "awacs",
+      "corpus_id": "kj_600",
+      "radar_rcs_m2": 40.0,
+      "radar_range_km": 320.0,
+      "alt_m": [6000.0, 10500.0],
+      "speed_kts": [240.0, 360.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "wz7",
+      "label": "无侦-7",
+      "aliases": ["无侦7", "无侦-7", "翔龙", "wz7", "wz-7"],
+      "domain": "air",
+      "role_key": "uav",
+      "corpus_id": "wz_7_soar_dragon_uav",
+      "radar_rcs_m2": 1.0,
+      "radar_range_km": 120.0,
+      "alt_m": [8000.0, 18000.0],
+      "speed_kts": [250.0, 420.0],
+      "default_equipment": ["esm", "comm"],
+      "in_prompt": false
+    },
+    {
+      "key": "type001",
+      "label": "001型航空母舰",
+      "aliases": ["001型", "辽宁舰", "type001", "cv-16", "cv16"],
+      "domain": "surface",
+      "role_key": "carrier",
+      "corpus_id": "16_liaoning_type_001_kuznetsov",
+      "radar_rcs_m2": 15000.0,
+      "radar_range_km": 350.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "type002",
+      "label": "002型航空母舰",
+      "aliases": ["002型", "山东舰", "type002", "cv-17", "cv17"],
+      "domain": "surface",
+      "role_key": "carrier",
+      "corpus_id": "17_shandong_type_002_kuznetsov_mod",
+      "radar_rcs_m2": 15000.0,
+      "radar_range_km": 350.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "type003",
+      "label": "003型航空母舰",
+      "aliases": ["003型", "福建舰", "type003", "cv-18", "cv18"],
+      "domain": "surface",
+      "role_key": "carrier",
+      "corpus_id": "18_fujian_type_003",
+      "radar_rcs_m2": 18000.0,
+      "radar_range_km": 380.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "type075",
+      "label": "075型两栖攻击舰",
+      "aliases": ["075型", "type075", "075两栖攻击舰"],
+      "domain": "surface",
+      "role_key": "amphibious",
+      "corpus_id": "type_075_yushen_31_hainan",
+      "radar_rcs_m2": 8000.0,
+      "radar_range_km": 260.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "type052d",
+      "label": "052D型驱逐舰",
+      "aliases": ["052d", "052dl", "052d型", "type052d", "type052dl"],
+      "domain": "surface",
+      "role_key": "destroyer",
+      "corpus_id": "type_052d_luyang_iii_173_changsha",
+      "radar_rcs_m2": 1200.0,
+      "radar_range_km": 320.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "type054a",
+      "label": "054A型护卫舰",
+      "aliases": ["054a", "054a型", "type054a"],
+      "domain": "surface",
+      "role_key": "frigate",
+      "corpus_id": "type_054a_jiangkai_ii_530_xuzhou",
+      "radar_rcs_m2": 600.0,
+      "radar_range_km": 220.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "type039a",
+      "label": "039A型常规潜艇",
+      "aliases": ["039a", "039b", "039c", "039型", "type039a", "type039b", "type039c"],
+      "domain": "subsurface",
+      "role_key": "submarine",
+      "corpus_id": "type_039a_yuan",
+      "radar_rcs_m2": null,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "type093",
+      "label": "093型攻击核潜艇",
+      "aliases": ["093型", "093a", "093b", "type093", "type093a", "type093b"],
+      "domain": "subsurface",
+      "role_key": "submarine",
+      "corpus_id": "type_093_shang_i",
+      "radar_rcs_m2": null,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "ztz99a",
+      "label": "99A主战坦克",
+      "aliases": ["99a", "99a坦克", "99a式", "ztz99a", "ztz-99a", "type99a"],
+      "domain": "ground",
+      "role_key": "tank",
+      "corpus_id": "ztz_99a1",
+      "radar_rcs_m2": 15.0,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "ztq15",
+      "label": "15式轻型坦克",
+      "aliases": ["15式", "15式轻坦", "15式轻型坦克", "ztq15", "ztq-15"],
+      "domain": "ground",
+      "role_key": "tank",
+      "corpus_id": "ztq_15",
+      "radar_rcs_m2": 12.0,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "hq9b",
+      "label": "红旗-9B防空系统",
+      "aliases": ["红旗9b", "红旗-9b", "红旗9", "红旗-9", "hq9b", "hq-9b", "hq9", "hq-9"],
+      "domain": "ground",
+      "role_key": "sam_site",
+      "corpus_id": "mobile_sam_bn_hq_9b",
+      "radar_rcs_m2": 25.0,
+      "radar_range_km": 300.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "hq16b",
+      "label": "红旗-16B防空系统",
+      "aliases": ["红旗16b", "红旗-16b", "红旗16", "红旗-16", "hq16b", "hq-16b", "hq16", "hq-16"],
+      "domain": "ground",
+      "role_key": "sam_site",
+      "corpus_id": "mobile_sam_bty_hq_16b",
+      "radar_rcs_m2": 20.0,
+      "radar_range_km": 140.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "df17",
+      "label": "东风-17弹道导弹发射车",
+      "aliases": ["东风17", "东风-17", "df17", "df-17"],
+      "domain": "ground",
+      "role_key": "tbm_launcher",
+      "corpus_id": "mobile_ssm_bn_df_17_tel_conventional",
+      "radar_rcs_m2": 20.0,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "df21d",
+      "label": "东风-21D反舰弹道导弹发射车",
+      "aliases": ["东风21d", "东风-21d", "东风21", "东风-21", "df21d", "df-21d", "df21", "df-21"],
+      "domain": "ground",
+      "role_key": "tbm_launcher",
+      "corpus_id": "mobile_ssm_bn_df_21d_css_5_mod_5_asbm_tel",
+      "radar_rcs_m2": 25.0,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "df26",
+      "label": "东风-26弹道导弹发射车",
+      "aliases": ["东风26", "东风-26", "东风26d", "东风-26d", "df26", "df-26", "df26d", "df-26d"],
+      "domain": "ground",
+      "role_key": "tbm_launcher",
+      "corpus_id": "mobile_ssm_bn_df_26d_asbm_tel",
+      "radar_rcs_m2": 25.0,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "yaogan",
+      "label": "遥感卫星",
+      "aliases": ["遥感卫星", "遥感系列", "yaogan"],
+      "domain": "space",
+      "role_key": "recon_satellite",
+      "corpus_id": "sat_yaogan",
+      "radar_rcs_m2": null,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "sbirs",
+      "label": "SBIRS天基红外预警卫星",
+      "aliases": ["sbirs", "天基红外系统"],
+      "domain": "space",
+      "role_key": "recon_satellite",
+      "corpus_id": "sat_sbirs",
+      "radar_rcs_m2": null,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "f35c",
+      "label": "F-35C",
+      "aliases": ["f35c", "f-35c"],
+      "domain": "air",
+      "role_key": "fighter",
+      "corpus_id": "f_35c_lightning_ii",
+      "radar_rcs_m2": 0.005,
+      "radar_range_km": 150.0,
+      "alt_m": [3000.0, 15000.0],
+      "speed_kts": [350.0, 700.0],
+      "default_equipment": ["eoir", "esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "f15ex",
+      "label": "F-15EX",
+      "aliases": ["f15ex", "f-15ex"],
+      "domain": "air",
+      "role_key": "fighter",
+      "corpus_id": "f_15ex_eagle_ii",
+      "radar_rcs_m2": 5.0,
+      "radar_range_km": 180.0,
+      "alt_m": [3000.0, 18000.0],
+      "speed_kts": [350.0, 1400.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "fa18e",
+      "label": "F/A-18E/F超级大黄蜂",
+      "aliases": ["fa18e", "f/a-18e", "fa-18e", "fa18f", "f/a-18f", "fa-18f", "超级大黄蜂"],
+      "domain": "air",
+      "role_key": "fighter",
+      "corpus_id": "f_a_18e_super_hornet",
+      "radar_rcs_m2": 1.2,
+      "radar_range_km": 140.0,
+      "alt_m": [3000.0, 15000.0],
+      "speed_kts": [300.0, 1050.0],
+      "default_equipment": ["eoir", "esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "b2a",
+      "label": "B-2A幽灵轰炸机",
+      "aliases": ["b2a", "b-2a", "b-2", "幽灵轰炸机"],
+      "domain": "air",
+      "role_key": "bomber",
+      "corpus_id": "b_2a_spirit_blk_30",
+      "radar_rcs_m2": 0.01,
+      "radar_range_km": 110.0,
+      "alt_m": [6000.0, 15000.0],
+      "speed_kts": [350.0, 550.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "b52h",
+      "label": "B-52H同温层堡垒",
+      "aliases": ["b52h", "b-52h", "b-52", "同温层堡垒"],
+      "domain": "air",
+      "role_key": "bomber",
+      "corpus_id": "b_52h_stratofortress",
+      "radar_rcs_m2": 100.0,
+      "radar_range_km": 180.0,
+      "alt_m": [6000.0, 15000.0],
+      "speed_kts": [300.0, 560.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "b1b",
+      "label": "B-1B枪骑兵",
+      "aliases": ["b1b", "b-1b", "枪骑兵"],
+      "domain": "air",
+      "role_key": "bomber",
+      "corpus_id": "b_1b_lancer",
+      "radar_rcs_m2": 2.0,
+      "radar_range_km": 200.0,
+      "alt_m": [3000.0, 18000.0],
+      "speed_kts": [350.0, 720.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "e3g",
+      "label": "E-3G望楼预警机",
+      "aliases": ["e3g", "e-3g", "望楼"],
+      "domain": "air",
+      "role_key": "awacs",
+      "corpus_id": "e_3g_sentry",
+      "radar_rcs_m2": 80.0,
+      "radar_range_km": 400.0,
+      "alt_m": [7000.0, 12000.0],
+      "speed_kts": [300.0, 460.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "ea18g",
+      "label": "EA-18G咆哮者",
+      "aliases": ["ea18g", "ea-18g", "咆哮者"],
+      "domain": "air",
+      "role_key": "ew_aircraft",
+      "corpus_id": "ea_18g_growler",
+      "radar_rcs_m2": 1.5,
+      "radar_range_km": 140.0,
+      "alt_m": [3000.0, 15000.0],
+      "speed_kts": [300.0, 1000.0],
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "rq4b",
+      "label": "RQ-4全球鹰",
+      "aliases": ["rq4", "rq-4", "rq4b", "rq-4b", "全球鹰"],
+      "domain": "air",
+      "role_key": "uav",
+      "corpus_id": "rq_4b_global_hawk_blk_40_uav",
+      "radar_rcs_m2": 1.0,
+      "radar_range_km": 200.0,
+      "alt_m": [10000.0, 18000.0],
+      "speed_kts": [220.0, 340.0],
+      "default_equipment": ["eoir", "esm", "comm"],
+      "in_prompt": false
+    },
+    {
+      "key": "cvn78",
+      "label": "福特级航母",
+      "aliases": ["cvn78", "cvn-78", "福特级", "福特号"],
+      "domain": "surface",
+      "role_key": "carrier",
+      "corpus_id": "cvn_78_gerald_r_ford",
+      "radar_rcs_m2": 20000.0,
+      "radar_range_km": 400.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "cvn68",
+      "label": "尼米兹级航母",
+      "aliases": ["cvn68", "cvn-68", "尼米兹", "尼米兹级"],
+      "domain": "surface",
+      "role_key": "carrier",
+      "corpus_id": "cvn_68_nimitz",
+      "radar_rcs_m2": 20000.0,
+      "radar_range_km": 400.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": ["esm"],
+      "in_prompt": false
+    },
+    {
+      "key": "ddg51",
+      "label": "阿利·伯克级驱逐舰",
+      "aliases": ["ddg51", "ddg-51", "伯克级", "阿利伯克", "阿利·伯克"],
+      "domain": "surface",
+      "role_key": "destroyer",
+      "corpus_id": "ddg_51_arleigh_burke_arleigh_burke_flight_i",
+      "radar_rcs_m2": 1500.0,
+      "radar_range_km": 320.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "ssn774",
+      "label": "弗吉尼亚级攻击核潜艇",
+      "aliases": ["ssn774", "ssn-774", "弗吉尼亚级", "弗吉尼亚"],
+      "domain": "subsurface",
+      "role_key": "submarine",
+      "corpus_id": "ssn_774_virginia_flight_i",
+      "radar_rcs_m2": null,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "patriot",
+      "label": "爱国者PAC-3防空系统",
+      "aliases": ["爱国者", "pac3", "pac-3", "mim104", "mim-104"],
+      "domain": "ground",
+      "role_key": "sam_site",
+      "corpus_id": "m901_patriot_pac_3_erint_mse",
+      "radar_rcs_m2": 25.0,
+      "radar_range_km": 170.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "thaad",
+      "label": "萨德反导系统",
+      "aliases": ["萨德", "thaad"],
+      "domain": "ground",
+      "role_key": "sam_site",
+      "corpus_id": "mobile_sam_bty_thaad",
+      "radar_rcs_m2": 30.0,
+      "radar_range_km": 500.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "s400",
+      "label": "S-400防空系统",
+      "aliases": ["s400", "s-400", "sa21", "sa-21", "凯旋"],
+      "domain": "ground",
+      "role_key": "sam_site",
+      "corpus_id": "mobile_sam_bn_sa_21a_b_growler_s_400_triumf",
+      "radar_rcs_m2": 30.0,
+      "radar_range_km": 400.0,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
+    },
+    {
+      "key": "m1a2",
+      "label": "M1A2艾布拉姆斯主战坦克",
+      "aliases": ["m1a2", "艾布拉姆斯"],
+      "domain": "ground",
+      "role_key": "tank",
+      "corpus_id": "m1a2c_abrams_mbt",
+      "radar_rcs_m2": 15.0,
+      "radar_range_km": null,
+      "alt_m": null,
+      "speed_kts": null,
+      "default_equipment": [],
+      "in_prompt": false
     }
   ]
 }

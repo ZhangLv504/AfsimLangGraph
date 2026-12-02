@@ -11,6 +11,7 @@ from afsim_lg.domain.requirement.raw import (
     ORDINAL_BEARING,
     ORDINAL_WORDS,
     ROLES,
+    SIDE_TERMS,
     SIDE_WORDS,
     SPACE_POINT_CJK_RE,
     SPACE_POINT_RE,
@@ -31,10 +32,16 @@ def extract_sides(raw: str) -> list[SideFact]:
     facts: list[SideFact] = []
     for clause in split_clauses(raw):
         start, end = clause.span
-        for side, word in SIDE_WORDS.items():
+        hits: list[tuple[int, str, str]] = []
+        for word, side in SIDE_TERMS.items():
             position = raw.find(word, start, end)
-            if position < 0:
+            if position >= 0:
+                hits.append((position, word, side))
+        seen_sides: set[str] = set()
+        for position, word, side in sorted(hits):
+            if side in seen_sides:
                 continue
+            seen_sides.add(side)
             facts.append(
                 SideFact(
                     side=side,

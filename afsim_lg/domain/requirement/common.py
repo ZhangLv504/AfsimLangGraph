@@ -3,7 +3,7 @@
 import re
 
 from afsim_lg.domain.requirement.model import SourceRef
-from afsim_lg.domain.requirement.raw import SIDE_WORDS, _side_before
+from afsim_lg.domain.requirement.raw import SIDE_TERMS, _side_before
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.roles import ROLES, role_by_key
 
@@ -28,11 +28,16 @@ def side_ref(raw: str, position: int) -> SourceRef | None:
     side = side_at(raw, position)
     if side is None:
         return None
-    word = SIDE_WORDS[side]
-    start = raw.rfind(word, 0, position + len(word))
-    if start < 0:
+    best: tuple[int, str] | None = None
+    for word, word_side in SIDE_TERMS.items():
+        if word_side != side:
+            continue
+        start = raw.rfind(word, 0, position + len(word))
+        if start >= 0 and (best is None or start > best[0]):
+            best = (start, word)
+    if best is None:
         return None
-    return source_ref(raw, start, start + len(word))
+    return source_ref(raw, best[0], best[0] + len(best[1]))
 
 
 def role_at(raw: str, position: int, window: int = 30):

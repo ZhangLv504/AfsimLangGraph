@@ -7,6 +7,7 @@ from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.requirement.coords import iter_declared_points
 from afsim_lg.domain.rules.orbit import SPACE_POINT_CJK_RE, SPACE_POINT_RE
 from afsim_lg.domain.rules.quantities import (
+    SIDE_TERMS,
     SIDE_WORDS,
     _declared_units,
     _declared_units_from_spec,
@@ -150,7 +151,7 @@ def _formation_target(requirement: str) -> tuple[float | None, str | None]:
         return None, None
     prefix = requirement[max(0, match.start() - 20) : match.start()]
     side = next(
-        (name for name, word in SIDE_WORDS.items() if word in prefix), None
+        (name for word, name in SIDE_TERMS.items() if word in prefix), None
     )
     return float(match.group(1)), side
 

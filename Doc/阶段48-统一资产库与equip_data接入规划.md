@@ -2,7 +2,7 @@
 
 - 编写日期：2026-12-02
 - 基线提交：`22f0d0a3`（阶段 47 行为编译器收敛修复）
-- 当前进度：**Slice B0（`256704c8`）、Slice B1（`999be925`）、Slice B2 已完成**；下一步进入 Slice B3（经典装备晋升与可选基础缺口）。
+- 当前进度：**Slice B0（`256704c8`）、Slice B1（`999be925`）、Slice B2（`decd845b`）、Slice B3 已完成**；统一资产库方案 B 阶段性收官。
 - 本文是现行阶段 48 的路线、架构边界与实测依据文档。
 
 ---
@@ -72,8 +72,8 @@ flowchart LR
 |---|---|---|---|
 | **B0：统一资产库 + 离线编译器 + 独立 CLI** | **已完成** | `256704c8` | `compile_catalog --check` 通过（2,160 条平台、排除 1,093 条武器）；`test_asset_catalog` **7 passed**；`asset-batch --per-role 3` **99/99** 0 IR 错误；L2 24/24；幂等 936/936；`import-linter` 4 kept；全量离线 pytest **928 passed** |
 | **B1：主线 `model_mention` 抽取 + 确定性资产链接** | **已完成** | `999be925` | `test_asset_linking`（8 项）+ `test_rules_no_raw_text` + `test_laydown_v2` + `test_model_gateway` + `test_laydown` **339 passed**；L2 24/24；幂等 936/936；`import-linter` 4 kept；全量离线 pytest **936 passed**（1 deselected） |
-| **B2：IR 统一规格绑定 + 优先级 + 蓝图对齐** | **已完成** | 本轮 B2 提交 | `test_ir_asset_binding` + `test_asset_catalog` + `test_asset_linking` + `test_blueprint` + `test_laydown_v2` **52 passed**（含实机 `mission.exe`）；`asset-batch --per-role 3` **99/99** 0 IR 错误（`landed_params: 719`, `slots_skipped: 0`）；L2 24/24；幂等 936/936；`import-linter` 4 kept；全量离线 pytest **941 passed**（1 deselected） |
-| **B3：经典装备晋升 & 可选 P0 基础缺口** | 待规划 | — | 往 `curated_overlay.json` 批量晋升审校装备；按需合入 `truck`、卫星 `comm`、防空阵地高炮语义与 `我方/敌方` 阵营词表 |
+| **B2：IR 统一规格绑定 + 优先级 + 蓝图对齐** | **已完成** | `decd845b` | `test_ir_asset_binding` + `test_asset_catalog` + `test_asset_linking` + `test_blueprint` + `test_laydown_v2` **52 passed**（含实机 `mission.exe`）；`asset-batch --per-role 3` **99/99** 0 IR 错误（`landed_params: 719`, `slots_skipped: 0`）；L2 24/24；幂等 936/936；`import-linter` 4 kept；全量离线 pytest **941 passed**（1 deselected） |
+| **B3：经典装备晋升 & P0 基础缺口** | **已完成** | 本轮 B3 提交 | `curated` 晋升至 **61** 型（`curated_bound_to_corpus: 56`，单文件/蓝图/轨道回填共用）、`MODELS` 统一单一事实源；补齐 `truck`/`侦察车`、卫星 `comm`、防空阵地高炮、`我方/敌方`；定向 **127 passed**（含实机 `mission.exe`）；`asset-batch` **99/99** 0 IR 错误；L2 24/24；幂等 936/936；`import-linter` 4 kept；全量离线 pytest **951 passed**（1 deselected） |
 
 ---
 

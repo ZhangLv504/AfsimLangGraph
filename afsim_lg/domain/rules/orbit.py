@@ -3,6 +3,7 @@
 import math
 import re
 
+from afsim_lg.assets import default_catalog
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.laydown.render import EARTH_RADIUS_KM
 from afsim_lg.laydown.schema import (
@@ -248,6 +249,20 @@ def _apply_orbits_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     )
 
 
+def _asset_orbit_for(platform):
+    """读取资产库中的有效轨道参数；boundary_default / missing 一律视为无效回退。"""
+    asset_key = getattr(platform, "asset_key", None)
+    if not asset_key:
+        return None
+    catalog = default_catalog()
+    if asset_key not in catalog:
+        return None
+    orbit = catalog.get(asset_key).orbit
+    if orbit is None or orbit.fallback is not None:
+        return None
+    return orbit
+
+
 def _apply_orbit_values(
     laydown: Laydown,
     *,
@@ -319,33 +334,53 @@ def _apply_orbit_values(
             laydown.auto_notes.append(
                 f"{platform.name} 是卫星，只保留首个星下点，其余航路点忽略"
             )
-        # 轨道参数同样不让模型自己编：需求点名就按需求，没点名就回到默认值
+        # 轨道参数同样不让模型自己编：需求点名 > 资产库有效轨道 > 默认值
+        asset_orbit = None if geo else _asset_orbit_for(platform)
         if geo:
             want_alt, want_incl = SPACE_GEO_ALT_KM, 0.0
+            alt_source = "同步轨道"
+            incl_source = "需求给定"
         else:
             want_alt = (
                 perigee_km
                 if perigee_km is not None
                 else altitude_km
                 if altitude_km is not None
+                else asset_orbit.alt_km
+                if asset_orbit is not None
                 else DEFAULT_ORBIT_ALT_KM
+            )
+            alt_source = (
+                "需求给定"
+                if altitude_km is not None or perigee_km is not None
+                else "资产库轨道"
+                if asset_orbit is not None
+                else "默认值"
             )
             want_incl = (
                 inclination_deg
                 if inclination_deg is not None
+                else asset_orbit.incl_deg
+                if asset_orbit is not None
                 else DEFAULT_ORBIT_INCL_DEG
+            )
+            incl_source = (
+                "需求给定"
+                if inclination_deg is not None
+                else "资产库轨道"
+                if asset_orbit is not None
+                else "默认值"
             )
         if platform.orbit_alt_km != want_alt:
             laydown.auto_notes.append(
                 f"{platform.name} 轨道高度取 {want_alt:g} km"
-                f"（{'同步轨道' if geo else '需求给定' if altitude_km is not None or perigee_km is not None else '默认值'}，"
-                f"模型给 {platform.orbit_alt_km:g}）"
+                f"（{alt_source}，模型给 {platform.orbit_alt_km:g}）"
             )
             platform.orbit_alt_km = want_alt
         if platform.orbit_incl_deg != want_incl:
             laydown.auto_notes.append(
                 f"{platform.name} 轨道倾角取 {want_incl:g} 度"
-                f"（{'需求给定' if inclination_deg is not None or geo else '默认值'}，模型给 {platform.orbit_incl_deg:g}）"
+                f"（{incl_source}，模型给 {platform.orbit_incl_deg:g}）"
             )
             platform.orbit_incl_deg = want_incl
         # 椭圆：偏心率由近/远地点反算（r 用地球半径加高度），
@@ -364,6 +399,32 @@ def _apply_orbit_values(
             laydown.auto_notes.append(
                 f"{platform.name} 椭圆轨道：偏心率 {eccentricity:g}、近地点 {want_alt:g} km"
             )
+        elif (
+            not geo
+            and altitude_km is None
+            and perigee_km is None
+            and asset_orbit is not None
+        ):
+            derived_ecc = round(asset_orbit.ecc, 4) if asset_orbit.ecc else 0.0
+            if (
+                asset_orbit.apo_alt_km is not None
+                and asset_orbit.apo_alt_km > want_alt
+                and (
+                    platform.orbit_apo_alt_km != asset_orbit.apo_alt_km
+                    or platform.orbit_ecc != derived_ecc
+                )
+            ):
+                platform.orbit_apo_alt_km = asset_orbit.apo_alt_km
+                platform.orbit_ecc = derived_ecc
+                laydown.auto_notes.append(
+                    f"{platform.name} 椭圆轨道取资产库：近地点 {want_alt:g} km、"
+                    f"远地点 {asset_orbit.apo_alt_km:g} km（偏心率 {derived_ecc:g}）"
+                )
+            elif derived_ecc > 0.0 and platform.orbit_ecc != derived_ecc:
+                platform.orbit_ecc = derived_ecc
+                laydown.auto_notes.append(
+                    f"{platform.name} 椭圆轨道取资产库：偏心率 {derived_ecc:g}、近地点 {want_alt:g} km"
+                )
         # 变轨：只支持一次切向点火，时刻与速度增量都必须写到
         if burn_sec is not None and burn_dv_mps is not None:
             platform.orbit_burn_sec = burn_sec

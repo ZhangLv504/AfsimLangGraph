@@ -14,14 +14,14 @@ from afsim_lg.domain.requirement.raw import (
     NEGATABLE_TERMS,
     ONLY_WORDS,
     RADAR_RANGE_RE,
-    SIDE_WORDS,
+    SIDE_TERMS,
     WEAPON_RANGE_RE,
     _clause_spans,
     _negatable_in,
 )
 from afsim_lg.domain.requirement.vocab import GROUND_ATTACK_RE
 
-_SIDE_BY_WORD = {word: side for side, word in SIDE_WORDS.items()}
+_SIDE_BY_WORD = dict(SIDE_TERMS)
 
 
 def _fact_side(raw: str, position: int, fallback: str | None) -> str | None:

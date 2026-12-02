@@ -133,6 +133,13 @@ def _space_type_block(platform: PlatformSpec) -> list[str]:
             "",
         ]
     lines += _space_sensor_block(platform.orbit_alt_km)
+    if "comm" in platform.equipment:
+        # 卫星通信终端：只加入本阵营网络，不接航迹处理器
+        lines += [
+            "   comm datalink BASIC_COMM",
+            f"      group_join {platform.side.upper()}_NET",
+            "   end_comm",
+        ]
     lines += _space_telemetry_block()
     if platform.orbit_burn_sec is not None and platform.orbit_burn_dv_mps:
         lines += _space_burn_block(

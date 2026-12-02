@@ -2,7 +2,7 @@
 
 import re
 
-from afsim_lg.domain.requirement.raw import HEADING_RELATIONS, SIDE_WORDS
+from afsim_lg.domain.requirement.raw import HEADING_RELATIONS, SIDE_TERMS
 
 COMMANDER_RE = re.compile(r"负责指挥")
 EXPLICIT_ALTITUDE_RE = re.compile(
@@ -35,8 +35,10 @@ MOTION_KINDS = {
     "diverge": "diverge",
 }
 
-_SIDE_PATTERN_RE = re.compile("|".join(re.escape(word) for word in SIDE_WORDS.values()))
-_SIDE_BY_WORD = {word: side for side, word in SIDE_WORDS.items()}
+_SIDE_PATTERN_RE = re.compile(
+    "|".join(re.escape(word) for word in sorted(SIDE_TERMS, key=len, reverse=True))
+)
+_SIDE_BY_WORD = dict(SIDE_TERMS)
 
 
 def nearest_side(raw: str, position: int) -> tuple[str | None, tuple[int, int] | None]:

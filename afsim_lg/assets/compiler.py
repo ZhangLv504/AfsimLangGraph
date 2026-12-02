@@ -121,6 +121,9 @@ def load_curated_overlay(path: Path | None = None) -> list[dict[str, Any]]:
             raise CatalogCompileError(f"{key} 缺少 role_key")
         if not item.get("label"):
             raise CatalogCompileError(f"{key} 缺少 label")
+        in_prompt = item.get("in_prompt")
+        if in_prompt is not None and not isinstance(in_prompt, bool):
+            raise CatalogCompileError(f"{key} 非法 in_prompt：{in_prompt!r}")
 
         corpus_id = item.get("corpus_id")
         if corpus_id is not None:

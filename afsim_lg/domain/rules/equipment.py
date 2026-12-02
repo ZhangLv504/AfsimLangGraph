@@ -621,16 +621,16 @@ def _prune_equipment(laydown: Laydown, requirement: str) -> None:
         requirement: 用户原始需求。
     """
     for platform in laydown.platforms:
-        # v1 的卫星只有固定的对地几何传感器：模型按“侦察机要带雷达”的习惯
-        # 补上的 radar/eoir/comm 在这里清掉，否则契约会要求工程里出现雷达块，
-        # 而 space 类型根本不渲染这些组件，验收会永远差一项
+        # v1 卫星传感器固定为对地几何传感器；comm 是类型里可正常渲染的组件，需保留
         if platform.domain == "space":
-            if platform.equipment or platform.commander:
-                dropped = "、".join(platform.equipment) or "（无）"
-                platform.equipment = []
+            kept = [item for item in platform.equipment if item == "comm"]
+            dropped = [item for item in platform.equipment if item != "comm"]
+            if dropped or platform.commander:
+                dropped_text = "、".join(dropped) or "（无）"
+                platform.equipment = kept
                 platform.commander = False
                 laydown.auto_notes.append(
-                    f"{platform.name} 是卫星，传感器固定为对地几何传感器，已移除 {dropped}"
+                    f"{platform.name} 是卫星，传感器固定为对地几何传感器，已移除 {dropped_text}"
                 )
             continue
         for item, reason in DOMAIN_FORBIDDEN.get(platform.domain, {}).items():
@@ -931,12 +931,14 @@ def _prune_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     }
     for platform in laydown.platforms:
         if platform.domain == "space":
-            if platform.equipment or platform.commander:
-                dropped = "、".join(platform.equipment) or "（无）"
-                platform.equipment = []
+            kept = [item for item in platform.equipment if item == "comm"]
+            dropped = [item for item in platform.equipment if item != "comm"]
+            if dropped or platform.commander:
+                dropped_text = "、".join(dropped) or "（无）"
+                platform.equipment = kept
                 platform.commander = False
                 laydown.auto_notes.append(
-                    f"{platform.name} 是卫星，传感器固定为对地几何传感器，已移除 {dropped}"
+                    f"{platform.name} 是卫星，传感器固定为对地几何传感器，已移除 {dropped_text}"
                 )
             continue
         for item, reason in DOMAIN_FORBIDDEN.get(platform.domain, {}).items():

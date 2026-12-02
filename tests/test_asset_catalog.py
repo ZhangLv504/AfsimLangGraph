@@ -21,7 +21,7 @@ from afsim_lg.assets.render_bridge import (
     profile_to_platform_spec,
     run_asset_baseline,
 )
-from afsim_lg.laydown.platforms import MODELS
+from afsim_lg.laydown.platforms import MODELS, PROMPT_MODELS
 from afsim_lg.laydown.roles import role_by_key
 
 
@@ -30,9 +30,10 @@ def catalog() -> PlatformCatalog:
     return PlatformCatalog.load()
 
 
-def test_curated_19_matches_legacy_models_field_by_field(catalog: PlatformCatalog) -> None:
+def test_curated_matches_legacy_models_field_by_field(catalog: PlatformCatalog) -> None:
     overlay = {item["key"]: item for item in load_curated_overlay()}
-    assert len(overlay) == len(MODELS) == 19
+    assert len(overlay) == len(MODELS) >= 60
+    assert len(PROMPT_MODELS) == 19
 
     curated_profiles = {profile.key: profile for profile in catalog.by_tier("curated")}
     assert set(curated_profiles) == {model.key for model in MODELS}
@@ -99,9 +100,9 @@ def test_compile_rejects_domain_or_role_mismatch_and_weapon(tmp_path: Path) -> N
 def test_catalog_loads_curated_only_when_corpus_missing(tmp_path: Path) -> None:
     compiled = compile_catalog(corpus_dir=tmp_path / "missing_corpus", require_corpus=False)
     assert compiled["summary"]["corpus_loaded"] is False
-    assert compiled["summary"]["total_profiles"] == 19
+    assert compiled["summary"]["total_profiles"] == len(MODELS)
     cat = PlatformCatalog.from_dict(compiled)
-    assert len(cat) == 19
+    assert len(cat) == len(MODELS)
     assert cat.resolve("F-35A").profile is not None
 
 
@@ -114,6 +115,17 @@ def test_resolve_hits_and_strict_anti_false_positives(catalog: PlatformCatalog) 
     assert catalog.resolve("815A").profile.key == "type815a"
     assert catalog.resolve("直-10").profile.key == "z10"
     assert catalog.resolve("AN/FPS-132").profile.key == "radar_an_fps_132_ewr"
+
+    # 晋升经典装备跨域可解析，B-52H 精确命中空军轰炸机而非同名驱逐舰
+    assert catalog.resolve("B-52H").profile.key == "b52h"
+    for query, expected_key in (
+        ("052D", "type052d"),
+        ("伯克级", "ddg51"),
+        ("弗吉尼亚级", "ssn774"),
+        ("红旗-9B", "hq9b"),
+        ("遥感卫星", "yaogan"),
+    ):
+        assert catalog.resolve(query).profile.key == expected_key
 
     # 抗误报回归：经纬度、时长、通用装备词、泛称平台名必须全部返回 miss
     for non_model in (
@@ -200,7 +212,7 @@ def test_space_orbit_cleaning_handles_boundary_default_and_ecc_mismatch(
 def test_asset_cli_and_batch_baseline(catalog: PlatformCatalog, tmp_path: Path, capsys) -> None:
     assert cli.main(["asset", "--list"]) == 0
     list_out = json.loads(capsys.readouterr().out)
-    assert list_out["by_tier"]["curated"] == 19
+    assert list_out["by_tier"]["curated"] == len(MODELS)
     assert list_out["weapons_excluded"] == 1093
 
     out_dir = tmp_path / "f35a_out"

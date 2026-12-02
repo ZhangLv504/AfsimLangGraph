@@ -976,6 +976,8 @@ def type_name(platform: PlatformSpec) -> str:
             suffix += f"E{platform.orbit_ecc:g}"
         if platform.orbit_burn_sec is not None and platform.orbit_burn_dv_mps:
             suffix += f"B{platform.orbit_burn_sec:g}_{platform.orbit_burn_dv_mps:g}"
+        if "comm" in platform.equipment:
+            suffix += "_C"
         return (
             f"{scope}_{(platform.role or 'satellite').upper()}_"
             f"{suffix}".replace(".", "p")

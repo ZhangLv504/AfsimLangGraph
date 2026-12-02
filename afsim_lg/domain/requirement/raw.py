@@ -18,6 +18,13 @@ from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 SIDE_WORDS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
 
+# 口语阵营：我方=红方、敌方=蓝方；仅用于抽取匹配，保留 SIDE_WORDS 1-to-1 显示映射
+SIDE_ALIASES = {"我方": "red", "敌方": "blue"}
+SIDE_TERMS = {
+    **{word: side for side, word in SIDE_WORDS.items()},
+    **SIDE_ALIASES,
+}
+
 CN_NUMBERS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
@@ -52,10 +59,12 @@ _ROLE_COUNT_PATTERNS = tuple(
 
 
 def _model_alias_pattern(alias: str) -> str:
-    """机型别名的匹配式：中文直接匹配，英文按词边界。"""
+    """机型别名的匹配式：纯 ASCII 加前后词边界，混合词尾带 ASCII 字母数字加尾部边界。"""
     escaped = re.escape(alias)
     if alias.isascii():
         return rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])"
+    if alias and alias[-1].isascii() and alias[-1].isalnum():
+        return rf"{escaped}(?![A-Za-z0-9])"
     return escaped
 
 
@@ -109,7 +118,7 @@ def _side_before(requirement: str, pos: int) -> str | None:
     sentence = re.split(r"[；;。]", requirement[:pos])[-1]
     hits = [
         (sentence.rfind(word), side)
-        for side, word in SIDE_WORDS.items()
+        for word, side in SIDE_TERMS.items()
         if word in sentence
     ]
     return max(hits)[1] if hits else None

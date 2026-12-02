@@ -160,11 +160,12 @@ def _is_rejected_query(text: str) -> bool:
 
 
 def _token_pattern(term: str) -> re.Pattern[str]:
-    """带词首/词尾数字边界的正则，避免 `J-20` 误中 `KJ-2000`。"""
+    """带词首/词尾边界的正则，避免 `J-20` 误中 `KJ-2000` 或 `B-52H` 误中 `B 52 Hercules`。"""
     chars = list(normalize(term))
     body = _SEPARATORS.join(re.escape(char) for char in chars)
-    # 词首前面不能是字母数字，词尾后面不能紧跟数字或字母（防 J-20 命中 J-200）
-    return re.compile(rf"(?<![0-9a-zA-Z]){body}(?![0-9])", re.IGNORECASE)
+    # 字母结尾的型号（如 B-52H、Patriot）后不能跟字母，数字结尾的后不能跟数字（防 J-20 命中 J-200）
+    tail = r"(?![0-9a-zA-Z])" if chars and chars[-1].isalpha() else r"(?![0-9])"
+    return re.compile(rf"(?<![0-9a-zA-Z]){body}{tail}", re.IGNORECASE)
 
 
 def _is_eligible_token(text: str) -> bool:

@@ -35,7 +35,7 @@ from afsim_lg.laydown.platforms import MODELS, model_by_key, model_mentioned
 from afsim_lg.laydown.capability import split_clauses
 from afsim_lg.domain.rules.geometry import _break_anchor_cycles_spec
 from afsim_lg.domain.rules.geometry import _relative_grants
-from afsim_lg.domain.rules.quantities import SIDE_WORDS
+from afsim_lg.domain.rules.quantities import SIDE_TERMS, SIDE_WORDS
 from afsim_lg.domain.rules.geometry import _relative_granted
 from afsim_lg.laydown.roles import role_by_name
 
@@ -85,6 +85,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 卫星的椭圆轨道把**远地点**高度填进 orbit_apo_alt_km（orbit_alt_km 此时是近地点），偏心率填 orbit_ecc（0-0.9）；需求粘了两行根数就原样抄进 orbit_tle（两行各 69 字符，不要加序号和引号）。同步/静止卫星不用填高度与倾角，系统按 35786 km、倾角 0 处理。需求写了“某秒变轨 + 速度增量”就填 orbit_burn_sec 与 orbit_burn_dv_mps。
 - 卫星不做相对部署：写“在 34 度北 119 度东上空”就用绝对坐标，不要用 relative。
 - 每一方至少有一个平台 commander 为 true，作为指挥节点。
+- 阵营写法：红方 / 我方 = red，蓝方 / 敌方 = blue；绿方、白方为中立。输出 side 只能用 red/blue/green/white。
 - 没有相对关系时，红蓝双方坐标拉开 30-80 公里，保证雷达能互相探测到；需求没给经纬度就用任务区附近的合理坐标（如 30N/120E），绝不能写 0,0。
 - 相对关系优先：需求出现“东北/东南/西北/西南/正东/正西/正南/正北 + N 公里”“相距 N 公里”“N 公里外/处”时，被描述的平台必须写 relative，anchor 指向作为参照的平台名（必须已在前文声明），bearing_deg 取 0/45/90/135/180/225/270/315，distance_km 写需求里的数字。此时 route 只保留一个点，经纬度由系统覆盖，写参照平台的坐标即可，同样不要写 0,0。
 - 同型多平台要写 spacing_km：需求给了“间距/间隔 N 公里”就写 N，否则写 1-3；spacing_bearing_deg 默认 90，不要留 0，否则几架飞机会叠在一个点上。
@@ -106,7 +107,7 @@ LAYDOWN_SYSTEM += (
 # 机型目录同理：需求点名的型号必须能对上 key，否则渲染层只能退回通用平台
 LAYDOWN_SYSTEM += (
     "\n选项（需求点名具体型号时填 model，只写类别时留空）：\n"
-    + model_catalog_text() + "\n"
+    + model_catalog_text(prompt_only=True) + "\n"
 )
 
 
@@ -673,7 +674,7 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
     Returns:
         问题描述；没有问题时为空字符串。
     """
-    for side, word in SIDE_WORDS.items():
+    for word, side in SIDE_TERMS.items():
         if word in requirement and not laydown.of_side(side):
             return f"需求提到{word}，但 platforms 里没有任何 {side} 平台"
     if not laydown.platforms:
@@ -742,7 +743,14 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
         else [
             role
             for role in REQUIRED_ROLE_WORDS
-            if role_mentioned(requirement, role) and role.key not in effective
+            if role_mentioned(requirement, role)
+            and role.key not in effective
+            # “防空阵地配……地空导弹和高炮”中的高炮属阵地配属火力，不强制独立 spaa 平台
+            and not (
+                role.key == "spaa"
+                and "阵地" in requirement
+                and any(key in effective for key in ("sam_site", "sam_battalion"))
+            )
         ]
     )
     if missing_roles:
