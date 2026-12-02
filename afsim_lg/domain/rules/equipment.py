@@ -860,6 +860,12 @@ def _apply_curated_model(laydown: Laydown, platform: PlatformSpec, model) -> Non
 def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     """按单位事实与原文点名链接统一资产库，并纠正内置机型角色与包线。"""
     declared_models = {unit.model_key for unit in spec.units if unit.model_key}
+    unit_assets_by_side_role: dict[tuple[str, str], set[str]] = {}
+    for unit in spec.units:
+        if unit.side and unit.asset_key:
+            unit_assets_by_side_role.setdefault((unit.side, unit.role_key), set()).add(
+                unit.asset_key
+            )
     catalog = None
     for platform in laydown.platforms:
         model = model_by_key(platform.model) or model_by_name(platform.name)
@@ -878,47 +884,67 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             _apply_curated_model(laydown, platform, model)
             continue
 
-        if platform.asset_key is not None or not platform.model_mention:
-            continue
-        if catalog is None:
-            catalog = default_catalog()
-        resolution = catalog.resolve(platform.model_mention)
-        profile = resolution.profile
-        if profile is not None:
-            role_obj = role_by_key(platform.role)
-            effective_domain = role_obj.domain if role_obj is not None else platform.domain
-            if effective_domain and profile.domain != effective_domain:
+        if platform.asset_key is None and platform.model_mention:
+            if catalog is None:
+                catalog = default_catalog()
+            resolution = catalog.resolve(platform.model_mention)
+            profile = resolution.profile
+            if profile is not None:
+                role_obj = role_by_key(platform.role)
+                effective_domain = role_obj.domain if role_obj is not None else platform.domain
+                if effective_domain and profile.domain != effective_domain:
+                    _append_note_once(
+                        laydown,
+                        f"{platform.name} 点名「{platform.model_mention}」指向资产 "
+                        f"{profile.key}（{profile.domain}），与当前 {effective_domain} 域冲突，保持原平台",
+                    )
+                    continue
+                if profile.tier == "curated":
+                    if profile.key in declared_models or (
+                        platform.role and platform.role == profile.role_key
+                    ):
+                        curated = model_by_key(profile.key)
+                        if curated is not None:
+                            _apply_curated_model(laydown, platform, curated)
+                    continue
+                platform.asset_key = profile.key
+                if (
+                    not platform.role
+                    and profile.role_key
+                    and profile.role_key_source in {"direct", "approximate"}
+                ):
+                    platform.role = profile.role_key
                 _append_note_once(
                     laydown,
-                    f"{platform.name} 点名「{platform.model_mention}」指向资产 "
-                    f"{profile.key}（{profile.domain}），与当前 {effective_domain} 域冲突，保持原平台",
+                    f"{platform.name} 按点名型号「{platform.model_mention}」链接到资产 "
+                    f"{profile.key}（{resolution.kind}）",
                 )
-                continue
-            if profile.tier == "curated":
-                if profile.key in declared_models:
-                    curated = model_by_key(profile.key)
-                    if curated is not None:
-                        _apply_curated_model(laydown, platform, curated)
-                continue
-            platform.asset_key = profile.key
-            if (
-                not platform.role
-                and profile.role_key
-                and profile.role_key_source in {"direct", "approximate"}
-            ):
-                platform.role = profile.role_key
-            _append_note_once(
-                laydown,
-                f"{platform.name} 按点名型号「{platform.model_mention}」链接到资产 "
-                f"{profile.key}（{resolution.kind}）",
-            )
-        elif resolution.kind == "ambiguous":
-            preview = "、".join(resolution.candidates[:3])
-            _append_note_once(
-                laydown,
-                f"{platform.name} 点名型号「{platform.model_mention}」存在多个候选"
-                f"（{preview}），保持角色模板",
-            )
+            elif resolution.kind == "ambiguous":
+                preview = "、".join(resolution.candidates[:3])
+                _append_note_once(
+                    laydown,
+                    f"{platform.name} 点名型号「{platform.model_mention}」存在多个候选"
+                    f"（{preview}），保持角色模板",
+                )
+
+        if platform.asset_key is None and platform.role and platform.side:
+            keys = unit_assets_by_side_role.get((platform.side, platform.role))
+            if keys and len(keys) == 1:
+                if catalog is None:
+                    catalog = default_catalog()
+                candidate_key = next(iter(keys))
+                if candidate_key in catalog:
+                    profile = catalog.get(candidate_key)
+                    role_obj = role_by_key(platform.role)
+                    effective_domain = role_obj.domain if role_obj is not None else platform.domain
+                    if profile.tier == "corpus" and (
+                        not effective_domain or profile.domain == effective_domain
+                    ):
+                        platform.asset_key = profile.key
+                        _append_note_once(
+                            laydown,
+                            f"{platform.name} 按需求单位事实链接到资产 {profile.key}",
+                        )
 
 
 def _prune_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:

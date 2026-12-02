@@ -31,7 +31,7 @@ from afsim_lg.laydown.platforms import catalog_text as model_catalog_text
 import json
 from afsim_lg.laydown.schema import Laydown, SinglePointLaydown
 from afsim_lg.domain.rules.geometry import _normalize_anchors
-from afsim_lg.laydown.platforms import MODELS, model_by_key, model_mentioned
+from afsim_lg.laydown.platforms import MODELS, model_by_key, model_by_name, model_mentioned
 from afsim_lg.laydown.capability import split_clauses
 from afsim_lg.domain.rules.geometry import _break_anchor_cycles_spec
 from afsim_lg.domain.rules.geometry import _relative_grants
@@ -210,6 +210,23 @@ def _lift_route_relative(platform: dict) -> None:
         platform["route"] = cleaned
 
 
+_FACILITY_QUALIFIERS = ("指挥型", "指挥控制", "指挥中心", "地面型", "雷达站", "设施")
+
+
+def _model_as_facility(model, requirement: str) -> str | None:
+    """型号后面紧跟“指挥型/雷达站”等设施词时返回对应地面角色，否则返回 None。"""
+    for alias in model.aliases:
+        match = re.search(re.escape(alias), requirement, re.IGNORECASE)
+        if not match:
+            continue
+        tail = requirement[match.end() : match.end() + 10]
+        if any(word in tail for word in _FACILITY_QUALIFIERS):
+            if "雷达站" in tail and "指挥" not in tail:
+                return "radar_site"
+            return "command_post"
+    return None
+
+
 def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
     """清掉模型写在火力参数上的 0，并锚定/清洗 `model_mention`。
 
@@ -271,6 +288,39 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
                 ):
                     platform["model_mention"] = stripped_model
                 platform.pop("model", None)
+        # 7B 对“侦察车/卡车运输车”易混写成 recon 或空中 transport，先按域/原文纠偏
+        role_val = platform.get("role")
+        if role_val == "recon" and platform.get("domain") == "ground":
+            platform["role"] = "ifv"
+        elif role_val == "transport" and (
+            platform.get("domain") == "ground"
+            or (
+                requirement is not None
+                and any(word in requirement for word in ("运输车", "卡车", "后勤车"))
+                and "运输机" not in requirement
+            )
+        ):
+            platform["role"] = "truck"
+            platform["domain"] = "ground"
+        if requirement is not None:
+            fac_model = model_by_key(platform.get("model")) or model_by_name(
+                str(platform.get("model_mention") or "")
+            )
+            fac_role_obj = role_by_key(fac_model.role) if fac_model is not None else None
+            if (
+                fac_model is not None
+                and (fac_target := _model_as_facility(fac_model, requirement)) is not None
+                and (platform.get("role") == fac_model.role or platform.get("domain") == "air")
+                and (fac_role_obj is None or not role_mentioned(requirement, fac_role_obj))
+            ):
+                platform["domain"] = "ground"
+                platform["role"] = fac_target
+                platform.pop("model", None)
+                platform.pop("model_mention", None)
+                for pt in platform.get("route") or []:
+                    if isinstance(pt, dict):
+                        pt["alt_m"] = 0.0
+                        pt["speed_kts"] = 0.0
         # 轨道参数越界多半是把纬度/高度写串了（实测“34 度北”被填进
         # orbit_alt_km=34）：删键回到默认值，比让整条需求重试三次强
         alt = platform.get("orbit_alt_km")
@@ -771,22 +821,11 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
             if res.profile is not None and res.profile.tier == "curated":
                 declared_models.add(res.profile.key)
 
-    def _model_as_facility(model) -> bool:
-        """型号后面紧跟“指挥型/雷达站”等设施词时，它是定语而不是飞机平台。"""
-        for alias in model.aliases:
-            match = re.search(re.escape(alias), requirement, re.IGNORECASE)
-            if match and any(
-                word in requirement[match.end() : match.end() + 8]
-                for word in ("指挥型", "指挥控制", "指挥中心", "地面型", "雷达站", "设施")
-            ):
-                return True
-        return False
-
     missing_models = [
         model for model in MODELS
         if model_mentioned(requirement, model)
         and model.key not in declared_models
-        and not _model_as_facility(model)
+        and _model_as_facility(model, requirement) is None
     ]
     if missing_models:
         labels = "、".join(model.label for model in missing_models)

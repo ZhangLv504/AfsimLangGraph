@@ -72,7 +72,7 @@ _MODEL_COUNT_PATTERNS = tuple(
     (
         model,
         re.compile(
-            rf"(\d+|[一二两三四五六七八九十])\s*{PLATFORM_CLASSIFIERS}\s*"
+            r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
             + _model_alias_pattern(alias),
             re.IGNORECASE,
         ),

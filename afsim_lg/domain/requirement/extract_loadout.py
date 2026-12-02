@@ -75,7 +75,14 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                         )
                     position = clause.find(marker, position + 1)
         for terms, items in EQUIPMENT_WORDS:
-            position = next((clause.find(term) for term in terms if term in clause), -1)
+            # “侦察车”是地面车种名，不是传感器诉求；等长替换以保留后续区间偏移量
+            search_clause = (
+                clause.replace("侦察车", "   ") if terms == ("侦察",) else clause
+            )
+            position = next(
+                (search_clause.find(term) for term in terms if term in search_clause),
+                -1,
+            )
             if position < 0:
                 continue
             if any(

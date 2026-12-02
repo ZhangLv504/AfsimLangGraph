@@ -421,3 +421,217 @@ def test_mission_loads_promoted_classic_and_space_comm(tmp_path: Path) -> None:
         target.write_text(content, encoding="utf-8")
     res_bp = run_mission(bp_dir, "main.txt", timeout_sec=60)
     assert res_bp.ok, res_bp.errors
+
+
+def test_corpus_model_and_facility_modifier_unit_extraction() -> None:
+    units_corpus, err_corpus = extract_units(
+        "红方 2 架 C-130J Hercules 运输机配备无线电从 30 度北 120 度东向 30.5 度北 120.5 度东飞行，"
+        "蓝方 1 架苏-57在 80 公里外探测，雷达探测距离 150 公里，仿真 240 秒"
+    )
+    assert err_corpus == ""
+    assert [(u.side, u.role_key, u.count) for u in units_corpus] == [
+        ("red", "transport", 2),
+        ("blue", "fighter", 1),
+    ]
+
+    units_fac, err_fac = extract_units(
+        "蓝方 1 个 E-2D 指挥型指挥控制中心在正东 50 公里外，仿真 300 秒"
+    )
+    assert err_fac == ""
+    assert [(u.side, u.role_key, u.count) for u in units_fac] == [
+        ("blue", "command_post", 1),
+    ]
+
+
+def test_recon_vehicle_does_not_falsely_trigger_esm_or_eoir() -> None:
+    from afsim_lg.domain.requirement.extract_loadout import extract_equipment
+
+    bare = extract_equipment("红方 2 辆 ZSL-93 型侦察车在 33 度北 119 度东部署，仿真 300 秒")
+    assert all(fact.item != "esm_or_eoir" for fact in bare)
+
+    explicit = extract_equipment("红方 2 辆 ZSL-93 型侦察车在 33 度北 119 度东执行侦察任务，仿真 300 秒")
+    assert any(fact.item == "esm_or_eoir" and fact.polarity == "positive" for fact in explicit)
+
+
+def test_sanitize_payload_fixes_ground_recon_and_transport_slips() -> None:
+    req_ground = "红方 2 辆 ZSL-93 型侦察车和蓝方 4 辆 M939 卡车后勤运输车搭载无线电在 33 度北 119 度东部署，仿真 300 秒"
+    cleaned = _sanitize_payload(
+        {
+            "scenario": req_ground,
+            "duration_sec": 300,
+            "platforms": [
+                {
+                    "name": "red_zsl",
+                    "side": "red",
+                    "domain": "ground",
+                    "role": "recon",
+                    "count": 2,
+                    "equipment": ["comm"],
+                    "route": [{"lat": 33.0, "lon": 119.0, "alt_m": 0.0, "speed_kts": 0.0}],
+                },
+                {
+                    "name": "blue_m939",
+                    "side": "blue",
+                    "domain": "air",
+                    "role": "transport",
+                    "count": 4,
+                    "equipment": ["comm"],
+                    "route": [{"lat": 33.0, "lon": 119.0, "alt_m": 0.0, "speed_kts": 0.0}],
+                },
+            ],
+        },
+        requirement=req_ground,
+    )
+    assert cleaned["platforms"][0]["role"] == "ifv"
+    assert cleaned["platforms"][1]["role"] == "truck"
+    assert cleaned["platforms"][1]["domain"] == "ground"
+
+    req_air = "红方 2 架运-20运输机从 30 度北 120 度东向 30.5 度北 120.5 度东飞行，仿真 300 秒"
+    cleaned_air = _sanitize_payload(
+        {
+            "scenario": req_air,
+            "duration_sec": 300,
+            "platforms": [
+                {
+                    "name": "red_y20",
+                    "side": "red",
+                    "domain": "air",
+                    "role": "transport",
+                    "count": 2,
+                    "equipment": ["comm"],
+                    "route": [{"lat": 30.0, "lon": 120.0, "alt_m": 7000.0, "speed_kts": 320.0}],
+                }
+            ],
+        },
+        requirement=req_air,
+    )
+    assert cleaned_air["platforms"][0]["role"] == "transport"
+    assert cleaned_air["platforms"][0]["domain"] == "air"
+
+
+def test_unit_fact_asset_key_and_facility_rewriting_for_b302_and_b306() -> None:
+    req02 = (
+        "红方 2 架 C-130J Hercules 运输机配备无线电从 30 度北 120 度东向 30.5 度北 120.5 度东飞行，"
+        "蓝方 1 架苏-57在 80 公里外探测，雷达探测距离 150 公里，仿真 240 秒"
+    )
+    units02, err02 = extract_units(req02)
+    assert err02 == ""
+    assert [(u.side, u.role_key, u.asset_key, u.count) for u in units02] == [
+        ("red", "transport", "c_130j_hercules", 2),
+        ("blue", "fighter", "su_57_felon", 1),
+    ]
+
+    # 即使 7B 把 C-130J Hercules 截断为 c130j 且丢掉苏-57 model_mention，规则层也能按 spec.units 回填
+    spec02, _ = extract_requirement_spec(req02)
+    lay02 = Laydown(
+        scenario=req02,
+        duration_sec=240.0,
+        radar_range_km=150.0,
+        platforms=[
+            PlatformSpec(
+                name="red_transport",
+                side="red",
+                domain="air",
+                role="transport",
+                model_mention="c130j",
+                count=2,
+                equipment=["comm"],
+                commander=True,
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=7000.0, speed_kts=300.0)],
+            ),
+            PlatformSpec(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                role="fighter",
+                count=1,
+                equipment=["radar"],
+                commander=True,
+                route=[Waypoint(lat=30.5, lon=120.8, alt_m=8000.0, speed_kts=450.0)],
+            ),
+        ],
+    )
+    _normalize(lay02, spec02)
+    assert lay02.platforms[0].asset_key == "c_130j_hercules"
+    assert lay02.platforms[1].asset_key == "su_57_felon"
+
+    # b3-06：1 个红旗-9B防空阵地应抽成 hq9b + count=1；7B 若把 E-2D 指挥型误成 awacs 应在洗荷时纠成 ground/command_post
+    req06 = (
+        "红方 1 个红旗-9B防空阵地配备防空雷达、无线电以及地空导弹和高炮在 31.2 度北 120.8 度东部署，"
+        "蓝方 1 个 E-2D 指挥型指挥控制中心在正东 50 公里外，仿真 300 秒"
+    )
+    units06, err06 = extract_units(req06)
+    assert err06 == ""
+    assert [(u.side, u.role_key, u.model_key, u.count) for u in units06] == [
+        ("red", "sam_site", "hq9b", 1),
+        ("red", "spaa", None, None),
+        ("blue", "command_post", None, 1),
+    ]
+
+    cleaned06 = _sanitize_payload(
+        {
+            "scenario": req06,
+            "duration_sec": 300,
+            "platforms": [
+                {
+                    "name": "red_sam_site",
+                    "side": "red",
+                    "domain": "ground",
+                    "role": "sam_site",
+                    "model_mention": "红旗-9B",
+                    "equipment": ["radar", "sam", "comm"],
+                    "commander": True,
+                    "route": [{"lat": 31.2, "lon": 120.8, "alt_m": 0.0, "speed_kts": 0.0}],
+                },
+                {
+                    "name": "blue_awacs",
+                    "side": "blue",
+                    "domain": "air",
+                    "role": "awacs",
+                    "model_mention": "E-2D",
+                    "equipment": ["radar", "comm"],
+                    "commander": True,
+                    "route": [{"lat": 31.2, "lon": 121.3, "alt_m": 9000.0, "speed_kts": 320.0}],
+                },
+            ],
+        },
+        requirement=req06,
+    )
+    assert cleaned06["platforms"][1]["domain"] == "ground"
+    assert cleaned06["platforms"][1]["role"] == "command_post"
+    assert "model" not in cleaned06["platforms"][1]
+    assert "model_mention" not in cleaned06["platforms"][1]
+
+    spec06, _ = extract_requirement_spec(req06)
+    lay06 = Laydown.model_validate(cleaned06)
+    _normalize(lay06, spec06)
+    assert lay06.platforms[0].asset_key == "hq9b"
+    assert lay06.platforms[0].model == "hq9b"
+    assert lay06.platforms[1].domain == "ground"
+    assert lay06.platforms[1].role == "command_post"
+
+    # 若原文显式要求了“预警机”，不能把 awacs 误洗成 ground/command_post
+    req_with_awacs = (
+        "蓝方 1 架 E-2D 指挥型预警机在 31.2 度北 121.3 度东巡逻，仿真 300 秒"
+    )
+    cleaned_awacs = _sanitize_payload(
+        {
+            "scenario": req_with_awacs,
+            "duration_sec": 300,
+            "platforms": [
+                {
+                    "name": "blue_awacs",
+                    "side": "blue",
+                    "domain": "air",
+                    "role": "awacs",
+                    "model": "e2d",
+                    "equipment": ["radar", "comm"],
+                    "commander": True,
+                    "route": [{"lat": 31.2, "lon": 121.3, "alt_m": 9000.0, "speed_kts": 320.0}],
+                }
+            ],
+        },
+        requirement=req_with_awacs,
+    )
+    assert cleaned_awacs["platforms"][0]["domain"] == "air"
+    assert cleaned_awacs["platforms"][0]["role"] == "awacs"

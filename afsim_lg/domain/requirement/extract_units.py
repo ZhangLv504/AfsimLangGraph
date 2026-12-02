@@ -3,6 +3,7 @@
 import re
 
 from afsim_lg.adapters.models import get_gateway
+from afsim_lg.assets import default_catalog
 from afsim_lg.domain.requirement.common import role_at, side_ref, source_ref
 from afsim_lg.domain.requirement.model import (
     RequirementSpec,
@@ -100,6 +101,21 @@ def _longest_alias(quote: str, aliases) -> str | None:
     return max(matches)[1] if matches else None
 
 
+_FACILITY_QUALIFIERS = ("指挥型", "指挥控制", "指挥中心", "地面型", "雷达站", "设施")
+_CORPUS_TAIL_STOP_RE = re.compile(
+    r"(?:在|从|向|往|于|与|和|、|，|。|；|;|配备|搭载|携带|挂载|执行|进行|实施|起飞|巡逻|飞行|航行|潜航|部署|接近|警戒|探测|发射|拦截|突防|编队|分|每)"
+)
+_QUOTE_LEAD_QTY_RE = re.compile(
+    r"^(?:红方|我方|蓝方|敌方|绿方|白方)?\s*(?:\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
+)
+
+
+def _is_facility_modifier(text: str, end: int) -> bool:
+    """型号后紧跟指挥/设施词时属于设施定语（如 E-2D 指挥型），不是独立飞机。"""
+    window = text[end : end + 8]
+    return any(word in window for word in _FACILITY_QUALIFIERS)
+
+
 def _mentioned_roles(quote: str) -> set[str]:
     matches: list[tuple[int, int, str]] = []
     for role in ROLES:
@@ -110,7 +126,7 @@ def _mentioned_roles(quote: str) -> set[str]:
     for model in MODELS:
         for alias in model.aliases:
             match = _alias_match(quote, alias)
-            if match:
+            if match and not _is_facility_modifier(quote, match.end()):
                 matches.append((match.start(), match.end(), model.role))
     selected: list[tuple[int, int, str]] = []
     for start, end, role_key in sorted(matches, key=lambda item: (-(item[1] - item[0]), item[0])):
@@ -118,6 +134,42 @@ def _mentioned_roles(quote: str) -> set[str]:
             continue
         selected.append((start, end, role_key))
     return {role_key for _, _, role_key in selected}
+
+
+def _corpus_model_after_quantity(tail: str) -> tuple[str, str] | None:
+    """尝试把量词后的非内置型号短语（如“苏-57”）确定性解析为资产库角色。"""
+    clipped = tail[:24]
+    stop = _CORPUS_TAIL_STOP_RE.search(clipped)
+    if stop:
+        clipped = clipped[: stop.start()]
+    full_prefix = clipped.strip()
+    if not full_prefix:
+        return None
+    parts = full_prefix.split()
+    candidates: list[str] = [full_prefix]
+    if len(parts) >= 2:
+        two_word = f"{parts[0]} {parts[1]}"
+        if two_word not in candidates:
+            candidates.append(two_word)
+    if len(parts) >= 2 and parts[0] not in candidates:
+        candidates.append(parts[0])
+    catalog = default_catalog()
+    for token in candidates:
+        res = catalog.resolve(token)
+        profile = res.profile
+        if profile is None or profile.role_key_source not in {"direct", "approximate"}:
+            continue
+        role_key = profile.role_key
+        if not role_key or role_by_key(role_key) is None:
+            continue
+        end = tail.find(token) + len(token)
+        if _is_facility_modifier(tail, end):
+            continue
+        conflict = _mentioned_roles(tail[end : end + 8])
+        if conflict - {role_key}:
+            continue
+        return token, role_key
+    return None
 
 
 def _role_words(quote: str, role_key: str) -> tuple[str, str | None]:
@@ -140,10 +192,14 @@ def _role_words(quote: str, role_key: str) -> tuple[str, str | None]:
             raise ValueError(f"battalion quote 不得夹带具体平台角色：{quote}")
         return word, None
 
-    model_word = _longest_alias(
-        quote,
-        (alias for model in MODELS for alias in model.aliases),
-    )
+    model_matches = [
+        (len(alias), alias)
+        for model in MODELS
+        for alias in model.aliases
+        if (m := _alias_match(quote, alias)) is not None
+        and not _is_facility_modifier(quote, m.end())
+    ]
+    model_word = max(model_matches)[1] if model_matches else None
     if model_word is not None:
         model = model_by_name(model_word)
         if model is None or model.role != role_key:
@@ -157,6 +213,15 @@ def _role_words(quote: str, role_key: str) -> tuple[str, str | None]:
         raise ValueError(f"未知角色 key：{role_key}")
     word = _longest_alias(quote, role.aliases)
     if word is None:
+        remainder = _QUOTE_LEAD_QTY_RE.sub("", quote).strip()
+        if remainder:
+            res = default_catalog().resolve(remainder)
+            if (
+                res.profile is not None
+                and res.profile.role_key == role_key
+                and not (_mentioned_roles(quote) - {role_key})
+            ):
+                return remainder, None
         raise ValueError(f"quote 中没有角色 {role_key} 的原文词：{quote}")
     if _mentioned_roles(quote) != {role_key}:
         raise ValueError(f"quote 包含多个角色或角色与 {role_key} 不对应：{quote}")
@@ -338,6 +403,25 @@ def _mark_commanders(requirement: str, units: list[UnitFact]) -> list[UnitFact]:
     return marked
 
 
+def _corpus_asset_in_quote(quote: str, role_key: str, role_word: str) -> str | None:
+    """从单位片段抽取出表外语料资产 key（仅当 Tier=corpus 且角色严格一致）。"""
+    body = _QUOTE_LEAD_QTY_RE.sub("", quote).strip()
+    if body.endswith(role_word):
+        remainder = body[: -len(role_word)].strip()
+        if remainder.endswith("型"):
+            remainder = remainder[:-1].strip()
+    else:
+        remainder = body
+    candidate = remainder or role_word
+    if not candidate:
+        return None
+    res = default_catalog().resolve(candidate)
+    profile = res.profile
+    if profile is not None and profile.tier == "corpus" and profile.role_key == role_key:
+        return profile.key
+    return None
+
+
 def _build_units(
     requirement: str, payloads: list[UnitFactPayload], *, allow_adjacent: bool = False
 ) -> list[UnitFact]:
@@ -412,6 +496,11 @@ def _build_units(
         if not sides:
             raise ValueError(f"无法从原文确定单位阵营：{quote}")
         ref = source_ref(requirement, start, end)
+        asset_key = (
+            _corpus_asset_in_quote(quote, item.role_key, role_word)
+            if model_key is None
+            else None
+        )
         for side, side_source in sides:
             units.append(
                 UnitFact(
@@ -421,6 +510,7 @@ def _build_units(
                     count=count,
                     model_word=role_word if model_key else None,
                     model_key=model_key,
+                    asset_key=asset_key,
                     per_unit=per_unit,
                     ref=ref,
                     side_ref=side_source,
@@ -459,12 +549,36 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
     candidates: list[tuple[int, int, int, str, str]] = []
     for model, pattern in _MODEL_COUNT_PATTERNS:
         for match in pattern.finditer(requirement):
+            if _is_facility_modifier(requirement, match.end()):
+                continue
+            if re.match(r"\s*(?:防空导弹营|防空营|营|连|旅|团|批)", requirement[match.end() :]):
+                continue
             lead = requirement[max(0, match.start() - 3) : match.start()]
             if any(word in lead for word in ROLE_COUNT_EXCLUDES):
                 continue
             if not _side_before(requirement, match.start()):
                 continue
             candidates.append((match.start(), match.end(), 3, model.role, match.group(0)))
+    # 量词后直接出现非内置表型号（如“1 架苏-57”）时，由资产库确定性解析其角色
+    qty_prefix_re = re.compile(
+        r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
+    )
+    for match in qty_prefix_re.finditer(requirement):
+        lead = requirement[max(0, match.start() - 3) : match.start()]
+        if any(word in lead for word in ROLE_COUNT_EXCLUDES):
+            continue
+        if not _side_before(requirement, match.start()):
+            continue
+        tail = requirement[match.end() : match.end() + 32]
+        hit = _corpus_model_after_quantity(tail)
+        if hit is None:
+            continue
+        token, role_key = hit
+        pos = tail.find(token)
+        end = match.end() + pos + len(token)
+        candidates.append(
+            (match.start(), end, 2, role_key, requirement[match.start() : end])
+        )
     for role_key, pattern in _ROLE_COUNT_PATTERNS:
         for match in pattern.finditer(requirement):
             lead = requirement[max(0, match.start() - 3) : match.start()]

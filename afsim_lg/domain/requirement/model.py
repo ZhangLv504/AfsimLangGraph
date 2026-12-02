@@ -44,6 +44,7 @@ class UnitFact(SourcedFact):
     count: int | None = Field(default=None, gt=0)
     model_word: str | None = None
     model_key: str | None = None
+    asset_key: str | None = None
     per_unit: int | None = Field(default=None, gt=0)
     commander: bool | None = None
 

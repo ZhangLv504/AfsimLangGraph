@@ -203,7 +203,7 @@ ROLES: tuple[Role, ...] = (
     ),
     Role(
         "command_post", "指挥所",
-        ("指挥所", "指挥中心", "command post"),
+        ("指挥控制中心", "指挥所", "指挥中心", "command post"),
         "ground", ("comm", "radar"), (0.0, 0.0), (0.0, 0.0),
     ),
     Role(
