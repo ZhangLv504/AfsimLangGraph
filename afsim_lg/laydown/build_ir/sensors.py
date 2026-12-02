@@ -12,6 +12,10 @@ def _radar_block(
     *,
     reports_side: bool = False,
     initially_on: bool = True,
+    power_w: float | None = None,
+    pulse_width_us: float | None = None,
+    prf_hz: float | None = None,
+    antenna_pattern: str = "SEARCH_ANTENNA",
 ) -> list[str]:
     """搜索雷达：与 blocks 里验证过的参数一致，频率与探测距离按想定替换。
 
@@ -20,6 +24,10 @@ def _radar_block(
         range_km: 需求给出的探测距离（公里）；None 时用模板默认 80 nm。
         reports_side: 是否让航迹携带敌我阵营，受控行为编译器按需开启。
         initially_on: 传感器初始状态；EMCON 初始静默时写 off。
+        power_w: 发射峰值功率（瓦）；None 保留模板 200 kw。
+        pulse_width_us: 脉宽（微秒）；None 保留模板 1.0 usec。
+        prf_hz: 脉冲重复频率；None 保留模板 PRI 350 usec。
+        antenna_pattern: 全局方向图名；默认 SEARCH_ANTENNA（全向 0 dB）。
 
     Returns:
         渲染出的 sensor 块行。
@@ -45,14 +53,18 @@ def _radar_block(
         "      internal_link track_proc",
         "      on" if initially_on else "      off",
         "      transmitter",
-        "         antenna_pattern SEARCH_ANTENNA",
-        "         power 200 kw",
+        f"         antenna_pattern {antenna_pattern}",
+        f"         power {power_w:g} w" if power_w is not None else "         power 200 kw",
         f"         frequency {frequency_mhz:g} mhz",
-        "         pulse_width 1.0 usec",
-        "         pulse_repetition_interval 350 usec",
+        f"         pulse_width {pulse_width_us:g} usec"
+        if pulse_width_us is not None
+        else "         pulse_width 1.0 usec",
+        f"         pulse_repetition_interval {1e6 / prf_hz:g} usec"
+        if prf_hz
+        else "         pulse_repetition_interval 350 usec",
         "      end_transmitter",
         "      receiver",
-        "         antenna_pattern SEARCH_ANTENNA",
+        f"         antenna_pattern {antenna_pattern}",
         "         bandwidth 1.0 mhz",
         "      end_receiver",
         "   end_sensor",

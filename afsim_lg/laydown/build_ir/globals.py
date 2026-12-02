@@ -560,6 +560,44 @@ def _header(laydown: Laydown) -> list[str]:
         "",
     ]
 
+def _radar_antenna_globals(laydown: Laydown) -> list[str]:
+    """显式给了波束宽度的雷达按参数生成专用方向图。
+
+    默认路径仍用全向 SEARCH_ANTENNA；只有装备引用里带波束参数时才多出
+    rectangular_pattern，避免既有场景输出发生变化。
+    """
+    from afsim_lg.laydown.schema import ComponentRef
+    from afsim_lg.laydown.build_ir.common import radar_antenna_pattern_name
+
+    lines: list[str] = []
+    seen: set[str] = set()
+    for platform in laydown.platforms:
+        for item in platform.equipment:
+            ref = item if isinstance(item, ComponentRef) else ComponentRef(item)
+            if ref.family != "radar":
+                continue
+            azimuth = ref.params.get("azimuth_beamwidth_deg")
+            elevation = ref.params.get("elevation_beamwidth_deg")
+            if not azimuth or not elevation:
+                continue
+            name = radar_antenna_pattern_name(azimuth, elevation)
+            if name in seen:
+                continue
+            seen.add(name)
+            lines += [
+                f"antenna_pattern {name}",
+                "   rectangular_pattern",
+                "      peak_gain 0 dB",
+                "      minimum_gain -20 dB",
+                f"      azimuth_beamwidth {azimuth:g} deg",
+                f"      elevation_beamwidth {elevation:g} deg",
+                "   end_rectangular_pattern",
+                "end_antenna_pattern",
+                "",
+            ]
+    return lines
+
+
 def _globals(laydown: Laydown) -> list[str]:
     """全局共享定义：信号特征、天线、数据链、通信组。"""
     # 平台没有通用签名：未引用 radar_signature 时引擎按默认（实测等效 1000 m^2）
@@ -586,6 +624,9 @@ def _globals(laydown: Laydown) -> list[str]:
         "   end_circular_pattern",
         "end_antenna_pattern",
         "",
+    ]
+    lines += _radar_antenna_globals(laydown)
+    lines += [
         "comm BASIC_COMM WSF_COMM_TRANSCEIVER",
         "end_comm",
         "",
