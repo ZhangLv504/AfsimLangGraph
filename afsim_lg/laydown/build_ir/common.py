@@ -19,13 +19,6 @@ DEFAULT_RADAR_RANGE_NM = 80.0
 
 DEFAULT_RADAR_MAX_NM = 150.0
 
-def radar_antenna_pattern_name(azimuth_deg: float, elevation_deg: float) -> str:
-    """按波束宽度生成方向图名；全局定义据此去重，同名只输出一份。"""
-    def fmt(value: float) -> str:
-        return f"{value:g}".replace(".", "P")
-
-    return f"SEARCH_ANTENNA_B{fmt(azimuth_deg)}X{fmt(elevation_deg)}"
-
 DEFAULT_FIRE_GAP_SEC = 3.0
 
 DEFAULT_RELOAD_SEC = 15.0
