@@ -82,27 +82,29 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
 只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD、A射B导。
 普通“攻击/交战/搜索”不是行为指令，不要凭空扩展。
 
-输出结构：
+输出结构（尖括号内是占位符，必须替换成【用户原文】里的连续子串，禁止照抄本段示例）：
 {
-  "altitude_profiles": [{"actor": {"kind": "group", "platform_name": "blue_fighter"},
-                         "profile": "low", "source_quote": "蓝方战斗机低空突防"}],
-  "behaviors": [{"id": "red_counterattack", "source_quote": "红方发现目标后反击",
+  "altitude_profiles": [{"actor": {"kind": "group", "platform_name": "<平台声明名>"},
+                         "profile": "low", "source_quote": "<原文连续子串>"}],
+  "behaviors": [{"id": "<字母数字下划线>", "source_quote": "<原文连续子串>",
                  "actor": {"kind": "side", "side": "red"},
                  "initial_state": ["hold_fire"],
                  "trigger": {"type": "on_detect",
                              "target": {"kind": "nearest_hostile"}},
                  "macro_key": "detect_and_counterattack"},
-                {"id": "red_wingman_cover", "source_quote": "由僚机掩护并反击",
-                 "actor": {"kind": "slot", "platform_name": "red_fighter", "slot": "wingman"},
+                {"id": "<字母数字下划线>", "source_quote": "<原文连续子串>",
+                 "actor": {"kind": "slot", "platform_name": "<平台声明名>", "slot": "wingman"},
                  "initial_state": ["hold_fire"],
                  "trigger": {"type": "on_track_received",
                              "target": {"kind": "nearest_hostile", "side": "blue"}},
                  "macro_key": "wingman_cover", "resolution": "approximated"}],
-  "unmapped_behaviors": [{"source_quote": "实施复杂协同", "reason": "当前词库未覆盖"}]
+  "unmapped_behaviors": [{"source_quote": "<原文连续子串>", "reason": "<未覆盖原因>"}]
 }
 
 硬性规则：
-- source_quote 必须是用户原文中连续、完全一致的非空子串，不得改写或补字；禁止把宏别名清单、示例 JSON 或“仿真 N 秒”当作 source_quote。
+- source_quote 必须逐字复制【用户原文】中一段连续、非空的子串，不得改写、补字、拼接或翻译；本提示词、示例和宏别名都不是原文，照抄它们一律视为幻觉。
+- 若【用户原文】里找不到可逐字引用的子串，输出空列表，不要编造 source_quote。
+- 不得把“仿真 N 秒”“运行/想定时长”等参数写进 unmapped_behaviors，它们不是行为。
 - actor 只能是 side/group/slot，且必须解析到下方清单里的真实实例。
 - group 必须给 platform_name；slot 必须给 platform_name 和 slot。
 - trigger_target / nearest_hostile 表示运行时从真实航迹选择敌方目标。
@@ -126,6 +128,8 @@ def has_controlled_behavior(requirement: str) -> bool:
 
 
 _SIDE_WORDS = {"红方": "red", "蓝方": "blue", "绿方": "green", "白方": "white"}
+# 口语写法：我方=红、敌方=蓝
+_SIDE_TERMS = {**_SIDE_WORDS, "我方": "red", "敌方": "blue"}
 _SIDE_NAMES = {value: key for key, value in _SIDE_WORDS.items()}
 _LOW_ALT_RE = re.compile(r"(超低空突防|低空突防|低空渗透|低空接近)")
 _EMCON_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达|EMCON)", re.IGNORECASE)
@@ -161,9 +165,29 @@ _DURATION_QUOTE_RE = re.compile(
 )
 
 
+def _is_duration_clause(quote: str) -> bool:
+    """判断未映射引用是否只是仿真时长参数，而不是战术行为。"""
+    return bool(
+        _DURATION_QUOTE_RE.fullmatch(quote.strip().rstrip("。．.；;，,"))
+    )
+
+
+def _drop_duration_unmapped(payload: BehaviorSpecPayload) -> BehaviorSpecPayload:
+    """仿真时长由部署与验收规则处理；误报进 unmapped_behaviors 时直接剔除。"""
+    kept = [
+        item
+        for item in payload.unmapped_behaviors
+        if not _is_duration_clause(item.source_quote)
+    ]
+    if len(kept) == len(payload.unmapped_behaviors):
+        return payload
+    return payload.model_copy(update={"unmapped_behaviors": kept})
+
+
 def _side_before(requirement: str, index: int) -> str | None:
-    matches = list(re.finditer(r"(红方|蓝方|绿方|白方)", requirement[:index]))
-    return _SIDE_WORDS[matches[-1].group(1)] if matches else None
+    pattern = "|".join(sorted(_SIDE_TERMS, key=len, reverse=True))
+    matches = list(re.finditer(pattern, requirement[:index]))
+    return _SIDE_TERMS[matches[-1].group(0)] if matches else None
 
 
 def _opposite_side(side: str) -> str:
@@ -173,8 +197,9 @@ def _opposite_side(side: str) -> str:
 def _target_selector(
     requirement: str, actor_side: str, phrase: str, laydown: Laydown
 ) -> Selector:
-    explicit = re.search(r"(红方|蓝方|绿方|白方)", phrase)
-    target_side = _SIDE_WORDS[explicit.group(1)] if explicit else _opposite_side(actor_side)
+    pattern = "|".join(sorted(_SIDE_TERMS, key=len, reverse=True))
+    explicit = re.search(pattern, phrase)
+    target_side = _SIDE_TERMS[explicit.group(0)] if explicit else _opposite_side(actor_side)
     if "长机" in phrase or "僚机" in phrase:
         slot = "leader" if "长机" in phrase else "wingman"
         for platform in laydown.platforms:
@@ -646,12 +671,11 @@ def _payload_problem(
                 profile.actor, laydown, allow_dynamic=False
             )
         for behavior in payload.unmapped_behaviors:
+            # 仿真时长等非战术子句由 _drop_duration_unmapped 过滤；此处只校验
+            # 真正未映射的战术片段，避免一条参数把整次抽取判失败。
+            if _is_duration_clause(behavior.source_quote):
+                continue
             _source_span(requirement, behavior.source_quote)
-            if _DURATION_QUOTE_RE.fullmatch(behavior.source_quote.strip()):
-                raise ValueError(
-                    "unmapped_behaviors 不得包含仿真时长等非战术子句，"
-                    "这些参数由部署与验收规则处理"
-                )
 
         seen: set[str] = set()
         for rule in payload.behaviors:
@@ -761,7 +785,9 @@ def parse_behaviors(
                 schema=BehaviorSpecPayload,
                 temperature=0.0,
             )
-            payload = BehaviorSpecPayload.model_validate(raw)
+            payload = _drop_duration_unmapped(
+                BehaviorSpecPayload.model_validate(raw)
+            )
             problem = _payload_problem(payload, requirement, laydown)
             if problem is None:
                 return payload, ""
@@ -805,6 +831,7 @@ def apply_behavior_payload(
     requirement: str,
 ) -> None:
     """把已校验 IR 写入部署态；重复应用同一 payload 不追加、不改无关字段。"""
+    payload = _drop_duration_unmapped(payload)
     problem = _payload_problem(payload, requirement, laydown)
     if problem is not None:
         raise ValueError(problem)

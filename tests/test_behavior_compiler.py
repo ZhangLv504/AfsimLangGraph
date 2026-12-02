@@ -996,13 +996,13 @@ def test_parse_emcon_rejects_hallucinated_engagement_rules_and_uses_fallback():
     assert "source_quote 未表达 targeted_attack" in gateway.structured_calls[1]["system"]
 
 
-def test_parse_counterattack_rejects_duration_residual_and_uses_fallback():
+def test_parse_counterattack_filters_duration_residual_without_retry():
     requirement = (
         "红方 1 架战斗机携带 2 枚空空导弹、射程 60 公里，"
         "在 30 度北 120 度东空域；蓝方 1 架战斗机从正东 40 公里外接近，"
         "红方发现目标后实施反击，仿真 120 秒"
     )
-    bad = {
+    raw = {
         "behaviors": [
             {
                 "id": "red_counterattack",
@@ -1020,7 +1020,7 @@ def test_parse_counterattack_rejects_duration_residual_and_uses_fallback():
             {"source_quote": "仿真 120 秒", "reason": "当前词库未覆盖"}
         ],
     }
-    gateway = FakeGateway(structured=[bad, bad, bad])
+    gateway = FakeGateway(structured=[raw])
 
     payload, error = parse_behaviors(requirement, make_laydown(), gateway)
 
@@ -1028,8 +1028,60 @@ def test_parse_counterattack_rejects_duration_residual_and_uses_fallback():
     assert payload is not None
     assert [rule.macro_key for rule in payload.behaviors] == ["detect_and_counterattack"]
     assert payload.unmapped_behaviors == []
-    assert len(gateway.structured_calls) == 3
-    assert "非战术子句" in gateway.structured_calls[1]["system"]
+    # 仿真时长不是行为，直接过滤，不该消耗一次重试。
+    assert len(gateway.structured_calls) == 1
+
+
+def test_parse_duration_residual_is_filtered_even_with_trailing_punctuation():
+    requirement = "红方 1 架战斗机发现目标后反击，仿真 300 秒。"
+    raw = {
+        "behaviors": [
+            {
+                "id": "red_counterattack",
+                "source_quote": "发现目标后反击",
+                "actor": {"kind": "side", "side": "red"},
+                "initial_state": ["hold_fire"],
+                "trigger": {"type": "on_detect", "target": {"kind": "nearest_hostile"}},
+                "macro_key": "detect_and_counterattack",
+            }
+        ],
+        "unmapped_behaviors": [
+            {"source_quote": "仿真 300 秒。", "reason": "当前词库未覆盖"}
+        ],
+    }
+    gateway = FakeGateway(structured=[raw])
+
+    payload, error = parse_behaviors(requirement, make_laydown(), gateway)
+
+    assert error == ""
+    assert payload is not None
+    assert payload.unmapped_behaviors == []
+    assert len(gateway.structured_calls) == 1
+
+
+def test_apply_behavior_payload_drops_duration_residual():
+    laydown = make_laydown()
+    payload = BehaviorSpecPayload.model_validate(valid_payload())
+    payload.unmapped_behaviors.append(
+        payload.unmapped_behaviors[0].model_copy(
+            update={"source_quote": "仿真240秒"}
+        )
+    )
+
+    apply_behavior_payload(laydown, payload, REQUIREMENT)
+
+    assert [item.source_quote for item in laydown.unmapped_behaviors] == ["实施复杂协同"]
+
+
+def test_behavior_prompt_demands_verbatim_quote_without_example_phrases():
+    system = behavior_compiler.BEHAVIOR_SYSTEM
+
+    assert "逐字复制" in system
+    # 示例不得嵌入可能被模型照抄的战术短语。
+    assert "低空突防" not in system
+    assert "发现目标后反击" not in system
+    assert "由僚机掩护并反击" not in system
+    assert "<原文连续子串>" in system
 
 
 def test_low_altitude_macro_is_field_only_but_recorded_as_expansion():
