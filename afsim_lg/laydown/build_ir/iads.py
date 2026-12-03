@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from afsim_lg.afsim_ir import PlatformInstance, PlatformType, parse_type_components
 from afsim_lg.laydown.schema import IadsChainSpec, Laydown, MissionSpec
-from afsim_lg.laydown.build_ir.common import _route_block, instance_names, offset_route, to_dms
+from afsim_lg.laydown.build_ir.common import (
+    _route_block,
+    instance_creation_sec,
+    instance_names,
+    instances_per_wave,
+    offset_route,
+    to_dms,
+)
 
 IADS_EVENT_NAMES = [
     "BM_SENSOR_CUE",
@@ -203,7 +210,7 @@ def _ttr_block(label: str) -> list[str]:
     ]
 
 
-def _sam_launcher_block(label: str) -> list[str]:
+def _sam_launcher_block(label: str, quantity: int = 4) -> list[str]:
     return [
         f"platform_type {label} WSF_PLATFORM",
         "   icon SA-10_Launcher",
@@ -214,7 +221,7 @@ def _sam_launcher_block(label: str) -> list[str]:
         *_processor("iads_asset_manager"),
         *_processor("iads_weapons_manager_sam"),
         "   weapon sam IADS_SAM_WEAPON",
-        "      quantity 4",
+        f"      quantity {quantity}",
         "   end_weapon",
         "   script WsfBMInterceptCalcResult can_intercept(WsfWeapon weapon, WsfTrack track)",
         '      WsfBMInterceptCalcResult result = SAM_LaunchComputer (track, weapon.Platform(), "no-zone", 0);',
@@ -242,14 +249,15 @@ def _ucav_block() -> list[str]:
     ]
 
 
-def _type_block(role: str, label: str) -> list[str]:
+def _type_block(role: str, label: str, *, weapon_quantity: int = 4) -> list[str]:
+    if role == "sam_launcher":
+        return _sam_launcher_block(label, quantity=weapon_quantity)
     builders = {
         "iads_cmdr": _iads_cmdr_block,
         "sam_battalion": _sam_battalion_block,
         "ew_radar": _ew_radar_block,
         "acq_radar": _acq_radar_block,
         "ttr": _ttr_block,
-        "sam_launcher": _sam_launcher_block,
     }
     return builders[role](label)
 
@@ -267,7 +275,11 @@ def iads_platform_types(laydown: Laydown) -> list[PlatformType]:
         ):
             platform = next(item for item in laydown.platforms if item.name == name)
             label = _type_label(platform.side, role)
-            lines = _type_block(role, label)
+            lines = _type_block(
+                role,
+                label,
+                weapon_quantity=max(4, int(platform.weapon_quantity or 4)),
+            )
             types.append(
                 PlatformType(
                     name=label,
@@ -333,15 +345,21 @@ def iads_instances(laydown: Laydown) -> list[PlatformInstance]:
             target_names.append(chain.neutral_target)
         for target_name in target_names:
             target = next(item for item in laydown.platforms if item.name == target_name)
+            per_wave = instances_per_wave(target)
             for idx, inst_name in enumerate(instance_names(target)):
                 placed_route = offset_route(
                     target.route,
                     target.spacing_bearing_deg,
-                    idx * target.spacing_km,
+                    (idx % per_wave) * target.spacing_km,
                 )
+                creation_sec = instance_creation_sec(target, idx)
                 lines = [
                     f"platform {inst_name} UCAV",
                     f"   side {target.side}",
+                ]
+                if creation_sec > 0:
+                    lines.append(f"   creation_time {creation_sec:g} sec")
+                lines += [
                     *_route_block(placed_route, "   "),
                     "end_platform",
                 ]

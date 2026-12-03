@@ -1,6 +1,7 @@
 """IADS 单链的事件因果验收。"""
 
 from afsim_lg.afsim.evt import EvtSummary
+from afsim_lg.laydown.build_ir.common import instances_per_wave
 from afsim_lg.laydown.render import instance_names
 
 
@@ -237,4 +238,56 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
                 ),
             ]
         )
+        if target_platform is not None and target_platform.wave_count > 1:
+            ordered_targets = instance_names(target_platform)
+            per_wave = instances_per_wave(target_platform)
+            waves = [
+                ordered_targets[idx : idx + per_wave]
+                for idx in range(0, len(ordered_targets), per_wave)
+            ]
+            radars = {
+                chain.early_warning_radar,
+                chain.acquisition_radar,
+                chain.tracking_radar,
+            }
+            wave_det = [
+                _first_time(
+                    evt.sensor_detections,
+                    lambda row, names=set(wave_names): row["actor"] in radars
+                    and row["target"] in names,
+                )
+                for wave_names in waves
+            ]
+            fired_targets = {
+                row["target"]
+                for row in evt.fires
+                if row["actor"] == chain.launcher and row["target"] in targets
+            }
+            engaged_waves = {
+                idx for idx, names in enumerate(waves) if set(names) & fired_targets
+            }
+            all_detected = all(t is not None for t in wave_det)
+            has_gap = target_platform.wave_interval_sec > 0 or any(
+                gap > 0 for gap in (target_platform.wave_intervals or [])
+            )
+            staggered = all_detected and (
+                not has_gap or all(wave_det[idx] > wave_det[0] for idx in range(1, len(wave_det)))
+            )
+            multi_ok = (
+                all_detected
+                and staggered
+                and len(fired_targets) >= 2
+                and len(engaged_waves) >= 2
+            )
+            wave_times_text = " / ".join(
+                f"第{idx + 1}批 {t:g}s" if t is not None else f"第{idx + 1}批 未探测"
+                for idx, t in enumerate(wave_det)
+            )
+            checks.append(
+                _check(
+                    "IADS 分批拦截",
+                    multi_ok,
+                    f"{mission.name}：探测 {wave_times_text}，实际对 {len(fired_targets)} 个目标（{len(engaged_waves)}/{len(waves)} 批）开火",
+                )
+            )
     return checks

@@ -4,6 +4,7 @@ import re
 
 from afsim_lg.domain.requirement.common import source_ref
 from afsim_lg.domain.requirement.extract_iads import extract_iads
+from afsim_lg.domain.requirement.extract_units import extract_units
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
 from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
 from afsim_lg.laydown.render import ARTILLERY_TABLES, MORTAR_TABLES, ROCKET_TABLES
@@ -130,9 +131,8 @@ _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 _IADS_WORD_RE = re.compile(r"\bIADS\b", re.IGNORECASE)
 _IADS_IFF_RE = re.compile(r"(友方|友军|中立|敌我识别|\bIFF\b|未知目标)", re.IGNORECASE)
 _IADS_IFF_UNSUPPORTED_RE = re.compile(r"(未知目标|不明目标|友方误伤|友军实弹|误击)")
-_IADS_MULTI_TARGET_RE = re.compile(
-    r"(多目标|多个目标|同时拦截|分批拦截|多批目标|分\s*(?:\d+|[两二三四五六七八九十])\s*批)"
-)
+_IADS_SIMULTANEOUS_INTERCEPT_RE = re.compile(r"(同时拦截|并发拦截|多方向同时)")
+_IADS_MAX_TARGETS = 8
 
 _EMCON_BOUNDARY_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达)")
 _EMCON_EXIT_RE = re.compile(
@@ -424,13 +424,24 @@ def _iads_flags(raw: str) -> list[CapabilityFlagFact]:
                     blocking="none",
                 )
             )
-    if _IADS_MULTI_TARGET_RE.search(raw):
+    units, _ = extract_units(raw)
+    total_target_uavs = sum(
+        unit.count or 1
+        for unit in units
+        if unit.side == fact.target_side and unit.role_key == "uav"
+    )
+    multi_reason: str | None = None
+    if _IADS_SIMULTANEOUS_INTERCEPT_RE.search(raw):
+        multi_reason = "IADS 单发射器按序接战，不支持单发射器同时并发拦截多目标"
+    elif total_target_uavs > _IADS_MAX_TARGETS:
+        multi_reason = f"IADS 单链单发射器最多支持 {_IADS_MAX_TARGETS} 架目标的分批拦截"
+    if multi_reason is not None:
         flags.append(
             _flag(
                 raw,
                 "unsupported",
                 "iads_multi_target",
-                "IADS P1 只支持单目标交战，不支持多目标/分批拦截",
+                multi_reason,
                 span,
                 blocking="soft",
             )

@@ -3,6 +3,11 @@
 import math
 
 from afsim_lg.domain.requirement.model import RequirementSpec
+from afsim_lg.domain.rules.quantities import (
+    _missile_quantity_from_spec,
+    _side_quantities_from_spec,
+)
+from afsim_lg.domain.rules.timing import DEFAULT_WAVE_INTERVAL_SEC, _pad_gaps
 from afsim_lg.laydown.roles import IADS_ROLES, role_by_key
 from afsim_lg.laydown.schema import (
     GroupSpec,
@@ -123,6 +128,10 @@ def _ensure_ucav(
     start_bearing_deg: float = 90.0,
     start_distance_km: float = _TARGET_LEG_KM,
     count: int = 1,
+    wave_count: int = 1,
+    wave_interval_sec: float = 0.0,
+    wave_intervals: list[float] | None = None,
+    wave_start_sec: float = 0.0,
 ) -> PlatformSpec:
     """复用或创建固定靶路 UCAV；敌方目标与中立对照共用同一模板。"""
     target = next(
@@ -149,7 +158,9 @@ def _ensure_ucav(
         target.count = count
         target.equipment = []
     target.spacing_km = 3.0 if count > 1 else 0.0
-    target.spacing_bearing_deg = 0.0
+    target.spacing_bearing_deg = (
+        0.0 if start_bearing_deg == 90.0 else (start_bearing_deg + 90.0) % 360.0
+    )
     target.heading_deg = None
     target.relative = None
     target.member_roles = []
@@ -157,10 +168,10 @@ def _ensure_ucav(
     target.weapon_quantity = 2
     target.magazine_depth = 2
     target.reload_increment = None
-    target.wave_count = 1
-    target.wave_interval_sec = 0.0
-    target.wave_intervals = []
-    target.wave_start_sec = 0.0
+    target.wave_count = wave_count
+    target.wave_interval_sec = wave_interval_sec
+    target.wave_intervals = list(wave_intervals or [])
+    target.wave_start_sec = wave_start_sec
     base_lat = point[0] + lat_offset_deg
     entry = _destination(base_lat, point[1], start_bearing_deg, start_distance_km)
     exit_bearing = (start_bearing_deg + 180.0) % 360.0
@@ -180,6 +191,10 @@ def _ensure_target(
     start_bearing_deg: float = 90.0,
     start_distance_km: float = _TARGET_LEG_KM,
     count: int = 1,
+    wave_count: int = 1,
+    wave_interval_sec: float = 0.0,
+    wave_intervals: list[float] | None = None,
+    wave_start_sec: float = 0.0,
 ) -> PlatformSpec:
     return _ensure_ucav(
         laydown,
@@ -189,6 +204,10 @@ def _ensure_target(
         start_bearing_deg=start_bearing_deg,
         start_distance_km=start_distance_km,
         count=count,
+        wave_count=wave_count,
+        wave_interval_sec=wave_interval_sec,
+        wave_intervals=wave_intervals,
+        wave_start_sec=wave_start_sec,
     )
 
 
@@ -214,15 +233,35 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             if not (platform.side == side and platform.role == "uav")
         ]
     target_count = 1
-    has_waves = any(timing.kind == "wave" for timing in spec.timing)
-    if not has_waves:
-        declared_uavs = [
-            unit.count or 1
-            for unit in spec.units
-            if unit.side == target_side and unit.role_key == "uav"
-        ]
-        if declared_uavs and 1 <= sum(declared_uavs) <= 4:
-            target_count = sum(declared_uavs)
+    declared_uavs = [
+        unit.count or 1
+        for unit in spec.units
+        if unit.side == target_side and unit.role_key == "uav"
+    ]
+    if declared_uavs and 1 <= sum(declared_uavs) <= 8:
+        target_count = sum(declared_uavs)
+    wave_fact = next((timing.value for timing in spec.timing if timing.kind == "wave"), None)
+    wave_count = 1
+    wave_interval_sec = 0.0
+    wave_intervals: list[float] = []
+    wave_start_sec = 0.0
+    if wave_fact is not None and (
+        not wave_fact.get("explicit_count") or wave_fact.get("side") in {None, target_side}
+    ):
+        wave_count = max(1, min(int(wave_fact["count"]), 12))
+        if wave_fact.get("per_wave"):
+            target_count = min(int(wave_fact["per_wave"]) * wave_count, 8)
+        raw_intervals = tuple(float(x) for x in (wave_fact.get("intervals_sec") or ()))
+        if raw_intervals and wave_count > 1:
+            wave_intervals = _pad_gaps(raw_intervals, wave_count)
+            wave_interval_sec = wave_intervals[0]
+        elif wave_count > 1:
+            wave_interval_sec = (
+                float(wave_fact["interval_sec"])
+                if wave_fact.get("interval_sec") is not None
+                else DEFAULT_WAVE_INTERVAL_SEC
+            )
+        wave_start_sec = float(wave_fact.get("start_sec", 0.0))
     start_distance_km = _TARGET_LEG_KM
     start_bearing_deg = 90.0
     for rel in spec.relations:
@@ -246,7 +285,20 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         start_bearing_deg=start_bearing_deg,
         start_distance_km=start_distance_km,
         count=target_count,
+        wave_count=wave_count,
+        wave_interval_sec=wave_interval_sec,
+        wave_intervals=wave_intervals,
+        wave_start_sec=wave_start_sec,
     )
+    total_targets = len(platform_instance_names(target))
+    explicit_qty = (
+        _side_quantities_from_spec(spec).get(side)
+        or _missile_quantity_from_spec(spec)
+    )
+    if explicit_qty is not None:
+        launcher.weapon_quantity = max(1, int(explicit_qty))
+    else:
+        launcher.weapon_quantity = max(4, total_targets * 2)
     neutral = (
         _ensure_ucav(
             laydown,
@@ -352,6 +404,10 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     laydown.auto_notes.append(
         "IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定 UCAV 靶路"
     )
+    if target.wave_count > 1:
+        laydown.auto_notes.append(
+            f"IADS 多批目标：{target.name} 共 {total_targets} 架分 {target.wave_count} 批（间隔 {target.wave_interval_sec:g}s），发射器备弹 {launcher.weapon_quantity} 枚"
+        )
     if neutral is not None:
         laydown.auto_notes.append(
             f"IADS IFF：生成官方 iff_mapping，{fact.neutral_side} 方 UCAV 仅作中立负向对照"

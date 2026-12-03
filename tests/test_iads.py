@@ -368,17 +368,107 @@ def test_airborne_fire_control_radar_does_not_trigger_iads():
     assert scan(spec).unsupported == ()
 
 
-def test_iads_multi_batch_triggers_multi_target_soft_block():
-    """分批接近的 IADS 需求应命中 iads_multi_target 软拦而不是运行异常。"""
+def test_iads_multi_batch_builds_waves_and_scales_sam_quantity():
+    """#84 单链多批 IADS 应放行边界、落地波次与备弹量，并通过分批拦截验收。"""
     req = (
         "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
         "1 部跟踪雷达、1 个防空导弹发射器在 34.0 度北 119.2 度东部署，"
-        "蓝方 4 架巡飞型无人机分 2 批间隔 60 秒接近，仿真 1800 秒"
+        "蓝方 4 架巡飞型无人机分 2 批间隔 60 秒从东北 150 公里外接近，仿真 1800 秒。"
     )
-    spec, _ = extract_requirement_spec(req)
-    assert any(item.category == "iads_multi_target" for item in scan(spec).soft)
-    laydown = Laydown(platforms=[])
+    spec, err = extract_requirement_spec(req)
+    assert err == ""
+    report = scan(spec)
+    assert all(item.category != "iads_multi_target" for item in report.soft)
+    assert all(item.category != "iads_multi_target" for item in report.unsupported)
+
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_sam_launcher", side="red", role="sam_launcher", domain="ground"),
+            PlatformSpec(name="blue_uav", side="blue", role="uav", domain="air", count=4),
+        ]
+    )
     run_pipeline(laydown, spec)
+    target = next(p for p in laydown.platforms if p.side == "blue" and p.role == "uav")
+    launcher = next(p for p in laydown.platforms if p.role == "sam_launcher")
+    assert target.count == 4
+    assert target.wave_count == 2
+    assert target.wave_interval_sec == 60.0
+    assert launcher.weapon_quantity == 8
+
+    files = render(laydown)
+    main_txt = files["main.txt"]
+    assert "quantity 8" in main_txt
+    assert "platform blue_uav_3 UCAV\n   side blue\n   creation_time 60 sec" in main_txt
+    assert "platform blue_uav_4 UCAV\n   side blue\n   creation_time 60 sec" in main_txt
+
+    from afsim_lg.afsim.evt import EvtSummary
+
+    ok_evt = EvtSummary(
+        sensor_detections=[
+            {"time": 60.0, "actor": "red_ew_radar", "target": "blue_uav_1", "sensor": "ew"},
+            {"time": 170.0, "actor": "red_ew_radar", "target": "blue_uav_3", "sensor": "ew"},
+        ],
+        bm_cues=[{"time": 65.0, "target": "blue_uav_1", "actor_side": "red", "sensor_type": "EW"}],
+        bm_assignments=[
+            {"time": 70.0, "target": "blue_uav_1", "target_side": "blue", "assigning_side": "red", "weapon_type": "sam", "track_id": "red_sam_launcher:1"},
+            {"time": 180.0, "target": "blue_uav_3", "target_side": "blue", "assigning_side": "red", "weapon_type": "sam", "track_id": "red_sam_launcher:2"},
+        ],
+        bm_statuses=[
+            {"time": 71.0, "status": "Wilco", "asset": "red_sam_launcher", "target": "blue_uav_1"},
+            {"time": 72.0, "status": "Firing", "asset": "red_sam_launcher", "target": "blue_uav_1"},
+        ],
+        fire_requests=[{"time": 73.0, "actor": "red_sam_launcher", "target": "blue_uav_1"}],
+        fires=[
+            {"time": 74.0, "actor": "red_sam_launcher", "target": "blue_uav_1"},
+            {"time": 185.0, "actor": "red_sam_launcher", "target": "blue_uav_3"},
+        ],
+        hits=[
+            {"time": 90.0, "actor": "red_sam_launcher", "target": "blue_uav_1", "result": "KILLED"},
+            {"time": 200.0, "actor": "red_sam_launcher", "target": "blue_uav_3", "result": "KILLED"},
+        ],
+    )
+    checks_ok = evaluate_iads_chain(laydown, ok_evt)
+    batch_ok = [c for c in checks_ok if c["name"] == "IADS 分批拦截"]
+    assert len(batch_ok) == 1 and batch_ok[0]["ok"] is True, checks_ok
+
+    single_evt = EvtSummary(
+        sensor_detections=[
+            {"time": 60.0, "actor": "red_ew_radar", "target": "blue_uav_1", "sensor": "ew"},
+        ],
+        bm_cues=[{"time": 65.0, "target": "blue_uav_1", "actor_side": "red", "sensor_type": "EW"}],
+        bm_assignments=[
+            {"time": 70.0, "target": "blue_uav_1", "target_side": "blue", "assigning_side": "red", "weapon_type": "sam", "track_id": "red_sam_launcher:1"},
+        ],
+        bm_statuses=[
+            {"time": 71.0, "status": "Wilco", "asset": "red_sam_launcher", "target": "blue_uav_1"},
+            {"time": 72.0, "status": "Firing", "asset": "red_sam_launcher", "target": "blue_uav_1"},
+        ],
+        fire_requests=[{"time": 73.0, "actor": "red_sam_launcher", "target": "blue_uav_1"}],
+        fires=[{"time": 74.0, "actor": "red_sam_launcher", "target": "blue_uav_1"}],
+        hits=[{"time": 90.0, "actor": "red_sam_launcher", "target": "blue_uav_1", "result": "KILLED"}],
+    )
+    checks_fail = evaluate_iads_chain(laydown, single_evt)
+    batch_fail = [c for c in checks_fail if c["name"] == "IADS 分批拦截"]
+    assert len(batch_fail) == 1 and batch_fail[0]["ok"] is False
+
+
+def test_iads_simultaneous_or_oversized_target_still_soft_blocks():
+    """同时并发拦截或超出 8 架规模的 IADS 仍应触发 iads_multi_target 软拦。"""
+    req_sim = (
+        "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
+        "1 部跟踪雷达、1 个防空导弹发射器在 34.0 度北 119.2 度东部署，"
+        "蓝方 4 架无人机同时拦截，仿真 1800 秒"
+    )
+    spec_sim, _ = extract_requirement_spec(req_sim)
+    assert any(item.category == "iads_multi_target" for item in scan(spec_sim).soft)
+
+    req_over = (
+        "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
+        "1 部跟踪雷达、1 个防空导弹发射器在 34.0 度北 119.2 度东部署，"
+        "蓝方 12 架无人机分 3 批间隔 60 秒接近，仿真 1800 秒"
+    )
+    spec_over, _ = extract_requirement_spec(req_over)
+    assert any(item.category == "iads_multi_target" for item in scan(spec_over).soft)
 
 
 def test_iads_preserves_explicit_distance_and_multi_uav_target_instances():
