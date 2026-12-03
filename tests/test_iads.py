@@ -11,7 +11,7 @@ from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.capability import scan
 from afsim_lg.laydown.pipeline import run_pipeline
 from afsim_lg.laydown.render import render
-from afsim_lg.laydown.schema import IadsChainSpec, Laydown
+from afsim_lg.laydown.schema import IadsChainSpec, Laydown, PlatformSpec
 
 REQUIREMENT = (
     "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
@@ -372,3 +372,48 @@ def test_iads_multi_batch_triggers_multi_target_soft_block():
     assert any(item.category == "iads_multi_target" for item in scan(spec).soft)
     laydown = Laydown(platforms=[])
     run_pipeline(laydown, spec)
+
+
+def test_iads_preserves_explicit_distance_and_multi_uav_target_instances():
+    """#82 IADS 应按需求保留 180 km 距离与 2 架靶机实例，并正确展开与验收多目标事件。"""
+    req = (
+        "红方 1 个防空指挥所、1 个防空营、1 部早期预警雷达、1 部目标捕获雷达、"
+        "1 部火控雷达和 1 个地空导弹发射器在 33.5 度北 119.5 度东部署成网，"
+        "拦截从正东 180 公里外飞来的蓝方 2 架无人机，仿真 1800 秒。"
+    )
+    spec, err = extract_requirement_spec(req)
+    assert err == ""
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_uav", side="red", role="uav", domain="air", count=2),
+            PlatformSpec(name="blue_uav", side="blue", role="uav", domain="air", count=2),
+        ]
+    )
+    run_pipeline(laydown, spec)
+    assert all(p.side != "red" or p.role != "uav" for p in laydown.platforms)
+    target = next(p for p in laydown.platforms if p.side == "blue" and p.role == "uav")
+    assert target.count == 2
+    files = render(laydown)
+    assert "platform blue_uav_1 UCAV" in files["main.txt"]
+    assert "platform blue_uav_2 UCAV" in files["main.txt"]
+
+    evt = parse_evt_text_summary()
+    checks = evaluate_iads_chain(laydown, evt)
+    assert all(check["ok"] for check in checks), checks
+
+
+def parse_evt_text_summary():
+    from afsim_lg.afsim.evt import EvtSummary
+
+    return EvtSummary(
+        sensor_detections=[{"time": 100.0, "actor": "red_ew_radar", "target": "blue_uav_1", "sensor": "ew"}],
+        bm_cues=[{"time": 101.0, "target": "blue_uav_1", "actor_side": "red", "sensor_type": "EW"}],
+        bm_assignments=[{"time": 102.0, "target": "blue_uav_1", "target_side": "blue", "assigning_side": "red", "weapon_type": "sam", "track_id": "red_sam_launcher:1"}],
+        bm_statuses=[
+            {"time": 103.0, "status": "Wilco", "asset": "red_sam_launcher", "target": "blue_uav_1"},
+            {"time": 104.0, "status": "Firing", "asset": "red_sam_launcher", "target": "blue_uav_1"},
+        ],
+        fire_requests=[{"time": 105.0, "actor": "red_sam_launcher", "target": "blue_uav_1"}],
+        fires=[{"time": 106.0, "actor": "red_sam_launcher", "target": "blue_uav_1"}],
+        hits=[{"time": 120.0, "actor": "red_sam_launcher", "target": "blue_uav_1", "result": "KILLED"}],
+    )

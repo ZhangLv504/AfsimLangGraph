@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from afsim_lg.afsim_ir import PlatformInstance, PlatformType, parse_type_components
 from afsim_lg.laydown.schema import IadsChainSpec, Laydown, MissionSpec
-from afsim_lg.laydown.build_ir.common import _route_block, to_dms
+from afsim_lg.laydown.build_ir.common import _route_block, instance_names, offset_route, to_dms
 
 IADS_EVENT_NAMES = [
     "BM_SENSOR_CUE",
@@ -333,15 +333,21 @@ def iads_instances(laydown: Laydown) -> list[PlatformInstance]:
             target_names.append(chain.neutral_target)
         for target_name in target_names:
             target = next(item for item in laydown.platforms if item.name == target_name)
-            lines = [
-                f"platform {target.name} UCAV",
-                f"   side {target.side}",
-                *_route_block(target.route, "   "),
-                "end_platform",
-            ]
-            instances.append(
-                PlatformInstance(name=target.name, type_name="UCAV", lines=tuple(lines))
-            )
+            for idx, inst_name in enumerate(instance_names(target)):
+                placed_route = offset_route(
+                    target.route,
+                    target.spacing_bearing_deg,
+                    idx * target.spacing_km,
+                )
+                lines = [
+                    f"platform {inst_name} UCAV",
+                    f"   side {target.side}",
+                    *_route_block(placed_route, "   "),
+                    "end_platform",
+                ]
+                instances.append(
+                    PlatformInstance(name=inst_name, type_name="UCAV", lines=tuple(lines))
+                )
     return instances
 
 

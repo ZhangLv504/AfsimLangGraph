@@ -705,9 +705,15 @@ def _chain_checks(
         if c2_sides and side not in c2_sides:
             continue
         members = laydown.of_side(side)
-        sensors = [p for p in members if SENSOR_ITEMS & set(p.equipment)]
+        sensors = [
+            p
+            for p in members
+            if (SENSOR_ITEMS & set(p.equipment)) or p.domain == "space"
+        ]
         comms = [p for p in members if "comm" in p.equipment or p.commander]
         if not sensors or not comms:
+            continue
+        if all(p.domain == "subsurface" for p in sensors):
             continue
         if all(p.role in {"command_post", "comm_hub"} for p in sensors) and all(
             p.domain == "ground" for p in laydown.platforms if p.side != side

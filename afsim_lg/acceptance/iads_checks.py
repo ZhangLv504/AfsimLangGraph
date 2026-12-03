@@ -1,6 +1,7 @@
 """IADS 单链的事件因果验收。"""
 
 from afsim_lg.afsim.evt import EvtSummary
+from afsim_lg.laydown.render import instance_names
 
 
 def _check(name: str, ok: bool, detail: str) -> dict:
@@ -28,6 +29,15 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
     checks: list[dict] = []
     for mission, chain in chains:
         target = chain.target
+        target_platform = next(
+            (platform for platform in getattr(laydown, "platforms", []) if platform.name == target),
+            None,
+        )
+        targets = (
+            set(instance_names(target_platform))
+            if target_platform is not None
+            else {target}
+        )
         side = next(
             (platform.side for platform in laydown.platforms if platform.name == chain.launcher),
             "",
@@ -36,13 +46,13 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
             evt.sensor_detections,
             lambda row: row["actor"]
             in {chain.early_warning_radar, chain.acquisition_radar, chain.tracking_radar}
-            and row["target"] == target,
+            and row["target"] in targets,
         )
         cue = next(
             (
                 row
                 for row in evt.bm_cues
-                if row["target"] == target
+                if row["target"] in targets
                 and row["actor_side"] == side
                 and row["sensor_type"] in {"EW", "TAR", "TTR"}
             ),
@@ -52,7 +62,7 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
             (
                 row
                 for row in evt.bm_assignments
-                if row["target"] == target
+                if row["target"] in targets
                 and row["target_side"] != side
                 and row["assigning_side"] == side
                 and row["weapon_type"] == "sam"
@@ -67,7 +77,7 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
                 for row in evt.bm_statuses
                 if row["status"] == "Wilco"
                 and row["asset"] == chain.launcher
-                and row["target"] == target
+                and row["target"] in targets
                 and assignment_time is not None
                 and row["time"] >= assignment_time
             ),
@@ -79,7 +89,7 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
                 for row in evt.bm_statuses
                 if row["status"] == "Firing"
                 and row["asset"] == chain.launcher
-                and row["target"] == target
+                and row["target"] in targets
                 and assignment_time is not None
                 and row["time"] >= assignment_time
             ),
@@ -89,7 +99,7 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
             (
                 row
                 for row in evt.fire_requests
-                if row["actor"] == chain.launcher and row["target"] == target
+                if row["actor"] == chain.launcher and row["target"] in targets
             ),
             None,
         )
@@ -97,7 +107,7 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
         fired = _first_time(
             evt.fires,
             lambda row: row["actor"] == chain.launcher
-            and row["target"] == target
+            and row["target"] in targets
             and (request_time is None or row["time"] >= request_time),
         )
         terminal = None
@@ -107,7 +117,7 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
                     row
                     for row in [*evt.hits, *evt.misses]
                     if row["actor"] == chain.launcher
-                    and row["target"] == target
+                    and row["target"] in targets
                     and row["time"] >= fired
                 ),
                 None,

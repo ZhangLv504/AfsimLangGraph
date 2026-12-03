@@ -884,8 +884,22 @@ def _apply_curated_model(laydown: Laydown, platform: PlatformSpec, model) -> Non
 def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     """按单位事实与原文点名链接统一资产库，并纠正内置机型角色与包线。"""
     declared_models = {unit.model_key for unit in spec.units if unit.model_key}
+    side_by_model: dict[str, set[str]] = {}
+    unit_models_by_side_role: dict[tuple[str, str], set[str]] = {}
     unit_assets_by_side_role: dict[tuple[str, str], set[str]] = {}
     for unit in spec.units:
+        if unit.side and unit.model_key:
+            side_by_model.setdefault(unit.model_key, set()).add(unit.side)
+            if model_by_key(unit.model_key) is not None and unit.role_key:
+                unit_models_by_side_role.setdefault((unit.side, unit.role_key), set()).add(
+                    unit.model_key
+                )
+                unit_role = role_by_key(unit.role_key)
+                if unit_role is not None:
+                    for covered in unit_role.covers:
+                        unit_models_by_side_role.setdefault((unit.side, covered), set()).add(
+                            unit.model_key
+                        )
         if unit.side and unit.asset_key:
             unit_assets_by_side_role.setdefault((unit.side, unit.role_key), set()).add(
                 unit.asset_key
@@ -907,6 +921,14 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         elif model.key not in declared_models:
             laydown.auto_notes.append(
                 f"{platform.name} 指向{model.label}，但需求未点名型号，按类别处理"
+            )
+            platform.model = None
+        elif (
+            model.key in side_by_model
+            and platform.side not in side_by_model[model.key]
+        ):
+            laydown.auto_notes.append(
+                f"{platform.name} 错挂{model.label}（需求归属其它阵营），已清除错配型号"
             )
             platform.model = None
         else:
@@ -964,6 +986,30 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                     f"{platform.name} 点名型号「{platform.model_mention}」未匹配具体资产"
                     f"（{resolution.kind}），已使用角色 {platform.role or platform.domain} 默认配置"
                 )
+
+        if (
+            platform.model is None
+            and platform.asset_key is None
+            and not platform.model_mention
+            and platform.role
+            and platform.side
+        ):
+            model_keys = set(unit_models_by_side_role.get((platform.side, platform.role)) or ())
+            p_role = role_by_key(platform.role)
+            if p_role is not None:
+                for covered in p_role.covers:
+                    model_keys.update(
+                        unit_models_by_side_role.get((platform.side, covered)) or ()
+                    )
+            if len(model_keys) == 1:
+                curated = model_by_key(next(iter(model_keys)))
+                if curated is not None:
+                    _apply_curated_model(laydown, platform, curated)
+                    _append_note_once(
+                        laydown,
+                        f"{platform.name} 按需求单位事实回填审校机型 {curated.key}",
+                    )
+                    continue
 
         if platform.asset_key is None and platform.role and platform.side:
             keys = unit_assets_by_side_role.get((platform.side, platform.role))

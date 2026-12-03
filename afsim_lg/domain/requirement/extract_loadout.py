@@ -40,20 +40,41 @@ def _negated_fire_position(clause: str, position: int) -> bool:
     )
 
 
+_PLATFORM_NOUNS: tuple[str, ...] = (
+    "攻击型核潜艇",
+    "攻击核潜艇",
+    "两栖攻击舰",
+    "攻击机",
+    "强击机",
+    "侦察车",
+)
+
+
+def _mask_platform_nouns(clause: str) -> str:
+    """屏蔽平台型号名词里的“攻击/侦察”，等长替换以保留后续位置偏移量。"""
+    masked = clause
+    for phrase in _PLATFORM_NOUNS:
+        if phrase in masked:
+            # 替换整个词为等长空格，防止“攻击/侦察”误触发火力或传感器事实
+            masked = masked.replace(phrase, " " * len(phrase))
+    return masked
+
+
 def extract_equipment(raw: str) -> list[EquipmentFact]:
     """抽取装备肯定、否定与唯一限定。"""
     facts: list[EquipmentFact] = []
     for start, end in _clause_spans(raw):
         clause = raw[start:end]
+        masked_clause = _mask_platform_nouns(clause)
         side = side_at(raw, end)
         role = role_at(raw, end)
         requested_items = sorted(
             item
             for item, terms in EQUIPMENT_TERMS.items()
-            if any(term in clause for term in terms)
+            if any(term in masked_clause for term in terms)
         )
-        ground_attack = bool(GROUND_ATTACK_RE.search(clause))
-        fire = any(word in clause for word in FIRE_WORDS)
+        ground_attack = bool(GROUND_ATTACK_RE.search(masked_clause))
+        fire = any(word in masked_clause for word in FIRE_WORDS)
         for markers, polarity in ((NEGATION_WORDS, "negative"), (ONLY_WORDS, "only")):
             for marker in markers:
                 position = clause.find(marker)
@@ -75,12 +96,8 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                         )
                     position = clause.find(marker, position + 1)
         for terms, items in EQUIPMENT_WORDS:
-            # “侦察车”是地面车种名，不是传感器诉求；等长替换以保留后续区间偏移量
-            search_clause = (
-                clause.replace("侦察车", "   ") if terms == ("侦察",) else clause
-            )
             position = next(
-                (search_clause.find(term) for term in terms if term in search_clause),
+                (masked_clause.find(term) for term in terms if term in masked_clause),
                 -1,
             )
             if position < 0:
@@ -92,14 +109,14 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
             ):
                 continue
             if len(items) > 1 and set(items) <= {"aam", "sam", "atgm", "arm", "tbm"}:
-                if _negated_fire_position(clause, position):
+                if _negated_fire_position(masked_clause, position):
                     continue
                 item = "fire"
             elif set(items) == {"esm", "eoir"}:
                 item = "esm_or_eoir"
             else:
                 item = items[0]
-            term = next(term for term in terms if term in clause)
+            term = next(term for term in terms if term in masked_clause)
             facts.append(
                 EquipmentFact(
                     side=_fact_side(raw, start + position, side),
@@ -132,14 +149,14 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                 (
                     candidate
                     for candidate in terms
-                    if candidate in clause
+                    if candidate in masked_clause
                     and not (item in {"aam", "sam"} and candidate in generic_fire)
                 ),
                 None,
             )
             if term is None:
                 continue
-            position = clause.find(term)
+            position = masked_clause.find(term)
             absolute = start + position
             if any(
                 fact.ref.start <= absolute < fact.ref.end
@@ -170,9 +187,9 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
             and start <= fact.ref.start < end
             for fact in facts
         ):
-            term = next((word for word in FIRE_WORDS if word in clause), None)
+            term = next((word for word in FIRE_WORDS if word in masked_clause), None)
             if term:
-                position = clause.find(term)
+                position = masked_clause.find(term)
                 absolute = start + position
                 if _negated_fire_position(clause, position):
                     facts.append(

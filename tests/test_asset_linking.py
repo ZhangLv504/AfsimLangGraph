@@ -285,3 +285,38 @@ def test_parse_laydown_with_fake_gateway_links_and_renders() -> None:
     files = render(laydown)
     assert "platform red_transport_1" in files["main.txt"]
     assert "platform red_transport_2" in files["main.txt"]
+
+
+def test_apply_models_spec_backfills_unique_side_role_curated_model_and_clears_wrong_side() -> None:
+    """#07 错挂它方模型应清除，并按 (side, role) 确定性回填唯一点名审校机型。"""
+    req = "我方 1 架空警-600警戒，敌方 1 架 E-2D 预警机警戒，仿真 300 秒。"
+    spec, _ = extract_requirement_spec(req)
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_awacs", side="red", domain="air", role="awacs", model="e2d", equipment=["radar", "comm"]),
+            PlatformSpec(name="blue_awacs", side="blue", domain="air", role="awacs", model=None, equipment=["radar", "comm"]),
+        ]
+    )
+    _normalize(laydown, spec)
+    by_name = {p.name: p for p in laydown.platforms}
+    assert by_name["red_awacs"].model == "kj600"
+    assert by_name["blue_awacs"].model == "e2d"
+
+
+def test_attack_submarine_noun_does_not_demand_fire_equipment() -> None:
+    """#24 攻击核潜艇名词里的“攻击”不应误抽取为 fire 装备约束。"""
+    req = "我方 1 艘 039A型常规潜艇和 1 艘 093型攻击核潜艇水下潜航，敌方 1 艘弗吉尼亚级核潜艇潜航，仿真 1200 秒。"
+    spec, _ = extract_requirement_spec(req)
+    assert all(f.item != "fire" for f in spec.equipment)
+
+
+def test_surface_sensors_render_30m_mast_height() -> None:
+    """#92 水面舰艇传感器默认挂载 30m 桅杆，避免 40km 海面雷达/ESM 被地平线遮挡。"""
+    ld = Laydown(
+        platforms=[
+            PlatformSpec(name="red_815a", side="red", role="recon_ship", domain="surface", model="type815a", equipment=["esm", "eoir", "comm"]),
+            PlatformSpec(name="blue_ddg", side="blue", role="destroyer", domain="surface", model="ddg51", equipment=["radar", "comm"]),
+        ]
+    )
+    text = render(ld)["main.txt"]
+    assert "location 0 0 -30 m" in text

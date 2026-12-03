@@ -1167,9 +1167,27 @@ def deploy(
             attempt["files"]["main.txt"], encoding="utf-8"
         )
         laydown = fixed
+        if not pure:
+            _behavior_payload, behavior_residual, behavior_error = _prepare_behaviors(
+                requirement, laydown
+            )
+            if legacy_fallback:
+                behavior_residual = ResidualAudit(
+                    tuple(
+                        ClauseSpan(
+                            text=fact.text,
+                            span=(fact.ref.start, fact.ref.end),
+                            kind=fact.kind,
+                            consumed=False,
+                            source="requirement_spec",
+                        )
+                        for fact in legacy_residual
+                    )
+                )
         (run_dir / "laydown.json").write_text(
             laydown.model_dump_json(indent=1), encoding="utf-8"
         )
+        _write_decisions(run_dir, laydown)
         attempt = _attempt(
             laydown,
             requirement,
@@ -1181,6 +1199,11 @@ def deploy(
             requirement_spec,
             spec_error,
         )
+        if legacy_fallback:
+            attempt["behavior"]["resolution"] = "approximated"
+            attempt["behavior"]["unmapped"] = [
+                clause.as_dict() for clause in behavior_residual.unmapped
+            ]
         _apply_capability_checks(attempt, capability, soft_unsupported, pure=pure)
         repairs.append(
             {

@@ -757,6 +757,7 @@ def sensor_spec_params(
     """
     asset_defaults = asset_sensor_defaults(platform, family)
     model = model_by_key(platform.model)
+    mast_height = 30.0 if platform.domain == "surface" else 0.0
     if family == "radar":
         default_range = asset_defaults.get("range_km")
         if default_range is None and model is not None:
@@ -764,6 +765,7 @@ def sensor_spec_params(
         defaults = {
             "range_km": default_range,
             "frequency_mhz": asset_defaults.get("frequency_mhz", 9000.0),
+            "mast_height_m": mast_height,
             "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
             "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
         }
@@ -777,11 +779,14 @@ def sensor_spec_params(
     if family == "esm":
         defaults = {
             "frequency_mhz": asset_defaults.get("frequency_mhz", 9000.0),
+            "mast_height_m": mast_height,
             "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
         }
         overrides = {"frequency_mhz": frequency_mhz} if frequency_mhz != 9000.0 else {}
         protected = ("reports_side",) if controls is not None else ()
         return defaults, overrides, protected
+    if family == "eoir":
+        return {"mast_height_m": mast_height}, {}, ()
     if family == "jammer":
         defaults = {
             "frequency_mhz": asset_defaults.get("frequency_mhz", 9000.0),

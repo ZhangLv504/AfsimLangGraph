@@ -2,6 +2,7 @@
 
 from afsim_lg.assets.catalog import normalize as normalize_asset_text
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
 from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.vocab import EXPLICIT_WAYPOINT_RE
 from afsim_lg.laydown.roles import catalog_text
@@ -257,6 +258,25 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
         if isinstance(position, dict) and not platform.get("route"):
             platform["route"] = [position]
         _lift_route_relative(platform)
+        relative = platform.get("relative")
+        if relative is not None:
+            if not isinstance(relative, dict):
+                platform.pop("relative", None)
+            else:
+                dist = relative.get("distance_km")
+                anchor = relative.get("anchor")
+                if (
+                    not isinstance(anchor, str)
+                    or not anchor.strip()
+                    or isinstance(dist, bool)
+                    or not isinstance(dist, (int, float))
+                    or dist <= 0
+                ):
+                    platform.pop("relative", None)
+                else:
+                    bearing = relative.get("bearing_deg")
+                    if isinstance(bearing, (int, float)) and not isinstance(bearing, bool):
+                        relative["bearing_deg"] = float(bearing) % 360.0
         equipment = platform.get("equipment")
         if isinstance(equipment, list):
             normalized_eq: list[str] = []
@@ -712,6 +732,13 @@ def _prepare_behaviors(requirement: str, laydown: Laydown):
         if start < 0:
             continue
         end = start + len(quote)
+        for clause in clauses:
+            if start < clause.span[1] and end > clause.span[0]:
+                consumed.append(clause.span)
+    for flag in extract_capability_flags(requirement):
+        if flag.status not in {"approximated", "unsupported"}:
+            continue
+        start, end = flag.ref.start, flag.ref.end
         for clause in clauses:
             if start < clause.span[1] and end > clause.span[0]:
                 consumed.append(clause.span)

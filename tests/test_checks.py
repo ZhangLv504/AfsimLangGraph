@@ -255,3 +255,168 @@ def test_p1_function_checks_exemptions():
         l97,
         {"indirect_flights": [2.4], "indirect_flights_by_actor": {"red_heli": [2.4]}},
     ) == []
+
+
+def test_chain_checks_include_space_and_exempt_subsurface():
+    """#91 卫星内置几何传感器计入链路闭合，#47 水下潜艇因地平线物理约束跳过 RF 链路闭合强判。"""
+    from afsim_lg.acceptance.function_checks import _chain_checks
+    from afsim_lg.laydown.render import resolve_routes
+    from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+    sat_ld = Laydown(
+        platforms=[
+            PlatformSpec(name="red_sat", side="red", role="recon_satellite", domain="space", equipment=["comm"], route=[Waypoint(lat=32.0, lon=121.0)]),
+            PlatformSpec(name="red_cp", side="red", role="command_post", domain="ground", equipment=["comm"], route=[Waypoint(lat=32.0, lon=121.0)]),
+            PlatformSpec(name="blue_ddg", side="blue", role="destroyer", domain="surface", equipment=["radar"], route=[Waypoint(lat=32.0, lon=121.0)]),
+        ]
+    )
+    checks_sat = _chain_checks(
+        sat_ld,
+        {"detections_by_actor": {"red_sat": 1}, "messages_by_actor": {"red_sat": 1}, "fires_by_actor": {}, "comm_delivery_ratio": 1.0},
+        resolve_routes(sat_ld),
+        "红方 1 颗遥感卫星携带通信终端过顶侦察，发现目标后向红方 1 个指挥所发送目标消息",
+    )
+    assert len(checks_sat) == 1
+    assert checks_sat[0]["ok"] is True
+
+    sub_ld = Laydown(
+        platforms=[
+            PlatformSpec(name="red_sub", side="red", role="submarine", domain="subsurface", equipment=["comm", "esm"], route=[Waypoint(lat=30.0, lon=121.0, alt_m=-90.0)]),
+            PlatformSpec(name="blue_awacs", side="blue", role="awacs", domain="air", equipment=["radar", "comm"], route=[Waypoint(lat=30.5, lon=121.5, alt_m=10000.0)]),
+        ]
+    )
+    checks_sub = _chain_checks(
+        sub_ld,
+        {"detections_by_actor": {}, "messages_by_actor": {}, "fires_by_actor": {}, "comm_delivery_ratio": 0.0},
+        resolve_routes(sub_ld),
+        "红方 1 艘潜艇配备数据链与 ESM 电子侦察设备潜航，蓝方 1 架预警机巡逻",
+    )
+    assert checks_sub == []
+
+
+def test_residual_excludes_coop_patrol_movement_and_capability_consumed_clauses():
+    """#76 护航(capability 近似已覆盖)、#99 外围机动、#100 协同巡逻不应误报行为残差。"""
+    from afsim_lg.adapters.models.fake import FakeGateway
+    from afsim_lg.laydown.capability import audit_residual, split_clauses
+    from afsim_lg.laydown.parse import _prepare_behaviors
+    from afsim_lg.laydown.schema import Laydown, PlatformSpec
+
+    req99 = "红方 2 架翼龙-2无人机在 34.0 度北 118.0 度东巡逻，一旦发现目标就向红方 1 个地面雷达站发送告警消息，蓝方 2 辆步战车在正东 10 公里外机动，仿真 300 秒。"
+    clauses99 = split_clauses(req99)
+    assert not any("机动" in c.text and c.kind == "behavior" for c in clauses99)
+
+    req100 = "红方 1 艘福建舰和 1 架空警-600在 23.0 度北 122.5 度东海域协同巡逻，空警-600一旦发现目标就向福建舰发送敌情消息，蓝方 2 架 F-35C 在正东 90 公里外飞临，仿真 300 秒。"
+    clauses100 = split_clauses(req100)
+    assert not any("协同巡逻" in c.text and c.kind == "behavior" for c in clauses100)
+
+    # #76 护航已进入 capability.approximated，阶段 2 残差审计不再重复报失败
+    from afsim_lg.laydown import behavior_compiler as bc
+
+    req76 = "蓝方 1 架 E-3G 预警机在 30.4 度北 122.4 度东警戒，另有 2 架 F-35A 在前方 30 公里护航，红方 2 架歼-20从正西 80 公里外接近并优先打击蓝方预警机，仿真 300 秒。"
+    l76 = Laydown(
+        platforms=[
+            PlatformSpec(name="blue_e3g", side="blue", role="awacs", domain="air", equipment=["radar", "comm"]),
+            PlatformSpec(name="blue_f35", side="blue", role="fighter", domain="air", count=2, equipment=["radar", "aam"]),
+            PlatformSpec(name="red_j20", side="red", role="fighter", domain="air", model="j20", count=2, equipment=["radar", "aam"]),
+        ]
+    )
+    orig_gw = bc.get_gateway
+    try:
+        bc.get_gateway = lambda: FakeGateway(structured=[{"behaviors": []}, {"behaviors": []}, {"behaviors": []}])
+        _, residual, err = _prepare_behaviors(req76, l76)
+    finally:
+        bc.get_gateway = orig_gw
+    assert err == ""
+    assert residual.unmapped == ()
+    assert l76.unmapped_behaviors == []
+
+
+def test_forward_same_side_offset_is_not_pushed_behind_enemy():
+    """#81 同阵营前出 40 km + 敌方 90 km 时，avoid_formation_overlap 不得把前出舰推到敌方后方。"""
+    from afsim_lg.domain.requirement import extract_requirement_spec
+    from afsim_lg.laydown.pipeline import run_pipeline
+    from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+    req = "红方 1 架空警-500在 26.2 度北 121.4 度东高空监视，红方 1 艘 052D 驱逐舰在其正东 40 公里处待命携带 4 枚防空导弹，蓝方 2 架战斗机从正东 90 公里外高速接近，红方实施 A 射 B 导协同交战，仿真 360 秒。"
+    spec, _ = extract_requirement_spec(req)
+    ld = Laydown(
+        platforms=[
+            PlatformSpec(name="red_awacs", side="red", role="awacs", domain="air", model="kj500", route=[Waypoint(lat=26.2, lon=121.4, alt_m=10000.0, speed_kts=300.0)]),
+            PlatformSpec(name="red_destroyer", side="red", role="destroyer", domain="surface", model="type052d", equipment=["radar", "comm", "sam"], route=[Waypoint(lat=26.2, lon=121.4, alt_m=0.0, speed_kts=20.0)]),
+            PlatformSpec(name="blue_fighter", side="blue", role="fighter", domain="air", count=2, equipment=["radar", "aam"], route=[Waypoint(lat=26.2, lon=121.4, alt_m=8000.0, speed_kts=500.0)]),
+        ]
+    )
+    run_pipeline(ld, spec)
+    ddg = next(p for p in ld.platforms if p.name == "red_destroyer")
+    assert ddg.relative is not None
+    assert ddg.relative.anchor == "red_awacs"
+    assert abs(ddg.relative.distance_km - 40.0) <= 2.0
+
+
+def test_sanitize_payload_drops_zero_distance_relative():
+    """#100 7B 误填 distance_km=0 的相对位移应在入口被清洗，但直接 schema 校验仍拒绝 0。"""
+    import pytest
+    from pydantic import ValidationError
+
+    from afsim_lg.laydown.parse import _sanitize_payload
+    from afsim_lg.laydown.schema import Laydown
+
+    with pytest.raises(ValidationError):
+        Laydown.model_validate(
+            {
+                "scenario": "zero dist",
+                "platforms": [
+                    {
+                        "name": "red_carrier",
+                        "side": "red",
+                        "domain": "surface",
+                        "role": "carrier",
+                        "route": [{"lat": 23.0, "lon": 122.5, "alt_m": 0}],
+                    },
+                    {
+                        "name": "red_awacs",
+                        "side": "red",
+                        "domain": "air",
+                        "role": "awacs",
+                        "relative": {"anchor": "red_carrier", "bearing_deg": 0, "distance_km": 0},
+                        "route": [{"lat": 23.0, "lon": 122.5, "alt_m": 9000}],
+                    },
+                ],
+            }
+        )
+
+    cleaned = _sanitize_payload(
+        {
+            "scenario": "coop patrol",
+            "platforms": [
+                {
+                    "name": "red_carrier",
+                    "side": "red",
+                    "domain": "surface",
+                    "role": "carrier",
+                    "route": [{"lat": 23.0, "lon": 122.5, "alt_m": 0}],
+                },
+                {
+                    "name": "red_awacs",
+                    "side": "red",
+                    "domain": "air",
+                    "role": "awacs",
+                    "relative": {"anchor": "red_carrier", "bearing_deg": 0, "distance_km": 0},
+                    "route": [{"lat": 23.0, "lon": 122.5, "alt_m": 9000}],
+                },
+                {
+                    "name": "blue_fighter",
+                    "side": "blue",
+                    "domain": "air",
+                    "role": "fighter",
+                    "relative": {"anchor": "red_carrier", "bearing_deg": 360, "distance_km": 90},
+                    "route": [{"lat": 23.0, "lon": 122.5, "alt_m": 8000}],
+                },
+            ],
+        }
+    )
+    validated = Laydown.model_validate(cleaned)
+    assert validated.platforms[1].relative is None
+    assert validated.platforms[2].relative is not None
+    assert validated.platforms[2].relative.distance_km == 90.0
+    assert validated.platforms[2].relative.bearing_deg == 0.0

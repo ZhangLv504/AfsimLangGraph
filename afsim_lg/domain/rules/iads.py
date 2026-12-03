@@ -119,6 +119,10 @@ def _ensure_ucav(
     point: tuple[float, float],
     alt_m: float,
     lat_offset_deg: float = 0.0,
+    *,
+    start_bearing_deg: float = 90.0,
+    start_distance_km: float = _TARGET_LEG_KM,
+    count: int = 1,
 ) -> PlatformSpec:
     """复用或创建固定靶路 UCAV；敌方目标与中立对照共用同一模板。"""
     target = next(
@@ -135,15 +139,17 @@ def _ensure_ucav(
             side=side,
             role="uav",
             domain="air",
-            count=1,
+            count=count,
             equipment=[],
         )
         laydown.platforms.append(target)
     else:
         target.domain = "air"
         target.role = "uav"
-        target.count = 1
+        target.count = count
         target.equipment = []
+    target.spacing_km = 3.0 if count > 1 else 0.0
+    target.spacing_bearing_deg = 0.0
     target.heading_deg = None
     target.relative = None
     target.member_roles = []
@@ -156,17 +162,34 @@ def _ensure_ucav(
     target.wave_intervals = []
     target.wave_start_sec = 0.0
     base_lat = point[0] + lat_offset_deg
-    east = _destination(base_lat, point[1], 90.0, _TARGET_LEG_KM)
-    west = _destination(base_lat, point[1], 270.0, _TARGET_LEG_KM)
+    entry = _destination(base_lat, point[1], start_bearing_deg, start_distance_km)
+    exit_bearing = (start_bearing_deg + 180.0) % 360.0
+    exit_point = _destination(base_lat, point[1], exit_bearing, _TARGET_LEG_KM)
     target.route = [
-        Waypoint(lat=east[0], lon=east[1], alt_m=alt_m, speed_kts=_TARGET_SPEED_KTS),
-        Waypoint(lat=west[0], lon=west[1], alt_m=alt_m, speed_kts=_TARGET_SPEED_KTS),
+        Waypoint(lat=entry[0], lon=entry[1], alt_m=alt_m, speed_kts=_TARGET_SPEED_KTS),
+        Waypoint(lat=exit_point[0], lon=exit_point[1], alt_m=alt_m, speed_kts=_TARGET_SPEED_KTS),
     ]
     return target
 
 
-def _ensure_target(laydown: Laydown, side: str, point: tuple[float, float]) -> PlatformSpec:
-    return _ensure_ucav(laydown, side, point, _TARGET_ALT_M)
+def _ensure_target(
+    laydown: Laydown,
+    side: str,
+    point: tuple[float, float],
+    *,
+    start_bearing_deg: float = 90.0,
+    start_distance_km: float = _TARGET_LEG_KM,
+    count: int = 1,
+) -> PlatformSpec:
+    return _ensure_ucav(
+        laydown,
+        side,
+        point,
+        _TARGET_ALT_M,
+        start_bearing_deg=start_bearing_deg,
+        start_distance_km=start_distance_km,
+        count=count,
+    )
 
 
 def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
@@ -183,6 +206,32 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             duration = timing.value.get("duration_sec") or timing.value.get("seconds")
             if duration:
                 laydown.duration_sec = float(duration)
+    # 清理 7B 误补的我方无需求 UAV，避免产生与防空链无关的红方杂散平台
+    if not any(unit.side == side and unit.role_key == "uav" for unit in spec.units):
+        laydown.platforms[:] = [
+            platform
+            for platform in laydown.platforms
+            if not (platform.side == side and platform.role == "uav")
+        ]
+    target_count = 1
+    has_waves = any(timing.kind == "wave" for timing in spec.timing)
+    if not has_waves:
+        declared_uavs = [
+            unit.count or 1
+            for unit in spec.units
+            if unit.side == target_side and unit.role_key == "uav"
+        ]
+        if declared_uavs and 1 <= sum(declared_uavs) <= 4:
+            target_count = sum(declared_uavs)
+    start_distance_km = _TARGET_LEG_KM
+    start_bearing_deg = 90.0
+    for rel in spec.relations:
+        dist = rel.value.get("distance_km")
+        if dist is not None and 80.0 <= float(dist) <= 400.0:
+            start_distance_km = float(dist)
+            if rel.value.get("bearing_deg") is not None:
+                start_bearing_deg = float(rel.value["bearing_deg"])
+            break
     point = _chain_point(laydown, spec, side)
     commander = _ensure_platform(laydown, "iads_cmdr", side, point)
     battalion = _ensure_platform(laydown, "sam_battalion", side, point)
@@ -190,7 +239,14 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     tar = _ensure_platform(laydown, "acq_radar", side, point)
     ttr = _ensure_platform(laydown, "ttr", side, point)
     launcher = _ensure_platform(laydown, "sam_launcher", side, point)
-    target = _ensure_target(laydown, target_side, point)
+    target = _ensure_target(
+        laydown,
+        target_side,
+        point,
+        start_bearing_deg=start_bearing_deg,
+        start_distance_km=start_distance_km,
+        count=target_count,
+    )
     neutral = (
         _ensure_ucav(
             laydown,
@@ -204,10 +260,10 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     )
     iads_names = {
         commander.name, battalion.name, ew_radar.name,
-        tar.name, ttr.name, launcher.name, target.name,
+        tar.name, ttr.name, launcher.name, *platform_instance_names(target),
     }
     if neutral is not None:
-        iads_names.add(neutral.name)
+        iads_names.update(platform_instance_names(neutral))
     laydown.auto_notes[:] = [
         note
         for note in laydown.auto_notes
@@ -219,31 +275,22 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     group_names = {f"{side}_iads_c2", f"{side}_iads_battalion"}
     network_names = {f"{side}_iads_c2_net", f"{side}_iads_battalion_net"}
     mission_names = {f"{side}_iads_intercept"}
-    # 通用实体投影在本 Pass 之前执行；若模型给 UAV 挂了 comm/编制，会留下
-    # 成员全是 IADS 平台（或因 count 降为 1 而失效的旧实例名）的 derived 组/网，
-    # 这里一并清掉，避免 manifest 与二次归一化不一致
+    # 通用实体投影在本 Pass 之前执行；单链 IADS 只保留由本链重建的 C2 组与靶机实例，
+    # 旧 derived 编队组（如 blue_uav_group）一并清理，防止出现孤儿组或不幂等残留。
     valid_instances = {
         inst for platform in laydown.platforms for inst in platform_instance_names(platform)
     }
     laydown.groups = [
         item
         for item in laydown.groups
-        if not (
-            item.source == "derived"
-            and (
-                item.name in group_names
-                or set(item.members) <= iads_names
-                or not (set(item.members) <= valid_instances)
-            )
-        )
+        if item.source != "derived"
+        and set(item.members) <= valid_instances
     ]
     laydown.networks = [
         item
         for item in laydown.networks
-        if not (
-            item.source == "derived"
-            and (item.name in network_names or set(item.members) <= iads_names)
-        )
+        if item.source != "derived"
+        and set(item.members) <= valid_instances
     ]
     laydown.missions = [
         item

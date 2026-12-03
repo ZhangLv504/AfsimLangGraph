@@ -16,6 +16,7 @@ def _radar_block(
     pulse_width_us: float | None = None,
     prf_hz: float | None = None,
     antenna_pattern: str = "SEARCH_ANTENNA",
+    mast_height_m: float = 0.0,
 ) -> list[str]:
     """搜索雷达：与 blocks 里验证过的参数一致，频率与探测距离按想定替换。
 
@@ -42,6 +43,7 @@ def _radar_block(
     )
     return [
         "   sensor radar WSF_RADAR_SENSOR",
+        *(["      location 0 0 -" + f"{mast_height_m:g} m"] if mast_height_m > 0 else []),
         "      frame_time 4 sec",
         f"      one_m2_detect_range {detect}",
         f"      maximum_range {maximum}",
@@ -70,7 +72,7 @@ def _radar_block(
         "   end_sensor",
     ]
 
-def _eoir_block() -> list[str]:
+def _eoir_block(mast_height_m: float = 0.0) -> list[str]:
     """光电/红外侦察传感器。
 
     angular_resolution 是 EOIR 的必填项，缺了引擎在初始化阶段就报
@@ -78,6 +80,7 @@ def _eoir_block() -> list[str]:
     """
     return [
         "   sensor eoir WSF_EOIR_SENSOR",
+        *(["      location 0 0 -" + f"{mast_height_m:g} m"] if mast_height_m > 0 else []),
         "      frame_time 2 sec",
         "      maximum_range 40 nm",
         "      ignore_same_side",
@@ -88,10 +91,15 @@ def _eoir_block() -> list[str]:
         "   end_sensor",
     ]
 
-def _esm_block(frequency_mhz: float, reports_side: bool = False) -> list[str]:
+def _esm_block(
+    frequency_mhz: float,
+    reports_side: bool = False,
+    mast_height_m: float = 0.0,
+) -> list[str]:
     """被动电子侦察：只收不发，必须声明频段，否则初始化阶段直接失败。"""
     return [
         "   sensor esm WSF_ESM_SENSOR",
+        *(["      location 0 0 -" + f"{mast_height_m:g} m"] if mast_height_m > 0 else []),
         "      frame_time 2 sec",
         "      maximum_range 200 nm",
         "      ignore_same_side",

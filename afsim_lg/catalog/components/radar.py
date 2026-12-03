@@ -22,6 +22,7 @@ def _build(values: dict) -> ComponentBuild:
     elevation_beamwidth = values["elevation_beamwidth_deg"]
     pulse_width_us = values["pulse_width_us"]
     prf_hz = values["prf_hz"]
+    mast_height_m = values["mast_height_m"]
     pattern = (
         radar_antenna_pattern_name(azimuth_beamwidth, elevation_beamwidth)
         if azimuth_beamwidth and elevation_beamwidth
@@ -38,6 +39,8 @@ def _build(values: dict) -> ComponentBuild:
         key += f"_PW{_slug(pulse_width_us)}US"
     if prf_hz is not None:
         key += f"_PRF{_slug(prf_hz)}HZ"
+    if mast_height_m > 0:
+        key += f"_H{_slug(mast_height_m)}M"
     if values["reports_side"]:
         key += "_SIDE"
     if not values["initially_on"]:
@@ -51,6 +54,7 @@ def _build(values: dict) -> ComponentBuild:
         pulse_width_us=pulse_width_us,
         prf_hz=prf_hz,
         antenna_pattern=pattern,
+        mast_height_m=mast_height_m,
     )
     node = component(
         key,
@@ -75,6 +79,7 @@ register(
             Parameter("elevation_beamwidth_deg", None, minimum=0, maximum=180, nullable=True),
             Parameter("pulse_width_us", None, minimum=0, nullable=True),
             Parameter("prf_hz", None, minimum=0, nullable=True),
+            Parameter("mast_height_m", 0.0, minimum=0, maximum=200),
             Parameter("reports_side", False, kind="bool"),
             Parameter("initially_on", True, kind="bool"),
         ),

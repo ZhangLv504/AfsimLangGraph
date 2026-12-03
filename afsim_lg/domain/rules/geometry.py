@@ -1342,7 +1342,7 @@ def _avoid_formation_overlap_core(
 
 
 def _avoid_formation_overlap_spec(laydown: Laydown, spec: RequirementSpec) -> None:
-    """Spec 版编队重叠修复；需求间距与方位来自关系 value。"""
+    """Spec 版编队重叠修复；多锚点同阵营前出部署时只保底最小防重叠间距。"""
     facts = _separation_facts(spec)
     sides = laydown.sides
     fact = (
@@ -1357,11 +1357,24 @@ def _avoid_formation_overlap_spec(laydown: Laydown, spec: RequirementSpec) -> No
         if facts
         else None
     )
+    has_same_side_offset = bool(
+        len(sides) >= 2
+        and fact is not None
+        and any(
+            item is not fact and item.value.get("subject_side") == sides[0]
+            for item in facts
+        )
+    )
     value = fact.value if fact is not None else {}
+    required = (
+        MIN_ENGAGEMENT_GAP_KM
+        if has_same_side_offset
+        else value.get("distance_km", MIN_ENGAGEMENT_GAP_KM)
+    )
     _avoid_formation_overlap_core(
         laydown,
-        value.get("distance_km", MIN_ENGAGEMENT_GAP_KM),
-        value.get("bearing_deg"),
+        required,
+        None if has_same_side_offset else value.get("bearing_deg"),
     )
 
 

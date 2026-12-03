@@ -8,8 +8,17 @@ def _build(values: dict) -> ComponentBuild:
     from afsim_lg.laydown.build_ir.sensors import _esm_block
 
     frequency = values["frequency_mhz"]
-    key = f"ESM_{frequency:g}MHZ" + ("_SIDE" if values["reports_side"] else "")
-    lines = _esm_block(frequency, reports_side=values["reports_side"])
+    mast_height_m = values["mast_height_m"]
+    key = f"ESM_{frequency:g}MHZ"
+    if mast_height_m > 0:
+        key += f"_H{mast_height_m:g}M".replace(".", "P")
+    if values["reports_side"]:
+        key += "_SIDE"
+    lines = _esm_block(
+        frequency,
+        reports_side=values["reports_side"],
+        mast_height_m=mast_height_m,
+    )
     node = component(
         key,
         rehead(lines, "sensor esm WSF_ESM_SENSOR", f"sensor {key} WSF_ESM_SENSOR"),
@@ -28,6 +37,7 @@ register(
         parameters=(
             Parameter("frequency_mhz", 9000.0, minimum=0),
             Parameter("reports_side", False, kind="bool"),
+            Parameter("mast_height_m", 0.0, minimum=0, maximum=200),
         ),
         builder=_build,
         evidence=("Doc/历史/阶段25-蓝图链路.md", "Doc/历史/阶段29-反辐射导弹与辐射源门控.md"),
