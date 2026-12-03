@@ -420,3 +420,167 @@ def test_sanitize_payload_drops_zero_distance_relative():
     assert validated.platforms[2].relative is not None
     assert validated.platforms[2].relative.distance_km == 90.0
     assert validated.platforms[2].relative.bearing_deg == 0.0
+
+
+def test_detect_jam_fire_compilation_and_checks():
+    """#075 detect_jam_fire 确定性编译屏蔽静态干扰并强制 探测→干扰→发射 顺序验收。"""
+    from afsim_lg.acceptance.checks import evaluate_behaviors
+    from afsim_lg.laydown.behavior_compiler import (
+        _fallback_payload,
+        apply_behavior_payload,
+        behavior_controls,
+        compile_behaviors,
+    )
+    from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+    req = "红方 1 架电子战飞机在 28.8 度北 120.5 度东巡逻，蓝方 2 架战斗机从正东 55 公里外接近，红方先探测目标，再实施电子干扰，随后发射空空导弹，仿真 300 秒。"
+    ld = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_ew",
+                side="red",
+                role="ew_aircraft",
+                domain="air",
+                equipment=["radar", "jammer", "comm", "aam"],
+                route=[Waypoint(lat=28.8, lon=120.5, alt_m=9000.0, speed_kts=300.0)],
+            ),
+            PlatformSpec(
+                name="blue_fighter",
+                side="blue",
+                role="fighter",
+                domain="air",
+                count=2,
+                equipment=["radar", "aam"],
+                route=[Waypoint(lat=28.8, lon=121.0, alt_m=8000.0, speed_kts=420.0)],
+            ),
+        ]
+    )
+    payload = _fallback_payload(req, ld)
+    assert payload is not None
+    assert [r.macro_key for r in payload.behaviors] == ["detect_jam_fire"]
+    apply_behavior_payload(ld, payload, req)
+    controls = behavior_controls(ld)
+    assert controls.skip_shooter == {"red_ew"}
+    assert controls.skip_static_jammer == {"red_ew"}
+    compiled = compile_behaviors(ld)
+    assert compiled.errors == []
+    assert "StartJamming(" in compiled.fragment
+    assert "jam_time = TIME_NOW;" in compiled.fragment
+    assert "jamming_started && TIME_NOW >= jam_time + 2.0" in compiled.fragment
+    assert "wpn.Fire(trk)" in compiled.fragment
+
+    evt_ok = EvtSummary(
+        detections=[{"time": 2.0, "actor": "red_ew", "target": "blue_fighter_1"}],
+        jammings=[{"time": 2.0, "jammer": "red_ew", "victim": "blue_fighter_1"}],
+        fires=[{"time": 4.0, "actor": "red_ew", "target": "blue_fighter_1"}],
+    )
+    checks_ok = evaluate_behaviors(ld, evt_ok, "")
+    assert all(c["ok"] for c in checks_ok), checks_ok
+
+    evt_bad = EvtSummary(
+        detections=[{"time": 5.0, "actor": "red_ew", "target": "blue_fighter_1"}],
+        jammings=[{"time": 2.0, "jammer": "red_ew", "victim": "blue_fighter_1"}],
+        fires=[{"time": 6.0, "actor": "red_ew", "target": "blue_fighter_1"}],
+    )
+    checks_bad = evaluate_behaviors(ld, evt_bad, "")
+    assert any(c["name"] == "行为时序" and not c["ok"] for c in checks_bad)
+
+    from afsim_lg.adapters.models.fake import FakeGateway
+    from afsim_lg.laydown.behavior_compiler import _payload_problem, parse_behaviors
+    from afsim_lg.domain.tactics import BehaviorRule, BehaviorSpecPayload, Selector, TriggerSpec
+
+    bad_payload = BehaviorSpecPayload(
+        behaviors=[
+            BehaviorRule(
+                id="bad_djf",
+                source_quote="先探测目标，再实施电子干扰，随后发射空空导弹",
+                actor=Selector(kind="side", side="red"),
+                initial_state=["hold_fire"],
+                trigger=TriggerSpec(type="on_time", time_sec=300.0),
+                macro_key="detect_jam_fire",
+                resolution="approximated",
+            )
+        ]
+    )
+    assert _payload_problem(bad_payload, req, ld) is not None
+    bad_raw = bad_payload.model_dump()
+    parsed, err = parse_behaviors(
+        req, ld, gateway=FakeGateway(structured=[bad_raw, bad_raw, bad_raw])
+    )
+    assert err == ""
+    assert parsed is not None
+    assert parsed.behaviors[0].trigger.type == "on_detect"
+    assert parsed.behaviors[0].resolution == "exact"
+
+
+def test_per_unit_salvo_compilation_and_checks():
+    """#085 per_unit_salvo 应按实例分别限制发射枚数并验收每架定量齐射。"""
+    from afsim_lg.acceptance.checks import evaluate_behaviors
+    from afsim_lg.laydown.behavior_compiler import (
+        _fallback_payload,
+        apply_behavior_payload,
+        compile_behaviors,
+    )
+    from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+    req = "红方 2 架 J-20A 各携带 2 枚空空导弹在 30.2 度北 120.6 度东巡逻，蓝方 2 架 F-35A 在正东 50 公里外接近，每架红方战斗机发现目标后各发射一枚导弹，仿真 240 秒。"
+    ld = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_j20",
+                side="red",
+                role="fighter",
+                model="j20",
+                domain="air",
+                count=2,
+                weapon_quantity=2,
+                equipment=["radar", "aam", "comm"],
+                route=[Waypoint(lat=30.2, lon=120.6, alt_m=9000.0, speed_kts=420.0)],
+            ),
+            PlatformSpec(
+                name="blue_f35",
+                side="blue",
+                role="fighter",
+                domain="air",
+                count=2,
+                equipment=["radar", "aam"],
+                route=[Waypoint(lat=30.2, lon=121.1, alt_m=8000.0, speed_kts=420.0)],
+            ),
+        ]
+    )
+    payload = _fallback_payload(req, ld)
+    assert payload is not None
+    assert [r.macro_key for r in payload.behaviors] == ["per_unit_salvo"]
+    apply_behavior_payload(ld, payload, req)
+    compiled = compile_behaviors(ld)
+    assert compiled.errors == []
+    assert "edit platform red_j20_1" in compiled.fragment
+    assert "edit platform red_j20_2" in compiled.fragment
+    assert compiled.fragment.count("shots_1 < 1") >= 4
+
+    evt_ok = EvtSummary(
+        detections=[
+            {"time": 10.0, "actor": "red_j20_1", "target": "blue_f35_1"},
+            {"time": 12.0, "actor": "red_j20_2", "target": "blue_f35_2"},
+        ],
+        fires=[
+            {"time": 15.0, "actor": "red_j20_1", "target": "blue_f35_1"},
+            {"time": 16.0, "actor": "red_j20_2", "target": "blue_f35_2"},
+        ],
+    )
+    checks_ok = evaluate_behaviors(ld, evt_ok, "")
+    assert all(c["ok"] for c in checks_ok), checks_ok
+
+    evt_bad = EvtSummary(
+        detections=[
+            {"time": 10.0, "actor": "red_j20_1", "target": "blue_f35_1"},
+            {"time": 12.0, "actor": "red_j20_2", "target": "blue_f35_2"},
+        ],
+        fires=[
+            {"time": 15.0, "actor": "red_j20_1", "target": "blue_f35_1"},
+            {"time": 18.0, "actor": "red_j20_1", "target": "blue_f35_1"},
+            {"time": 16.0, "actor": "red_j20_2", "target": "blue_f35_2"},
+        ],
+    )
+    checks_bad = evaluate_behaviors(ld, evt_bad, "")
+    assert any(c["name"] == "行为齐射" and not c["ok"] for c in checks_bad)

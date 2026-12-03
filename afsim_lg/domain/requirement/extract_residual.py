@@ -8,7 +8,7 @@ from afsim_lg.domain.requirement.vocab import BEHAVIOR_CLAUSE_PATTERNS, EXPLICIT
 from afsim_lg.laydown.capability import split_clauses
 
 _TACTICAL_ACTION_RE = re.compile(
-    r"(攻击|打击|发射|开火|干扰|静默|上报|发送|掩护|护航|拦截|迎击|反击|协同)"
+    r"(攻击|打击|发射|开火|干扰|静默|上报|发送|掩护|护航|拦截|迎击|反击|协同(?!巡逻))"
 )
 
 

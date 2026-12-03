@@ -78,8 +78,17 @@ def extract_tactics(raw: str) -> list[TacticFact]:
         macro = next(item for item in TACTIC_MACROS if item.key == key)
         for match in pattern.finditer(raw):
             start, end = match.span()
-            if any(fact.ref.start < end and start < fact.ref.end for fact in facts):
-                continue
+            overlapping = [
+                fact for fact in facts if fact.ref.start < end and start < fact.ref.end
+            ]
+            if overlapping:
+                if all(
+                    fact.key == key and fact.ref.start >= start and fact.ref.end <= end
+                    for fact in overlapping
+                ):
+                    facts = [fact for fact in facts if fact not in overlapping]
+                else:
+                    continue
             side, side_span = nearest_side(raw, start)
             role = role_at(raw, start)
             alias = match.group(0)

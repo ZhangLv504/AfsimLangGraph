@@ -529,6 +529,8 @@ def _counterattack_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
         _behavior_field(action, "op") == "engage_target"
         for action in (_behavior_field(rule, "actions", []) or [])
     )
+    if macro in {"detect_jam_fire", "per_unit_salvo"}:
+        return None
     if macro != "detect_and_counterattack" and not (
         "hold_fire" in initial
         and has_engage
@@ -1067,6 +1069,8 @@ def _wingman_cover_checks(
 
 
 def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+    if _behavior_field(rule, "macro_key") == "detect_jam_fire":
+        return None
     actions = _behavior_field(rule, "actions", []) or []
     if _behavior_field(rule, "macro_key") != "dynamic_sead_jamming" and not any(
         _behavior_field(action, "op") == "jam_on" for action in actions
@@ -1405,6 +1409,111 @@ def _message_report_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     return _check("行为通联", ok, detail)
 
 
+def _detect_jam_fire_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+    """验收 detect_jam_fire：本方必须按探测→干扰→发射顺序执行。"""
+    if _behavior_field(rule, "macro_key") != "detect_jam_fire":
+        return None
+    label = _rule_label(rule)
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if evt is None or dynamic_actor or not actors:
+        return _check("行为时序", False, f"{label}：证据不足，无法解析本方或缺少 evt")
+    detections = [row for row in evt.detections if row.get("actor") in actors]
+    jammings = [row for row in evt.jammings if row.get("jammer") in actors]
+    fires = [row for row in evt.fires if row.get("actor") in actors]
+    if not detections:
+        return _check("行为时序", False, f"{label}：证据不足，本方没有首次探测记录")
+    if not jammings:
+        return _check("行为时序", False, f"{label}：证据不足，本方没有干扰记录")
+    if not fires:
+        trigger = _behavior_field(rule, "trigger")
+        target_sel = _behavior_field(trigger, "target")
+        targets, dynamic = _selector_names(laydown, target_sel)
+        if dynamic:
+            targets = _dynamic_targets(evt, actors)
+        verdict, min_km, range_km = _engage_range_verdict(laydown, evt, actors, targets)
+        if verdict == "out_of_range":
+            return _check(
+                "行为时序",
+                True,
+                f"{label}：物理未进入射程（最近 {min_km:.1f} km > 有效射程 {range_km:g} km，未触发发射）",
+                severity="warning",
+                code="engagement_out_of_range",
+            )
+        return _check("行为时序", False, f"{label}：证据不足，本方没有发射记录")
+    first_detect = min(row["time"] for row in detections)
+    first_jam = min(row["time"] for row in jammings)
+    first_fire = min(row["time"] for row in fires)
+    problems = []
+    if first_jam < first_detect:
+        problems.append(f"首次干扰 {first_jam:g}s 早于首次探测 {first_detect:g}s")
+    if first_fire < first_jam:
+        problems.append(f"首次发射 {first_fire:g}s 早于首次干扰 {first_jam:g}s")
+    ok = not problems
+    detail = (
+        f"{label}：探测 {first_detect:g}s → 干扰 {first_jam:g}s → 发射 {first_fire:g}s"
+        if ok
+        else f"{label}：" + "；".join(problems)
+    )
+    return _check("行为时序", ok, detail)
+
+
+def _per_unit_salvo_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+    """验收 per_unit_salvo：每架实例探测后各发射指定枚数，不得超发或漏发。"""
+    if _behavior_field(rule, "macro_key") != "per_unit_salvo":
+        return None
+    label = _rule_label(rule)
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if evt is None or dynamic_actor or not actors:
+        return _check("行为齐射", False, f"{label}：证据不足，无法解析本方或缺少 evt")
+    actions = _behavior_field(rule, "actions", []) or []
+    engage_action = next(
+        (action for action in actions if _behavior_field(action, "op") == "engage_target"),
+        None,
+    )
+    expected_count = int(_behavior_field(engage_action, "count") or 1)
+    detections = [row for row in evt.detections if row.get("actor") in actors]
+    fires = [row for row in evt.fires if row.get("actor") in actors]
+    if not detections:
+        return _check("行为齐射", False, f"{label}：证据不足，本方没有探测记录")
+    if not fires:
+        trigger = _behavior_field(rule, "trigger")
+        target_sel = _behavior_field(trigger, "target")
+        targets, dynamic = _selector_names(laydown, target_sel)
+        if dynamic:
+            targets = _dynamic_targets(evt, actors)
+        verdict, min_km, range_km = _engage_range_verdict(laydown, evt, actors, targets)
+        if verdict == "out_of_range":
+            return _check(
+                "行为齐射",
+                True,
+                f"{label}：物理未进入射程（最近 {min_km:.1f} km > 有效射程 {range_km:g} km，未触发发射）",
+                severity="warning",
+                code="engagement_out_of_range",
+            )
+        return _check("行为齐射", False, f"{label}：证据不足，本方没有发射记录")
+    first_detect = min(row["time"] for row in detections)
+    first_fire = min(row["time"] for row in fires)
+    per_actor = {name: sum(1 for row in fires if row.get("actor") == name) for name in sorted(actors)}
+    problems = []
+    if first_fire < first_detect:
+        problems.append(f"首次发射 {first_fire:g}s 早于首次探测 {first_detect:g}s")
+    mismatched = [
+        f"{name} 实际 {cnt} 枚（要求 {expected_count} 枚）"
+        for name, cnt in per_actor.items()
+        if cnt != expected_count
+    ]
+    if mismatched:
+        problems.append("、".join(mismatched))
+    ok = not problems
+    summary = "、".join(f"{name}={cnt}" for name, cnt in per_actor.items())
+    detail = (
+        f"{label}：每架定量齐射 {expected_count} 枚达标（{summary}）"
+        if ok
+        else f"{label}：" + "；".join(problems)
+    )
+    return _check("行为齐射", ok, detail)
+
+
 def evaluate_behaviors(
     laydown,
     evt: EvtSummary | None,
@@ -1421,6 +1530,8 @@ def evaluate_behaviors(
         for check in (
             _engage_target_check(laydown, rule, evt),
             _counterattack_check(laydown, rule, evt),
+            _detect_jam_fire_check(laydown, rule, evt),
+            _per_unit_salvo_check(laydown, rule, evt),
             _emcon_check(laydown, rule, evt, files_text),
             _low_altitude_check(laydown, rule, files_text),
             _dynamic_sead_check(laydown, rule, evt),

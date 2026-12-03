@@ -45,12 +45,19 @@ def _behavior_checks(
     wants_fire = "fire" in asked or bool(asked & set(FIRE_EQUIPMENT))
     if "Fire(" in fragment and (
         wants_fire
-        or tactic_keys & {"targeted_attack", "detect_and_counterattack", "cooperative_engagement"}
+        or tactic_keys
+        & {
+            "targeted_attack",
+            "detect_and_counterattack",
+            "cooperative_engagement",
+            "detect_jam_fire",
+            "per_unit_salvo",
+        }
     ):
         fires = evidence.get("fires") or 0
         checks.append(_check("行为开火", fires > 0, f"片段要求开火，实际发射 {fires} 次"))
     if "StartJamming(" in fragment and (
-        "jammer" in asked or "dynamic_sead_jamming" in tactic_keys
+        "jammer" in asked or bool(tactic_keys & {"dynamic_sead_jamming", "detect_jam_fire"})
     ):
         jammings = evidence.get("jammings") or 0
         checks.append(_check("行为干扰", jammings > 0, f"片段要求干扰，实际 {jammings} 次"))

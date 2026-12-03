@@ -272,6 +272,39 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
         verifier_kind="message_report",
         actions=(ActionSpec(op="send_message", message_type="STATUS_REPORT"),),
     ),
+    TacticMacro(
+        key="detect_jam_fire",
+        tier=2,
+        aliases=(
+            "先探测再干扰后发射",
+            "探测后干扰再发射",
+            "先探测目标，再实施电子干扰，随后发射",
+        ),
+        requires_equipment=("radar", "jammer"),
+        requires_comm=False,
+        grounding_level="exact",
+        approximation_note="探测建立后先开启噪声干扰，延时 2 秒再按射程发射武器，确保探测→干扰→发射严格时序。",
+        verifier_kind="detect_jam_fire",
+        actions=(
+            ActionSpec(op="hold_fire"),
+            ActionSpec(op="jam_on", weapon="jammer"),
+            ActionSpec(op="engage_target", target=Selector(kind="trigger_target")),
+        ),
+    ),
+    TacticMacro(
+        key="per_unit_salvo",
+        tier=1,
+        aliases=("各发射一枚导弹", "各发射1枚导弹", "分别发射一枚", "每架各发射"),
+        requires_equipment=("radar",),
+        requires_comm=False,
+        grounding_level="exact",
+        approximation_note="按平台实例各自计数，探测到目标后每架最多发射指定枚数。",
+        verifier_kind="per_unit_salvo",
+        actions=(
+            ActionSpec(op="hold_fire"),
+            ActionSpec(op="engage_target", target=Selector(kind="trigger_target"), count=1),
+        ),
+    ),
 )
 
 TACTIC_MACRO_BY_KEY: dict[str, TacticMacro] = {
@@ -321,7 +354,20 @@ DETECT_REPORT_RE = re.compile(
 PERIODIC_REPORT_RE = re.compile(
     r"(?:每隔|每)\s*\d+(?:\.\d+)?\s*(?:秒|s|分钟|min)[^，。；;\n]{0,6}?向[^，。；;\n]{1,32}?(?:发送|通报)[^，。；;\n]{0,16}?(?:消息|航迹|告警|情报|摘要|引导|坐标|敌情|状态)"
 )
+DETECT_JAM_FIRE_RE = re.compile(
+    r"(?:(?:红方|蓝方|绿方|白方|我方|敌方)[^，。；;\n]{0,8}?)?"
+    r"(?:先)?(?:探测|发现)(?:到)?[^。；;\n]{0,16}?[，,；;\s]*"
+    r"(?:再|然后|随后)(?:实施|开启|进行)?[^。；;\n]{0,10}?(?:电子干扰|噪声干扰|干扰压制|干扰)"
+    r"[，,；;\s]*(?:再|然后|随后|后)(?:实施|进行)?[^。；;\n]{0,10}?(?:发射|开火|攻击|打击)[^，。；;\n]{0,12}"
+)
+PER_UNIT_SALVO_RE = re.compile(
+    r"(?:每架|每艘|每辆|各自|分别)[^，。；;\n]{0,20}?"
+    r"(?:(?:发现|探测)(?:到)?[^，。；;\n]{0,12}?后)?[^，。；;\n]{0,8}?"
+    r"(?:各|分别)?(?:发射|开火|齐射)\s*(?:\d+|[一二两三四五六七八九十])\s*枚[^，。；;\n]{0,8}"
+)
 CONTROLLED_TACTIC_REGEXES = (
+    ("detect_jam_fire", DETECT_JAM_FIRE_RE),
+    ("per_unit_salvo", PER_UNIT_SALVO_RE),
     ("targeted_attack", TARGETED_ATTACK_RE),
     ("detect_and_counterattack", COUNTERATTACK_RE),
     ("wingman_cover", WINGMAN_COVER_RE),

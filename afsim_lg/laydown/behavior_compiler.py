@@ -15,9 +15,11 @@ from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.tactics import (
     COOPERATIVE_RE as _COOPERATIVE_RE,
     COUNTERATTACK_RE as _COUNTERATTACK_RE,
+    DETECT_JAM_FIRE_RE as _DETECT_JAM_FIRE_RE,
     DETECT_REPORT_RE as _DETECT_REPORT_RE,
     DYNAMIC_SEAD_RE as _DYNAMIC_SEAD_RE,
     PERIODIC_REPORT_RE as _PERIODIC_REPORT_RE,
+    PER_UNIT_SALVO_RE as _PER_UNIT_SALVO_RE,
     TACTIC_MACROS,
     TACTIC_MACRO_BY_KEY,
     TARGETED_ATTACK_RE as _TARGETED_ATTACK_RE,
@@ -91,7 +93,7 @@ class CompileResult:
 
 
 BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不解释。
-只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD、A射B导、发现后发送消息（detect_and_report）、定时/周期发送消息（periodic_report）。
+只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD、A射B导、发现后发送消息（detect_and_report）、定时/周期发送消息（periodic_report）、探测后干扰再发射（detect_jam_fire）、单机定量齐射（per_unit_salvo）。
 普通“攻击/交战/搜索”不是行为指令，不要凭空扩展。
 
 输出结构（尖括号内是占位符，必须替换成【用户原文】里的连续子串，禁止照抄本段示例）：
@@ -131,6 +133,8 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
   target 用 nearest_hostile，resolution 必须为 approximated；不要输出其他第 3 梯队原语。
 - dynamic_sead_jamming 未指定带宽时使用固定 3 MHz；只有用户明确给出带宽时才在 jam_on 动作上写 bandwidth_mhz。
 - cooperative_engagement 的 actor 是唯一 A 机发射平台，trigger.observer 是唯一 B 机跟踪平台；两者同阵营、不同实例，trigger 用 on_in_range，target 用 nearest_hostile，resolution 必须为 exact。不要输出其他第 3 梯队原语。
+- detect_jam_fire 的 actor 必须同时具备 radar、jammer 与火力装备，initial_state 含 "hold_fire"，trigger 必须为 on_detect，resolution 必须为 exact，且 actions 包含 hold_fire、jam_on 与 engage_target。
+- per_unit_salvo 的 trigger 必须为 on_detect，initial_state 含 "hold_fire"，resolution 必须为 exact，且 engage_target 必须写明单机发射枚数 count。
 """
 
 
@@ -172,7 +176,33 @@ _MACRO_QUOTE_PATTERNS = {
     "cooperative_engagement": _COOPERATIVE_RE,
     "detect_and_report": _DETECT_REPORT_RE,
     "periodic_report": _PERIODIC_REPORT_RE,
+    "detect_jam_fire": _DETECT_JAM_FIRE_RE,
+    "per_unit_salvo": _PER_UNIT_SALVO_RE,
 }
+_SALVO_COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*枚")
+_CN_DIGITS = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
+
+
+def _parse_salvo_count(quote: str) -> int:
+    """从单机定量齐射短语解析每架发射枚数，默认 1 枚。"""
+    match = _SALVO_COUNT_RE.search(quote)
+    if match is None:
+        return 1
+    token = match.group(1)
+    value = int(token) if token.isdigit() else _CN_DIGITS.get(token, 1)
+    return max(1, value)
 _DURATION_QUOTE_RE = re.compile(
     r"(?:仿真|运行|想定|持续)(?:时长|时间)?\s*(?:为|是)?\s*"
     r"\d+(?:\.\d+)?\s*(?:秒|分钟|分|小时|时|s|sec|secs|min|mins|h|hr|hrs)\Z",
@@ -730,6 +760,99 @@ def _fallback_payload(
             )
         )
 
+    for index, match in enumerate(_DETECT_JAM_FIRE_RE.finditer(requirement), start=1):
+        quote = match.group(0)
+        in_quote_side = _side_before(quote, len(quote))
+        side = in_quote_side or _side_before(requirement, match.start())
+        if side is None:
+            continue
+        actor = next(
+            (
+                platform
+                for platform in laydown.platforms
+                if platform.side == side
+                and "radar" in platform.equipment
+                and "jammer" in platform.equipment
+                and any(item in platform.equipment for item in FIRE_EQUIPMENT)
+            ),
+            None,
+        )
+        if actor is None:
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"detect_jam_fire_{index}",
+                source_quote=quote,
+                actor=Selector(kind="group", platform_name=actor.name),
+                initial_state=["hold_fire"],
+                trigger=TriggerSpec(
+                    type="on_detect",
+                    target=Selector(
+                        kind="nearest_hostile", side=_opposite_side(actor.side)
+                    ),
+                ),
+                actions=[
+                    ActionSpec(op="hold_fire"),
+                    ActionSpec(op="jam_on", weapon="jammer"),
+                    ActionSpec(
+                        op="engage_target",
+                        target=Selector(kind="trigger_target"),
+                        count=actor.weapon_quantity or 2,
+                    ),
+                ],
+                macro_key="detect_jam_fire",
+                resolution="exact",
+            )
+        )
+
+    for index, match in enumerate(_PER_UNIT_SALVO_RE.finditer(requirement), start=1):
+        quote = match.group(0)
+        in_quote_side = _side_before(quote, len(quote))
+        side = in_quote_side or _side_before(requirement, match.start())
+        if side is None:
+            continue
+        armed = [
+            platform
+            for platform in laydown.platforms
+            if platform.side == side
+            and any(item in platform.equipment for item in FIRE_EQUIPMENT)
+        ]
+        if not armed:
+            continue
+        matched_actor = _match_platform_from_text(quote, laydown, side=side)
+        if matched_actor is not None and matched_actor in armed:
+            actor = matched_actor
+        else:
+            actor = next(
+                (platform for platform in armed if len(_instance_names(platform)) > 1),
+                armed[0],
+            )
+        salvo = min(_parse_salvo_count(quote), actor.weapon_quantity or 2)
+        rules.append(
+            BehaviorRule(
+                id=f"per_unit_salvo_{index}",
+                source_quote=quote,
+                actor=Selector(kind="group", platform_name=actor.name),
+                initial_state=["hold_fire"],
+                trigger=TriggerSpec(
+                    type="on_detect",
+                    target=Selector(
+                        kind="nearest_hostile", side=_opposite_side(actor.side)
+                    ),
+                ),
+                actions=[
+                    ActionSpec(op="hold_fire"),
+                    ActionSpec(
+                        op="engage_target",
+                        target=Selector(kind="trigger_target"),
+                        count=salvo,
+                    ),
+                ],
+                macro_key="per_unit_salvo",
+                resolution="exact",
+            )
+        )
+
     if not profiles and not rules:
         return None
     return BehaviorSpecPayload(
@@ -998,6 +1121,38 @@ def _payload_problem(
                 tracker = by_instance[observers[0]]
                 if shooter.side != tracker.side or shooter.domain not in {"air", "surface"} or tracker.domain != "air":
                     raise ValueError(f"{rule.id}: shooter 必须为同阵营空中/水面平台，tracker 必须为空中平台")
+            if rule.macro_key == "detect_jam_fire":
+                if rule.trigger.type != "on_detect":
+                    raise ValueError(f"{rule.id}: detect_jam_fire 必须使用 on_detect 触发")
+                if rule.resolution != "exact":
+                    raise ValueError(f"{rule.id}: detect_jam_fire 必须标为 exact")
+                if "hold_fire" not in rule.initial_state:
+                    raise ValueError(f"{rule.id}: detect_jam_fire 的 initial_state 必须包含 hold_fire")
+                if not any(action.op == "jam_on" for action in rule.actions) or not any(
+                    action.op == "engage_target" for action in rule.actions
+                ):
+                    raise ValueError(f"{rule.id}: detect_jam_fire 必须同时包含 jam_on 与 engage_target 动作")
+                for platform in _actor_declarations(rule, laydown):
+                    if (
+                        "radar" not in platform.equipment
+                        or "jammer" not in platform.equipment
+                        or not any(item in platform.equipment for item in FIRE_EQUIPMENT)
+                    ):
+                        raise ValueError(
+                            f"{rule.id}: {platform.name} 缺少 detect_jam_fire 必需装备 radar/jammer/火力"
+                        )
+            if rule.macro_key == "per_unit_salvo":
+                if rule.trigger.type != "on_detect":
+                    raise ValueError(f"{rule.id}: per_unit_salvo 必须使用 on_detect 触发")
+                if rule.resolution != "exact":
+                    raise ValueError(f"{rule.id}: per_unit_salvo 必须标为 exact")
+                if "hold_fire" not in rule.initial_state:
+                    raise ValueError(f"{rule.id}: per_unit_salvo 的 initial_state 必须包含 hold_fire")
+                if not any(
+                    action.op == "engage_target" and (action.count or 0) >= 1
+                    for action in rule.actions
+                ):
+                    raise ValueError(f"{rule.id}: per_unit_salvo 的 engage_target 必须写明单机发射枚数 count")
             for action in rule.actions:
                 if action.op == "send_message":
                     if action.target is None:
@@ -1030,6 +1185,24 @@ def _payload_problem(
                         actor_names=actor_set,
                         allow_dynamic=False,
                     )
+        if _DETECT_JAM_FIRE_RE.search(requirement) and not any(
+            rule.macro_key == "detect_jam_fire" for rule in payload.behaviors
+        ):
+            raise ValueError(
+                "原文包含“探测→干扰→发射”时序，必须抽取为 macro_key='detect_jam_fire'"
+            )
+        if _PER_UNIT_SALVO_RE.search(requirement):
+            salvo_rules = [
+                rule for rule in payload.behaviors if rule.macro_key == "per_unit_salvo"
+            ]
+            if not salvo_rules or not any(
+                action.op == "engage_target" and (action.count or 0) >= 1
+                for rule in salvo_rules
+                for action in rule.actions
+            ):
+                raise ValueError(
+                    "原文包含单机定量齐射，必须抽取为 macro_key='per_unit_salvo' 且 engage_target 指定 count"
+                )
     except ValueError as exc:
         return str(exc)
     return None
@@ -1570,6 +1743,8 @@ def _engage_lines(
     actor_instance: str,
     actor_names: set[str],
     indent: str,
+    *,
+    extra_guard: str = "",
 ) -> list[str]:
     platform = _declaration_map(laydown)[actor_instance]
     weapon = _weapon_for(platform, action)
@@ -1578,9 +1753,14 @@ def _engage_lines(
     track_list = _observer_track_list(rule, laydown, actor_instance)
     range_m = _range_km(rule, platform) * 1000.0
     count = action.count or 1
-    interval = action.interval_sec or 0.0
+    interval = (
+        action.interval_sec
+        if action.interval_sec is not None
+        else (3.0 if rule.macro_key == "detect_jam_fire" else 0.0)
+    )
     shots = f"shots_{action_index}"
     next_shot = f"next_shot_{action_index}"
+    guard = f" && {extra_guard}" if extra_guard else ""
     body = [
         f"{indent}      if ({shots} < {count} && TIME_NOW >= {next_shot})",
         f"{indent}      {{",
@@ -1597,7 +1777,7 @@ def _engage_lines(
         f"{indent}      }}",
     ]
     return [
-        f"{indent}if (triggered && {shots} < {count} && TIME_NOW >= {next_shot})",
+        f"{indent}if (triggered{guard} && {shots} < {count} && TIME_NOW >= {next_shot})",
         f"{indent}{{",
         *_track_loop_lines(
             condition,
@@ -1694,6 +1874,23 @@ def _rule_block(
                 _send_message_lines(action, laydown, actor_instance, "         ")
             )
         elif action.op == "jam_on":
+            if rule.macro_key == "detect_jam_fire":
+                freq_hz = (
+                    action.frequency_mhz or laydown.radar_frequency_mhz or 9000.0
+                ) * 1_000_000.0
+                bw_hz = (action.bandwidth_mhz or 10.0) * 1_000_000.0
+                weapon_name = action.weapon or "jammer"
+                once_lines.extend(
+                    [
+                        f'            WsfWeapon jam = PLATFORM.Weapon("{weapon_name}");',
+                        "            if (!jamming_started && jam.IsValid())",
+                        "            {",
+                        f'               jam.StartJamming({freq_hz:.1f}, {bw_hz:.1f}, "noise_jamming");',
+                        "               jamming_started = true;",
+                        "               jam_time = TIME_NOW;",
+                        "            }",
+                    ]
+                )
             continue
         elif action.op in {"sensor_off", "sensor_on"}:
             sensor = action.sensor or "radar"
@@ -1712,8 +1909,14 @@ def _rule_block(
                 once_lines.extend(_sensor_lines(action, "         "))
                 skipped_initial_off = True
 
-    if jam_actions:
+    if jam_actions and rule.macro_key == "dynamic_sead_jamming":
         variables = ["         bool jamming_started = false;"]
+    elif rule.macro_key == "detect_jam_fire":
+        variables = [
+            "         bool triggered = false;",
+            "         bool jamming_started = false;",
+            "         double jam_time = -1.0;",
+        ]
     elif rule.trigger.type == "on_interval":
         interval = rule.trigger.interval_sec or 30.0
         variables = [f"         double next_report = {interval:g};"]
@@ -1746,7 +1949,7 @@ def _rule_block(
             "      on_update",
         ]
     )
-    if jam_actions:
+    if jam_actions and rule.macro_key == "dynamic_sead_jamming":
         for _, action in jam_actions:
             lines.extend(
                 _jam_on_lines(
@@ -1770,6 +1973,11 @@ def _rule_block(
         )
         for action in escort_actions:
             lines.extend(_escort_follow_lines(laydown, actor_instance, "         "))
+    extra_guard = (
+        "jamming_started && TIME_NOW >= jam_time + 2.0"
+        if rule.macro_key == "detect_jam_fire"
+        else ""
+    )
     for index, action in engage_actions:
         lines.extend(
             _engage_lines(
@@ -1780,6 +1988,7 @@ def _rule_block(
                 actor_instance,
                 actor_names,
                 "         ",
+                extra_guard=extra_guard,
             )
         )
     lines.extend(
@@ -1937,14 +2146,24 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
         problems.append(f"{prefix}: 没有可编译动作")
     jam_actions = [action for action in actions if action.op == "jam_on"]
     if jam_actions:
-        if rule.macro_key != "dynamic_sead_jamming":
-            problems.append(f"{prefix}: jam_on 只允许用于 dynamic_sead_jamming")
-        if rule.trigger.type != "on_detect":
-            problems.append(f"{prefix}: dynamic_sead_jamming 必须使用 on_detect 触发")
-        if rule.resolution != "approximated":
-            problems.append(f"{prefix}: dynamic_sead_jamming 必须标为 approximated")
-        if len(actions) != 1 or len(jam_actions) != 1:
-            problems.append(f"{prefix}: dynamic_sead_jamming 当前只编译单个 jam_on 动作")
+        if rule.macro_key not in {"dynamic_sead_jamming", "detect_jam_fire"}:
+            problems.append(
+                f"{prefix}: jam_on 只允许用于 dynamic_sead_jamming 或 detect_jam_fire"
+            )
+        if rule.macro_key == "dynamic_sead_jamming":
+            if rule.trigger.type != "on_detect":
+                problems.append(f"{prefix}: dynamic_sead_jamming 必须使用 on_detect 触发")
+            if rule.resolution != "approximated":
+                problems.append(f"{prefix}: dynamic_sead_jamming 必须标为 approximated")
+            if len(actions) != 1 or len(jam_actions) != 1:
+                problems.append(f"{prefix}: dynamic_sead_jamming 当前只编译单个 jam_on 动作")
+        elif rule.macro_key == "detect_jam_fire":
+            if rule.trigger.type != "on_detect":
+                problems.append(f"{prefix}: detect_jam_fire 必须使用 on_detect 触发")
+            if rule.resolution != "exact":
+                problems.append(f"{prefix}: detect_jam_fire 必须标为 exact")
+            if not any(action.op == "engage_target" for action in actions):
+                problems.append(f"{prefix}: detect_jam_fire 必须包含 engage_target 动作")
     for action in actions:
         if action.op not in SUPPORTED_ACTIONS:
             problems.append(

@@ -442,3 +442,22 @@ def test_p1_waypoint_residual_and_sea_air_coop_capability():
 
     req81 = "红方 1 架空警-500监视，红方 1 艘 052D 驱逐舰协同制导，蓝方 2 架战斗机接近，仿真 360 秒"
     assert scan(req81).hard == ()
+
+
+def test_scan_stage48_clears_residual_and_covers_new_macros():
+    """#050/#094/#095/#096/#100 残差误报与 #075/#085 新增受控战术宏应全数通过扫瞄。"""
+    cases = [
+        "我方 1 艘 052D型驱逐舰与 1 架 J-20A 在 26.0 度北 122.0 度东海域协同巡逻，敌方 1 艘阿利·伯克级驱逐舰在正东 95 公里外部署，仿真 300 秒。",
+        "红方 1 架空警-500预警机在 29.0 度北 121.0 度东警戒，一旦收到目标航迹消息就向红方 2 架歼-16发送引导消息，蓝方 2 架战斗机在正东 80 公里外接近，仿真 300 秒。",
+        "蓝方 1 架 RQ-4B 无人机在 27.0 度北 124.0 度东海域上空巡逻，一旦仿真时间超过 120 秒就向蓝方 1 个指挥所发送情报消息，仿真 300 秒。",
+        "红方 1 艘 052D型驱逐舰在 26.0 度北 122.5 度东海域搜索，一旦航迹数大于 0 就向红方 1 架空警-600预警机发送目标状态消息，蓝方 1 架 MQ-9 在正东 60 公里外飞行，仿真 300 秒。",
+        "红方 1 艘福建舰和 1 架空警-600在 23.0 度北 122.5 度东海域协同巡逻，空警-600一旦发现目标就向福建舰发送敌情消息，蓝方 2 架 F-35C 在正东 90 公里外飞临，仿真 300 秒。",
+        "红方 1 架电子战飞机在 28.8 度北 120.5 度东巡逻，蓝方 2 架战斗机从正东 55 公里外接近，红方先探测目标，再实施电子干扰，随后发射空空导弹，仿真 300 秒。",
+        "红方 2 架 J-20A 各携带 2 枚空空导弹在 30.2 度北 120.6 度东巡逻，蓝方 2 架 F-35A 在正东 50 公里外接近，每架红方战斗机发现目标后各发射一枚导弹，仿真 240 秒。",
+    ]
+    for requirement in cases:
+        spec, error = extract_requirement_spec(requirement)
+        assert error == "", requirement
+        report = scan(spec)
+        assert report.approximated == (), (requirement, report.approximated)
+        assert report.unsupported == (), (requirement, report.unsupported)
