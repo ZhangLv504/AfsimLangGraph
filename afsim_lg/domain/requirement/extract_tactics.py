@@ -79,7 +79,11 @@ def extract_tactics(raw: str) -> list[TacticFact]:
         for match in pattern.finditer(raw):
             start, end = match.span()
             overlapping = [
-                fact for fact in facts if fact.ref.start < end and start < fact.ref.end
+                fact
+                for fact in facts
+                if fact.key != "leader_wingman_slots"
+                and fact.ref.start < end
+                and start < fact.ref.end
             ]
             if overlapping:
                 if all(

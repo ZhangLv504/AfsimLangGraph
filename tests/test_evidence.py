@@ -128,7 +128,7 @@ def test_dynamic_sead_production_pipeline(tmp_path: Path):
                     target=Selector(kind="nearest_hostile", side="blue"),
                 ),
                 macro_key="dynamic_sead_jamming",
-                resolution="approximated",
+                resolution="exact",
             )
         ],
     )

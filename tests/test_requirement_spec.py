@@ -848,7 +848,7 @@ def test_default_extraction_is_deterministic_and_covers_fact_categories():
         "红方 2 架战斗机在 30 度北 120 度东以 900 公里/小时巡逻，"
         "蓝方 1 个地面雷达站在东北 100 公里处警戒；"
         "双方分两批次，每批间隔 30 秒，仿真 300 秒；"
-        "红方不携带空空导弹，实施低空突防"
+        "红方不携带空空导弹，实施低空突防同时诱敌"
     )
 
     spec, error = extract_requirement_spec(requirement)

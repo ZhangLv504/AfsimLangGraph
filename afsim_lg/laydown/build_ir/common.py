@@ -767,6 +767,10 @@ def sensor_spec_params(
             "frequency_mhz": asset_defaults.get("frequency_mhz", 9000.0),
             "mast_height_m": mast_height,
             "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+            "terrain_masking": (
+                platform.domain == "ground"
+                and bool(getattr(controls, "terrain_masking", False))
+            ),
             "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
         }
         overrides: dict = {}
@@ -774,7 +778,11 @@ def sensor_spec_params(
             overrides["range_km"] = range_km
         if frequency_mhz != 9000.0:
             overrides["frequency_mhz"] = frequency_mhz
-        protected = ("reports_side", "initially_on") if controls is not None else ()
+        protected = (
+            ("reports_side", "terrain_masking", "initially_on")
+            if controls is not None
+            else ()
+        )
         return defaults, overrides, protected
     if family == "esm":
         defaults = {
@@ -1034,6 +1042,12 @@ def render_type_name(platform: PlatformSpec, controls=None) -> str:
             ("J", platform.name in getattr(controls, "skip_static_jammer", frozenset())),
             ("C", platform.name in getattr(controls, "coop_shooters", frozenset())),
             ("T", platform.name in getattr(controls, "coop_trackers", frozenset())),
+            (
+                "M",
+                platform.domain == "ground"
+                and "radar" in platform.equipment
+                and bool(getattr(controls, "terrain_masking", False)),
+            ),
         )
         if enabled
     )

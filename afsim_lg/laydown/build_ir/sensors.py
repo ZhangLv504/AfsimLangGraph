@@ -17,6 +17,7 @@ def _radar_block(
     prf_hz: float | None = None,
     antenna_pattern: str = "SEARCH_ANTENNA",
     mast_height_m: float = 0.0,
+    terrain_masking: bool = False,
 ) -> list[str]:
     """搜索雷达：与 blocks 里验证过的参数一致，频率与探测距离按想定替换。
 
@@ -64,10 +65,12 @@ def _radar_block(
         f"         pulse_repetition_interval {1e6 / prf_hz:g} usec"
         if prf_hz
         else "         pulse_repetition_interval 350 usec",
+        *(["         check_terrain_masking true"] if terrain_masking else []),
         "      end_transmitter",
         "      receiver",
         f"         antenna_pattern {antenna_pattern}",
         "         bandwidth 1.0 mhz",
+        *(["         check_terrain_masking true"] if terrain_masking else []),
         "      end_receiver",
         "   end_sensor",
     ]
@@ -105,6 +108,7 @@ def _esm_block(
         "      ignore_same_side",
         "      reports_bearing",
         "      reports_frequency",
+        "      reports_pulsewidth",
         *(["      reports_side"] if reports_side else []),
         f"      frequency_band {max(frequency_mhz - 1000.0, 1.0):g} mhz "
         f"{frequency_mhz + 1000.0:g} mhz",

@@ -43,6 +43,8 @@ def _build(values: dict) -> ComponentBuild:
         key += f"_H{_slug(mast_height_m)}M"
     if values["reports_side"]:
         key += "_SIDE"
+    if values["terrain_masking"]:
+        key += "_TM"
     if not values["initially_on"]:
         key += "_OFF"
     lines = _radar_block(
@@ -55,6 +57,7 @@ def _build(values: dict) -> ComponentBuild:
         prf_hz=prf_hz,
         antenna_pattern=pattern,
         mast_height_m=mast_height_m,
+        terrain_masking=values["terrain_masking"],
     )
     node = component(
         key,
@@ -81,6 +84,7 @@ register(
             Parameter("prf_hz", None, minimum=0, nullable=True),
             Parameter("mast_height_m", 0.0, minimum=0, maximum=200),
             Parameter("reports_side", False, kind="bool"),
+            Parameter("terrain_masking", False, kind="bool"),
             Parameter("initially_on", True, kind="bool"),
         ),
         builder=_build,

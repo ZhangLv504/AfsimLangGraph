@@ -25,7 +25,7 @@ def test_precheck_allows_pure_deployment():
 
 
 def test_precheck_rejects_controlled_tactic():
-    spec = _spec("红方 1 架战斗机低空突防，仿真 120 秒")
+    spec = _spec("红方 1 架战斗机贴地飞行低空突防，仿真 120 秒")
     violations = purity.precheck(spec, scan(spec))
     categories = {item.category for item in violations}
     assert "behavior_tactic" in categories

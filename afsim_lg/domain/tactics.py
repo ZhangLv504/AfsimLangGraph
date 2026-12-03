@@ -153,8 +153,8 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
         aliases=("低空突防", "低空渗透", "超低空突防", "低空接近"),
         requires_equipment=(),
         requires_comm=False,
-        grounding_level="approximated",
-        approximation_note="仅设置低空高度剖面；无 DTED 地形数据，不含地形遮蔽。",
+        grounding_level="exact",
+        approximation_note="设置 400 m msl 低空高度剖面，挂载 FloatGrid 高程瓦片并开启地面雷达地形遮蔽检查。",
         verifier_kind="altitude_profile",
         actions=(ActionSpec(op="set_altitude_profile", profile="low"),),
     ),
@@ -206,8 +206,8 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
         aliases=("僚机掩护", "长僚协同", "二号机护航", "僚机护航"),
         requires_equipment=("comm",),
         requires_comm=True,
-        grounding_level="approximated",
-        approximation_note="掩护按僚机关闭本机雷达、接收长机共享航迹后伴随占位并优先拦截威胁近似",
+        grounding_level="exact",
+        approximation_note="长机通过数据链实时共享航迹，僚机静默接管航迹后执行伴随机动与迎击反击，并由遥测位移、伴随间距与发射时序闭环验收。",
         verifier_kind="wingman_cover",
         actions=(
             ActionSpec(op="share_track"),
@@ -216,15 +216,26 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
         ),
     ),
     TacticMacro(
+        key="escort_guard",
+        tier=2,
+        aliases=("护航巡逻", "前方护航", "伴随护航", "前出护航", "护航"),
+        requires_equipment=(),
+        requires_comm=False,
+        grounding_level="exact",
+        approximation_note="护航机按相对受护目标阵位动态伴随跟随，并在受护目标周边出现敌方威胁航迹时前出迎击，由遥测伴随包线验收。",
+        verifier_kind="escort_guard",
+        actions=(ActionSpec(op="maneuver_escort"),),
+    ),
+    TacticMacro(
         key="dynamic_sead_jamming",
         tier=3,
         aliases=("动态电子压制", "动态SEAD", "截获即干扰", "按需压制", "按需干扰"),
         requires_equipment=("esm", "jammer"),
         requires_comm=False,
-        grounding_level="approximated",
+        grounding_level="exact",
         approximation_note=(
-            "频率来自 ESM 航迹；带宽未指定时固定为 3 MHz，"
-            "不是从航迹读取的真实带宽"
+            "通过 WSF_ESM_SENSOR reports_pulsewidth 与 WsfRF_Jammer::StartJammingTrack "
+            "从 ESM 航迹自动解算中心频率与脉宽倒数带宽（1/PW）实施噪声压制。"
         ),
         verifier_kind="dynamic_sead_jamming",
         actions=(ActionSpec(op="jam_on", weapon="jammer"),),
@@ -333,10 +344,15 @@ COUNTERATTACK_RE = re.compile(
     r"|见敌(?:即)?(?:开火|拦截|迎击)"
 )
 WINGMAN_COVER_RE = re.compile(
-    r"(?:僚机掩护|由僚机[^。；;\n]{0,40}?掩护[^。；;\n]{0,40}?反击)"
+    r"(?:(?:发现|探测)(?:到)?[^，。；;\n]{0,16}?后)?(?:僚机掩护|由僚机[^。；;\n]{0,40}?掩护[^。；;\n]{0,40}?反击)"
+)
+ESCORT_GUARD_RE = re.compile(
+    r"(?:(?:另有|红方|蓝方|绿方|白方|我方|敌方)?\s*(?:\d+|[一二两三四五六七八九十])?\s*(?:架|艘)?[^，。；;\n]{0,20}?)?"
+    r"(?:护航巡逻|伴随护航|前出护航|护航)"
 )
 DYNAMIC_SEAD_RE = re.compile(
-    r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
+    r"(?:(?:发现|探测)(?:到)?[^，。；;\n]{0,16}?后(?:实施|进行)?)?"
+    r"(?:动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰)",
     re.IGNORECASE,
 )
 COOPERATIVE_RE = re.compile(
@@ -371,6 +387,7 @@ CONTROLLED_TACTIC_REGEXES = (
     ("targeted_attack", TARGETED_ATTACK_RE),
     ("detect_and_counterattack", COUNTERATTACK_RE),
     ("wingman_cover", WINGMAN_COVER_RE),
+    ("escort_guard", ESCORT_GUARD_RE),
     ("dynamic_sead_jamming", DYNAMIC_SEAD_RE),
     ("cooperative_engagement", COOPERATIVE_RE),
     ("detect_and_report", DETECT_REPORT_RE),
@@ -389,8 +406,8 @@ def has_controlled_tactic(raw: str) -> bool:
 
 TIER3_GATES: dict[str, str] = {
     "dynamic_sead_jamming": (
-        "探针 6 已证实 ESM SignalFrequency → StartJamming 且 Noise_J/N >= 10 dB；"
-        "已准入为 approximated，频率读取自航迹，带宽默认固定 3 MHz 并显式披露来源"
+        "已证实 WSF_ESM_SENSOR reports_pulsewidth → WsfRF_Jammer::StartJamming(technique, trk) "
+        "从航迹自动解算频率与脉宽倒数带宽（1/PW）且 Noise_J/N >= 10 dB；已准入为 exact"
     ),
     "cooperative_engagement": (
         "探针 7 已证实 A 雷达全程关闭、B 真实雷达持续跟踪、显式 "

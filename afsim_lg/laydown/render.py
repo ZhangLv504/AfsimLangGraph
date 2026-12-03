@@ -16,16 +16,20 @@ from afsim_lg.laydown.build_ir import *  # noqa: F401,F403
 
 def build_ir(laydown: Laydown) -> Scenario:
     """把部署态构建为不可变 IR，并保留旧序列化的精确行序列。"""
+    from afsim_lg.laydown.behavior_compiler import BehaviorControls, behavior_controls
+    from afsim_lg.laydown.terrain import needs_low_alt_terrain
+
     header_lines = _header(laydown)
-    global_lines = _globals(laydown)
-    lines = header_lines + global_lines
     routes = resolve_routes(laydown)
+    global_lines = _globals(laydown, routes)
+    lines = header_lines + global_lines
 
-    controls = None
-    if getattr(laydown, "behaviors", None):
-        from afsim_lg.laydown.behavior_compiler import behavior_controls
-
-        controls = behavior_controls(laydown)
+    controls = behavior_controls(laydown) if getattr(laydown, "behaviors", None) else None
+    if needs_low_alt_terrain(laydown):
+        if controls is None:
+            controls = BehaviorControls(terrain_masking=True)
+        else:
+            controls.terrain_masking = True
     iads_names = iads_platform_names(laydown)
     seen: dict[str, PlatformSpec] = {}
     for platform in laydown.platforms:

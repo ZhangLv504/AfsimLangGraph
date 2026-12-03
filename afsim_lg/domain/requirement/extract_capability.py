@@ -5,7 +5,6 @@ import re
 from afsim_lg.domain.requirement.common import source_ref
 from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
-from afsim_lg.domain.tactics import TIER3_GATES
 from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
 from afsim_lg.laydown.render import ARTILLERY_TABLES, MORTAR_TABLES, ROCKET_TABLES
 
@@ -117,32 +116,20 @@ _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "真子集行为绑定不建模，数量与任务可能落到错误平台",
     ),
     (
-        re.compile(r"(长机|僚机|掩护|护航|诱敌|伏击)"),
+        re.compile(r"(诱敌|伏击)"),
         "formation_role",
-        "编队角色可绑定，掩护按僚机关闭本机雷达、接收长机共享航迹后伴随占位并反击近似",
-    ),
-    (
-        re.compile(r"(低空突防|超低空突防|低空渗透)"),
-        "low_alt_penetration",
-        "低空突防只能近似为低空高度剖面，当前不含真实地形遮蔽",
+        "编队诱敌/伏击行为未单独建模，当前只生成编队占位与普通探测交战",
     ),
     (
         re.compile(r"(地形掩蔽|地形屏蔽|贴地飞行|NOE|利用地形遮挡)", re.IGNORECASE),
         "terrain_masking",
         "无 DTED 地形数据，不能生成真实地形掩蔽/贴地飞行",
     ),
-    (
-        re.compile(
-            r"动态电子压制|动态\s*SEAD|截获即干扰|按需压制|按需干扰",
-            re.IGNORECASE,
-        ),
-        "dynamic_sead_jamming",
-        TIER3_GATES["dynamic_sead_jamming"],
-    ),
 )
 
 _IADS_WORD_RE = re.compile(r"\bIADS\b", re.IGNORECASE)
 _IADS_IFF_RE = re.compile(r"(友方|友军|中立|敌我识别|\bIFF\b|未知目标)", re.IGNORECASE)
+_IADS_IFF_UNSUPPORTED_RE = re.compile(r"(未知目标|不明目标|友方误伤|友军实弹|误击)")
 _IADS_MULTI_TARGET_RE = re.compile(
     r"(多目标|多个目标|同时拦截|分批拦截|多批目标|分\s*(?:\d+|[两二三四五六七八九十])\s*批)"
 )
@@ -421,25 +408,22 @@ def _iads_flags(raw: str) -> list[CapabilityFlagFact]:
         ]
     flags: list[CapabilityFlagFact] = []
     if _IADS_IFF_RE.search(raw):
-        # 有中立目标时 P2 会生成 iff_mapping 并做负向验收；友方/中立实弹
-        # 权限与 unknown IFF 仍未证实，所以整体仍按近似报告
-        if fact.neutral_side is not None:
-            reason = (
-                "IFF 已按官方 iff_mapping 生成 hostiles-only 权限，中立目标只做"
-                "负向验收；友方/中立实弹权限与未知目标 IFF 仍不支持"
-            )
-        else:
+        reason: str | None = None
+        if fact.neutral_side is None:
             reason = "未提供非敌对目标，IFF 过滤无法验证，只按官方敌我权限生成"
-        flags.append(
-            _flag(
-                raw,
-                "approximated",
-                "iads_iff",
-                reason,
-                span,
-                blocking="none",
+        elif _IADS_IFF_UNSUPPORTED_RE.search(raw):
+            reason = "未知目标或友方/中立实弹 IFF 处置仍不支持"
+        if reason is not None:
+            flags.append(
+                _flag(
+                    raw,
+                    "approximated",
+                    "iads_iff",
+                    reason,
+                    span,
+                    blocking="none",
+                )
             )
-        )
     if _IADS_MULTI_TARGET_RE.search(raw):
         flags.append(
             _flag(

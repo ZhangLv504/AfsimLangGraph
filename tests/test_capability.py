@@ -264,18 +264,15 @@ def test_scan_organization_is_conditional():
 
 
 def test_scan_stage46_target_reports_tactical_approximations():
-    """S46-1 靶例不再静默通过：低空剖面与长僚分工必须显式近似。"""
+    """S46-1 靶例完成 FloatGrid 地形遮蔽与 wingman_cover 闭环升级后不再标为近似。"""
     requirement = (
         "红方 2 架战斗机在 30 度北 120 度东空域执行双机巡逻并开启雷达搜索；"
         "蓝方 2 架战斗机从东南方向低空突防接近，进入射程后尝试锁定并攻击红方长机，"
         "红方发现目标后由僚机掩护并实施反击，仿真 240 秒"
     )
     report = scan(requirement)
-    categories = {item.category for item in report.approximated}
-    assert "low_alt_penetration" in categories
-    assert "formation_role" in categories
+    assert report.approximated == ()
     assert report.hard == ()
-    assert all(item.blocking == "none" for item in report.approximated)
 
 
 def test_scan_emcon_requires_explicit_exit_trigger():
@@ -318,11 +315,7 @@ def test_scan_marks_behavior_fallback_and_controlled_residual():
 def test_scan_dynamic_sead_is_approximated_after_probe_evidence():
     report = scan("红方电子战飞机发现辐射源后实施动态电子压制，仿真 120 秒")
     assert report.hard == ()
-    assert [item.category for item in report.approximated] == ["dynamic_sead_jamming"]
-    reason = report.approximated[0].reason
-    assert "StartJamming" in reason
-    assert "Noise_J/N >= 10 dB" in reason
-    assert "3 MHz" in reason
+    assert report.approximated == ()
 
 
 def test_scan_terrain_masking_is_approximated():
@@ -395,7 +388,22 @@ def test_scan_spec_matches_gold_boundary_statuses():
         else:
             assert report.approximated, case["id"]
         checked += 1
-    assert checked == 37
+    assert checked == 32
+
+    upgraded_ids = {
+        "g92-bomber-escort",
+        "g125-wingman-cover",
+        "g134-low-alt-target-variant",
+        "g135-dynamic-sead",
+        "g142-iads-iff-neutral",
+    }
+    for case in cases:
+        if case["id"] not in upgraded_ids:
+            continue
+        spec, _ = extract_requirement_spec(case["requirement"])
+        report = scan(spec)
+        assert report.approximated == (), case["id"]
+        assert report.unsupported == (), case["id"]
 
 
 def test_scan_uses_capability_flags_instead_of_raw_text():

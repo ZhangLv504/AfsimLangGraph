@@ -157,9 +157,16 @@ def test_iff_neutral_on_chain_side_is_ignored():
 def test_iff_requirement_reports_approximation():
     spec, _ = extract_requirement_spec(IFF_REQUIREMENT)
     report = scan(spec)
-    assert [item.category for item in report.approximated] == ["iads_iff"]
-    assert "中立目标" in report.approximated[0].reason
+    assert report.approximated == ()
     assert report.unsupported == ()
+
+    unknown_spec, _ = extract_requirement_spec(
+        IFF_REQUIREMENT.replace("具备敌我识别能力；", "具备敌我识别能力，可识别未知目标；")
+    )
+    unknown_report = scan(unknown_spec)
+    assert [item.category for item in unknown_report.approximated] == ["iads_iff"]
+    assert "未知目标" in unknown_report.approximated[0].reason
+    assert unknown_report.unsupported == ()
 
 
 def test_iff_without_neutral_keeps_old_reason():

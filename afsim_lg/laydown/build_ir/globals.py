@@ -602,11 +602,21 @@ def _radar_beam_patterns(laydown: Laydown) -> list[str]:
     return lines
 
 
-def _globals(laydown: Laydown) -> list[str]:
-    """全局共享定义：信号特征、天线、数据链、通信组。"""
+def _globals(
+    laydown: Laydown, routes: dict[str, list[Waypoint]] | None = None
+) -> list[str]:
+    """全局共享定义：信号特征、天线、数据链、通信组、低空地形。"""
+    from afsim_lg.laydown.terrain import (
+        needs_low_alt_terrain,
+        plan_terrain_spec,
+        terrain_block_lines,
+    )
+
     # 平台没有通用签名：未引用 radar_signature 时引擎按默认（实测等效 1000 m^2）
     # 处理，`TARGET_SIG` 这块定义了也没人引用，属于会误导人的死输出，已删除。
     lines: list[str] = []
+    if needs_low_alt_terrain(laydown):
+        lines += terrain_block_lines(plan_terrain_spec(laydown, routes))
     # 有卫星时把历元也写进场景层：AFSIM 文档要求 start_date/start_time 与
     # mover 的 epoch_date_time 一致，否则星历推算会缺参照
     if any(platform.domain == "space" for platform in laydown.platforms):

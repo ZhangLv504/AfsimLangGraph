@@ -319,8 +319,8 @@ def test_tactic_macro_registry_metadata_and_immutability():
             assert macro.requires_comm is False
 
     low_alt = TACTIC_MACRO_BY_KEY["low_alt_penetration"]
-    assert low_alt.grounding_level == "approximated"
-    assert "DTED" in low_alt.approximation_note
+    assert low_alt.grounding_level == "exact"
+    assert "FloatGrid" in low_alt.approximation_note
     assert low_alt.actions == (ActionSpec(op="set_altitude_profile", profile="low"),)
     with pytest.raises(FrozenInstanceError):
         low_alt.tier = 2
@@ -333,7 +333,7 @@ def test_tier3_gates_require_explicit_engine_evidence():
     }
     assert "StartJamming" in TIER3_GATES["dynamic_sead_jamming"]
     assert "Noise_J/N >= 10 dB" in TIER3_GATES["dynamic_sead_jamming"]
-    assert "approximated" in TIER3_GATES["dynamic_sead_jamming"]
+    assert "exact" in TIER3_GATES["dynamic_sead_jamming"]
     assert "WSF_PERFECT_TRACKER" in TIER3_GATES["cooperative_engagement"]
     assert "WSF_UPLINK_PROCESSOR" in TIER3_GATES["cooperative_engagement"]
 
@@ -344,8 +344,8 @@ def test_dynamic_sead_is_an_approximated_tier3_macro_with_explicit_bandwidth():
     assert macro.tier == 3
     assert macro.requires_equipment == ("esm", "jammer")
     assert macro.requires_comm is False
-    assert macro.grounding_level == "approximated"
-    assert "3 MHz" in macro.approximation_note
+    assert macro.grounding_level == "exact"
+    assert "1/PW" in macro.approximation_note
     assert macro.actions == (ActionSpec(op="jam_on", weapon="jammer"),)
 
 
@@ -356,8 +356,8 @@ def test_wingman_cover_is_an_approximated_communication_macro():
     assert macro.aliases == ("僚机掩护", "长僚协同", "二号机护航", "僚机护航")
     assert macro.requires_equipment == ("comm",)
     assert macro.requires_comm is True
-    assert macro.grounding_level == "approximated"
-    assert macro.approximation_note == "掩护按僚机关闭本机雷达、接收长机共享航迹后伴随占位并优先拦截威胁近似"
+    assert macro.grounding_level == "exact"
+    assert "实时共享航迹" in macro.approximation_note
     assert macro.verifier_kind == "wingman_cover"
     assert macro.actions == (
         ActionSpec(op="share_track"),
@@ -365,7 +365,7 @@ def test_wingman_cover_is_an_approximated_communication_macro():
         ActionSpec(op="engage_target", target=Selector(kind="trigger_target")),
     )
 
-    data = _rule(macro_key="wingman_cover", resolution="approximated")
+    data = _rule(macro_key="wingman_cover", resolution="exact")
     del data["actions"]
     rule = BehaviorRule.model_validate(data)
     assert [action.op for action in rule.actions] == [

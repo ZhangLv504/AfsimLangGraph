@@ -584,3 +584,182 @@ def test_per_unit_salvo_compilation_and_checks():
     )
     checks_bad = evaluate_behaviors(ld, evt_bad, "")
     assert any(c["name"] == "行为齐射" and not c["ok"] for c in checks_bad)
+
+
+def test_floatgrid_terrain_generation_and_masking_check(tmp_path):
+    """验证低空突防触发 FloatGrid 地形块生成、地面雷达地形遮蔽及验收闭环。"""
+    from afsim_lg.acceptance.checks import evaluate_behaviors
+    from afsim_lg.domain.tactics import ActionSpec, BehaviorRule, Selector, TriggerSpec
+    from afsim_lg.laydown.render import render
+    from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+    from afsim_lg.laydown.terrain import (
+        needs_low_alt_terrain,
+        plan_terrain_spec,
+        terrain_block_lines,
+        write_terrain_files,
+    )
+
+    ld = Laydown(
+        duration_sec=120.0,
+        platforms=[
+            PlatformSpec(
+                name="red_b2",
+                side="red",
+                domain="air",
+                count=1,
+                equipment=["esm"],
+                altitude_profile="low",
+                route=[
+                    Waypoint(lat=30.0, lon=121.0, alt_m=200.0, speed_kts=450.0),
+                    Waypoint(lat=30.0, lon=121.6, alt_m=200.0, speed_kts=450.0),
+                ],
+            ),
+            PlatformSpec(
+                name="blue_sam",
+                side="blue",
+                domain="ground",
+                count=1,
+                equipment=["radar", "sam"],
+                route=[Waypoint(lat=30.0, lon=121.6, alt_m=0.0, speed_kts=0.0)],
+            ),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="low_alt_1",
+                source_quote="红方战机低空突防蓝方防空雷达",
+                actor=Selector(kind="group", platform_name="red_b2"),
+                trigger=TriggerSpec(type="on_start"),
+                actions=[ActionSpec(op="set_altitude_profile", profile="low")],
+                macro_key="low_alt_penetration",
+            )
+        ],
+    )
+
+    assert needs_low_alt_terrain(ld) is True
+    spec = plan_terrain_spec(ld)
+    assert spec is not None and spec["tiles"]
+    block_text = "\n".join(terrain_block_lines(spec))
+    assert "float_grid terrain_fg" in block_text
+
+    written = write_terrain_files(spec, tmp_path)
+    assert len(written) == len(spec["tiles"]) * 2
+    hdr_files = [p for p in written if p.suffix == ".hdr"]
+    flt_files = [p for p in written if p.suffix == ".flt"]
+    assert hdr_files and flt_files
+    for hdr in hdr_files:
+        raw = hdr.read_bytes()
+        assert b"\n" in raw and b"\r\n" not in raw
+    for flt in flt_files:
+        assert flt.stat().st_size == 11 * 11 * 4
+
+    files = render(ld)
+    joined = "\n".join(files.values())
+    assert "float_grid terrain_fg" in joined
+    assert "check_terrain_masking true" in joined
+
+    checks_zero = evaluate_behaviors(ld, EvtSummary(terrain_masked_attempts=0), joined)
+    mask_zero = [c for c in checks_zero if c["name"] == "地形遮蔽"]
+    assert len(mask_zero) == 1 and mask_zero[0]["ok"] is False
+
+    checks_ok = evaluate_behaviors(ld, EvtSummary(terrain_masked_attempts=5), joined)
+    mask_ok = [c for c in checks_ok if c["name"] == "地形遮蔽"]
+    assert len(mask_ok) == 1 and mask_ok[0]["ok"] is True
+
+
+def test_escort_guard_compilation_and_check():
+    """验证 escort_guard 受控宏提取、编译与护航轨迹验收。"""
+    from afsim_lg.acceptance.checks import evaluate_behaviors
+    from afsim_lg.laydown.behavior_compiler import (
+        _fallback_payload,
+        _telemetry_instances,
+        apply_behavior_payload,
+        compile_behaviors,
+    )
+    from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+    prompt = "红方两架歼-20为红方预警机全程护航并拦截靠近的蓝方战机，仿真300秒"
+    ld = Laydown(
+        duration_sec=300.0,
+        platforms=[
+            PlatformSpec(
+                name="red_j20",
+                side="red",
+                role="fighter",
+                model="j20",
+                domain="air",
+                count=2,
+                equipment=["radar", "aam"],
+                route=[Waypoint(lat=30.0, lon=121.0, alt_m=8000.0, speed_kts=450.0)],
+            ),
+            PlatformSpec(
+                name="red_awacs",
+                side="red",
+                role="awacs",
+                model="kj500",
+                domain="air",
+                count=1,
+                equipment=["radar"],
+                route=[
+                    Waypoint(lat=30.0, lon=121.02, alt_m=7000.0, speed_kts=320.0),
+                    Waypoint(lat=30.3, lon=121.02, alt_m=7000.0, speed_kts=320.0),
+                ],
+            ),
+            PlatformSpec(
+                name="blue_f35",
+                side="blue",
+                role="fighter",
+                model="f35",
+                domain="air",
+                count=1,
+                equipment=["radar", "aam"],
+                route=[Waypoint(lat=30.5, lon=121.2, alt_m=8000.0, speed_kts=450.0)],
+            ),
+        ],
+    )
+
+    payload = _fallback_payload(prompt, ld)
+    assert payload is not None
+    escort_rules = [r for r in payload.behaviors if r.macro_key == "escort_guard"]
+    assert len(escort_rules) == 1
+    assert any(
+        a.op == "maneuver_escort"
+        and a.protect is not None
+        and a.protect.platform_name == "red_awacs"
+        for a in escort_rules[0].actions
+    )
+
+    apply_behavior_payload(ld, payload, prompt)
+    compiled = compile_behaviors(ld)
+    assert compiled.errors == []
+    assert "GoToLocation" in compiled.fragment
+    assert "edit platform red_j20_1" in compiled.fragment
+    assert "red_awacs" in _telemetry_instances(escort_rules[0], ld)
+
+    ok_samples = {
+        "red_awacs": [
+            {"time": 10.0, "lat": 30.0, "lon": 121.02, "alt_m": 7000.0, "speed": 165.0, "heading": 0.0},
+            {"time": 120.0, "lat": 30.15, "lon": 121.02, "alt_m": 7000.0, "speed": 165.0, "heading": 0.0},
+        ],
+        "red_j20_1": [
+            {"time": 10.0, "lat": 30.01, "lon": 121.0, "alt_m": 8000.0, "speed": 230.0, "heading": 0.0},
+            {"time": 120.0, "lat": 30.16, "lon": 121.0, "alt_m": 8000.0, "speed": 230.0, "heading": 0.0},
+        ],
+        "red_j20_2": [
+            {"time": 10.0, "lat": 29.99, "lon": 121.04, "alt_m": 8000.0, "speed": 230.0, "heading": 0.0},
+            {"time": 120.0, "lat": 30.14, "lon": 121.04, "alt_m": 8000.0, "speed": 230.0, "heading": 0.0},
+        ],
+    }
+    checks_ok = evaluate_behaviors(ld, EvtSummary(), "", air_samples=ok_samples)
+    guard_ok = [c for c in checks_ok if c["name"] == "行为护航"]
+    assert len(guard_ok) == 1 and guard_ok[0]["ok"] is True, checks_ok
+
+    drifted_samples = {
+        **ok_samples,
+        "red_j20_1": [
+            {"time": 10.0, "lat": 30.01, "lon": 121.0, "alt_m": 8000.0, "speed": 230.0, "heading": 0.0},
+            {"time": 120.0, "lat": 32.5, "lon": 121.0, "alt_m": 8000.0, "speed": 230.0, "heading": 0.0},
+        ],
+    }
+    checks_bad = evaluate_behaviors(ld, EvtSummary(), "", air_samples=drifted_samples)
+    guard_bad = [c for c in checks_bad if c["name"] == "行为护航"]
+    assert len(guard_bad) == 1 and guard_bad[0]["ok"] is False, checks_bad

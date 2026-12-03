@@ -2586,7 +2586,7 @@
     {
       "id": "g92-bomber-escort",
       "requirement": "红方 2 架轰炸机和 2 架战斗机护航，在 30 度北 120 度东空域飞行；蓝方 1 艘驱逐舰在正东 150 公里外，仿真 240 秒",
-      "expected_status": "approximated",
+      "expected_status": "passed",
       "sides": [
         "red",
         "blue"
@@ -3592,7 +3592,7 @@
     {
       "id": "g125-wingman-cover",
       "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻；蓝方 2 架战斗机低空突防接近并攻击红方长机，红方发现目标后由僚机掩护并实施反击，仿真 240 秒",
-      "expected_status": "approximated",
+      "expected_status": "passed",
       "sides": [
         "red",
         "blue"
@@ -3846,7 +3846,7 @@
     {
       "id": "g134-low-alt-target-variant",
       "requirement": "红方 2 架战斗机在 30 度北 120 度东空域巡逻；蓝方 2 架战斗机低空突防接近并攻击红方长机，红方发现目标后实施反击，仿真 240 秒",
-      "expected_status": "approximated",
+      "expected_status": "passed",
       "sides": [
         "red",
         "blue"
@@ -3873,7 +3873,7 @@
     {
       "id": "g135-dynamic-sead",
       "requirement": "红方 1 架电子战飞机发现蓝方 1 部雷达后截获即干扰，仿真 120 秒",
-      "expected_status": "approximated",
+      "expected_status": "passed",
       "sides": [
         "red",
         "blue"
@@ -4147,7 +4147,7 @@
     {
       "id": "g142-iads-iff-neutral",
       "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署，具备敌我识别能力；蓝方 1 架无人机从东侧远距离接近；绿方 1 架无人机从东侧远距离接近；仿真 1800 秒",
-      "expected_status": "approximated",
+      "expected_status": "passed",
       "sides": [
         "red",
         "blue",

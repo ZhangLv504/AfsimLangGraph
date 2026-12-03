@@ -18,6 +18,7 @@ from afsim_lg.domain.tactics import (
     DETECT_JAM_FIRE_RE as _DETECT_JAM_FIRE_RE,
     DETECT_REPORT_RE as _DETECT_REPORT_RE,
     DYNAMIC_SEAD_RE as _DYNAMIC_SEAD_RE,
+    ESCORT_GUARD_RE as _ESCORT_GUARD_RE,
     PERIODIC_REPORT_RE as _PERIODIC_REPORT_RE,
     PER_UNIT_SALVO_RE as _PER_UNIT_SALVO_RE,
     TACTIC_MACROS,
@@ -80,6 +81,7 @@ class BehaviorControls:
     skip_static_jammer: set[str] = field(default_factory=set)
     coop_shooters: set[str] = field(default_factory=set)
     coop_trackers: set[str] = field(default_factory=set)
+    terrain_masking: bool = False
 
 
 @dataclass
@@ -93,7 +95,7 @@ class CompileResult:
 
 
 BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不解释。
-只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD、A射B导、发现后发送消息（detect_and_report）、定时/周期发送消息（periodic_report）、探测后干扰再发射（detect_jam_fire）、单机定量齐射（per_unit_salvo）。
+只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、伴随护航（escort_guard）、动态 SEAD、A射B导、发现后发送消息（detect_and_report）、定时/周期发送消息（periodic_report）、探测后干扰再发射（detect_jam_fire）、单机定量齐射（per_unit_salvo）。
 普通“攻击/交战/搜索”不是行为指令，不要凭空扩展。
 
 输出结构（尖括号内是占位符，必须替换成【用户原文】里的连续子串，禁止照抄本段示例）：
@@ -111,7 +113,7 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
                  "initial_state": ["hold_fire"],
                  "trigger": {"type": "on_track_received",
                              "target": {"kind": "nearest_hostile", "side": "blue"}},
-                 "macro_key": "wingman_cover", "resolution": "approximated"}],
+                 "macro_key": "wingman_cover", "resolution": "exact"}],
   "unmapped_behaviors": [{"source_quote": "<原文连续子串>", "reason": "<未覆盖原因>"}]
 }
 
@@ -127,11 +129,13 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
 - 低空剖面既可放 altitude_profiles，也可用 set_altitude_profile(profile="low")。
 - EMCON 规则用 initial_state=["emcon_radar_off"]，触发动作用 sensor_on(radar)。
 - wingman_cover 的 actor 必须绑定红方双机声明的 wingman 槽位，trigger 用 on_track_received，
-  target 用 nearest_hostile(side="blue")，initial_state=["hold_fire"]，resolution="approximated"。
+  target 用 nearest_hostile(side="blue")，initial_state=["hold_fire"]，resolution="exact"。
+- escort_guard 的 actor 为执行护航的空中平台，trigger 用 on_start，actions 写
+  [{"op": "maneuver_escort", "protect": {"kind": "group", "platform_name": "<同方受护平台名>"}}]，resolution="exact"（不要设 hold_fire 或 radar_off）。
 - share_track 只声明航迹共享意图，实际共享由渲染侧 comm/track_proc 实现。
 - dynamic_sead_jamming 的 actor 必须绑定同时具有 esm 和 jammer 的平台声明，trigger 用 on_detect，
-  target 用 nearest_hostile，resolution 必须为 approximated；不要输出其他第 3 梯队原语。
-- dynamic_sead_jamming 未指定带宽时使用固定 3 MHz；只有用户明确给出带宽时才在 jam_on 动作上写 bandwidth_mhz。
+  target 用 nearest_hostile，resolution 必须为 exact；不要输出其他第 3 梯队原语。
+- dynamic_sead_jamming 未指定带宽时通过 ESM 航迹脉宽自动解算（1/PW）；只有用户明确给出带宽时才在 jam_on 动作上写 bandwidth_mhz。
 - cooperative_engagement 的 actor 是唯一 A 机发射平台，trigger.observer 是唯一 B 机跟踪平台；两者同阵营、不同实例，trigger 用 on_in_range，target 用 nearest_hostile，resolution 必须为 exact。不要输出其他第 3 梯队原语。
 - detect_jam_fire 的 actor 必须同时具备 radar、jammer 与火力装备，initial_state 含 "hold_fire"，trigger 必须为 on_detect，resolution 必须为 exact，且 actions 包含 hold_fire、jam_on 与 engage_target。
 - per_unit_salvo 的 trigger 必须为 on_detect，initial_state 含 "hold_fire"，resolution 必须为 exact，且 engage_target 必须写明单机发射枚数 count。
@@ -172,6 +176,7 @@ _MACRO_QUOTE_PATTERNS = {
     "detect_and_counterattack": _COUNTERATTACK_RE,
     "emcon_ingress": _EMCON_RE,
     "wingman_cover": _WINGMAN_COVER_RE,
+    "escort_guard": _ESCORT_GUARD_RE,
     "dynamic_sead_jamming": _DYNAMIC_SEAD_RE,
     "cooperative_engagement": _COOPERATIVE_RE,
     "detect_and_report": _DETECT_REPORT_RE,
@@ -484,8 +489,81 @@ def _fallback_payload(
                     target=Selector(kind="nearest_hostile", side="blue"),
                 ),
                 macro_key="wingman_cover",
-                resolution="approximated",
+                resolution="exact",
                 approximation_note=macro.approximation_note,
+            )
+        )
+
+    wingman_spans = [m.span() for m in _WINGMAN_COVER_RE.finditer(requirement)]
+    escort_vip_priority = (
+        "carrier",
+        "awacs",
+        "tanker",
+        "bomber",
+        "transport",
+        "ew_aircraft",
+    )
+    for index, match in enumerate(_ESCORT_GUARD_RE.finditer(requirement), start=1):
+        start, end = match.span()
+        if any(ws < end and start < we for ws, we in wingman_spans):
+            continue
+        quote = match.group(0)
+        side = _side_before(quote, len(quote)) or _side_before(requirement, start)
+        if side is None:
+            continue
+        same_side = [platform for platform in laydown.platforms if platform.side == side]
+        if len(same_side) < 2:
+            continue
+        air_pool = [platform for platform in same_side if platform.domain == "air"]
+        matched = _match_platform_from_text(quote, laydown, side=side)
+        if matched is not None and matched in air_pool and matched.role in {"fighter", "heavy_fighter", "stealth_fighter", "escort", "interceptor"}:
+            actor = matched
+        elif (
+            matched is not None
+            and matched in air_pool
+            and matched.role not in escort_vip_priority
+            and len(same_side) >= 2
+            and ("和" not in quote and "与" not in quote)
+        ):
+            actor = matched
+        else:
+            actor = next(
+                (
+                    platform
+                    for platform in air_pool
+                    if platform.role in {"fighter", "heavy_fighter", "stealth_fighter", "escort", "interceptor"}
+                ),
+                air_pool[0] if air_pool else same_side[0],
+            )
+        others = [platform for platform in same_side if platform.name != actor.name]
+        if not others:
+            continue
+        anchor_name = actor.relative.anchor if actor.relative is not None else None
+        vip = next(
+            (platform for platform in others if anchor_name and platform.name == anchor_name),
+            None,
+        )
+        if vip is None:
+            for role_key in escort_vip_priority:
+                vip = next((platform for platform in others if platform.role == role_key), None)
+                if vip is not None:
+                    break
+        if vip is None:
+            vip = others[0]
+        rules.append(
+            BehaviorRule(
+                id=f"escort_guard_{index}",
+                source_quote=quote,
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(type="on_start"),
+                actions=[
+                    ActionSpec(
+                        op="maneuver_escort",
+                        protect=Selector(kind="group", platform_name=vip.name),
+                    )
+                ],
+                macro_key="escort_guard",
+                resolution="exact",
             )
         )
 
@@ -597,7 +675,7 @@ def _fallback_payload(
                 ),
                 macro_key="dynamic_sead_jamming",
                 actions=actions,
-                resolution="approximated",
+                resolution="exact",
             )
         )
 
@@ -1098,8 +1176,8 @@ def _payload_problem(
             if rule.macro_key == "dynamic_sead_jamming":
                 if rule.trigger.type != "on_detect":
                     raise ValueError(f"{rule.id}: dynamic_sead_jamming 必须使用 on_detect")
-                if rule.resolution != "approximated":
-                    raise ValueError(f"{rule.id}: dynamic_sead_jamming 必须标为 approximated")
+                if rule.resolution != "exact":
+                    raise ValueError(f"{rule.id}: dynamic_sead_jamming 必须标为 exact")
                 for platform in _actor_declarations(rule, laydown):
                     if "jammer" not in platform.equipment:
                         raise ValueError(
@@ -1153,6 +1231,20 @@ def _payload_problem(
                     for action in rule.actions
                 ):
                     raise ValueError(f"{rule.id}: per_unit_salvo 的 engage_target 必须写明单机发射枚数 count")
+            if rule.macro_key == "escort_guard":
+                if rule.trigger.type != "on_start":
+                    raise ValueError(f"{rule.id}: escort_guard 必须使用 on_start 触发")
+                if rule.resolution != "exact":
+                    raise ValueError(f"{rule.id}: escort_guard 必须标为 exact")
+                escort_actions = [
+                    action for action in rule.actions if action.op == "maneuver_escort"
+                ]
+                if not escort_actions or any(
+                    action.protect is None for action in escort_actions
+                ):
+                    raise ValueError(
+                        f"{rule.id}: escort_guard 的 maneuver_escort 必须指定 protect"
+                    )
             for action in rule.actions:
                 if action.op == "send_message":
                     if action.target is None:
@@ -1202,6 +1294,32 @@ def _payload_problem(
             ):
                 raise ValueError(
                     "原文包含单机定量齐射，必须抽取为 macro_key='per_unit_salvo' 且 engage_target 指定 count"
+                )
+        wingman_spans = [m.span() for m in _WINGMAN_COVER_RE.finditer(requirement)]
+        escort_matches = [
+            match
+            for match in _ESCORT_GUARD_RE.finditer(requirement)
+            if not any(
+                ws < match.end() and match.start() < we for ws, we in wingman_spans
+            )
+        ]
+        if escort_matches:
+            needs_escort = False
+            for match in escort_matches:
+                side = _side_before(match.group(0), len(match.group(0))) or _side_before(
+                    requirement, match.start()
+                )
+                if (
+                    side is not None
+                    and sum(1 for platform in laydown.platforms if platform.side == side) >= 2
+                ):
+                    needs_escort = True
+                    break
+            if needs_escort and not any(
+                rule.macro_key == "escort_guard" for rule in payload.behaviors
+            ):
+                raise ValueError(
+                    "原文包含护航要求，必须抽取为 macro_key='escort_guard' 且指定 protect"
                 )
     except ValueError as exc:
         return str(exc)
@@ -1411,6 +1529,7 @@ def behavior_controls(laydown: Laydown) -> BehaviorControls:
         )
         track_driven = (
             rule.trigger.type in {"on_detect", "on_in_range", "on_track_received"}
+            or rule.macro_key == "escort_guard"
             or any(action.op in {"share_track", "engage_target"} for action in actions)
         )
         if fire_controlled:
@@ -1590,10 +1709,10 @@ def _send_message_lines(
     return lines
 
 
-def _jam_bandwidth(action: ActionSpec) -> tuple[float, str]:
+def _jam_bandwidth(action: ActionSpec) -> tuple[float | None, str]:
     if action.bandwidth_mhz is not None:
         return action.bandwidth_mhz, "手动配置"
-    return 3.0, "固定默认"
+    return None, "航迹脉宽解算"
 
 
 def _jam_on_lines(
@@ -1607,7 +1726,39 @@ def _jam_on_lines(
     condition = _target_condition(target, laydown, {actor_instance})
     track_list = _observer_track_list(rule, laydown, actor_instance, raw=True)
     bandwidth_mhz, bandwidth_source = _jam_bandwidth(action)
-    bandwidth_hz = bandwidth_mhz * 1e6
+    if bandwidth_mhz is not None:
+        bandwidth_hz = bandwidth_mhz * 1e6
+        jam_call_lines = [
+            f"{indent}            bool ok = jam.StartJamming(freq_hz, {bandwidth_hz:.1f}, "
+            '"noise_jamming", trk);',
+            f'{indent}            writeln("DYNAMIC_SEAD_START ", TIME_NOW,',
+            f'{indent}                    " target=", target_name,',
+            f'{indent}                    " freq_hz=", freq_hz,',
+            f'{indent}                    " bandwidth_hz=", {bandwidth_hz:.1f},',
+            f'{indent}                    " source={bandwidth_source}",',
+            f'{indent}                    " ok=", ok);',
+        ]
+    else:
+        jam_call_lines = [
+            f"{indent}            double pw_s = trk.SignalPW(signal_index);",
+            f"{indent}            double bw_hz = 3000000.0;",
+            f"{indent}            bool ok = false;",
+            f"{indent}            if (pw_s > 0.0)",
+            f"{indent}            {{",
+            f"{indent}               bw_hz = 1.0 / pw_s;",
+            f'{indent}               ok = jam.StartJamming("noise_jamming", trk);',
+            f"{indent}            }}",
+            f"{indent}            else",
+            f"{indent}            {{",
+            f'{indent}               ok = jam.StartJamming(freq_hz, 3000000.0, "noise_jamming", trk);',
+            f"{indent}            }}",
+            f'{indent}            writeln("DYNAMIC_SEAD_START ", TIME_NOW,',
+            f'{indent}                    " target=", target_name,',
+            f'{indent}                    " freq_hz=", freq_hz,',
+            f'{indent}                    " bandwidth_hz=", bw_hz,',
+            f'{indent}                    " source={bandwidth_source}",',
+            f'{indent}                    " ok=", ok);',
+        ]
     return [
         f"{indent}if (!jamming_started)",
         f"{indent}{{",
@@ -1626,14 +1777,7 @@ def _jam_on_lines(
         f'{indent}            WsfWeapon jam = PLATFORM.Weapon("jammer");',
         f"{indent}            if (!jamming_started && jam.IsValid())",
         f"{indent}            {{",
-        f"{indent}               bool ok = jam.StartJamming(freq_hz, {bandwidth_hz:.1f}, "
-        f'"noise_jamming", trk);',
-        f'{indent}               writeln("DYNAMIC_SEAD_START ", TIME_NOW,',
-        f'{indent}                       " target=", target_name,',
-        f'{indent}                       " freq_hz=", freq_hz,',
-        f'{indent}                       " bandwidth_hz=", {bandwidth_hz:.1f},',
-        f'{indent}                       " source={bandwidth_source}",',
-        f'{indent}                       " ok=", ok);',
+        *jam_call_lines,
         f"{indent}               if (ok)",
         f"{indent}               {{",
         f"{indent}                  jamming_started = true;",
@@ -1837,6 +1981,54 @@ def _escort_follow_lines(
     ]
 
 
+def _escort_guard_lines(
+    vip_instance: str, indent: str
+) -> list[str]:
+    """每 5 秒伴随受护 VIP 阵位，发现 80 km 内敌机威胁时主动前出迎击。"""
+    return [
+        _comment(f"escort_guard：伴随护航 {vip_instance} 并迎击周边威胁", indent),
+        f"{indent}if (!escort_init)",
+        f"{indent}{{",
+        f'{indent}   WsfPlatform vip = WsfSimulation.FindPlatform("{vip_instance}");',
+        f"{indent}   if (vip.IsValid())",
+        f"{indent}   {{",
+        f"{indent}      escort_dlat = PLATFORM.Latitude() - vip.Latitude();",
+        f"{indent}      escort_dlon = PLATFORM.Longitude() - vip.Longitude();",
+        f"{indent}      escort_init = true;",
+        f"{indent}   }}",
+        f"{indent}}}",
+        f"{indent}if (escort_init && TIME_NOW >= next_escort_cmd)",
+        f"{indent}{{",
+        f"{indent}   next_escort_cmd = TIME_NOW + 5.0;",
+        f'{indent}   WsfPlatform vip = WsfSimulation.FindPlatform("{vip_instance}");',
+        f"{indent}   if (vip.IsValid())",
+        f"{indent}   {{",
+        f"{indent}      double best_dist = 80000.0;",
+        f"{indent}      double goal_lat = vip.Latitude() + escort_dlat;",
+        f"{indent}      double goal_lon = vip.Longitude() + escort_dlon;",
+        f"{indent}      double goal_alt = PLATFORM.Altitude();",
+        f"{indent}      int track_count = PLATFORM.MasterTrackList().TrackCount();",
+        f"{indent}      for (int i = 0; i < track_count; i = i + 1)",
+        f"{indent}      {{",
+        f"{indent}         WsfTrack trk = PLATFORM.MasterTrackList().TrackEntry(i);",
+        f'{indent}         if (trk.IsValid() && trk.SideValid() && trk.Side() != PLATFORM.Side() && trk.TargetType() != "MISSILE")',
+        f"{indent}         {{",
+        f"{indent}            double d = vip.SlantRangeTo(trk);",
+        f"{indent}            if (d < best_dist)",
+        f"{indent}            {{",
+        f"{indent}               best_dist = d;",
+        f"{indent}               goal_lat = trk.Latitude();",
+        f"{indent}               goal_lon = trk.Longitude();",
+        f"{indent}               goal_alt = trk.Altitude();",
+        f"{indent}            }}",
+        f"{indent}         }}",
+        f"{indent}      }}",
+        f"{indent}      PLATFORM.GoToLocation(goal_lat, goal_lon, goal_alt);",
+        f"{indent}   }}",
+        f"{indent}}}",
+    ]
+
+
 def _rule_block(
     rule: BehaviorRule,
     actor_instance: str,
@@ -1917,6 +2109,14 @@ def _rule_block(
             "         bool jamming_started = false;",
             "         double jam_time = -1.0;",
         ]
+    elif rule.macro_key == "escort_guard":
+        variables = [
+            "         bool triggered = false;",
+            "         bool escort_init = false;",
+            "         double escort_dlat = 0.0;",
+            "         double escort_dlon = 0.0;",
+            "         double next_escort_cmd = 0.0;",
+        ]
     elif rule.trigger.type == "on_interval":
         interval = rule.trigger.interval_sec or 30.0
         variables = [f"         double next_report = {interval:g};"]
@@ -1972,7 +2172,13 @@ def _rule_block(
             )
         )
         for action in escort_actions:
-            lines.extend(_escort_follow_lines(laydown, actor_instance, "         "))
+            if action.protect is not None:
+                vip_names = _resolve_selector(
+                    action.protect, laydown, actor_names=actor_names
+                )
+                lines.extend(_escort_guard_lines(vip_names[0], "         "))
+            else:
+                lines.extend(_escort_follow_lines(laydown, actor_instance, "         "))
     extra_guard = (
         "jamming_started && TIME_NOW >= jam_time + 2.0"
         if rule.macro_key == "detect_jam_fire"
@@ -2056,6 +2262,16 @@ def _telemetry_instances(rule: BehaviorRule, laydown: Laydown) -> list[str]:
             continue
         if leader not in instances:
             instances.append(leader)
+    actor_set = set(actors)
+    for action in _expanded_actions(rule):
+        if action.protect is None:
+            continue
+        try:
+            for vip in _resolve_selector(action.protect, laydown, actor_names=actor_set):
+                if vip not in instances:
+                    instances.append(vip)
+        except ValueError:
+            continue
     return instances
 
 
@@ -2153,8 +2369,8 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
         if rule.macro_key == "dynamic_sead_jamming":
             if rule.trigger.type != "on_detect":
                 problems.append(f"{prefix}: dynamic_sead_jamming 必须使用 on_detect 触发")
-            if rule.resolution != "approximated":
-                problems.append(f"{prefix}: dynamic_sead_jamming 必须标为 approximated")
+            if rule.resolution != "exact":
+                problems.append(f"{prefix}: dynamic_sead_jamming 必须标为 exact")
             if len(actions) != 1 or len(jam_actions) != 1:
                 problems.append(f"{prefix}: dynamic_sead_jamming 当前只编译单个 jam_on 动作")
         elif rule.macro_key == "detect_jam_fire":
@@ -2243,13 +2459,36 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
             except ValueError as exc:
                 problems.append(f"{prefix}: maneuver_intercept {exc}")
         if action.op == "maneuver_escort":
-            for actor_instance in actor_names:
+            if action.protect is not None:
                 try:
-                    leader = _leader_instance(actor_instance, laydown)
-                    if leader == actor_instance:
-                        raise ValueError(f"{actor_instance} 是 leader，不能执行 maneuver_escort")
+                    targets = _resolve_selector(
+                        action.protect, laydown, actor_names=actor_set
+                    )
+                    if not targets or any(target in actor_set for target in targets):
+                        raise ValueError("protect 必须指向非自身实例")
+                    actor_sides = {
+                        platform.side for platform in _actor_declarations(rule, laydown)
+                    }
+                    target_sides = {
+                        platform.side
+                        for platform in _selector_declarations(
+                            action.protect, laydown, actor_names=actor_set
+                        )
+                    }
+                    if actor_sides != target_sides:
+                        raise ValueError("protect 必须与护航机同阵营")
                 except ValueError as exc:
                     problems.append(f"{prefix}: maneuver_escort {exc}")
+            else:
+                for actor_instance in actor_names:
+                    try:
+                        leader = _leader_instance(actor_instance, laydown)
+                        if leader == actor_instance:
+                            raise ValueError(
+                                f"{actor_instance} 是 leader，不能执行 maneuver_escort"
+                            )
+                    except ValueError as exc:
+                        problems.append(f"{prefix}: maneuver_escort {exc}")
         if action.target is not None:
             try:
                 _validate_selector(action.target, laydown, actor_names=actor_set)

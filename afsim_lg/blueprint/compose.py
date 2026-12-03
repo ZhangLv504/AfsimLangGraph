@@ -317,15 +317,19 @@ def _compose_legacy(
     Raises:
         ValueError: 组件内容冲突、派生基类型缺失、客户文件缺失。
     """
+    from afsim_lg.laydown.behavior_compiler import BehaviorControls, behavior_controls
+    from afsim_lg.laydown.terrain import needs_low_alt_terrain
+
     overrides = overrides or {}
     root = root or get_settings().project_root
     collector = _Collector()
     routes = resolve_routes(laydown)
-    controls = None
-    if getattr(laydown, "behaviors", None):
-        from afsim_lg.laydown.behavior_compiler import behavior_controls
-
-        controls = behavior_controls(laydown)
+    controls = behavior_controls(laydown) if getattr(laydown, "behaviors", None) else None
+    if needs_low_alt_terrain(laydown):
+        if controls is None:
+            controls = BehaviorControls(terrain_masking=True)
+        else:
+            controls.terrain_masking = True
 
     # 同型且行为控制一致的平台共用 platform_type；控制不同必须拆分类型。
     seen: dict[str, PlatformSpec] = {}
@@ -407,7 +411,7 @@ def _compose_legacy(
     main.append(f"end_time {laydown.duration_sec:g} sec")
     main.append("")
 
-    files: dict[str, str] = {"globals.txt": "\n".join(_globals(laydown)) + "\n"}
+    files: dict[str, str] = {"globals.txt": "\n".join(_globals(laydown, routes)) + "\n"}
     files.update(customer_files)
     for key in collector.keys():
         component = collector.items[key]

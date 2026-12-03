@@ -147,6 +147,7 @@ class EvtSummary:
     # 真正被判定为“探测到”的尝试次数与首末时刻。明细列表有上限（MAX_DETAILS），
     # 大场景会截断，所以计数单独累加——卫星覆盖窗口就是靠这两个数验证的。
     detected_attempts: int = 0
+    terrain_masked_attempts: int = 0
     first_detected_sec: float | None = None
     last_detected_sec: float | None = None
     # 首条探测尝试里接收机的真实位置（DMS 解出来的 lat/lon/alt）；
@@ -179,6 +180,7 @@ class EvtSummary:
             "fire_requests": self.fire_requests,
             "attempts_by_actor": dict(self.attempts_by_actor),
             "detected_attempts": self.detected_attempts,
+            "terrain_masked_attempts": self.terrain_masked_attempts,
             "first_detected_sec": self.first_detected_sec,
             "last_detected_sec": self.last_detected_sec,
             "receiver_lla": self.receiver_lla,
@@ -437,6 +439,8 @@ def parse_evt(path: Path) -> EvtSummary:
                         "alt_m": round(float(lla.group(9)), 1),
                         "time": timestamp,
                     }
+            if "Rcvr_Masked_By_Terrain" in rest or "Xmtr_Masked_By_Terrain" in rest:
+                summary.terrain_masked_attempts += 1
             if detected:
                 summary.detected_attempts += 1
                 if summary.first_detected_sec is None:

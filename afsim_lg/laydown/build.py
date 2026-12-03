@@ -614,6 +614,15 @@ def _attempt(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    from afsim_lg.laydown.terrain import (
+        needs_low_alt_terrain,
+        plan_terrain_spec,
+        write_terrain_files,
+    )
+
+    if needs_low_alt_terrain(laydown):
+        write_terrain_files(plan_terrain_spec(laydown, routes), run_dir)
+
     ir_errors = validate_ir(files.ir) if hasattr(files, "ir") else []
     static_errors = (
         ir_errors

@@ -94,7 +94,7 @@ def dynamic_sead_rule(*, bandwidth_mhz: float | None = None) -> BehaviorRule:
         ),
         macro_key="dynamic_sead_jamming",
         actions=actions,
-        resolution="approximated",
+        resolution="exact",
     )
 
 
@@ -532,12 +532,13 @@ def test_compile_dynamic_sead_reads_esm_frequency_and_uses_default_bandwidth():
     assert "PLATFORM.MasterRawTrackList()" in result.fragment
     assert 'trk.SensorType() == "WSF_ESM_SENSOR"' in result.fragment
     assert "trk.SignalFrequency(signal_index)" in result.fragment
-    assert 'jam.StartJamming(freq_hz, 3000000.0, "noise_jamming", trk)' in result.fragment
-    assert "source=固定默认" in result.fragment
+    assert "trk.SignalPW(signal_index)" in result.fragment
+    assert 'jam.StartJamming("noise_jamming", trk)' in result.fragment
+    assert "source=航迹脉宽解算" in result.fragment
     assert result.macro_expansions[0]["parameters"] == {
         "frequency_source": "esm_track",
-        "bandwidth_mhz": 3.0,
-        "bandwidth_source": "固定默认",
+        "bandwidth_mhz": None,
+        "bandwidth_source": "航迹脉宽解算",
     }
     assert check_fragment(result.fragment, laydown) == ""
     assert check_builtin_types({"behavior.txt": result.fragment}) == []
@@ -572,14 +573,14 @@ def test_dynamic_sead_rejects_non_detect_trigger_and_exact_resolution():
     laydown = make_dynamic_sead_laydown()
     rule = dynamic_sead_rule()
     rule.trigger.type = "on_start"
-    rule.resolution = "exact"
+    rule.resolution = "approximated"
     laydown.behaviors = [rule]
 
     result = compile_behaviors(laydown)
 
     assert result.fragment == ""
     assert any("on_detect" in error for error in result.errors)
-    assert any("approximated" in error for error in result.errors)
+    assert any("exact" in error for error in result.errors)
 
 
 def test_parse_dynamic_sead_uses_controlled_tier3_catalog():
@@ -595,7 +596,7 @@ def test_parse_dynamic_sead_uses_controlled_tier3_catalog():
                     "target": {"kind": "nearest_hostile", "side": "blue"},
                 },
                 "macro_key": "dynamic_sead_jamming",
-                "resolution": "approximated",
+                "resolution": "exact",
             }
         ],
         "unmapped_behaviors": [],
@@ -619,7 +620,7 @@ def test_dynamic_sead_fallback_selects_esm_jammer_declaration():
     assert error == ""
     assert payload is not None
     assert payload.behaviors[0].actor.platform_name == "red_ew"
-    assert payload.behaviors[0].resolution == "approximated"
+    assert payload.behaviors[0].resolution == "exact"
     assert payload.behaviors[0].actions[0].bandwidth_mhz is None
 
 
@@ -1224,7 +1225,7 @@ def test_parse_fallback_builds_red_wingman_cover_from_original_quote(requirement
     }
     assert rule.initial_state == ["hold_fire"]
     assert rule.macro_key == "wingman_cover"
-    assert rule.resolution == "approximated"
+    assert rule.resolution == "exact"
     assert rule.approximation_note == TACTIC_MACRO_BY_KEY["wingman_cover"].approximation_note
     assert [action.op for action in rule.actions] == [
         "share_track",

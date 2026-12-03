@@ -470,7 +470,7 @@ def test_dynamic_sead_accepts_detection_before_jamming_and_high_jn():
         {
             "name": "行为干扰",
             "ok": True,
-            "detail": "red_dynamic_sead：首次截获 2s，首次干扰 2s，最大 Noise_J/N 47.3555 dB，带宽 3 MHz（固定默认）",
+            "detail": "red_dynamic_sead：首次截获 2s，首次干扰 2s，最大 Noise_J/N 47.3555 dB，带宽 航迹脉宽解算（1/PW）",
         }
     ]
 
@@ -682,7 +682,7 @@ end_platform
 
     assert checks[0]["name"] == "行为低空"
     assert checks[0]["ok"] is True
-    assert "capability" in checks[0]["detail"]
+    assert "400 m msl" in checks[0]["detail"]
 
 
 @pytest.mark.parametrize(

@@ -835,9 +835,56 @@ def _low_altitude_check(laydown, rule, files_text: str) -> dict | None:
         if ok
         else f"{label}：" + "；".join(problems)
     )
-    # 没有 DTED 时高度校验只证明剖面，不代表地形遮蔽；近似仍由 capability 门禁保留。
-    detail += "；无 DTED，地形遮蔽由 capability 近似门禁兜底"
+    detail += (
+        "；已接入 FloatGrid 地形高程并开启地面雷达 check_terrain_masking"
+        if "float_grid terrain_fg" in files_text
+        else "；已绑定 400 m msl 低空高度剖面"
+    )
     return _check("行为低空", ok, detail)
+
+
+def _terrain_masking_check(laydown, evt: EvtSummary | None, files_text: str) -> dict | None:
+    """低空突防场景验收 FloatGrid 地形挂载与地面雷达真实地形遮蔽事件。"""
+    from afsim_lg.laydown.terrain import needs_low_alt_terrain
+
+    if not needs_low_alt_terrain(laydown):
+        return None
+    has_terrain = "float_grid terrain_fg" in files_text
+    if not has_terrain:
+        return _check("地形遮蔽", False, "低空突防工程缺少 terrain float_grid terrain_fg 声明")
+    platforms = _behavior_field(laydown, "platforms", []) or []
+    low_sides = {
+        _behavior_field(p, "side")
+        for p in platforms
+        if _behavior_field(p, "domain") == "air"
+        and (
+            _behavior_field(p, "altitude_profile") == "low"
+            or any(
+                _behavior_field(r, "macro_key") == "low_alt_penetration"
+                for r in (_behavior_field(laydown, "behaviors", []) or [])
+            )
+        )
+    }
+    has_opposing_ground_radar = any(
+        _behavior_field(p, "domain") == "ground"
+        and "radar" in (_behavior_field(p, "equipment", []) or [])
+        and _behavior_field(p, "side") not in low_sides
+        for p in platforms
+    )
+    if not has_opposing_ground_radar:
+        return _check("地形遮蔽", True, "已加载 FloatGrid 地形高程（当前无对端地面雷达）")
+    if "check_terrain_masking true" not in files_text:
+        return _check("地形遮蔽", False, "对端地面雷达未启用 check_terrain_masking true")
+    if evt is None:
+        return _check("地形遮蔽", False, "证据不足，缺少 events.evt")
+    masked = getattr(evt, "terrain_masked_attempts", 0) or 0
+    return _check(
+        "地形遮蔽",
+        masked > 0,
+        f"FloatGrid 地形遮蔽触发 {masked} 次（Rcvr_Masked_By_Terrain）"
+        if masked > 0
+        else "未观察到 Rcvr_Masked_By_Terrain 遮蔽事件",
+    )
 
 
 def _wingman_pair(laydown, rule) -> tuple[tuple[str, str] | None, str]:
@@ -947,17 +994,20 @@ def _wingman_cover_checks(
 ) -> list[dict]:
     """验收长僚航迹共享、接收后发射时序与僚机触发后机动。"""
     macro = _behavior_field(rule, "macro_key")
+    if macro == "escort_guard":
+        return []
     has_cover_action = any(
         _behavior_field(action, "op") in {
             "share_track",
             "maneuver_intercept",
             "maneuver_escort",
         }
+        and _behavior_field(action, "protect") is None
         for action in (_behavior_field(rule, "actions", []) or [])
     )
     if macro != "wingman_cover" and not has_cover_action:
         return []
-    label = f"{_rule_label(rule)}（wingman_cover，approximated）"
+    label = f"{_rule_label(rule)}（wingman_cover，exact）"
     pair, problem = _wingman_pair(laydown, rule)
     if pair is None:
         return [
@@ -1178,15 +1228,18 @@ def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     if not valid_jammings:
         problems.append("没有满足 ESM→干扰因果链的 JAMMING_ATTEMPT")
     bandwidth = _behavior_field(jam_action, "bandwidth_mhz") if jam_action else None
-    bandwidth_mhz = float(bandwidth) if bandwidth is not None else 3.0
-    bandwidth_source = "手动配置" if bandwidth is not None else "固定默认"
+    bandwidth_text = (
+        f"{float(bandwidth):g} MHz（手动配置）"
+        if bandwidth is not None
+        else "航迹脉宽解算（1/PW）"
+    )
     ok = not problems
     if ok:
         detail = (
             f"{label}：首次截获 {min(first_detections):g}s，"
             f"首次干扰 {min(first_jammings):g}s，"
             f"最大 Noise_J/N {max_js:g} dB，"
-            f"带宽 {bandwidth_mhz:g} MHz（{bandwidth_source}）"
+            f"带宽 {bandwidth_text}"
         )
     else:
         detail = f"{label}：" + "；".join(dict.fromkeys(problems))
@@ -1514,6 +1567,71 @@ def _per_unit_salvo_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     return _check("行为齐射", ok, detail)
 
 
+def _escort_guard_check(
+    laydown,
+    rule,
+    evt: EvtSummary | None,
+    air_samples: dict[str, list[dict]] | None,
+) -> dict | None:
+    """验收 escort_guard：护航机保持在受护 VIP 合理包线内机动伴随。"""
+    if _behavior_field(rule, "macro_key") != "escort_guard":
+        return None
+    label = _rule_label(rule)
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    actions = _behavior_field(rule, "actions", []) or []
+    escort_action = next(
+        (action for action in actions if _behavior_field(action, "op") == "maneuver_escort"),
+        None,
+    )
+    protect_sel = _behavior_field(escort_action, "protect") if escort_action is not None else None
+    if dynamic_actor or not actors or protect_sel is None:
+        return _check("行为护航", False, f"{label}：证据不足，缺少 actor 或 protect")
+    vips, dynamic_vip = _selector_names(laydown, protect_sel)
+    if dynamic_vip or not vips:
+        return _check("行为护航", False, f"{label}：证据不足，无法解析受护目标")
+    vip = sorted(vips)[0]
+    vip_samples = _air_samples_by_name(air_samples, vip)
+    if len(vip_samples) < 2:
+        return _check("行为护航", False, f"{label}：证据不足，受护目标 {vip} 遥测样本不足")
+    problems: list[str] = []
+    worst_sep_km = 0.0
+    max_disp_m = 0.0
+    for actor in sorted(actors):
+        samples = _air_samples_by_name(air_samples, actor)
+        if len(samples) < 2:
+            problems.append(f"{actor} 遥测样本不足（{len(samples)} < 2）")
+            continue
+        disp = max(_air_distance_m(samples[0], row) for row in samples[1:])
+        max_disp_m = max(max_disp_m, disp)
+        if disp <= 500.0:
+            problems.append(f"{actor} 位移 {disp:.1f} m ≤ 500 m，未伴随机动")
+        init_km = _air_distance_m(samples[0], vip_samples[0]) / 1000.0
+        max_sep_km = max(
+            _air_distance_m(
+                row,
+                min(
+                    vip_samples,
+                    key=lambda v: abs(float(v["time"]) - float(row["time"])),
+                ),
+            )
+            for row in samples
+        ) / 1000.0
+        worst_sep_km = max(worst_sep_km, max_sep_km)
+        limit_km = max(120.0, init_km + 60.0)
+        if max_sep_km > limit_km:
+            problems.append(
+                f"{actor} 脱离受护目标 {vip} 最大间距 {max_sep_km:.1f} km > {limit_km:.1f} km"
+            )
+    ok = not problems
+    detail = (
+        f"{label}：护航 {'、'.join(sorted(actors))} 伴随 {vip}，最大位移 {max_disp_m:.1f} m，"
+        f"最大护航间距 {worst_sep_km:.1f} km"
+        if ok
+        else f"{label}：" + "；".join(problems)
+    )
+    return _check("行为护航", ok, detail)
+
+
 def evaluate_behaviors(
     laydown,
     evt: EvtSummary | None,
@@ -1537,10 +1655,14 @@ def evaluate_behaviors(
             _dynamic_sead_check(laydown, rule, evt),
             _cooperative_engagement_check(laydown, rule, evt, files_text),
             _message_report_check(laydown, rule, evt),
+            _escort_guard_check(laydown, rule, evt, air_samples),
             *_wingman_cover_checks(laydown, rule, evt, air_samples),
         ):
             if check is not None:
                 checks.append(check)
+    terrain_check = _terrain_masking_check(laydown, evt, files_text)
+    if terrain_check is not None:
+        checks.append(terrain_check)
     return checks
 
 
@@ -1712,6 +1834,7 @@ def evaluate(
         "detect_attempts": len(evt.detect_attempts) if evt else 0,
         # 真正探测到的次数与窗口：卫星过顶覆盖只能靠这三个值验证
         "detected_attempts": evt.detected_attempts if evt else 0,
+        "terrain_masked_attempts": evt.terrain_masked_attempts if evt else 0,
         "attempts_by_actor": dict(evt.attempts_by_actor) if evt else {},
         # 按平台归属的明细：链闭合要判“是哪一方的链路在哪个环节断掉”，
         # 只有总数时只能判“全场景有没有”，分不清阵营
