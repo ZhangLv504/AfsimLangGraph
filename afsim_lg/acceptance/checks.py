@@ -203,7 +203,11 @@ def _flight_times(fires: list[dict], hits: list[dict]) -> list[float]:
     Returns:
         飞行时间列表（秒，两位小数）；找不到配对的命中不计入。
     """
-    times: list[float] = []
+    return [time for _, time in _flight_time_pairs(fires, hits)]
+
+
+def _flight_time_pairs(fires: list[dict], hits: list[dict]) -> list[tuple[str, float]]:
+    pairs: list[tuple[str, float]] = []
     for hit in hits:
         # 优先按交战编号配对：间瞄的发射目标是 <NO-TARGET>，靠目标名对不上
         candidates = [
@@ -223,8 +227,16 @@ def _flight_times(fires: list[dict], hits: list[dict]) -> list[float]:
                 and fire["time"] <= hit["time"]
             ]
         if candidates:
-            times.append(round(hit["time"] - max(candidates), 2))
-    return times
+            pairs.append((str(hit.get("actor") or ""), round(hit["time"] - max(candidates), 2)))
+    return pairs
+
+
+def _flight_times_by_actor(fires: list[dict], hits: list[dict]) -> dict[str, list[float]]:
+    grouped: dict[str, list[float]] = {}
+    for actor, duration in _flight_time_pairs(fires, hits):
+        if actor:
+            grouped.setdefault(actor, []).append(duration)
+    return grouped
 
 
 def _delivery_ratio(messages: list[dict]) -> float:
@@ -1108,14 +1120,24 @@ def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
         if not jammings:
             problems.append(f"{actor} 缺少 JAMMING_ATTEMPT")
             continue
+        has_enemy_jamming = any(
+            (victim_side := _side_of(evt, j.get("victim")))
+            and (actor_side := _side_of(evt, actor))
+            and victim_side != actor_side
+            for j in jammings
+        )
         actor_valid_jammings: list[dict] = []
         for jam in jammings:
             victim = jam.get("victim")
+            victim_side = _side_of(evt, victim)
+            actor_side = _side_of(evt, actor)
+            if has_enemy_jamming and victim_side and actor_side and victim_side == actor_side:
+                # AFSIM 物理层会对同频段友机雷达记录耦合 JAMMING_ATTEMPT；
+                # 当存在对敌方的合法干扰时，忽略友机同频耦合事件
+                continue
             if expected_targets and victim not in expected_targets:
                 problems.append(f"{actor} 干扰目标 {victim} 不匹配规则选择器")
                 continue
-            victim_side = _side_of(evt, victim)
-            actor_side = _side_of(evt, actor)
             if expected_side and victim_side != expected_side.lower():
                 problems.append(f"{actor} 干扰目标 {victim} 阵营不匹配")
                 continue
@@ -1185,9 +1207,13 @@ def _cooperative_engagement_check(laydown, rule, evt: EvtSummary | None, files_t
     if "guide_to_truth false" not in files_text or "uplink_required true" not in files_text:
         problems.append("工程缺少无完美跟踪器且 uplink_required 的 COOP_MISSILE 构型")
     shooter_radar = [
-        row for row in evt.detect_attempts if row.get("actor") == shooter
+        row
+        for row in evt.detect_attempts
+        if row.get("actor") == shooter and row.get("sensor") in {"", "radar", None}
     ] + [
-        row for row in evt.sensor_events if row.get("actor") == shooter
+        row
+        for row in evt.sensor_events
+        if row.get("actor") == shooter and row.get("sensor") in {"", "radar", None}
     ]
     if shooter_radar:
         problems.append("A 机出现雷达探测或开关机事件，未满足全程静默")
@@ -1249,6 +1275,136 @@ def _cooperative_engagement_check(laydown, rule, evt: EvtSummary | None, files_t
     return _check("行为协同", ok, detail)
 
 
+def _message_report_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+    """验收 detect_and_report / periodic_report 的显式发送与接收因果链。"""
+    actions = _behavior_field(rule, "actions", []) or []
+    send_actions = [
+        action for action in actions if _behavior_field(action, "op") == "send_message"
+    ]
+    if not send_actions:
+        return None
+    label = _rule_label(rule)
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if dynamic_actor or not actors:
+        return _check("行为通联", False, f"{label}：证据不足，无法解析发送方 actor")
+    recipients: set[str] = set()
+    for action in send_actions:
+        target_sel = _behavior_field(action, "target")
+        if target_sel is not None:
+            names, dynamic_target = _selector_names(laydown, target_sel)
+            if not dynamic_target:
+                recipients.update(name for name in names if name not in actors)
+    if not recipients:
+        return _check("行为通联", False, f"{label}：证据不足，无法解析接收方")
+    if evt is None:
+        return _check("行为通联", False, f"{label}：证据不足，缺少 events.evt")
+
+    expected_types = {
+        re.sub(
+            r"[^A-Za-z0-9_]+",
+            "_",
+            str(_behavior_field(action, "message_type") or "REPORT"),
+        ).strip("_").upper()
+        for action in send_actions
+    }
+    tx_rows = [
+        row
+        for row in evt.messages
+        if row.get("direction") == "tx"
+        and row.get("actor") in actors
+        and str(row.get("type") or "").upper() != "WSF_TRACK_MESSAGE"
+        and (
+            not expected_types
+            or not row.get("type")
+            or str(row.get("type") or "").upper() in expected_types
+        )
+    ]
+    tx_numbers = {
+        row.get("number")
+        for row in tx_rows
+        if row.get("number") not in (None, "", 0)
+    }
+    rx_rows = [
+        row
+        for row in evt.messages
+        if row.get("direction") == "rx"
+        and row.get("actor") in recipients
+        and (
+            (tx_numbers and row.get("number") in tx_numbers)
+            or (
+                not tx_numbers
+                and str(row.get("type") or "").upper() in expected_types
+            )
+        )
+    ]
+
+    problems: list[str] = []
+    if not tx_rows:
+        problems.append("未观察到发信方 MESSAGE_TRANSMITTED 事件")
+    if not rx_rows:
+        problems.append("未观察到匹配编号的接收方 MESSAGE_RECEIVED 事件")
+
+    trigger = _behavior_field(rule, "trigger") or {}
+    trigger_type = _behavior_field(trigger, "type")
+    if tx_rows:
+        first_tx = min(float(row["time"]) for row in tx_rows)
+        if rx_rows and min(float(row["time"]) for row in rx_rows) < first_tx:
+            problems.append("接收时间早于发送时间")
+        if trigger_type == "on_time":
+            time_sec = _behavior_field(trigger, "time_sec")
+            if time_sec is not None and first_tx + 1e-6 < float(time_sec):
+                problems.append(
+                    f"首次发信 {first_tx:g}s 早于定时阈值 {float(time_sec):g}s"
+                )
+        elif trigger_type == "on_detect":
+            detections = [
+                row
+                for row in (
+                    list(evt.detections)
+                    + [item for item in evt.detect_attempts if item.get("detected")]
+                )
+                if row.get("actor") in actors
+            ]
+            if not detections:
+                problems.append("触发 on_detect 但发信方没有探测事件")
+            elif min(float(row["time"]) for row in detections) > first_tx + 1.0:
+                problems.append("首次发信早于首次探测")
+        elif trigger_type == "on_track_received":
+            incoming = [
+                row
+                for row in evt.messages
+                if row.get("direction") == "rx"
+                and row.get("actor") in actors
+                and float(row["time"]) <= first_tx + 1e-6
+            ]
+            if not incoming:
+                problems.append("触发 on_track_received 但发信前未收到外部航迹消息")
+        elif trigger_type == "on_interval":
+            interval_sec = _behavior_field(trigger, "interval_sec")
+            tx_ticks = len({round(float(row["time"]), 1) for row in tx_rows})
+            if (
+                interval_sec is not None
+                and evt.last_time_sec >= 2.0 * float(interval_sec) + 1.0
+                and tx_ticks < 2
+            ):
+                problems.append(
+                    f"周期 {float(interval_sec):g}s 在 {evt.last_time_sec:g}s 内只发信 {tx_ticks} 次，至少应为 2 次"
+                )
+
+    ok = not problems
+    if ok:
+        first_tx = min(float(row["time"]) for row in tx_rows)
+        first_rx = min(float(row["time"]) for row in rx_rows)
+        tx_ticks = len({round(float(row["time"]), 1) for row in tx_rows})
+        detail = (
+            f"{label}：发送 {tx_ticks} 轮（首条 {first_tx:g}s），"
+            f"接收 {len(rx_rows)} 条（首条 {first_rx:g}s）"
+        )
+    else:
+        detail = f"{label}：" + "；".join(dict.fromkeys(problems))
+    return _check("行为通联", ok, detail)
+
+
 def evaluate_behaviors(
     laydown,
     evt: EvtSummary | None,
@@ -1269,6 +1425,7 @@ def evaluate_behaviors(
             _low_altitude_check(laydown, rule, files_text),
             _dynamic_sead_check(laydown, rule, evt),
             _cooperative_engagement_check(laydown, rule, evt, files_text),
+            _message_report_check(laydown, rule, evt),
             *_wingman_cover_checks(laydown, rule, evt, air_samples),
         ):
             if check is not None:
@@ -1475,6 +1632,9 @@ def evaluate(
         # 三个标量指标：进 checkpoint 也不占体积，但能支撑指标型验收
         # 每次到达末端包线的飞行时间：间瞄要 10 s 以上，直瞄是秒级；用它区分两种弹道
         "indirect_flights": _flight_times(evt.fires, terminal_events) if evt else [],
+        "indirect_flights_by_actor": (
+            _flight_times_by_actor(evt.fires, terminal_events) if evt else {}
+        ),
         "max_detect_range_km": (
             round(max((r["range_km"] or 0.0 for r in evt.detect_attempts), default=0.0), 3)
             if evt

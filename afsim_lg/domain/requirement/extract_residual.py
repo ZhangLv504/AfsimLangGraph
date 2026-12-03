@@ -1,9 +1,15 @@
 """未被其他事实类别认领的子句残差。"""
 
+import re
+
 from afsim_lg.domain.requirement.common import source_ref
 from afsim_lg.domain.requirement.model import RequirementSpec, ResidualFact
-from afsim_lg.domain.requirement.vocab import BEHAVIOR_CLAUSE_PATTERNS
+from afsim_lg.domain.requirement.vocab import BEHAVIOR_CLAUSE_PATTERNS, EXPLICIT_WAYPOINT_RE
 from afsim_lg.laydown.capability import split_clauses
+
+_TACTICAL_ACTION_RE = re.compile(
+    r"(攻击|打击|发射|开火|干扰|静默|上报|发送|掩护|护航|拦截|迎击|反击|协同)"
+)
 
 
 def extract_residual(raw: str, spec: RequirementSpec) -> list[ResidualFact]:
@@ -17,8 +23,13 @@ def extract_residual(raw: str, spec: RequirementSpec) -> list[ResidualFact]:
     facts: list[ResidualFact] = []
     for clause in split_clauses(raw):
         start, end = clause.span
-        if any(
-            pattern.search(behavior_text[start:end])
+        chunk = behavior_text[start:end]
+        is_pure_waypoint = bool(
+            EXPLICIT_WAYPOINT_RE.search(raw[start:end])
+            and not _TACTICAL_ACTION_RE.search(chunk)
+        )
+        if not is_pure_waypoint and any(
+            pattern.search(chunk)
             for pattern in BEHAVIOR_CLAUSE_PATTERNS
         ):
             facts.append(

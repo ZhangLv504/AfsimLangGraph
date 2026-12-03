@@ -260,6 +260,34 @@ ROLES: tuple[Role, ...] = (
 )
 
 ROLE_BY_KEY = {role.key: role for role in ROLES}
+DEFAULT_FALLBACK_ROLES: tuple[Role, ...] = (
+    Role(
+        "default_air", "通用空中平台", (),
+        "air", ("radar", "comm"), (200.0, 15000.0), (60.0, 800.0),
+        aam_policy="explicit",
+    ),
+    Role(
+        "default_surface", "通用水面平台", (),
+        "surface", ("radar", "comm"), (0.0, 0.0), (0.0, 40.0),
+    ),
+    Role(
+        "default_ground_static", "通用地面固定站点", (),
+        "ground", ("radar", "comm"), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
+        "default_ground_mobile", "通用地面机动平台", (),
+        "ground", ("comm",), (0.0, 0.0), (0.0, 40.0),
+    ),
+    Role(
+        "default_subsurface", "通用水下平台", (),
+        "subsurface", ("comm",), (-400.0, -20.0), (3.0, 25.0),
+    ),
+    Role(
+        "default_space", "通用航天平台", (),
+        "space", (), (0.0, 0.0), (0.0, 0.0),
+    ),
+)
+DEFAULT_ROLE_BY_KEY = {role.key: role for role in DEFAULT_FALLBACK_ROLES}
 IADS_ROLES = frozenset(
     {
         "iads_cmdr", "sam_battalion", "ew_radar",
@@ -277,8 +305,32 @@ REQUIRED_ROLE_WORDS = tuple(
 
 
 def role_by_key(key: str | None) -> Role | None:
-    """按 key 取角色；未知 key 返回 None。"""
-    return ROLE_BY_KEY.get((key or "").strip().lower())
+    """按 key 取角色；未知时查表外中性默认角色，仍无返回 None。"""
+    normalized = (key or "").strip().lower()
+    return ROLE_BY_KEY.get(normalized) or DEFAULT_ROLE_BY_KEY.get(normalized)
+
+
+def is_default_role(key: str | None) -> bool:
+    """判断角色 key 是否为中性默认兜底角色。"""
+    return (key or "").strip().lower() in DEFAULT_ROLE_BY_KEY
+
+
+def default_role_for(domain: str | None, *, mobile: bool = False) -> Role:
+    """按物理域取中性默认角色（不入 7B 提示词、不冒充具体作战角色）。"""
+    normalized = (domain or "").strip().lower()
+    if normalized == "air":
+        return DEFAULT_ROLE_BY_KEY["default_air"]
+    if normalized == "surface":
+        return DEFAULT_ROLE_BY_KEY["default_surface"]
+    if normalized == "ground":
+        return DEFAULT_ROLE_BY_KEY[
+            "default_ground_mobile" if mobile else "default_ground_static"
+        ]
+    if normalized == "subsurface":
+        return DEFAULT_ROLE_BY_KEY["default_subsurface"]
+    if normalized == "space":
+        return DEFAULT_ROLE_BY_KEY["default_space"]
+    return DEFAULT_ROLE_BY_KEY["default_air" if mobile else "default_ground_static"]
 
 
 def aam_policy_for(role_key: str | None) -> str:

@@ -234,3 +234,49 @@ def test_cooperative_engagement_production_pipeline(tmp_path: Path):
     assert "COOP_FIRE" in result.output
     assert "COOP_UPLINK_START" in result.output
     assert all(check["ok"] for check in checks), checks
+
+
+def test_emcon_check_ignores_passive_esm_detection_attempts(tmp_path: Path):
+    """被动传感器 ESM 的 SENSOR_DETECTION_ATTEMPT 不应判定为雷达主动探测。"""
+    evt_path = tmp_path / "emcon_esm.evt"
+    evt_path.write_text(
+        "\n".join(
+            [
+                "0.00000 PLATFORM_ADDED red_fighter RED_AIR Side: red",
+                "0.00000 SENSOR_TURNED_ON red_fighter Sensor: esm Type: WSF_ESM_SENSOR",
+                "10.00000 SENSOR_DETECTION_ATTEMPT red_fighter blue_destroyer Sensor: esm Mode: default Beam: 1 Rcvr->Tgt: Range: 70 km S/N: 15.0 Detected: 1",
+                "100.00000 SENSOR_TURNED_ON red_fighter Sensor: radar Type: WSF_RADAR_SENSOR",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    evt = parse_evt(evt_path)
+    assert evt.detect_attempts[0]["sensor"] == "esm"
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_fighter", side="red", role="fighter", equipment=["radar", "esm"]),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="emcon_ingress_1",
+                source_quote="雷达静默，第 100 秒打开雷达",
+                actor=Selector(kind="side", side="red"),
+                initial_state=["emcon_radar_off"],
+                trigger=TriggerSpec(type="on_time", time_sec=100.0),
+                macro_key="emcon_ingress",
+            )
+        ],
+    )
+    main_txt = (
+        "platform_type RED_AIR WSF_PLATFORM\n"
+        "   sensor radar WSF_RADAR_SENSOR\n"
+        "      off\n"
+        "   end_sensor\n"
+        "end_platform_type\n"
+        "platform red_fighter RED_AIR\n"
+        "end_platform\n"
+    )
+    checks = evaluate_behaviors(laydown, evt, main_txt)
+    emcon_checks = [ck for ck in checks if ck["name"] == "行为开关机"]
+    assert len(emcon_checks) == 1
+    assert emcon_checks[0]["ok"] is True, emcon_checks[0]

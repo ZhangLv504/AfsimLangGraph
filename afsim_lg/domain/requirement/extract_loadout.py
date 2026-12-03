@@ -121,7 +121,10 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                     side_ref=side_ref(raw, start + position),
                 )
             )
-        generic_fire = {"导弹", "火力", "打击", "攻击", "反击", "交战", "发射", "开火", "击落"}
+        generic_fire = {
+            "导弹", "火力", "打击", "攻击", "反击", "交战", "发射", "开火", "击落",
+            "迎击", "拦截", "抗击",
+        }
         for item, terms in EQUIPMENT_TERMS.items():
             if any(fact.item == item and fact.polarity == "positive" for fact in facts):
                 continue

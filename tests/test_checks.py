@@ -212,3 +212,46 @@ def test_terminal_hits_excludes_far_weapon_missed():
     assert evidence["misses"] == 1
     assert evidence["terminal_hits"] == 0
     assert evidence["indirect_flights"] == []
+
+
+def test_p1_function_checks_exemptions():
+    """#65 通信枢纽不触发链闭合；#66 无敌方雷达只验干扰挂载；#97 间瞄不混入直升机直瞄飞行时间。"""
+    from afsim_lg.acceptance.function_checks import _chain_checks, _function_checks, _indirect_checks
+    from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+
+    # #65
+    l65 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_spg", side="red", role="spg", domain="ground", count=4, equipment=["artillery"], route=[Waypoint(lat=33.8, lon=118.2)]),
+            PlatformSpec(name="blue_cp", side="blue", role="command_post", domain="ground", equipment=["comm", "radar"], route=[Waypoint(lat=33.8, lon=118.44)]),
+            PlatformSpec(name="blue_hub", side="blue", role="comm_hub", domain="ground", equipment=["comm"], route=[Waypoint(lat=33.8, lon=118.45)]),
+        ]
+    )
+    assert _chain_checks(l65, {}, {}, "红方 4 辆自行榴弹炮向正东 22 公里外蓝方 1 个指挥所和 1 个通信枢纽实施间瞄炮击，仿真 360 秒") == []
+
+    # #66
+    l66 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_mlrs", side="red", role="mlrs", domain="ground", count=2, equipment=["rocket"], route=[Waypoint(lat=34.0, lon=118.5)]),
+            PlatformSpec(name="blue_ew", side="blue", role="ew_station", domain="ground", equipment=["esm", "jammer"], route=[Waypoint(lat=34.0, lon=118.95)]),
+        ]
+    )
+    fchecks = _function_checks(
+        l66,
+        {"fires": 24, "hits": 1, "kills": 1, "jammings": 0, "indirect_flights": [70.0]},
+        {},
+        "红方 2 辆多管火箭炮对蓝方 1 个电子对抗站实施齐射打击，仿真 360 秒",
+    )
+    assert all(c["ok"] for c in fchecks), fchecks
+
+    # #97
+    l97 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_heli", side="red", role="helicopter", domain="air", equipment=["eoir", "atgm"]),
+            PlatformSpec(name="red_spg", side="red", role="spg", domain="ground", count=2, equipment=["artillery"]),
+        ]
+    )
+    assert _indirect_checks(
+        l97,
+        {"indirect_flights": [2.4], "indirect_flights_by_actor": {"red_heli": [2.4]}},
+    ) == []

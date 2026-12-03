@@ -242,7 +242,7 @@ def _separation_targets(requirement: str) -> list[tuple[float, float | None]]:
     return targets
 
 
-FIRE_WORDS = ("导弹", "火力", "打击", "攻击", "反击", "交战", "发射", "开火")
+FIRE_WORDS = ("导弹", "火力", "打击", "攻击", "反击", "交战", "发射", "开火", "迎击", "拦截", "抗击")
 
 HEADING_RELATIONS = (
     ("迎面", "opposite"),
@@ -660,11 +660,11 @@ SPACE_TLE_RE = re.compile(
 
 SPACE_BURN_RE = re.compile(
     r"(?:第|在|于)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:时|时刻)?\s*"
-    r"(?:执行|进行|实施|开始|点火)?\s*(?:一次)?变轨"
+    r"[^，。；;\n]{0,14}?变轨"
 )
 
 SPACE_BURN_DV_RE = re.compile(
-    r"(?:速度增量|Δv|delta[-_ ]?v)\s*(?:为|是|=)?\s*(\d+(?:\.\d+)?)\s*"
+    r"(?:速度增量|Δv|delta[-_ ]?v|变轨)\s*(?:为|是|=|约)?\s*(\d+(?:\.\d+)?)\s*"
     r"(?:米每秒|米/秒|m/s)",
     re.IGNORECASE,
 )

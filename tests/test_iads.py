@@ -324,3 +324,51 @@ def test_acceptance_iff_flags_neutral_assignment(tmp_path: Path):
     checks = evaluate_iads_chain(laydown, summary)
     failing = {check["name"] for check in checks if not check["ok"]}
     assert failing == {"IADS IFF 中立目标不交战"}
+
+
+def test_iads_cleans_orphan_multi_uav_group():
+    """多架 UAV 在 IADS 归一化降为 count=1 时，前序派生的 group 不得残留。"""
+    from afsim_lg.laydown.schema import GroupSpec, PlatformSpec
+
+    spec, error = extract_requirement_spec(
+        "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
+        "1 部跟踪雷达、1 个防空导弹发射器在 33.5 度北 119.5 度东部署；"
+        "蓝方 2 架无人机接近；仿真 1800 秒"
+    )
+    assert error == ""
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="blue_uav", side="blue", role="uav", domain="air", count=2)
+        ],
+        groups=[
+            GroupSpec(
+                name="blue_uav_group",
+                members=["blue_uav_1", "blue_uav_2"],
+                leader="blue_uav_1",
+                source="derived",
+            )
+        ],
+    )
+    run_pipeline(laydown, spec)
+    assert all(group.name != "blue_uav_group" for group in laydown.groups)
+
+
+def test_airborne_fire_control_radar_does_not_trigger_iads():
+    """空中平台写“火控雷达”不得误判为不完整地面 IADS 链。"""
+    req = "蓝方 2 架 F-35C 雷达静默接近，120 秒后开启火控雷达搜索，红方 1 艘 054A 护卫舰警戒，仿真 300 秒"
+    spec, _ = extract_requirement_spec(req)
+    assert spec.iads == []
+    assert scan(spec).unsupported == ()
+
+
+def test_iads_multi_batch_triggers_multi_target_soft_block():
+    """分批接近的 IADS 需求应命中 iads_multi_target 软拦而不是运行异常。"""
+    req = (
+        "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、"
+        "1 部跟踪雷达、1 个防空导弹发射器在 34.0 度北 119.2 度东部署，"
+        "蓝方 4 架巡飞型无人机分 2 批间隔 60 秒接近，仿真 1800 秒"
+    )
+    spec, _ = extract_requirement_spec(req)
+    assert any(item.category == "iads_multi_target" for item in scan(spec).soft)
+    laydown = Laydown(platforms=[])
+    run_pipeline(laydown, spec)

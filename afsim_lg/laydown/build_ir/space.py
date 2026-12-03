@@ -6,7 +6,12 @@ from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 from afsim_lg.laydown.build_ir.common import SPACE_EPOCH, _lat_text, _lon_text, orbit_velocity, type_name
 
 
-def _space_sensor_block(alt_km: float) -> list[str]:
+def _space_sensor_block(
+    alt_km: float,
+    *,
+    reports_side: bool = False,
+    link_track_proc: bool = False,
+) -> list[str]:
     """卫星对地几何传感器。
 
     用 `WSF_GEOMETRIC_SENSOR` 而不是雷达：它只做几何可见性判定（视场 + 距离 +
@@ -18,13 +23,15 @@ def _space_sensor_block(alt_km: float) -> list[str]:
 
     Args:
         alt_km: 轨道高度（公里），用于推算到地面的斜距上限。
+        reports_side: 为 True 时输出 `reports_side` 供行为脚本识别敌我阵营。
+        link_track_proc: 为 True 时连接到站内 `track_proc` 以填充 `MasterTrackList`。
 
     Returns:
         渲染出的 sensor 块行。
     """
     # 星下点斜距就是高度本身，再加 2500 km 覆盖视场边缘的地面点
     reach_km = max(alt_km + 2500.0, 2000.0)
-    return [
+    lines = [
         "   sensor geo WSF_GEOMETRIC_SENSOR",
         "      tilt -90 deg",
         "      frame_time 10 s",
@@ -34,9 +41,16 @@ def _space_sensor_block(alt_km: float) -> list[str]:
         "      end_field_of_view",
         "      ignore_same_side",
         "      reports_location",
+    ]
+    if reports_side:
+        lines.append("      reports_side")
+    if link_track_proc:
+        lines.append("      internal_link track_proc")
+    lines.extend([
         "      on",
         "   end_sensor",
-    ]
+    ])
+    return lines
 
 def _space_telemetry_block() -> list[str]:
     """卫星遥测：每 60 s 打印一行星下点与高度。
@@ -103,7 +117,7 @@ def _space_burn_block(burn_sec: float, dv_mps: float) -> list[str]:
         "   end_processor",
     ]
 
-def _space_type_block(platform: PlatformSpec) -> list[str]:
+def _space_type_block(platform: PlatformSpec, *, controls=None) -> list[str]:
     """卫星平台类型：space 域 + 轨道 mover + 对地传感器 + 遥测。
 
     两种轨道来源：
@@ -116,6 +130,7 @@ def _space_type_block(platform: PlatformSpec) -> list[str]:
 
     Args:
         platform: 平台声明（取轨道参数与变轨参数）。
+        controls: 行为编译器输出的声明级渲染控制。
 
     Returns:
         平台类型体内除 `platform_type` 首行以外的所有行。
@@ -132,9 +147,21 @@ def _space_type_block(platform: PlatformSpec) -> list[str]:
             "   end_mover",
             "",
         ]
-    lines += _space_sensor_block(platform.orbit_alt_km)
+    needs_tracks = controls is not None and platform.name in getattr(
+        controls, "reports_side", frozenset()
+    )
+    lines += _space_sensor_block(
+        platform.orbit_alt_km,
+        reports_side=needs_tracks,
+        link_track_proc=needs_tracks,
+    )
+    if needs_tracks:
+        lines += [
+            "   processor track_proc WSF_TRACK_PROCESSOR",
+            "   end_processor",
+        ]
     if "comm" in platform.equipment:
-        # 卫星通信终端：只加入本阵营网络，不接航迹处理器
+        # 卫星通信终端：加入本阵营网络；需要星上航迹处理时补最小 track_proc
         lines += [
             "   comm datalink BASIC_COMM",
             f"      group_join {platform.side.upper()}_NET",
@@ -152,6 +179,7 @@ def _space_instance_block(
     name: str,
     point: Waypoint,
     creation_sec: float,
+    type_label: str | None = None,
 ) -> list[str]:
     """卫星实例：星下点 + 轨道初速，用 `initial_state_lla` 一次写完。
 
@@ -164,11 +192,15 @@ def _space_instance_block(
         name: 实例名。
         point: 星下点（取 lat/lon，高度由 `orbit_alt_km` 决定）。
         creation_sec: 入场时刻；卫星一般从 0 开始。
+        type_label: 渲染后的平台类型名；未传时回退 `type_name(platform)`。
 
     Returns:
         渲染出的 platform 块行。
     """
-    lines = [f"platform {name} {type_name(platform)}", f"   side {platform.side}"]
+    lines = [
+        f"platform {name} {type_label or type_name(platform)}",
+        f"   side {platform.side}",
+    ]
     if creation_sec > 0:
         lines.append(f"   creation_time {creation_sec:g} sec")
     if not platform.orbit_tle:

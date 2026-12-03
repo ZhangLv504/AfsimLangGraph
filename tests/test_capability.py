@@ -417,3 +417,28 @@ def test_capability_extraction_does_not_call_scan(monkeypatch):
     spec, error = extract_requirement_spec("红方 1 架战斗机抛撒箔条，仿真 120 秒")
     assert error == ""
     assert [flag.category for flag in spec.capability_flags] == ["countermeasure"]
+
+
+def test_orbit_burn_explicit_speed_and_ground_intercept_equipment():
+    """显式加速变轨参数不判近似；地面防空“拦截”不抽成 aam。"""
+    burn_req = "红方 1 颗侦察卫星在第 120 秒沿速度方向加速变轨 180 米/秒，仿真 900 秒"
+    burn_spec, _ = extract_requirement_spec(burn_req)
+    assert scan(burn_spec).approximated == ()
+    assert any(fact.kind == "burn" and fact.value["delta_v_mps"] == 180.0 for fact in burn_spec.orbit)
+
+    sam_req = "红方 1 个红旗-9B防空阵地配备地空导弹在 31.4 度北 120.2 度东拦截蓝方轰炸机，仿真 360 秒"
+    sam_spec, _ = extract_requirement_spec(sam_req)
+    positive_items = {e.item for e in sam_spec.equipment if e.polarity == "positive"}
+    assert "aam" not in positive_items
+    assert "fire" in positive_items
+
+
+def test_p1_waypoint_residual_and_sea_air_coop_capability():
+    """#55 显式多点航线不标行为残差；#81 海空 A射B导 不触发纯水面硬拦。"""
+    req55 = "红方 2 架运输机在 30.0 度北 118.0 度东起飞，高度 7500 米，速度 360 节，依次飞经 30.5 度北 119.0 度东和 31.2 度北 119.8 度东，前往 31.8 度北 120.5 度东降落域外盘旋，仿真 1200 秒"
+    spec55, _ = extract_requirement_spec(req55)
+    assert not any(f.kind == "behavior" for f in spec55.residual)
+    assert scan(spec55).approximated == ()
+
+    req81 = "红方 1 架空警-500监视，红方 1 艘 052D 驱逐舰协同制导，蓝方 2 架战斗机接近，仿真 360 秒"
+    assert scan(req81).hard == ()

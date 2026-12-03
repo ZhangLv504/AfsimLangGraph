@@ -721,6 +721,7 @@ def test_low_altitude_rejects_wrong_platform_or_height(text, fragment):
         ("行为协同", "BEHAVIOR_CAUSALITY", "repair"),
         ("行为机动", "BEHAVIOR_CAUSALITY", "repair"),
         ("行为干扰", "BEHAVIOR_CAUSALITY", "repair"),
+        ("行为通联", "BEHAVIOR_CAUSALITY", "repair"),
         ("行为片段", "BEHAVIOR_FRAGMENT", "skip"),
     ],
 )
@@ -1210,3 +1211,124 @@ def test_parse_cooperative_track_updates_preserves_source(tmp_path):
 
     assert summary.platform_types == {"shooter_aam_1": "COOP_MISSILE"}
     assert summary.track_updates[0]["source_track_id"] == "tracker.1"
+
+
+def test_dynamic_sead_ignores_same_side_rf_coupling_jamming():
+    """#80 动态 SEAD 验收应忽略 AFSIM 物理层同频耦合到友机雷达的 JAMMING_ATTEMPT。"""
+    from afsim_lg.domain.tactics import BehaviorRule, Selector, TriggerSpec
+
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_j16d", side="red", role="ew_aircraft", count=2, equipment=["esm", "jammer"]),
+            PlatformSpec(name="blue_sam", side="blue", role="sam_site", domain="ground", equipment=["radar", "sam"]),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="dynamic_sead_1",
+                source_quote="动态电子压制",
+                actor=Selector(kind="group", platform_name="red_j16d"),
+                trigger=TriggerSpec(type="on_detect", target=Selector(kind="nearest_hostile", side="blue")),
+                macro_key="dynamic_sead_jamming",
+                resolution="approximated",
+            )
+        ],
+    )
+    evt = EvtSummary(
+        platform_sides={"red_j16d_1": "red", "red_j16d_2": "red", "blue_sam": "blue"},
+        sensor_detections=[
+            {"time": 1.0, "actor": "red_j16d_1", "target": "blue_sam", "sensor": "esm"},
+            {"time": 1.0, "actor": "red_j16d_2", "target": "blue_sam", "sensor": "esm"},
+        ],
+        detections=[
+            {"time": 1.0, "actor": "red_j16d_1", "target": "blue_sam", "sensor": "esm"},
+            {"time": 1.0, "actor": "red_j16d_2", "target": "blue_sam", "sensor": "esm"},
+        ],
+        jammings=[
+            {"time": 2.0, "jammer": "red_j16d_1", "victim": "red_j16d_2", "js_db": 5.0},
+            {"time": 2.0, "jammer": "red_j16d_1", "victim": "blue_sam", "js_db": 25.0},
+            {"time": 2.0, "jammer": "red_j16d_2", "victim": "blue_sam", "js_db": 22.0},
+        ],
+    )
+    checks = evaluate_behaviors(laydown, evt, "")
+    jam_checks = [c for c in checks if c["name"] == "行为干扰"]
+    assert len(jam_checks) == 1
+    assert jam_checks[0]["ok"] is True, jam_checks[0]
+
+
+def test_message_report_check_verifies_causality_and_periodic_ticks():
+    from afsim_lg.domain.tactics import ActionSpec, BehaviorRule, Selector, TriggerSpec
+
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_uav", side="red", role="uav", domain="air", equipment=["radar", "comm"]),
+            PlatformSpec(name="red_cmd", side="red", role="command_post", domain="ground", equipment=["comm"]),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="periodic_report_1",
+                source_quote="每隔 30 秒向红方指挥所发送一次位置消息",
+                actor=Selector(kind="group", platform_name="red_uav"),
+                trigger=TriggerSpec(type="on_interval", interval_sec=30.0),
+                actions=[
+                    ActionSpec(
+                        op="send_message",
+                        target=Selector(kind="group", platform_name="red_cmd"),
+                        message_type="POS_REPORT",
+                    )
+                ],
+                macro_key="periodic_report",
+            )
+        ],
+    )
+    ok_evt = EvtSummary(
+        last_time_sec=300.0,
+        messages=[
+            {"time": 30.0, "actor": "red_uav", "system": "datalink", "number": 10, "type": "POS_REPORT", "track_id": "", "direction": "tx"},
+            {"time": 30.001, "actor": "red_cmd", "system": "datalink", "number": 10, "type": "POS_REPORT", "track_id": "", "direction": "rx"},
+            {"time": 60.0, "actor": "red_uav", "system": "datalink", "number": 11, "type": "POS_REPORT", "track_id": "", "direction": "tx"},
+            {"time": 60.001, "actor": "red_cmd", "system": "datalink", "number": 11, "type": "POS_REPORT", "track_id": "", "direction": "rx"},
+        ],
+    )
+    ok_check = next(c for c in evaluate_behaviors(laydown, ok_evt, "") if c["name"] == "行为通联")
+    assert ok_check["ok"] is True, ok_check
+
+    one_tick_evt = EvtSummary(
+        last_time_sec=300.0,
+        messages=[
+            {"time": 30.0, "actor": "red_uav", "system": "datalink", "number": 10, "type": "POS_REPORT", "track_id": "", "direction": "tx"},
+            {"time": 30.001, "actor": "red_cmd", "system": "datalink", "number": 10, "type": "POS_REPORT", "track_id": "", "direction": "rx"},
+        ],
+    )
+    fail_periodic = next(c for c in evaluate_behaviors(laydown, one_tick_evt, "") if c["name"] == "行为通联")
+    assert fail_periodic["ok"] is False
+    assert "至少应为 2 次" in fail_periodic["detail"]
+
+    timed_laydown = Laydown(
+        platforms=laydown.platforms,
+        behaviors=[
+            BehaviorRule(
+                id="detect_and_report_1",
+                source_quote="一旦仿真时间超过 120 秒就向蓝方 1 个指挥所发送情报消息",
+                actor=Selector(kind="group", platform_name="red_uav"),
+                trigger=TriggerSpec(type="on_time", time_sec=120.0),
+                actions=[
+                    ActionSpec(
+                        op="send_message",
+                        target=Selector(kind="group", platform_name="red_cmd"),
+                        message_type="INTEL",
+                    )
+                ],
+                macro_key="detect_and_report",
+            )
+        ],
+    )
+    early_evt = EvtSummary(
+        last_time_sec=300.0,
+        messages=[
+            {"time": 20.0, "actor": "red_uav", "system": "datalink", "number": 5, "type": "INTEL", "track_id": "", "direction": "tx"},
+            {"time": 20.001, "actor": "red_cmd", "system": "datalink", "number": 5, "type": "INTEL", "track_id": "", "direction": "rx"},
+        ],
+    )
+    fail_time = next(c for c in evaluate_behaviors(timed_laydown, early_evt, "") if c["name"] == "行为通联")
+    assert fail_time["ok"] is False
+    assert "早于定时阈值" in fail_time["detail"]

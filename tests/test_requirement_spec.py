@@ -1196,3 +1196,34 @@ def test_negated_equipment_term_is_not_also_extracted_as_positive():
     assert [(fact.polarity, fact.ref.quote) for fact in jammer] == [
         ("negative", "不携带干扰机")
     ]
+
+
+def test_p2_coordinated_parallel_models_and_implicit_comm_recipient():
+    """并列同角色双型号（和字连接）不得合并；隐式通信接收方应自动补齐数量 1。"""
+    spec18, err18 = extract_requirement_spec(
+        "红方 2 架直-20和 2 架直-9在 31.6 度北 119.2 度东空域机动，仿真 600 秒"
+    )
+    assert err18 == ""
+    assert [(u.side, u.role_key, u.model_key, u.count) for u in spec18.units] == [
+        ("red", "helicopter", "z20", 2),
+        ("red", "helicopter", "z9", 2),
+    ]
+
+    spec20, err20 = extract_requirement_spec(
+        "红方 1 艘辽宁舰和 1 艘山东舰在 21.8 度北 121.6 度东海域航行，蓝方 1 架 P-8A Poseidon 反潜机监视，仿真 600 秒"
+    )
+    assert err20 == ""
+    assert [(u.side, u.role_key, u.model_key, u.count) for u in spec20.units] == [
+        ("red", "carrier", "type001", 1),
+        ("red", "carrier", "type002", 1),
+        ("blue", "asw_aircraft", None, 1),
+    ]
+
+    spec98, err98 = extract_requirement_spec(
+        "红方 1 个观通站在 24.5 度北 118.8 度东岸基部署，每隔 45 秒向红方指挥所发送一次海面态势摘要，蓝方 1 艘 Type 071 船坞登陆舰航行，仿真 300 秒"
+    )
+    assert err98 == ""
+    assert any(
+        u.side == "red" and u.role_key == "command_post" and u.count == 1
+        for u in spec98.units
+    )

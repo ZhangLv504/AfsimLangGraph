@@ -112,7 +112,7 @@ def _changed_paths(before, after, path: str = "") -> list[str]:
     if isinstance(before, dict) and isinstance(after, dict):
         changed: list[str] = []
         for key in sorted(set(before) | set(after)):
-            if key == "auto_notes":
+            if key in {"auto_notes", "default_fallbacks"}:
                 continue
             child = f"{path}.{key}" if path else key
             if key not in before or key not in after:

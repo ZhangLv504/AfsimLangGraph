@@ -50,6 +50,7 @@ def test_schema_defines_controlled_vocabularies_and_exact_fields():
     assert get_args(TriggerType) == (
         "on_start",
         "on_time",
+        "on_interval",
         "on_detect",
         "on_in_range",
         "on_track_received",
@@ -64,6 +65,7 @@ def test_schema_defines_controlled_vocabularies_and_exact_fields():
         "hold_fire",
         "engage_target",
         "share_track",
+        "send_message",
         "maneuver_intercept",
         "maneuver_escort",
         "maneuver_evade",
@@ -81,6 +83,7 @@ def test_schema_defines_controlled_vocabularies_and_exact_fields():
         "target",
         "range_km",
         "time_sec",
+        "interval_sec",
     }
     assert set(ActionSpec.model_fields) == {
         "op",
@@ -88,6 +91,7 @@ def test_schema_defines_controlled_vocabularies_and_exact_fields():
         "protect",
         "sensor",
         "weapon",
+        "message_type",
         "profile",
         "altitude_m",
         "speed_mps",
@@ -426,3 +430,40 @@ def test_behavior_payload_round_trips_as_ordinary_json():
     ]
     assert json.loads(payload.model_dump_json()) == dumped
     assert set(decoded) == {"altitude_profiles", "behaviors", "unmapped_behaviors"}
+
+
+def test_comm_macros_regexes_cover_controlled_comm_scenarios_without_gold_drift():
+    from afsim_lg.domain.tactics import (
+        DETECT_REPORT_RE,
+        PERIODIC_REPORT_RE,
+        has_controlled_tactic,
+    )
+
+    detect_cases = [
+        "红方 1 颗遥感卫星携带通信终端过顶侦察，发现目标后向红方 1 个指挥所发送目标消息，仿真 600 秒",
+        "红方 1 艘 815A电子侦察船侦察，发现蓝方 1 艘伯克级驱逐舰后向红方 1 艘 052D 驱逐舰发送航迹，仿真 300 秒",
+        "红方 1 架空警-500预警机警戒，一旦收到目标航迹消息就向红方 2 架歼-16发送引导消息，仿真 300 秒",
+        "蓝方 1 架 RQ-4B 无人机巡逻，一旦仿真时间超过 120 秒就向蓝方 1 个指挥所发送情报消息，仿真 300 秒",
+        "红方 1 艘 052D型驱逐舰搜索，一旦航迹数大于 0 就向红方 1 架空警-600预警机发送目标状态消息，仿真 300 秒",
+        "红方 1 架直-10直升机侦察，发现目标后向红方 2 辆 155 毫米自行火炮发送目标坐标消息，仿真 300 秒",
+        "红方 2 架翼龙-2无人机巡逻，一旦发现目标就向红方 1 个地面雷达站发送告警消息，仿真 300 秒",
+        "空警-600一旦发现目标就向福建舰发送敌情消息，仿真 300 秒",
+    ]
+    for req in detect_cases:
+        assert DETECT_REPORT_RE.search(req) is not None, req
+        assert has_controlled_tactic(req) is True, req
+
+    periodic_cases = [
+        "红方 1 架无侦-7无人机巡逻，每隔 30 秒向红方指挥所发送一次位置消息，仿真 300 秒",
+        "红方 1 个观通站部署，每隔 45 秒向红方指挥所发送一次海面态势摘要，仿真 300 秒",
+    ]
+    for req in periodic_cases:
+        assert PERIODIC_REPORT_RE.search(req) is not None, req
+        assert has_controlled_tactic(req) is True, req
+
+    # g123-c2-chain 仍保留 behavior_fallback 边界，不被受控通联抢走
+    assert not has_controlled_tactic(
+        "红方 1 个地面雷达站和 1 个指挥所组网，雷达站发现目标后上报给指挥所，仿真 120 秒"
+    )
+    assert TACTIC_MACRO_BY_KEY["detect_and_report"].requires_comm is True
+    assert TACTIC_MACRO_BY_KEY["periodic_report"].requires_comm is True

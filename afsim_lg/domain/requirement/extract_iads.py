@@ -114,6 +114,14 @@ def extract_iads(raw: str) -> list[IadsFact]:
             ends.append(end)
     if not starts:
         return []
+    matched_kinds = sum(1 for value in counts.values() if value > 0)
+    has_core = (
+        counts["commander"] > 0
+        or counts["battalions"] > 0
+        or counts["launchers"] > 0
+    )
+    if not has_core and matched_kinds <= 1 and "iads" not in raw.lower():
+        return []
     first, last = min(starts), max(ends)
     side = side_at(raw, first)
     target, target_side, _neutral, neutral_side = _select_targets(raw, side)

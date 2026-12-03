@@ -43,7 +43,7 @@ def _platform_type_block(
         lines.append(f"   radar_signature {_model_signature_name(model)}")
     if platform.domain == "space":
         # 卫星既没有航路也不挂雷达/干扰，传感器固定在类型里
-        lines += _space_type_block(platform)
+        lines += _space_type_block(platform, controls=controls)
         lines.append("end_platform_type")
         return lines
     if platform.domain == "air":
@@ -242,7 +242,9 @@ def _platform_instance(
     if platform.domain == "space":
         # 卫星用轨道初态代替航路，位置/朝向都从 mover 出
         point = route[0] if route else Waypoint(lat=30.0, lon=120.0)
-        return _space_instance_block(platform, name, point, creation_sec)
+        return _space_instance_block(
+            platform, name, point, creation_sec, type_label=type_label
+        )
     route = _route_with_profile(platform, route)
     lines = [f"platform {name} {type_label or type_name(platform)}", f"   side {platform.side}"]
     # 编成：链根报自己（`SELF`），其余报上级；没有编成时整行不输出

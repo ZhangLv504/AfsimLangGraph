@@ -32,7 +32,7 @@ from afsim_lg.laydown.render import (
     rocket_table,
     resolve_routes,
 )
-from afsim_lg.laydown.roles import ROLES, role_by_key, role_by_name, role_mentioned
+from afsim_lg.laydown.roles import ROLES, default_role_for, role_by_key, role_by_name, role_mentioned
 from afsim_lg.laydown.roles import aam_policy_for
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 
@@ -526,8 +526,13 @@ def _apply_models(laydown: Laydown, requirement: str) -> None:
         model = model_by_key(platform.model) or model_by_name(platform.name)
         if model is None:
             if platform.model:
+                raw_model = platform.model
                 laydown.auto_notes.append(
-                    f"{platform.name} 的机型「{platform.model}」不在机型目录里，已忽略"
+                    f"{platform.name} 的机型「{raw_model}」不在机型目录里，已忽略"
+                )
+                laydown.record_default_fallback(
+                    f"{platform.name} 型号「{raw_model}」不在审校机型目录中，"
+                    f"已使用角色 {platform.role or platform.domain} 默认配置"
                 )
                 platform.model = None
             continue
@@ -563,8 +568,27 @@ def _apply_roles(laydown: Laydown) -> None:
     for platform in laydown.platforms:
         role = _infer_role(platform)
         if not role:
-            continue
-        if platform.role != role.key:
+            raw_role = (platform.role or "").strip()
+            if not raw_role and platform.equipment:
+                continue
+            mobile = len(platform.route) >= 2 or any(
+                (point.speed_kts or 0.0) > 0.0 for point in platform.route
+            )
+            role = default_role_for(platform.domain, mobile=mobile)
+            eq_text = "/".join(role.equipment) or "几何传感器"
+            if raw_role:
+                reason = (
+                    f"{platform.name} 角色「{raw_role}」不在 40 种角色目录中，"
+                    f"已按 {platform.domain} 域回退默认角色 {role.key}（装备 {eq_text}）"
+                )
+            else:
+                reason = (
+                    f"{platform.name} 未提供角色与装备，"
+                    f"已按 {platform.domain} 域回退默认角色 {role.key}（装备 {eq_text}）"
+                )
+            laydown.record_default_fallback(reason)
+            platform.role = role.key
+        elif platform.role != role.key:
             laydown.auto_notes.append(
                 f"{platform.name} 未提供有效角色，按名称/装备回填为 {role.key}"
             )
@@ -871,8 +895,13 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         model = model_by_key(platform.model) or model_by_name(platform.name)
         if model is None:
             if platform.model:
+                raw_model = platform.model
                 laydown.auto_notes.append(
-                    f"{platform.name} 的机型「{platform.model}」不在机型目录里，已忽略"
+                    f"{platform.name} 的机型「{raw_model}」不在机型目录里，已忽略"
+                )
+                laydown.record_default_fallback(
+                    f"{platform.name} 型号「{raw_model}」不在审校机型目录中，"
+                    f"已使用角色 {platform.role or platform.domain} 默认配置"
                 )
                 platform.model = None
         elif model.key not in declared_models:
@@ -925,6 +954,15 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                     laydown,
                     f"{platform.name} 点名型号「{platform.model_mention}」存在多个候选"
                     f"（{preview}），保持角色模板",
+                )
+                laydown.record_default_fallback(
+                    f"{platform.name} 点名型号「{platform.model_mention}」未唯一匹配具体资产"
+                    f"（ambiguous），已使用角色 {platform.role or platform.domain} 默认配置"
+                )
+            elif resolution.kind != "ambiguous":
+                laydown.record_default_fallback(
+                    f"{platform.name} 点名型号「{platform.model_mention}」未匹配具体资产"
+                    f"（{resolution.kind}），已使用角色 {platform.role or platform.domain} 默认配置"
                 )
 
         if platform.asset_key is None and platform.role and platform.side:

@@ -12,6 +12,7 @@ from afsim_lg.laydown.schema import (
     NetworkSpec,
     PlatformSpec,
     Waypoint,
+    platform_instance_names,
 )
 
 _EARTH_RADIUS_KM = 6371.0088
@@ -219,14 +220,21 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     network_names = {f"{side}_iads_c2_net", f"{side}_iads_battalion_net"}
     mission_names = {f"{side}_iads_intercept"}
     # 通用实体投影在本 Pass 之前执行；若模型给 UAV 挂了 comm/编制，会留下
-    # 成员全是 IADS 平台的 derived 组/网，这里一并清掉，避免 manifest 与
-    # 二次归一化不一致
+    # 成员全是 IADS 平台（或因 count 降为 1 而失效的旧实例名）的 derived 组/网，
+    # 这里一并清掉，避免 manifest 与二次归一化不一致
+    valid_instances = {
+        inst for platform in laydown.platforms for inst in platform_instance_names(platform)
+    }
     laydown.groups = [
         item
         for item in laydown.groups
         if not (
             item.source == "derived"
-            and (item.name in group_names or set(item.members) <= iads_names)
+            and (
+                item.name in group_names
+                or set(item.members) <= iads_names
+                or not (set(item.members) <= valid_instances)
+            )
         )
     ]
     laydown.networks = [

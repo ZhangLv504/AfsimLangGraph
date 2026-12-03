@@ -56,7 +56,7 @@ ONLY_FIRE_EQUIPMENT = frozenset(
     {"aam", "sam", "gun", "artillery", "rocket", "mortar", "spaa", "atgm", "arm", "tbm"}
 )
 EQUIPMENT_OPTIONS = {
-    "fire": FIRE_EQUIPMENT,
+    "fire": ONLY_FIRE_EQUIPMENT,
     "esm_or_eoir": frozenset({"esm", "eoir"}),
 }
 
@@ -255,20 +255,69 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
         )
 
     declared_models = {platform.model for platform in laydown.platforms if platform.model}
-    asked_models = [
-        model for model in MODELS if any(unit.model_key == model.key for unit in spec.units)
+    asked_units = [
+        (unit.side, model)
+        for model in MODELS
+        for unit in spec.units
+        if unit.model_key == model.key
     ]
-    if asked_models:
-        missing_models = [model.label for model in asked_models if model.key not in declared_models]
-        checks.append(
-            _check(
-                "需求机型",
-                not missing_models,
-                f"缺少 {'、'.join(missing_models)}"
-                if missing_models
-                else "点名机型已落地：" + "、".join(model.label for model in asked_models),
+    # 去重同时保留每个 (side, model.key) 顺序
+    seen_model_checks: set[tuple[str | None, str]] = set()
+    unique_asked: list[tuple[str | None, object]] = []
+    for unit_side, model in asked_units:
+        key = (unit_side, model.key)
+        if key not in seen_model_checks:
+            seen_model_checks.add(key)
+            unique_asked.append((unit_side, model))
+    if unique_asked:
+        hard_missing: list[str] = []
+        fallback_models: list[str] = []
+        matched_labels: list[str] = []
+        for unit_side, model in unique_asked:
+            if model.key in declared_models:
+                matched_labels.append(model.label)
+                continue
+            model_role = role_by_key(model.role)
+            covered_by_default = False
+            for platform in laydown.platforms:
+                if unit_side is not None and platform.side != unit_side:
+                    continue
+                if platform.model is not None:
+                    continue
+                p_role = role_by_key(platform.role) or role_by_name(platform.name)
+                if p_role is None:
+                    continue
+                if (
+                    p_role.key == model.role
+                    or model.role in p_role.covers
+                    or (model_role is not None and p_role.key in model_role.covers)
+                ):
+                    covered_by_default = True
+                    fallback_models.append(f"{model.label}（已用角色 {p_role.key} 默认配置）")
+                    break
+            if not covered_by_default:
+                hard_missing.append(model.label)
+        if hard_missing:
+            checks.append(_check("需求机型", False, f"缺少 {'、'.join(dict.fromkeys(hard_missing))}"))
+        elif fallback_models:
+            checks.append(
+                {
+                    "name": "需求机型",
+                    "ok": True,
+                    "severity": "warning",
+                    "fallback": True,
+                    "detail": "点名机型未绑定具体型号，已使用对应角色默认配置："
+                    + "、".join(dict.fromkeys(fallback_models)),
+                }
             )
-        )
+        else:
+            checks.append(
+                _check(
+                    "需求机型",
+                    True,
+                    "点名机型已落地：" + "、".join(dict.fromkeys(matched_labels)),
+                )
+            )
 
     hint = _platform_count_hint(spec)
     if hint:
@@ -280,6 +329,15 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
                 f"需求数到 {hint} 个平台，部署 {actual} 个",
             )
         )
+        if actual > hint:
+            checks.append(
+                {
+                    "name": "平台数量",
+                    "ok": True,
+                    "severity": "warning",
+                    "detail": f"需求约 {hint} 个实例，实际部署 {actual} 个，可能存在多生或重复平台",
+                }
+            )
     checks += _role_count_checks(spec, laydown)
     checks += _organization_checks(spec, laydown)
 
@@ -435,7 +493,10 @@ def _equipment_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
             if rule.actor.platform_name == platform.name or (
                 rule.actor.kind == "side" and rule.actor.side == platform.side
             ):
-                required_by_behavior.setdefault(platform.name, set()).update(macro.requires_equipment)
+                allowed_by_macro = set(macro.requires_equipment)
+                if macro.key == "cooperative_engagement":
+                    allowed_by_macro.add("sam" if platform.domain == "surface" else "aam")
+                required_by_behavior.setdefault(platform.name, set()).update(allowed_by_macro)
     asked = {
         fact.item for fact in spec.equipment if fact.polarity == "positive"
     }

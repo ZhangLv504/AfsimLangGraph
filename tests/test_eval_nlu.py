@@ -4,15 +4,16 @@ from scripts.eval_nlu import _case_ok
 
 
 def test_approximated_case_requires_successful_behavior_channel():
-    result = {
-        "status": "failed",
-        "mission_ok": True,
-        "approximation_reported": True,
-        "behavior_error": "",
-        "behavior_checks_ok": True,
-    }
+    for status in ("approximated", "failed"):
+        result = {
+            "status": status,
+            "mission_ok": True,
+            "approximation_reported": True,
+            "behavior_error": "",
+            "behavior_checks_ok": True,
+        }
 
-    assert _case_ok({"expected_status": "approximated"}, result) is True
+        assert _case_ok({"expected_status": "approximated"}, result) is True
 
 
 def test_approximated_case_does_not_hide_behavior_failure():

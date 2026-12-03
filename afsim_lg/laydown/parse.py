@@ -68,7 +68,7 @@ LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解�
 - 需求里每提到一个阵营，就必须为该阵营单独输出至少一个平台对象。写“蓝方 1 架战斗机在对面空域”时，要输出一个 side 为 blue 的独立平台，不能并入红方。
 - 需求用“和/以及/、”并列多个平台时（如“2 架战斗机和 1 艘驱逐舰”），每个平台单独输出一个对象；水面舰艇、潜艇、地面雷达站同样是平台，不能因为它在句子里像背景描述就省略，也不要把两个不同角色合并成一个对象。
 - domain 只能是 air / ground / surface / subsurface（卫星用 space）。
-- equipment 只能取 radar（搜索雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）、mortar（迫击炮）、spaa（自行高炮）、atgm（反坦克导弹）、arm（反辐射导弹）、tbm（弹道导弹）。
+- equipment 只能取 radar（搜索雷达/SAR 合成孔径雷达）、eoir（光电红外侦察）、esm（电子侦察）、jammer（噪声干扰）、comm（数据链通信）、aam（空空导弹）、sam（地空导弹）、gun（直瞄火炮）、artillery（管式间瞄火炮）、rocket（多管火箭炮）、mortar（迫击炮）、spaa（自行高炮）、atgm（反坦克导弹）、arm（反辐射导弹）、tbm（弹道导弹）。
 - 需求写“携带/挂载/装备 X 枚导弹”“具备打击能力”时，给对应平台加 aam（空中平台）或 sam（地面/水面平台）；只是“侦察”“干扰”“通信”就不要加火力。
 - 火箭炮挂 rocket，自行火炮/榴弹炮挂 artillery，坦克/步战车挂 gun，迫击炮挂 mortar，自行高炮挂 spaa，反坦克导弹发射车挂 atgm；这些由角色自动补齐，不用手写。迫击炮/火箭炮/管式炮的射程填 weapon_range_km。
 - 弹道导弹挂 tbm（只挂地面发射车），需求写“弹道导弹/战术弹道导弹”时才挂，射程 50–300 公里。
@@ -257,6 +257,16 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
         if isinstance(position, dict) and not platform.get("route"):
             platform["route"] = [position]
         _lift_route_relative(platform)
+        equipment = platform.get("equipment")
+        if isinstance(equipment, list):
+            normalized_eq: list[str] = []
+            for item in equipment:
+                if not isinstance(item, str):
+                    continue
+                mapped = "radar" if item.strip().lower() == "sar" else item.strip()
+                if mapped and mapped not in normalized_eq:
+                    normalized_eq.append(mapped)
+            platform["equipment"] = normalized_eq
         for key in ("weapon_quantity", "weapon_range_km"):
             value = platform.get(key)
             # bool 是 int 的子类，显式排除，避免 True/False 落进来
@@ -598,6 +608,7 @@ def parse_laydown(
     error = ""
     retry_feedback = ""
     truncated_retry = False
+    last_laydown: Laydown | None = None
     for _ in range(3):
         try:
             user_prompt = (
@@ -651,17 +662,34 @@ def parse_laydown(
                     "明确列出的关键途经点不得省略，但严禁按等步长密铺坐标，不要输出多余字段。"
                 )
                 truncated_retry = True
+            elif any(tok in error for tok in (".lon", ".lat")) and (
+                "less_than_equal" in error or "greater_than_equal" in error
+            ):
+                retry_feedback = (
+                    error
+                    + "；经度范围 -180~180、纬度范围 -90~90，"
+                    "相对距离（如正东 120 公里）必须填写在 relative 字段，严禁把公里数加到经纬度度数上。"
+                )
+                truncated_retry = False
             else:
                 retry_feedback = error
                 truncated_retry = False
             continue
-        problem = _semantic_problem(laydown, requirement)
+        if laydown.platforms:
+            last_laydown = laydown.model_copy(deep=True)
+        problem = _semantic_problem(laydown, requirement, spec=spec)
         if not problem:
             build._normalize(laydown, spec)
             return laydown, ""
         error = problem
         retry_feedback = problem
         truncated_retry = False
+    if last_laydown is not None and spec is not None:
+        _complete_declared_units_spec(last_laydown, spec)
+        _apply_declared_counts_spec(last_laydown, spec)
+        if not _semantic_problem(last_laydown, requirement, spec=spec):
+            build._normalize(last_laydown, spec)
+            return last_laydown, ""
     return Laydown(scenario=requirement.strip()[:100]), error
 
 
@@ -711,7 +739,11 @@ def _prepare_behaviors(requirement: str, laydown: Laydown):
     return payload, residual, ""
 
 
-def _semantic_problem(laydown: Laydown, requirement: str) -> str:
+def _semantic_problem(
+    laydown: Laydown,
+    requirement: str,
+    spec: RequirementSpec | None = None,
+) -> str:
     """检查解析结果是否漏了需求里点名的阵营或平台。
 
     7B 常把“蓝方在同一空域接近”这类描述整段丢掉，只输出红方平台。
@@ -771,6 +803,17 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
     hint = _platform_count_hint(requirement)
     actual = sum(total_instances(platform) for platform in laydown.platforms)
     if hint and actual < hint:
+        if spec is not None and spec.units:
+            wanted = "、".join(
+                f"{u.side}/{u.model_key or u.role_key}×{u.count or 1}"
+                for u in spec.units
+                if u.side and u.role_key != "battalion"
+            )
+            if wanted:
+                return (
+                    f"需求列出 {hint} 个平台（{wanted}），只解析出 {actual} 个；"
+                    "并列的每个型号/角色都要各自单独输出一个平台对象，不要合并"
+                )
         return (
             f"需求列出 {hint} 个平台，只解析出 {actual} 个；"
             "并列的平台（如雷达站与干扰机）要各自输出，不要合并"
@@ -801,6 +844,12 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
                 and "阵地" in requirement
                 and any(key in effective for key in ("sam_site", "sam_battalion"))
             )
+            # 武装直升机搭载反坦克导弹时，不强制要求独立的地面 atgm 发射车平台
+            and not (
+                role.key == "atgm"
+                and "helicopter" in effective
+                and not any(word in requirement for word in ("发射车", "反坦克车", "导弹车"))
+            )
         ]
     )
     if missing_roles:
@@ -826,6 +875,7 @@ def _semantic_problem(laydown: Laydown, requirement: str) -> str:
         if model_mentioned(requirement, model)
         and model.key not in declared_models
         and _model_as_facility(model, requirement) is None
+        and not (not model.in_prompt and model.role in effective)
     ]
     if missing_models:
         labels = "、".join(model.label for model in missing_models)

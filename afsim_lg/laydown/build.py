@@ -419,6 +419,41 @@ def _warnings_of(checks: list[dict]) -> list[dict]:
     ]
 
 
+def _collect_default_fallbacks(laydown: Laydown, checks: list[dict]) -> list[str]:
+    """汇总角色/型号默认兜底原因并去重保序。"""
+    reasons: list[str] = []
+    for reason in getattr(laydown, "default_fallbacks", []) or []:
+        text = str(reason).strip()
+        if text and text not in reasons:
+            reasons.append(text)
+    for item in checks:
+        if item.get("fallback") and item.get("detail"):
+            text = str(item["detail"]).strip()
+            if text and text not in reasons:
+                reasons.append(text)
+    return reasons
+
+
+def _fail_summary(
+    status: str,
+    checks: list[dict],
+    fallbacks: list[str],
+    fallback_error: str = "",
+) -> tuple[int, str]:
+    """生成三态 fail 标记与原因：0=正常通过，-1=使用默认角色兜底通过，1=真实失败/不支持。"""
+    if status in {"failed", "unsupported"}:
+        failed_details = [
+            f"{item.get('name', '')}：{item.get('detail', '')}".strip("：")
+            for item in checks
+            if not item.get("ok") and item.get("severity", "error") != "warning"
+        ]
+        reason = fallback_error or "；".join(dict.fromkeys(failed_details)) or status
+        return 1, reason
+    if status in {"passed", "approximated"} and fallbacks:
+        return -1, "；".join(fallbacks)
+    return 0, ""
+
+
 def _capability_check(
     capability: CapabilityReport,
     items: tuple | None = None,
@@ -438,6 +473,38 @@ def _capability_check(
     if not chosen:
         return None
     return _check(name, False, capability.detail(chosen))
+
+
+def _apply_capability_checks(
+    attempt: dict,
+    capability: CapabilityReport,
+    soft_unsupported: tuple,
+    *,
+    pure: bool,
+) -> None:
+    """将能力近似与软拦检查项附加到本次 attempt。"""
+    if capability.approximated:
+        if pure:
+            check = _capability_check(capability, capability.approximated)
+            if check:
+                attempt["checks"].append(check)
+                attempt["passed"] = False
+        else:
+            attempt["checks"].append(
+                {
+                    "name": "能力边界",
+                    "ok": True,
+                    "severity": "warning",
+                    "detail": capability.detail(capability.approximated),
+                }
+            )
+    if soft_unsupported:
+        # 软拦同样保留工程，但结论只能是 unsupported：编制被摊平成若干平台，
+        # 态势能看，兵力关系不成立，不能算通过
+        check = _capability_check(capability, soft_unsupported, "能力边界（软拦）")
+        if check:
+            attempt["checks"].append(check)
+            attempt["passed"] = False
 
 
 def _files_text(files: dict[str, str]) -> str:
@@ -703,6 +770,9 @@ def _spec_failure_report(
         "requirement": requirement,
         "chain": chain,
         "status": "failed",
+        "fail": 1,
+        "fail_reason": error,
+        "default_fallbacks": [],
         "parse_error": "",
         "laydown": Laydown(scenario=requirement.strip()[:100]).model_dump(),
         "laydown_summary": {
@@ -759,6 +829,9 @@ def _pure_failure_report(
         "requirement": requirement,
         "chain": chain,
         "status": "failed",
+        "fail": 1,
+        "fail_reason": check["detail"],
+        "default_fallbacks": [],
         "parse_error": "",
         "laydown": laydown.model_dump(),
         "laydown_summary": _laydown_summary(laydown),
@@ -862,6 +935,9 @@ def deploy(
             "requirement": requirement,
             "chain": chain,
             "status": "failed",
+            "fail": 1,
+            "fail_reason": f"能力边界不支持：{detail}",
+            "default_fallbacks": [],
             "parse_error": "",
             "laydown": laydown.model_dump(),
             "laydown_summary": _laydown_summary(laydown),
@@ -985,6 +1061,9 @@ def deploy(
             "requirement": requirement,
             "chain": chain,
             "status": "failed",
+            "fail": 1,
+            "fail_reason": parse_error,
+            "default_fallbacks": [],
             "parse_error": parse_error,
             "laydown": laydown.model_dump(),
             "laydown_summary": _laydown_summary(laydown),
@@ -1047,22 +1126,10 @@ def deploy(
         attempt["behavior"]["unmapped"] = [
             clause.as_dict() for clause in behavior_residual.unmapped
         ]
-    if capability.approximated:
-        # 近似项仍允许生成工程用于查看，但不能判通过
-        check = _capability_check(capability, capability.approximated)
-        if check:
-            attempt["checks"].append(check)
-            attempt["passed"] = False
-    if soft_unsupported:
-        # 软拦同样保留工程，但结论只能是 unsupported：编制被摊平成若干平台，
-        # 态势能看，兵力关系不成立，不能算通过
-        check = _capability_check(capability, soft_unsupported, "能力边界（软拦）")
-        if check:
-            attempt["checks"].append(check)
-            attempt["passed"] = False
+    _apply_capability_checks(attempt, capability, soft_unsupported, pure=pure)
     repairs: list[dict] = []
     for round_no in range(1, REPAIR_BUDGET + 1):
-        if capability.approximated or soft_unsupported or spec_error:
+        if soft_unsupported or spec_error:
             break
         if parse_error or attempt["passed"]:
             break
@@ -1114,6 +1181,7 @@ def deploy(
             requirement_spec,
             spec_error,
         )
+        _apply_capability_checks(attempt, capability, soft_unsupported, pure=pure)
         repairs.append(
             {
                 "attempt": round_no,
@@ -1123,6 +1191,18 @@ def deploy(
                 # 补丁为空说明这一轮退回了整份重写，报告里能看出用的是哪条路
                 "patch": patch,
                 "mission_errors": attempt["mission"]["errors"][:5],
+            }
+        )
+
+    fallbacks = _collect_default_fallbacks(laydown, attempt["checks"])
+    if fallbacks and not any(item.get("fallback") for item in attempt["checks"]):
+        attempt["checks"].append(
+            {
+                "name": "默认角色兜底",
+                "ok": True,
+                "severity": "warning",
+                "fallback": True,
+                "detail": "；".join(fallbacks),
             }
         )
 
@@ -1142,14 +1222,27 @@ def deploy(
         # 软拦的工程照常产出，但结论必须如实记 unsupported；这是唯一一个
         # status 与 mission 可以不一致的状态：mission 跑通只说明语法成立
         status = "unsupported"
+    elif passed and capability.approximated and not pure:
+        # 标准模式下全部验收通过但存在能力近似：一等状态记为 approximated，
+        # 既不掩盖近似披露，也不与真正仿真/验收失败的 failed 混为一谈
+        status = "approximated"
     else:
         status = "passed" if passed else "failed"
+    fail_code, fail_reason = _fail_summary(
+        status,
+        attempt["checks"],
+        fallbacks,
+        parse_error or behavior_error,
+    )
     report = {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
         "requirement": requirement,
         "chain": chain,
         "status": status,
+        "fail": fail_code,
+        "fail_reason": fail_reason,
+        "default_fallbacks": fallbacks,
         "parse_error": parse_error,
         "laydown": laydown.model_dump(),
         "laydown_summary": _laydown_summary(laydown),

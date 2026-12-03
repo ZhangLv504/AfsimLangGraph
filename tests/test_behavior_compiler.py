@@ -1437,3 +1437,198 @@ def test_parse_unbounded_emcon_rejects_in_range_sensor_on_and_keeps_sustained_of
     assert "MasterTrackList" not in compiled.fragment
     assert "trigger: on_start" in compiled.fragment
     assert check_builtin_types({"behavior.txt": compiled.fragment}) == []
+
+
+def test_wingman_on_track_received_excludes_own_esm_tracks():
+    """僚机 on_track_received 必须排除本机被动传感自产航迹，等待长机共享航迹。"""
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                count=2,
+                member_roles=["leader", "wingman"],
+                equipment=["radar", "esm", "comm", "aam"],
+            ),
+            PlatformSpec(name="blue_fighter", side="blue", role="fighter", count=2),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="wingman_cover_1",
+                source_quote="由僚机掩护并实施反击",
+                actor=Selector(kind="slot", platform_name="red_fighter", slot="wingman"),
+                initial_state=["hold_fire"],
+                trigger=TriggerSpec(type="on_track_received", target=Selector(kind="nearest_hostile", side="blue")),
+                macro_key="wingman_cover",
+                resolution="approximated",
+            )
+        ],
+    )
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    assert "trk.OriginatorName() != PLATFORM.Name()" in compiled.fragment
+
+
+def test_timed_emcon_variants_parse_as_exact_on_time():
+    """第 N 秒打开雷达 / N 秒后开机 均应解析为定时开机 exact 规则。"""
+    laydown = make_laydown()
+    gateway = FakeGateway(structured=[{"behaviors": []}, {"behaviors": []}, {"behaviors": []}])
+    for req in (
+        "红方 1 架战斗机以雷达静默突防，第 100 秒打开雷达，蓝方 1 架战斗机警戒，仿真 300 秒",
+        "红方 1 架战斗机雷达静默接近，90 秒后开机并打击蓝方雷达站，仿真 300 秒",
+    ):
+        payload, err = parse_behaviors(req, laydown, gateway)
+        assert err == ""
+        assert payload is not None
+        emcon = [b for b in payload.behaviors if b.macro_key == "emcon_ingress"]
+        assert len(emcon) == 1
+        assert emcon[0].trigger.type == "on_time"
+        assert emcon[0].resolution == "exact"
+
+
+def test_p1_see_enemy_fire_and_sea_air_cooperative_fallback():
+    """#72 见敌开火 与 #81 海空 A射B导 均应由确定性兜底成功生成且通过校验。"""
+    # #72
+    l72 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_j16", side="red", role="fighter", count=2, equipment=["radar", "aam"]),
+            PlatformSpec(name="blue_f15e", side="blue", role="fighter", count=2, equipment=["radar", "aam"]),
+        ]
+    )
+    req72 = "蓝方 2 架 F-15E 向西飞行，红方 2 架歼-16巡逻，红方见敌开火拦截来袭编队，仿真 240 秒"
+    gw = FakeGateway(structured=[{"behaviors": []}, {"behaviors": []}, {"behaviors": []}])
+    p72, err72 = parse_behaviors(req72, l72, gw)
+    assert err72 == "", err72
+    assert p72 is not None and p72.behaviors[0].macro_key == "detect_and_counterattack"
+
+    # #81
+    l81 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_awacs", side="red", role="awacs", domain="air", model="kj500", equipment=["radar", "comm"]),
+            PlatformSpec(name="red_destroyer", side="red", role="destroyer", domain="surface", model="type052d", equipment=["radar", "comm", "sam"]),
+            PlatformSpec(name="blue_fighter", side="blue", role="fighter", domain="air", count=2, equipment=["radar"]),
+        ]
+    )
+    req81 = "红方 1 架空警-500监视，红方 1 艘 052D 驱逐舰待命携带 4 枚防空导弹，蓝方 2 架战斗机接近，红方实施 A 射 B 导协同交战，仿真 360 秒"
+    p81, err81 = parse_behaviors(req81, l81, gw)
+    assert err81 == "", err81
+    assert p81 is not None and len(p81.behaviors) == 1
+    assert p81.behaviors[0].macro_key == "cooperative_engagement"
+    apply_behavior_payload(l81, p81, req81)
+    compiled = compile_behaviors(l81)
+    assert compiled.errors == []
+    assert 'PLATFORM.Weapon("sam")' in compiled.fragment
+
+
+def test_controlled_comm_templates_fallback_compile_and_space_track_proc():
+    """#91 卫星到指挥所、#93 定时上报、#94 收到航迹二次分发、#100 空警到航母均可确定性编译。"""
+    from afsim_lg.laydown.render import render
+
+    gw = FakeGateway(structured=[{"behaviors": []}, {"behaviors": []}, {"behaviors": []}])
+
+    # #91 space detect_and_report -> ground command_post
+    l91 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_sat", side="red", role="recon_satellite", domain="space", equipment=["comm"], route=[Waypoint(lat=32.0, lon=121.0)]),
+            PlatformSpec(name="red_cmd", side="red", role="command_post", domain="ground", equipment=["radar"], commander=True, route=[Waypoint(lat=32.5, lon=119.5)]),
+            PlatformSpec(name="blue_burke", side="blue", role="destroyer", domain="surface", equipment=["radar"], route=[Waypoint(lat=32.0, lon=121.0)]),
+        ]
+    )
+    req91 = "红方 1 颗遥感卫星携带通信终端在 32.0 度北 121.0 度东上空过顶侦察，发现目标后向红方 1 个指挥所发送目标消息，蓝方 1 艘阿利·伯克级驱逐舰航行，仿真 600 秒"
+    p91, err91 = parse_behaviors(req91, l91, gw)
+    assert err91 == "", err91
+    assert p91 is not None and p91.behaviors[0].macro_key == "detect_and_report"
+    assert p91.behaviors[0].trigger.type == "on_detect"
+    assert p91.behaviors[0].actions[0].target.platform_name == "red_cmd"
+    apply_behavior_payload(l91, p91, req91)
+    assert "comm" in l91.platforms[1].equipment  # command_post 自动补 comm
+    compiled91 = compile_behaviors(l91)
+    assert compiled91.errors == []
+    assert 'tx.SendMessage(msg_0, rx_0);' in compiled91.fragment
+    rendered91 = render(l91)["main.txt"]
+    assert "reports_side" in rendered91
+    assert "internal_link track_proc" in rendered91
+    assert "processor track_proc WSF_TRACK_PROCESSOR" in rendered91
+    assert "RED_SPACE_RECON_SATELLITE_550K90I_C_BR" in rendered91
+    assert "platform red_sat RED_SPACE_RECON_SATELLITE_550K90I_C_BR" in rendered91
+
+    # #93 periodic_report on_interval
+    l93 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_wz7", side="red", role="uav", model="wz7", domain="air", equipment=["radar"], route=[Waypoint(lat=28.0, lon=121.5, alt_m=15000)]),
+            PlatformSpec(name="red_cmd", side="red", role="command_post", domain="ground", equipment=["radar"], commander=True, route=[Waypoint(lat=28.2, lon=120.5)]),
+        ]
+    )
+    req93 = "红方 1 架无侦-7无人机在 28.0 度北 121.5 度东空域巡逻，每隔 30 秒向红方指挥所发送一次位置消息，仿真 300 秒"
+    p93, err93 = parse_behaviors(req93, l93, gw)
+    assert err93 == "", err93
+    assert p93 is not None and p93.behaviors[0].macro_key == "periodic_report"
+    assert p93.behaviors[0].trigger.type == "on_interval"
+    assert p93.behaviors[0].trigger.interval_sec == 30.0
+    apply_behavior_payload(l93, p93, req93)
+    compiled93 = compile_behaviors(l93)
+    assert compiled93.errors == []
+    assert "double next_report = 30;" in compiled93.fragment
+    assert 'msg_0.SetType("POS_REPORT");' in compiled93.fragment
+
+    # #94 on_track_received -> MasterRawTrackList + same-side comm/reports_side
+    l94 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_kj500", side="red", role="awacs", model="kj500", domain="air", equipment=["radar"], route=[Waypoint(lat=29.0, lon=121.0, alt_m=9000)]),
+            PlatformSpec(name="red_j16", side="red", role="fighter", model="j16", domain="air", count=2, equipment=["radar", "aam"], route=[Waypoint(lat=29.0, lon=121.4, alt_m=8000)]),
+            PlatformSpec(name="blue_fighter", side="blue", role="fighter", domain="air", count=2, equipment=["radar"], route=[Waypoint(lat=29.0, lon=122.0, alt_m=8000)]),
+        ]
+    )
+    req94 = "红方 1 架空警-500预警机警戒，一旦收到目标航迹消息就向红方 2 架歼-16发送引导消息，蓝方 2 架战斗机接近，仿真 300 秒"
+    p94, err94 = parse_behaviors(req94, l94, gw)
+    assert err94 == "", err94
+    assert p94 is not None and p94.behaviors[0].trigger.type == "on_track_received"
+    apply_behavior_payload(l94, p94, req94)
+    assert "comm" in l94.platforms[0].equipment
+    assert "comm" in l94.platforms[1].equipment
+    controls94 = behavior_controls(l94)
+    assert "red_j16" in controls94.reports_side
+    compiled94 = compile_behaviors(l94)
+    assert compiled94.errors == []
+    assert "MasterRawTrackList()" in compiled94.fragment
+    assert "trk.OriginatorName() != PLATFORM.Name()" in compiled94.fragment
+
+    # #100 空警-600 -> 福建舰 inside single compound clause
+    l100 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_fujian", side="red", role="carrier", model="type003", domain="surface", equipment=["radar"]),
+            PlatformSpec(name="red_kj600", side="red", role="awacs", model="kj600", domain="air", equipment=["radar"]),
+            PlatformSpec(name="blue_f35", side="blue", role="fighter", domain="air", count=2, equipment=["radar"]),
+        ]
+    )
+    req100 = "红方 1 艘福建舰和 1 架空警-600在 23.0 度北 122.5 度东海域协同巡逻，空警-600一旦发现目标就向福建舰发送敌情消息，蓝方 2 架 F-35C 飞临，仿真 300 秒"
+    p100, err100 = parse_behaviors(req100, l100, gw)
+    assert err100 == "", err100
+    assert p100 is not None
+    assert p100.behaviors[0].actor.platform_name == "red_kj600"
+    assert p100.behaviors[0].actions[0].target.platform_name == "red_fujian"
+    assert p100.behaviors[0].actions[0].message_type == "ENEMY_REPORT"
+
+
+def test_check_fragment_allows_base_methods_on_platform_and_rejects_unknown():
+    from afsim_lg.laydown.behavior import check_fragment
+
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_uav", side="red", role="uav", domain="air", equipment=["comm"]),
+        ]
+    )
+    ok_fragment = (
+        "edit platform red_uav\n"
+        "   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      on_update\n"
+        '         writeln(PLATFORM.Name(), " ", PLATFORM.IsValid());\n'
+        "      end_on_update\n"
+        "   end_processor\n"
+        "end_platform\n"
+    )
+    assert check_fragment(ok_fragment, laydown) == ""
+
+    bad_fragment = ok_fragment.replace("PLATFORM.Name()", "PLATFORM.FakeMethod()")
+    assert "FakeMethod" in check_fragment(bad_fragment, laydown)

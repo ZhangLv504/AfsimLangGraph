@@ -30,6 +30,7 @@ class Selector(BaseModel):
 TriggerType = Literal[
     "on_start",
     "on_time",
+    "on_interval",
     "on_detect",
     "on_in_range",
     "on_track_received",
@@ -45,6 +46,7 @@ ActionOp = Literal[
     "hold_fire",
     "engage_target",
     "share_track",
+    "send_message",
     "maneuver_intercept",
     "maneuver_escort",
     "maneuver_evade",
@@ -63,6 +65,7 @@ class TriggerSpec(BaseModel):
     target: Selector | None = None
     range_km: float | None = Field(default=None, gt=0)
     time_sec: float | None = Field(default=None, ge=0)
+    interval_sec: float | None = Field(default=None, gt=0)
 
 
 class ActionSpec(BaseModel):
@@ -71,6 +74,7 @@ class ActionSpec(BaseModel):
     protect: Selector | None = None
     sensor: str | None = None
     weapon: str | None = None
+    message_type: str | None = None
     profile: Literal["low", "medium", "high"] | None = None
     altitude_m: float | None = None
     speed_mps: float | None = Field(default=None, gt=0)
@@ -229,7 +233,7 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
         key="cooperative_engagement",
         tier=3,
         aliases=("A射B导", "A 射 B 导", "协同制导", "协同接战", "协同交战", "中继制导", "CEC"),
-        requires_equipment=("radar", "comm", "aam"),
+        requires_equipment=("radar", "comm"),
         requires_comm=True,
         grounding_level="exact",
         approximation_note="A 机雷达保持关闭，B 机真实雷达持续跟踪并通过显式 uplink 更新导弹。",
@@ -238,6 +242,35 @@ TACTIC_MACROS: tuple[TacticMacro, ...] = (
             ActionSpec(op="hold_fire"),
             ActionSpec(op="engage_target", target=Selector(kind="trigger_target")),
         ),
+    ),
+    TacticMacro(
+        key="detect_and_report",
+        tier=2,
+        aliases=(
+            "发现目标后发送",
+            "发现后发送",
+            "一旦发现目标就向",
+            "航迹数大于 0 就向",
+            "收到目标航迹消息就向",
+            "仿真时间超过",
+        ),
+        requires_equipment=(),
+        requires_comm=True,
+        grounding_level="exact",
+        approximation_note="按触发条件由发信平台经 datalink 显式发送 WsfMessage 至指定接收方。",
+        verifier_kind="message_report",
+        actions=(ActionSpec(op="send_message", message_type="REPORT"),),
+    ),
+    TacticMacro(
+        key="periodic_report",
+        tier=2,
+        aliases=("定时发送", "周期发送", "定时上报", "周期通报"),
+        requires_equipment=(),
+        requires_comm=True,
+        grounding_level="exact",
+        approximation_note="按固定时间间隔经 datalink 周期发送 WsfMessage 至指定接收方。",
+        verifier_kind="message_report",
+        actions=(ActionSpec(op="send_message", message_type="STATUS_REPORT"),),
     ),
 )
 
@@ -264,6 +297,7 @@ TARGETED_ATTACK_RE = re.compile(
 COUNTERATTACK_RE = re.compile(
     r"(?:发现|探测)(?:到)?目标后[\s，,；;]*(?:再|立即|随即|实施|进行)*\s*"
     r"(?:反击|交战|迎击|开火)"
+    r"|见敌(?:即)?(?:开火|拦截|迎击)"
 )
 WINGMAN_COVER_RE = re.compile(
     r"(?:僚机掩护|由僚机[^。；;\n]{0,40}?掩护[^。；;\n]{0,40}?反击)"
@@ -273,8 +307,19 @@ DYNAMIC_SEAD_RE = re.compile(
     re.IGNORECASE,
 )
 COOPERATIVE_RE = re.compile(
-    r"A\s*射\s*B\s*导|协同制导|协同接战|协同交战|中继制导|\bCEC\b",
+    r"(?:A\s*射\s*B\s*导(?:\s*(?:协同制导|协同接战|协同交战))?"
+    r"|协同制导|协同接战|协同交战|中继制导|\bCEC\b)",
     re.IGNORECASE,
+)
+DETECT_REPORT_RE = re.compile(
+    r"(?:"
+    r"(?:一旦)?(?:发现|探测)(?:到)?[^，。；;\n]{0,24}?(?:后|就)"
+    r"|一旦(?:收到[^，。；;\n]{0,16}?航迹[^，。；;\n]{0,8}?|航迹数?\s*(?:大于|>)\s*0|仿真时间\s*(?:超过|大于|达到|>=|>)\s*\d+(?:\.\d+)?\s*(?:秒|s|分钟|min))"
+    r"\s*(?:就|立即|随即)?"
+    r")\s*向[^，。；;\n]{1,32}?(?:发送|通报)[^，。；;\n]{0,16}?(?:消息|航迹|告警|情报|摘要|引导|坐标|敌情|状态)"
+)
+PERIODIC_REPORT_RE = re.compile(
+    r"(?:每隔|每)\s*\d+(?:\.\d+)?\s*(?:秒|s|分钟|min)[^，。；;\n]{0,6}?向[^，。；;\n]{1,32}?(?:发送|通报)[^，。；;\n]{0,16}?(?:消息|航迹|告警|情报|摘要|引导|坐标|敌情|状态)"
 )
 CONTROLLED_TACTIC_REGEXES = (
     ("targeted_attack", TARGETED_ATTACK_RE),
@@ -282,6 +327,8 @@ CONTROLLED_TACTIC_REGEXES = (
     ("wingman_cover", WINGMAN_COVER_RE),
     ("dynamic_sead_jamming", DYNAMIC_SEAD_RE),
     ("cooperative_engagement", COOPERATIVE_RE),
+    ("detect_and_report", DETECT_REPORT_RE),
+    ("periodic_report", PERIODIC_REPORT_RE),
 )
 
 

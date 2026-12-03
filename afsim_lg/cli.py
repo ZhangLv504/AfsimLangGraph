@@ -34,6 +34,9 @@ def _laydown_summary(report: dict, explain: bool = False) -> dict:
     summary = {
         "run_id": report["run_id"],
         "status": report["status"],
+        "fail": report.get("fail", 0 if report.get("status") == "passed" else 1),
+        "fail_reason": report.get("fail_reason", ""),
+        "default_fallbacks": report.get("default_fallbacks", []),
         "run_dir": report["run_dir"],
         "parse_error": report["parse_error"],
         "platforms": len(report["laydown"]["platforms"]),

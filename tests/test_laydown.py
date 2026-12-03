@@ -713,7 +713,7 @@ def test_deploy_legacy_fallback_is_approximated_and_records_residual(tmp_path, m
 
     report = build.deploy(requirement, run_id="legacy-fallback", with_behavior=True)
 
-    assert report["status"] == "failed"
+    assert report["status"] == "approximated"
     assert report["mission"]["ok"] is True
     assert report["behavior"]["mode"] == "legacy"
     assert report["behavior"]["resolution"] == "approximated"
@@ -723,6 +723,7 @@ def test_deploy_legacy_fallback_is_approximated_and_records_residual(tmp_path, m
         item["category"] == "behavior_fallback" and item["status"] == "approximated"
         for item in report["capabilities"]["items"]
     )
+    assert any(w["name"] == "能力边界" for w in report["warnings"])
     assert report["attempts"] == 1
 
 
@@ -753,10 +754,27 @@ def test_deploy_controlled_residual_is_approximated_without_legacy(tmp_path, mon
 
     report = build.deploy(requirement, run_id="controlled-residual", with_behavior=True)
 
-    assert report["status"] == "failed"
+    assert report["status"] == "approximated"
     assert report["behavior"]["mode"] == "controlled"
     assert report["capabilities"]["approximated"] >= 1
     assert report["behavior_residual"]["unmapped"] >= 1
+    assert any(w["name"] == "能力边界" for w in report["warnings"])
+
+    def fake_bad_attempt(current, requirement, run_dir, with_behavior, *args, **kwargs):
+        return {
+            "files": {"main.txt": "platform red_fighter RED_AIR_F\n"},
+            "behavior": {"mode": "controlled", "rules": []},
+            "mission": {"ok": True, "errors": []},
+            "checks": [{"name": "行为时序", "ok": False, "detail": "偷跑"}],
+            "evidence": {},
+            "contract": build._contract_of(current),
+            "passed": False,
+        }
+
+    monkeypatch.setattr(build, "_attempt", fake_bad_attempt)
+    monkeypatch.setattr(build, "_repair_laydown", lambda *a, **kw: (None, "mocked", None))
+    bad_report = build.deploy(requirement, run_id="controlled-residual-fail", with_behavior=True)
+    assert bad_report["status"] == "failed"
 
 
 def test_relative_placement_uses_bearing_and_distance():
@@ -6177,3 +6195,124 @@ def test_explicit_heading_spec_expands_single_point_and_aligns_two_point_route_i
     before_three = three_pt_laydown.model_dump()
     geometry_rules._apply_explicit_heading_spec(three_pt_laydown, air_spec)
     assert three_pt_laydown.model_dump() == before_three
+
+
+def test_semantic_problem_allows_helicopter_atgm_and_non_prompt_curated_model():
+    """武装直升机挂反坦克导弹不强制地面 atgm 车；非 prompt 19 型允许由后置补全回填。"""
+    from afsim_lg.laydown import parse as parse_mod
+
+    heli_laydown = Laydown(
+        platforms=[
+            P(name="red_heli", side="red", role="helicopter", model="z10", domain="air", count=2, equipment=["eoir", "atgm"]),
+            P(name="blue_tank", side="blue", role="tank", model="m1a2", domain="ground", count=2, equipment=["gun"]),
+        ]
+    )
+    assert parse_mod._semantic_problem(
+        heli_laydown,
+        "红方 2 架直-10武装直升机搭载光电和反坦克导弹执行对地攻击，蓝方 2 辆 M1A2主战坦克部署，仿真 240 秒",
+    ) == ""
+
+    kj600_laydown = Laydown(
+        platforms=[
+            P(name="red_awacs", side="red", role="awacs", domain="air", count=1, equipment=["radar", "comm"]),
+            P(name="blue_awacs", side="blue", role="awacs", domain="air", model="e2d", count=1, equipment=["radar", "comm"]),
+        ]
+    )
+    assert parse_mod._semantic_problem(
+        kj600_laydown,
+        "我方 1 架空警-600在 23.8 度北 121.6 度东巡逻，敌方 1 架 E-2D 预警机警戒，仿真 300 秒",
+    ) == ""
+
+
+def test_p1_sar_sanitize_multi_anchor_geometry_and_j16d_dedup():
+    """#47 SAR->radar、#51/#53 多锚点与同阵营几何、#87 歼-16D 不重复生成战机。"""
+    from afsim_lg.acceptance.geometry_checks import _geometry_checks
+    from afsim_lg.laydown import parse as parse_mod
+    from afsim_lg.laydown.pipeline import run_pipeline
+    from afsim_lg.laydown.render import resolve_routes
+
+    # #47
+    sanitized = parse_mod._sanitize_payload(
+        {"platforms": [{"name": "blue_awacs", "side": "blue", "role": "awacs", "equipment": ["eoir", "sar"]}]}
+    )
+    assert sanitized["platforms"][0]["equipment"] == ["eoir", "radar"]
+
+    # #51
+    req51 = "红方 2 架战斗机在 30.0 度北 120.0 度东空域巡逻，红方 1 架预警机在其正北 80 公里处盘旋警戒，蓝方 2 架战斗机在红方战斗机正西 70 公里处向东接近，仿真 300 秒"
+    l51 = Laydown(
+        platforms=[
+            P(name="red_fighter", side="red", role="fighter", domain="air", count=2, route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)]),
+            P(name="blue_fighter", side="blue", role="fighter", domain="air", count=2, route=[W(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)]),
+            P(name="red_awacs", side="red", role="awacs", domain="air", count=1, relative={"anchor": "blue_fighter", "bearing_deg": 0, "distance_km": 80}, route=[W(lat=30.0, lon=120.0, alt_m=10000, speed_kts=350)]),
+        ]
+    )
+    s51 = _spec(req51)
+    run_pipeline(l51, s51)
+    g51 = _geometry_checks(s51, l51, resolve_routes(l51))
+    assert all(c["ok"] for c in g51), g51
+
+    # #53
+    req53 = "红方 1 个雷达站在 33.0 度北 119.0 度东部署，红方 1 辆红旗-16B 防空发射车在其正南 20 公里处警戒，红方 1 个电子对抗站在西南 35 公里处展开干扰，仿真 300 秒"
+    l53 = Laydown(
+        platforms=[
+            P(name="red_radar", side="red", role="radar_site", domain="ground", route=[W(lat=33.0, lon=119.0)]),
+            P(name="red_sam", side="red", role="sam_site", domain="ground", model="hq16b", route=[W(lat=33.0, lon=119.0)]),
+            P(name="red_ew", side="red", role="ew_station", domain="ground", route=[W(lat=33.0, lon=119.0)]),
+        ]
+    )
+    s53 = _spec(req53)
+    run_pipeline(l53, s53)
+    g53 = _geometry_checks(s53, l53, resolve_routes(l53))
+    assert all(c["ok"] for c in g53), g53
+
+    # #87 J-16D dedup
+    req87 = "蓝方 1 个电子对抗站在 31.0 度北 121.0 度东干扰，红方 2 架歼-16D 携带反辐射导弹从正西 38 公里外接近，仿真 300 秒"
+    l87 = Laydown(
+        platforms=[
+            P(name="blue_ew", side="blue", role="ew_station", domain="ground", route=[W(lat=31.0, lon=121.0)]),
+            P(name="red_fighter", side="red", role="fighter", domain="air", model="j16", count=2, route=[W(lat=31.0, lon=120.6, alt_m=6000, speed_kts=450)]),
+        ]
+    )
+    s87 = _spec(req87)
+    geometry_rules._complete_declared_units_spec(l87, s87)
+    assert len(l87.of_side("red")) == 1
+    assert l87.of_side("red")[0].role == "ew_aircraft"
+    assert l87.of_side("red")[0].model == "j16d"
+
+
+def test_p2_parse_fallback_completes_missing_comm_recipient_and_warns_excess_platforms():
+    """隐式指挥所由兜底补齐；超额多生平台在验收中记 warning。"""
+    from afsim_lg.acceptance.requirement_checks import _requirement_checks
+    from afsim_lg.laydown import parse as parse_mod
+
+    req98 = "红方 1 个观通站在 24.5 度北 118.8 度东岸基部署，每隔 45 秒向红方指挥所发送一次海面态势摘要，蓝方 1 艘 Type 071 船坞登陆舰航行，仿真 300 秒"
+    spec98 = _spec(req98)
+    incomplete = {
+        "platforms": [
+            {"name": "red_obs", "side": "red", "role": "observation_post", "domain": "ground", "count": 1, "commander": True, "route": [{"lat": 24.5, "lon": 118.8}]},
+            {"name": "blue_lpd", "side": "blue", "role": "amphibious", "domain": "surface", "count": 1, "commander": True, "route": [{"lat": 24.5, "lon": 119.2}]},
+        ]
+    }
+    class _Gateway:
+        def structured(self, *args, **kwargs):
+            return {
+                "platforms": [
+                    dict(item) for item in incomplete["platforms"]
+                ]
+            }
+
+    laydown98, err98 = parse_mod.parse_laydown(req98, gateway=_Gateway(), spec=spec98)
+    assert err98 == "", err98
+    assert any(p.side == "red" and p.role == "command_post" for p in laydown98.platforms)
+
+    req_excess = "红方 1 架预警机在 30 度北 120 度东巡逻，蓝方 1 架预警机警戒，仿真 300 秒"
+    spec_excess = _spec(req_excess)
+    laydown_excess = Laydown(
+        platforms=[
+            P(name="red_awacs", side="red", role="awacs", domain="air", count=1, route=[W(lat=30, lon=120)]),
+            P(name="red_extra", side="red", role="fighter", domain="air", count=1, route=[W(lat=30.1, lon=120)]),
+            P(name="blue_awacs", side="blue", role="awacs", domain="air", count=1, route=[W(lat=30, lon=121)]),
+        ]
+    )
+    rchecks = _requirement_checks(spec_excess, laydown_excess)
+    assert any(c["name"] == "平台数量" and c.get("severity") == "warning" for c in rchecks), rchecks

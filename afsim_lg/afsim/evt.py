@@ -443,11 +443,13 @@ def parse_evt(path: Path) -> EvtSummary:
                     summary.first_detected_sec = timestamp
                 summary.last_detected_sec = timestamp
             if len(summary.detect_attempts) < MAX_DETAILS:
+                sensor_match = SENSOR_RE.search(rest)
                 summary.detect_attempts.append(
                     {
                         "time": timestamp,
                         "actor": tokens[0],
                         "target": tokens[1],
+                        "sensor": sensor_match.group(1) if sensor_match else "",
                         "range_km": _metric(ATTEMPT_RANGE_RE, rest),
                         "snr_db": _metric(ATTEMPT_SNR_RE, rest),
                         "snr_j_db": _metric(ATTEMPT_SNR_J_RE, rest),

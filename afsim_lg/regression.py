@@ -259,6 +259,8 @@ def _run_laydown_case(case: dict, with_behavior: bool, run_dir: Path) -> dict:
     checks = report.get("checks", [])
     return {
         "status": report.get("status", "error"),
+        "fail": report.get("fail", 0 if report.get("status") == "passed" else 1),
+        "fail_reason": report.get("fail_reason", ""),
         "generations": 1,
         "evidence": report.get("evidence") or {},
         "capabilities": report.get("capabilities") or {},
@@ -283,6 +285,8 @@ def _run_blueprint_case(case: dict, run_dir: Path) -> dict:
     checks = report.get("checks", [])
     return {
         "status": report.get("status", "error"),
+        "fail": report.get("fail", 0 if report.get("status") == "passed" else 1),
+        "fail_reason": report.get("fail_reason", ""),
         "generations": 1,
         "evidence": report.get("evidence") or {},
         "capabilities": report.get("capabilities") or {},
@@ -352,7 +356,7 @@ def run_case(case: dict, max_attempts: int = 3) -> dict:
             if not check.get("ok") and check.get("name") not in {"能力边界", "能力边界（软拦）"}
         ]
         passed = (
-            outcome["status"] == "failed"
+            outcome["status"] in {"approximated", "failed"}
             and mission_ok
             and (outcome.get("capabilities") or {}).get("approximated", 0) > 0
             and not behavior_failures

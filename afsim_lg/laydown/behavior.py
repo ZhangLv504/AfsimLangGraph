@@ -180,7 +180,7 @@ def check_fragment(text: str, laydown: Laydown) -> str:
         {
             match.group(1)
             for match in PLATFORM_CALL_RE.finditer(text)
-            if match.group(1) not in PLATFORM_METHODS
+            if match.group(1) not in PLATFORM_METHODS and match.group(1) not in BASE_METHODS
         }
     )
     if unknown:

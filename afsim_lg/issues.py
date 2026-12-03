@@ -30,7 +30,7 @@ class RetryPolicy:
 
 _RULES: tuple[tuple[tuple[str, ...], str, str, RetryAction], ...] = (
     (("行为编译", "行为编译器"), "BEHAVIOR_COMPILER", "behaviors", "abort"),
-    (("行为目标", "行为时序", "行为开关机", "行为低空", "行为协同", "行为机动", "行为干扰", "行为残差"), "BEHAVIOR_CAUSALITY", "behaviors", "repair"),
+    (("行为目标", "行为时序", "行为开关机", "行为低空", "行为协同", "行为机动", "行为干扰", "行为残差", "行为通联"), "BEHAVIOR_CAUSALITY", "behaviors", "repair"),
     (("行为",), "BEHAVIOR_FRAGMENT", "behavior.txt", "skip"),
     (("能力边界",), "CAPABILITY_UNSUPPORTED", "capabilities.json", "abort"),
     (("渲染", "静态检查", "mission"), "RENDER_MISSION", "main.txt", "abort"),

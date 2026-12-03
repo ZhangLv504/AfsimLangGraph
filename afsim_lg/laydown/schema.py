@@ -588,6 +588,7 @@ class Laydown(BaseModel):
     areas: list[AreaSpec] = Field(default_factory=list)
     missions: list[MissionSpec] = Field(default_factory=list)
     auto_notes: list[str] = Field(default_factory=list)
+    default_fallbacks: list[str] = Field(default_factory=list)
     _decision_log: object | None = PrivateAttr(default=None)
 
     @model_validator(mode="before")
@@ -745,6 +746,16 @@ class Laydown(BaseModel):
     def has_equipment(self, side: str, item: str) -> bool:
         return any(item in p.equipment for p in self.of_side(side))
 
+    def record_default_fallback(self, reason: str) -> None:
+        """记录角色或角色默认配置兜底原因，并同步写入 auto_notes。"""
+        text = reason.strip()
+        if not text:
+            return
+        if text not in self.default_fallbacks:
+            self.default_fallbacks.append(text)
+        if text not in self.auto_notes:
+            self.auto_notes.append(text)
+
     def entity_summary(self) -> dict[str, int]:
         summary = {
             "groups": len(self.groups),
@@ -784,7 +795,7 @@ class Laydown(BaseModel):
         schema = copy.deepcopy(cls.model_json_schema())
         properties = schema["properties"]
         properties.pop("schema_version", None)
-        for name in ("groups", "networks", "areas", "missions"):
+        for name in ("groups", "networks", "areas", "missions", "default_fallbacks"):
             properties.pop(name, None)
         items = properties["platforms"]["items"]
         refs = [item["$ref"] for item in items.get("oneOf", []) if "$ref" in item]

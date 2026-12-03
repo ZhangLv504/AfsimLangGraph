@@ -311,7 +311,25 @@ def extract_relations(raw: str) -> list[RelationFact]:
         start = max((start for start, _ in spans if start <= match.start()), default=0)
         end = min((start for start, _ in spans if start > match.start()), default=len(raw))
         clause = raw[start:end]
-        role = role_at(raw, end)
+        # “蓝方 2 架战斗机在红方战斗机正西 70 公里处”里，“在/从/距”前是主语，
+        # “在/从/距”后紧邻的是参照锚点；若直接用 clause 末尾反查会误取锚点阵营
+        rel_in_clause = match.start() - start
+        prep_idx = max(
+            (clause.rfind(prep, 0, rel_in_clause) for prep in ("在", "从", "距")),
+            default=-1,
+        )
+        subj_end = start + prep_idx if prep_idx > 0 else end
+        subj_side = side_at(raw, subj_end) or side_at(raw, end)
+        subj_role = (
+            role_at(raw, subj_end) if prep_idx > 0 and role_at(raw, subj_end) else role_at(raw, end)
+        )
+        anchor_side = side_at(raw, match.start()) if prep_idx > 0 else None
+        anchor_role = role_at(raw, match.start()) if prep_idx > 0 else None
+        if anchor_side == subj_side and prep_idx <= 0:
+            anchor_side = None
+        if anchor_role == subj_role and prep_idx <= 0:
+            anchor_role = None
+        role = subj_role
         motion = relative_motion(clause)
         motion_position: int | None = None
         if motion:
@@ -349,15 +367,19 @@ def extract_relations(raw: str) -> list[RelationFact]:
                 relation="approach" if motion_kind in {"head_on", "pursuit"} or any(
                     word in clause for word in ("接近", "逼近", "来袭", "相向", "对飞")
                 ) else "separation",
-                subject_side=side_at(raw, end),
-                subject_role=role.key if role else None,
+                subject_side=subj_side,
+                subject_role=subj_role.key if subj_role else None,
+                anchor_side=anchor_side,
+                anchor_role=anchor_role.key if anchor_role else None,
                 bearing_deg=bearing,
                 distance_km=distance,
                 motion=motion_kind,
                 value={
                     "phrase": motion[0] if motion else None,
-                    "subject_side": side_at(raw, end),
-                    "subject_role": role.key if role else None,
+                    "subject_side": subj_side,
+                    "subject_role": subj_role.key if subj_role else None,
+                    "anchor_side": anchor_side,
+                    "anchor_role": anchor_role.key if anchor_role else None,
                     "bearing_deg": bearing,
                     "distance_km": distance,
                     "separation_target": True,

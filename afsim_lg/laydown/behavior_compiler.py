@@ -15,7 +15,9 @@ from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.tactics import (
     COOPERATIVE_RE as _COOPERATIVE_RE,
     COUNTERATTACK_RE as _COUNTERATTACK_RE,
+    DETECT_REPORT_RE as _DETECT_REPORT_RE,
     DYNAMIC_SEAD_RE as _DYNAMIC_SEAD_RE,
+    PERIODIC_REPORT_RE as _PERIODIC_REPORT_RE,
     TACTIC_MACROS,
     TACTIC_MACRO_BY_KEY,
     TARGETED_ATTACK_RE as _TARGETED_ATTACK_RE,
@@ -28,13 +30,22 @@ from afsim_lg.domain.tactics import (
     TriggerSpec,
     has_controlled_tactic,
 )
+from afsim_lg.laydown.platforms import MODELS, _alias_regex, model_by_key
+from afsim_lg.laydown.roles import ROLES, role_by_key
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 from afsim_lg.laydown.build_ir.common import default_fire_range_km
 from afsim_lg.ports.model import ModelGateway
 
 FIRE_EQUIPMENT = ("aam", "sam", "gun", "spaa", "atgm", "arm", "tbm")
 SUPPORTED_TRIGGERS = frozenset(
-    {"on_start", "on_time", "on_detect", "on_in_range", "on_track_received"}
+    {
+        "on_start",
+        "on_time",
+        "on_interval",
+        "on_detect",
+        "on_in_range",
+        "on_track_received",
+    }
 )
 SUPPORTED_ACTIONS = frozenset(
     {
@@ -44,6 +55,7 @@ SUPPORTED_ACTIONS = frozenset(
         "hold_fire",
         "engage_target",
         "share_track",
+        "send_message",
         "maneuver_intercept",
         "maneuver_escort",
         "jam_on",
@@ -79,7 +91,7 @@ class CompileResult:
 
 
 BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不解释。
-只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD、A射B导。
+只抽取明确战术：低空剖面、定向目标攻击、发现后反击、雷达电磁静默、僚机掩护、动态 SEAD、A射B导、发现后发送消息（detect_and_report）、定时/周期发送消息（periodic_report）。
 普通“攻击/交战/搜索”不是行为指令，不要凭空扩展。
 
 输出结构（尖括号内是占位符，必须替换成【用户原文】里的连续子串，禁止照抄本段示例）：
@@ -108,8 +120,8 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
 - actor 只能是 side/group/slot，且必须解析到下方清单里的真实实例。
 - group 必须给 platform_name；slot 必须给 platform_name 和 slot。
 - trigger_target / nearest_hostile 表示运行时从真实航迹选择敌方目标。
-- on_time 必须给 time_sec；on_in_range 不给 range_km 时由代码使用平台射程。
-- sensor_off/sensor_on 要明确 sensor；engage_target 的 weapon 可省略，由代码选已配置武器。
+- on_time 必须给 time_sec；on_interval 必须给 interval_sec（秒）；on_in_range 不给 range_km 时由代码使用平台射程。
+- sensor_off/sensor_on 要明确 sensor；engage_target 的 weapon 可省略，由代码选已配置武器；send_message 必须写 target（静态 group/slot/side）。
 - 低空剖面既可放 altitude_profiles，也可用 set_altitude_profile(profile="low")。
 - EMCON 规则用 initial_state=["emcon_radar_off"]，触发动作用 sensor_on(radar)。
 - wingman_cover 的 actor 必须绑定红方双机声明的 wingman 槽位，trigger 用 on_track_received，
@@ -134,12 +146,13 @@ _SIDE_NAMES = {value: key for key, value in _SIDE_WORDS.items()}
 _LOW_ALT_RE = re.compile(r"(超低空突防|低空突防|低空渗透|低空接近)")
 _EMCON_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达|EMCON)", re.IGNORECASE)
 _EMCON_TIME_RE = re.compile(
-    r"(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:后|之后).{0,8}(?:开启|打开|恢复).{0,4}(?:雷达|radar)",
+    r"(?:第|在|于)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:后|之后|时|时刻)?\s*.{0,10}"
+    r"(?:(?:开启|打开|恢复).{0,6}(?:雷达|radar)|开机)",
     re.IGNORECASE,
 )
 _EMCON_EXIT_RE = re.compile(
-    r"(?:\d+(?:\.\d+)?\s*(?:秒|s)|发现|探测|进入射程).{0,16}"
-    r"(?:后|之后).{0,10}(?:开启|打开|恢复|TurnOn)",
+    r"(?:第?\s*\d+(?:\.\d+)?\s*(?:秒|s)|发现|探测|进入射程).{0,16}"
+    r"(?:后|之后|时|时刻)?.{0,10}(?:开启|打开|恢复|开机|TurnOn)",
     re.IGNORECASE,
 )
 
@@ -157,6 +170,8 @@ _MACRO_QUOTE_PATTERNS = {
     "wingman_cover": _WINGMAN_COVER_RE,
     "dynamic_sead_jamming": _DYNAMIC_SEAD_RE,
     "cooperative_engagement": _COOPERATIVE_RE,
+    "detect_and_report": _DETECT_REPORT_RE,
+    "periodic_report": _PERIODIC_REPORT_RE,
 }
 _DURATION_QUOTE_RE = re.compile(
     r"(?:仿真|运行|想定|持续)(?:时长|时间)?\s*(?:为|是)?\s*"
@@ -218,6 +233,145 @@ def _target_selector(
                     kind="group", side=target_side, platform_name=platform.name
                 )
     return Selector(kind="nearest_hostile", side=target_side)
+
+
+_INTERVAL_RE = re.compile(
+    r"(?:每隔|每)\s*(\d+(?:\.\d+)?)\s*(秒|s|分钟|min)",
+    re.IGNORECASE,
+)
+_TIME_TRIGGER_RE = re.compile(
+    r"仿真时间\s*(?:超过|大于|达到|>=|>)\s*(\d+(?:\.\d+)?)\s*(秒|s|分钟|min)",
+    re.IGNORECASE,
+)
+_TRACK_RECEIVED_TRIGGER_RE = re.compile(r"收到[^，。；;\n]{0,16}?航迹")
+_REPORT_RECIPIENT_RE = re.compile(r"向([^，。；;\n]{1,32}?)(?:发送|通报)")
+_REPORT_MSG_TYPES: tuple[tuple[str, str], ...] = (
+    ("告警", "ALERT"),
+    ("引导", "GUIDANCE"),
+    ("情报", "INTEL"),
+    ("坐标", "TARGET_COORD"),
+    ("敌情", "ENEMY_REPORT"),
+    ("位置", "POS_REPORT"),
+    ("态势", "SITREP"),
+    ("摘要", "SITREP"),
+    ("航迹", "TRACK_REPORT"),
+)
+
+
+def _duration_seconds(value: str, unit: str) -> float:
+    amount = float(value)
+    return amount * 60.0 if unit.lower() in {"分钟", "min"} else amount
+
+
+def _infer_report_message_type(quote: str, *, default: str) -> str:
+    for keyword, msg_type in _REPORT_MSG_TYPES:
+        if keyword in quote:
+            return msg_type
+    return default
+
+
+def _match_platform_from_text(
+    text: str,
+    laydown: Laydown,
+    *,
+    side: str | None = None,
+    exclude: set[str] | None = None,
+) -> PlatformSpec | None:
+    """按车型别名与角色词表把片段解析为最具体的平台声明。"""
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    excluded = exclude or set()
+    explicit_side = side or _side_before(cleaned, len(cleaned))
+    pool = [
+        platform
+        for platform in laydown.platforms
+        if platform.name not in excluded
+        and (explicit_side is None or platform.side == explicit_side)
+    ]
+    if not pool:
+        return None
+
+    best: tuple[int, int, int, PlatformSpec] | None = None
+
+    def _consider(tier: int, regex: re.Pattern[str] | None, platform: PlatformSpec) -> None:
+        nonlocal best
+        if regex is None:
+            return
+        for match in regex.finditer(cleaned):
+            score = (tier, match.end() - match.start(), match.end())
+            if best is None or score > best[:3]:
+                best = (*score, platform)
+
+    for platform in pool:
+        model = model_by_key(platform.model)
+        if model is not None:
+            for alias in (model.label, *model.aliases):
+                _consider(3, _alias_regex(alias), platform)
+        plat_role = role_by_key(platform.role)
+        covered_roles = set(plat_role.covers) if plat_role is not None else set()
+        for role in ROLES:
+            if (
+                role.key == platform.role
+                or platform.role in role.covers
+                or role.key in covered_roles
+            ):
+                for alias in role.aliases:
+                    pattern = re.escape(alias)
+                    if alias.isascii():
+                        pattern = rf"(?<![A-Za-z0-9-]){pattern}(?![A-Za-z0-9-])"
+                    _consider(2, re.compile(pattern, re.IGNORECASE), platform)
+        if model is None and platform.role:
+            for candidate_model in MODELS:
+                if candidate_model.role != platform.role:
+                    continue
+                for alias in candidate_model.aliases:
+                    _consider(1, _alias_regex(alias), platform)
+    return best[3] if best is not None else None
+
+
+def _infer_report_actor(
+    requirement: str,
+    start: int,
+    laydown: Laydown,
+    recipient: PlatformSpec | None,
+) -> PlatformSpec | None:
+    """从当前子句前缀、前一子句及同阵营兜底推断通联发送方平台。"""
+    exclude = {recipient.name} if recipient is not None else set()
+    side = recipient.side if recipient is not None else _side_before(requirement, start)
+    clause_breaks = [
+        pos for pos in (requirement.rfind(sep, 0, start) for sep in "，,。；;\n") if pos >= 0
+    ]
+    prev_break = max(clause_breaks) if clause_breaks else -1
+    current_prefix = requirement[prev_break + 1 : start].strip()
+    if current_prefix:
+        actor = _match_platform_from_text(
+            current_prefix, laydown, side=side, exclude=exclude
+        ) or _match_platform_from_text(current_prefix, laydown, exclude=exclude)
+        if actor is not None:
+            return actor
+    if prev_break >= 0:
+        earlier_breaks = [
+            pos
+            for pos in (requirement.rfind(sep, 0, prev_break) for sep in "，,。；;\n")
+            if pos >= 0
+        ]
+        prev_start = max(earlier_breaks) + 1 if earlier_breaks else 0
+        prev_clause = requirement[prev_start:prev_break]
+        actor = _match_platform_from_text(
+            prev_clause, laydown, side=side, exclude=exclude
+        ) or _match_platform_from_text(prev_clause, laydown, exclude=exclude)
+        if actor is not None:
+            return actor
+    if side is not None:
+        candidates = [
+            platform
+            for platform in laydown.platforms
+            if platform.side == side and platform.name not in exclude
+        ]
+        if candidates:
+            return candidates[0]
+    return None
 
 
 def _fallback_payload(
@@ -417,22 +571,35 @@ def _fallback_payload(
             )
         )
 
+    seen_coop_pairs: set[tuple[str, str]] = set()
     for index, match in enumerate(_COOPERATIVE_RE.finditer(requirement), start=1):
         candidates = [
             platform
             for platform in laydown.platforms
-            if platform.domain == "air" and len(_instance_names(platform)) == 1
+            if platform.domain in {"air", "surface"} and len(_instance_names(platform)) == 1
         ]
         shooter = next(
-            (platform for platform in candidates if "aam" in platform.equipment),
-            next((platform for platform in candidates if platform.role == "fighter"), None),
-        )
-        if shooter is None:
-            continue
-        tracker = next(
             (
                 platform
                 for platform in candidates
+                if platform.domain == "air" and "aam" in platform.equipment
+            ),
+            next(
+                (
+                    platform
+                    for platform in candidates
+                    if "aam" in platform.equipment or "sam" in platform.equipment
+                ),
+                next((platform for platform in candidates if platform.role == "fighter"), None),
+            ),
+        )
+        if shooter is None:
+            continue
+        air_candidates = [platform for platform in candidates if platform.domain == "air"]
+        tracker = next(
+            (
+                platform
+                for platform in air_candidates
                 if platform.name != shooter.name
                 and platform.side == shooter.side
                 and platform.role == "awacs"
@@ -440,7 +607,7 @@ def _fallback_payload(
             next(
                 (
                     platform
-                    for platform in candidates
+                    for platform in air_candidates
                     if platform.name != shooter.name
                     and platform.side == shooter.side
                     and "radar" in platform.equipment
@@ -448,7 +615,7 @@ def _fallback_payload(
                 next(
                     (
                         platform
-                        for platform in candidates
+                        for platform in air_candidates
                         if platform.name != shooter.name
                         and platform.side == shooter.side
                     ),
@@ -456,8 +623,9 @@ def _fallback_payload(
                 ),
             ),
         )
-        if tracker is None:
+        if tracker is None or (shooter.name, tracker.name) in seen_coop_pairs:
             continue
+        seen_coop_pairs.add((shooter.name, tracker.name))
         rules.append(
             BehaviorRule(
                 id=f"cooperative_engagement_{index}",
@@ -471,6 +639,93 @@ def _fallback_payload(
                     ),
                 ),
                 macro_key="cooperative_engagement",
+                resolution="exact",
+            )
+        )
+
+    covered_report_spans: list[tuple[int, int]] = []
+    for index, match in enumerate(_PERIODIC_REPORT_RE.finditer(requirement), start=1):
+        quote = match.group(0)
+        interval_match = _INTERVAL_RE.search(quote)
+        recipient_match = _REPORT_RECIPIENT_RE.search(quote)
+        if interval_match is None or recipient_match is None:
+            continue
+        interval_sec = _duration_seconds(interval_match.group(1), interval_match.group(2))
+        recipient_text = recipient_match.group(1)
+        default_side = _side_before(requirement, match.start())
+        recipient = _match_platform_from_text(
+            recipient_text, laydown, side=_side_before(recipient_text, len(recipient_text)) or default_side
+        )
+        actor = _infer_report_actor(requirement, match.start(), laydown, recipient)
+        if actor is None or recipient is None or actor.name == recipient.name:
+            continue
+        covered_report_spans.append(match.span())
+        rules.append(
+            BehaviorRule(
+                id=f"periodic_report_{index}",
+                source_quote=quote,
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(type="on_interval", interval_sec=interval_sec),
+                actions=[
+                    ActionSpec(
+                        op="send_message",
+                        target=Selector(kind="group", platform_name=recipient.name),
+                        message_type=_infer_report_message_type(
+                            quote, default="STATUS_REPORT"
+                        ),
+                    )
+                ],
+                macro_key="periodic_report",
+                resolution="exact",
+            )
+        )
+
+    for index, match in enumerate(_DETECT_REPORT_RE.finditer(requirement), start=1):
+        start, end = match.span()
+        if any(s < end and start < e for s, e in covered_report_spans):
+            continue
+        quote = match.group(0)
+        recipient_match = _REPORT_RECIPIENT_RE.search(quote)
+        if recipient_match is None:
+            continue
+        recipient_text = recipient_match.group(1)
+        default_side = _side_before(requirement, start)
+        recipient = _match_platform_from_text(
+            recipient_text, laydown, side=_side_before(recipient_text, len(recipient_text)) or default_side
+        )
+        actor = _infer_report_actor(requirement, start, laydown, recipient)
+        if actor is None or recipient is None or actor.name == recipient.name:
+            continue
+        time_match = _TIME_TRIGGER_RE.search(quote)
+        if time_match is not None:
+            trigger = TriggerSpec(
+                type="on_time",
+                time_sec=_duration_seconds(time_match.group(1), time_match.group(2)),
+            )
+        elif _TRACK_RECEIVED_TRIGGER_RE.search(quote):
+            trigger = TriggerSpec(
+                type="on_track_received",
+                target=Selector(kind="nearest_hostile", side=_opposite_side(actor.side)),
+            )
+        else:
+            trigger = TriggerSpec(
+                type="on_detect",
+                target=Selector(kind="nearest_hostile", side=_opposite_side(actor.side)),
+            )
+        rules.append(
+            BehaviorRule(
+                id=f"detect_and_report_{index}",
+                source_quote=quote,
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=trigger,
+                actions=[
+                    ActionSpec(
+                        op="send_message",
+                        target=Selector(kind="group", platform_name=recipient.name),
+                        message_type=_infer_report_message_type(quote, default="REPORT"),
+                    )
+                ],
+                macro_key="detect_and_report",
                 resolution="exact",
             )
         )
@@ -703,6 +958,8 @@ def _payload_problem(
                 )
             if rule.trigger.type == "on_time" and rule.trigger.time_sec is None:
                 raise ValueError(f"{rule.id}: on_time 缺少 time_sec")
+            if rule.trigger.type == "on_interval" and rule.trigger.interval_sec is None:
+                raise ValueError(f"{rule.id}: on_interval 缺少 interval_sec")
             if (
                 rule.macro_key == "emcon_ingress"
                 or "emcon_radar_off" in rule.initial_state
@@ -739,10 +996,30 @@ def _payload_problem(
                 by_instance = _declaration_map(laydown)
                 shooter = by_instance[actors[0]]
                 tracker = by_instance[observers[0]]
-                if shooter.side != tracker.side or shooter.domain != "air" or tracker.domain != "air":
-                    raise ValueError(f"{rule.id}: shooter/tracker 必须同阵营且均为空中平台")
+                if shooter.side != tracker.side or shooter.domain not in {"air", "surface"} or tracker.domain != "air":
+                    raise ValueError(f"{rule.id}: shooter 必须为同阵营空中/水面平台，tracker 必须为空中平台")
             for action in rule.actions:
-                if action.target is not None:
+                if action.op == "send_message":
+                    if action.target is None:
+                        raise ValueError(f"{rule.id}: send_message 缺少接收方 target")
+                    _validate_selector(
+                        action.target,
+                        laydown,
+                        actor_names=actor_set,
+                        allow_dynamic=False,
+                    )
+                    recipients = [
+                        name
+                        for name in _resolve_selector(
+                            action.target, laydown, actor_names=actor_set
+                        )
+                        if name not in actor_set
+                    ]
+                    if not recipients:
+                        raise ValueError(
+                            f"{rule.id}: send_message 接收方必须包含至少一个非自身实例"
+                        )
+                elif action.target is not None:
                     _validate_selector(
                         action.target, laydown, actor_names=actor_set
                     )
@@ -845,18 +1122,42 @@ def apply_behavior_payload(
             platform.member_roles = ["leader", "wingman"]
 
     for rule in payload.behaviors:
+        actions = _expanded_actions(rule)
+        actor_decls = _actor_declarations(rule, laydown)
+        if any(action.op == "send_message" for action in actions):
+            for platform in actor_decls:
+                if "comm" not in platform.equipment:
+                    platform.equipment.append("comm")
+            actor_set = set(_actor_names(rule.actor, laydown))
+            for action in actions:
+                if action.op == "send_message" and action.target is not None:
+                    for recipient in _selector_declarations(
+                        action.target, laydown, actor_names=actor_set
+                    ):
+                        if "comm" not in recipient.equipment:
+                            recipient.equipment.append("comm")
+        if rule.trigger.type == "on_track_received":
+            actor_sides = {platform.side for platform in actor_decls}
+            for platform in laydown.platforms:
+                if (
+                    platform.side in actor_sides
+                    and {"radar", "esm", "eoir"} & set(platform.equipment)
+                    and "comm" not in platform.equipment
+                ):
+                    platform.equipment.append("comm")
         if rule.macro_key is None:
             continue
         macro = next((item for item in TACTIC_MACROS if item.key == rule.macro_key), None)
         if macro is None:
             continue
-        for platform in _actor_declarations(rule, laydown):
+        for platform in actor_decls:
             if macro.requires_comm and "comm" not in platform.equipment:
                 platform.equipment.append("comm")
             if macro.key == "dynamic_sead_jamming" and "esm" not in platform.equipment:
                 platform.equipment.append("esm")
             if macro.key == "cooperative_engagement":
-                for item in macro.requires_equipment:
+                weapon_item = "sam" if platform.domain == "surface" else "aam"
+                for item in (*macro.requires_equipment, weapon_item):
                     if item not in platform.equipment:
                         platform.equipment.append(item)
                 if rule.trigger.observer is not None:
@@ -943,6 +1244,14 @@ def behavior_controls(laydown: Laydown) -> BehaviorControls:
             controls.skip_shooter.update(names)
         if track_driven:
             controls.reports_side.update(names)
+            if rule.trigger.type == "on_track_received":
+                actor_sides = {platform.side for platform in declarations}
+                controls.reports_side.update(
+                    platform.name
+                    for platform in laydown.platforms
+                    if platform.side in actor_sides
+                    and {"radar", "esm", "eoir"} & set(platform.equipment)
+                )
         if any(action.op == "jam_on" for action in actions):
             controls.skip_static_jammer.update(names)
         initial_radar_off = _rule_initially_radar_off(rule, actions)
@@ -1062,6 +1371,52 @@ def _sensor_lines(action: ActionSpec, indent: str) -> list[str]:
     ]
 
 
+def _send_message_lines(
+    action: ActionSpec,
+    laydown: Laydown,
+    actor_instance: str,
+    indent: str,
+) -> list[str]:
+    if action.target is None:
+        return []
+    recipients = [
+        name
+        for name in _resolve_selector(
+            action.target, laydown, actor_names={actor_instance}
+        )
+        if name != actor_instance
+    ]
+    if not recipients:
+        return []
+    raw_type = action.message_type or "REPORT"
+    msg_type = re.sub(r"[^A-Za-z0-9_]+", "_", raw_type).strip("_") or "REPORT"
+    lines = [
+        f'{indent}WsfComm tx = PLATFORM.Comm("datalink");',
+        f"{indent}if (tx.IsValid())",
+        f"{indent}{{",
+    ]
+    inner = indent + "   "
+    for idx, rx_name in enumerate(recipients):
+        lines.extend(
+            [
+                f'{inner}WsfPlatform rxPlat_{idx} = WsfSimulation.FindPlatform("{rx_name}");',
+                f"{inner}if (rxPlat_{idx}.IsValid())",
+                f"{inner}{{",
+                f'{inner}   WsfComm rx_{idx} = rxPlat_{idx}.Comm("datalink");',
+                f"{inner}   if (rx_{idx}.IsValid())",
+                f"{inner}   {{",
+                f"{inner}      WsfMessage msg_{idx} = WsfMessage();",
+                f'{inner}      msg_{idx}.SetType("{msg_type}");',
+                f"{inner}      tx.SendMessage(msg_{idx}, rx_{idx});",
+                f'{inner}      writeln("REPORT_SENT ", TIME_NOW, " from=", PLATFORM.Name(), " to={rx_name} type={msg_type}");',
+                f"{inner}   }}",
+                f"{inner}}}",
+            ]
+        )
+    lines.append(f"{indent}}}")
+    return lines
+
+
 def _jam_bandwidth(action: ActionSpec) -> tuple[float, str]:
     if action.bandwidth_mhz is not None:
         return action.bandwidth_mhz, "手动配置"
@@ -1154,6 +1509,16 @@ def _trigger_lines(
 ) -> list[str]:
     """把 IR 触发器映射为 WSF_SCRIPT_PROCESSOR 的 on_update 条件。"""
     trigger = rule.trigger
+    if trigger.type == "on_interval":
+        interval = trigger.interval_sec or 30.0
+        lines = [
+            f"{indent}if (TIME_NOW >= next_report)",
+            f"{indent}{{",
+            f"{indent}   next_report = TIME_NOW + {interval:g};",
+            *once_lines,
+            f"{indent}}}",
+        ]
+        return lines
     lines = [f"{indent}if (!triggered)", f"{indent}{{"]
     inner = indent + "   "
     if trigger.type == "on_start":
@@ -1168,7 +1533,14 @@ def _trigger_lines(
     else:
         target = trigger.target or Selector(kind="trigger_target")
         condition = _target_condition(target, laydown, actor_names)
-        track_list = _observer_track_list(rule, laydown, actor_instance)
+        if trigger.type == "on_track_received":
+            condition = f"({condition}) && trk.OriginatorName() != PLATFORM.Name()"
+        track_list = _observer_track_list(
+            rule,
+            laydown,
+            actor_instance,
+            raw=(trigger.type == "on_track_received" and rule.trigger.observer is None),
+        )
         range_m = _range_km(rule, _declaration_map(laydown)[actor_instance]) * 1000.0
         predicate_range = range_m if trigger.type == "on_in_range" else None
         lines.append(f"{inner}bool trigger_matched = false;")
@@ -1317,6 +1689,10 @@ def _rule_block(
                     rule, action, laydown, actor_instance, actor_names
                 )
             )
+        elif action.op == "send_message":
+            once_lines.extend(
+                _send_message_lines(action, laydown, actor_instance, "         ")
+            )
         elif action.op == "jam_on":
             continue
         elif action.op in {"sensor_off", "sensor_on"}:
@@ -1336,11 +1712,13 @@ def _rule_block(
                 once_lines.extend(_sensor_lines(action, "         "))
                 skipped_initial_off = True
 
-    variables = (
-        ["         bool jamming_started = false;"]
-        if jam_actions
-        else ["         bool triggered = false;"]
-    )
+    if jam_actions:
+        variables = ["         bool jamming_started = false;"]
+    elif rule.trigger.type == "on_interval":
+        interval = rule.trigger.interval_sec or 30.0
+        variables = [f"         double next_report = {interval:g};"]
+    else:
+        variables = ["         bool triggered = false;"]
     for index, action in engage_actions:
         variables.extend(
             [
@@ -1484,11 +1862,13 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
     actor_set = set(actor_names)
     if rule.trigger.type not in SUPPORTED_TRIGGERS:
         problems.append(
-            f"{prefix}: unsupported trigger {rule.trigger.type!r}；S46-3 只支持 "
-            "on_start/on_time/on_detect/on_in_range/on_track_received"
+            f"{prefix}: unsupported trigger {rule.trigger.type!r}；当前只支持 "
+            "on_start/on_time/on_interval/on_detect/on_in_range/on_track_received"
         )
     if rule.trigger.type == "on_time" and rule.trigger.time_sec is None:
         problems.append(f"{prefix}: on_time 缺少 time_sec")
+    if rule.trigger.type == "on_interval" and rule.trigger.interval_sec is None:
+        problems.append(f"{prefix}: on_interval 缺少 interval_sec")
     if rule.trigger.observer is not None:
         try:
             _validate_selector(
@@ -1543,9 +1923,10 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
                     raise ValueError("需要唯一且不同的 shooter/tracker")
                 shooter = _declaration_map(laydown)[actor]
                 tracker = _declaration_map(laydown)[observers[0]]
-                if shooter.side != tracker.side or shooter.domain != "air" or tracker.domain != "air":
-                    raise ValueError("shooter/tracker 必须同阵营且均为空中平台")
-                _weapon_for(shooter, ActionSpec(op="engage_target", weapon="aam"))
+                if shooter.side != tracker.side or shooter.domain not in {"air", "surface"} or tracker.domain != "air":
+                    raise ValueError("shooter 必须为同阵营空中/水面平台，tracker 必须为空中平台")
+                coop_weapon = "sam" if shooter.domain == "surface" and "sam" in shooter.equipment else "aam"
+                _weapon_for(shooter, ActionSpec(op="engage_target", weapon=coop_weapon))
             except ValueError as exc:
                 problems.append(f"{prefix}: cooperative_engagement {exc}")
         if rule.resolution != "exact":
@@ -1567,10 +1948,44 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
     for action in actions:
         if action.op not in SUPPORTED_ACTIONS:
             problems.append(
-                f"{prefix}: unsupported action {action.op!r}；S46-3 只支持 "
+                f"{prefix}: unsupported action {action.op!r}；当前只支持 "
                 "set_altitude_profile/sensor_off/sensor_on/hold_fire/engage_target/"
-                "share_track/maneuver_intercept/maneuver_escort/jam_on"
+                "share_track/send_message/maneuver_intercept/maneuver_escort/jam_on"
             )
+            continue
+        if action.op == "send_message":
+            if action.target is None:
+                problems.append(f"{prefix}: send_message 缺少接收方 target")
+            else:
+                try:
+                    _validate_selector(
+                        action.target, laydown, actor_names=actor_set, allow_dynamic=False
+                    )
+                    recipients = [
+                        name
+                        for name in _resolve_selector(
+                            action.target, laydown, actor_names=actor_set
+                        )
+                        if name not in actor_set
+                    ]
+                    if not recipients:
+                        problems.append(
+                            f"{prefix}: send_message 接收方必须包含至少一个非自身实例"
+                        )
+                    for platform in _actor_declarations(rule, laydown):
+                        if "comm" not in platform.equipment:
+                            problems.append(
+                                f"{prefix}: {platform.name} 缺少 send_message 所需 comm"
+                            )
+                    for recipient in _selector_declarations(
+                        action.target, laydown, actor_names=actor_set
+                    ):
+                        if "comm" not in recipient.equipment:
+                            problems.append(
+                                f"{prefix}: 接收方 {recipient.name} 缺少 send_message 所需 comm"
+                            )
+                except ValueError as exc:
+                    problems.append(f"{prefix}: send_message {exc}")
             continue
         if action.op in {"sensor_off", "sensor_on"}:
             sensor = action.sensor or "radar"
@@ -1646,9 +2061,15 @@ def _cooperative_pair(rule: BehaviorRule, laydown: Laydown) -> tuple[str, str]:
 
 def _cooperative_blocks(rule: BehaviorRule, laydown: Laydown) -> list[str]:
     shooter, tracker = _cooperative_pair(rule, laydown)
+    shooter_decl = _declaration_map(laydown)[shooter]
+    coop_weapon = (
+        "sam"
+        if shooter_decl.domain == "surface" and "sam" in shooter_decl.equipment
+        else "aam"
+    )
     target = _effective_target(rule, rule.actions[-1])
     condition = _target_condition(target, laydown, {shooter})
-    range_m = _range_km(rule, _declaration_map(laydown)[shooter]) * 1000.0
+    range_m = _range_km(rule, shooter_decl) * 1000.0
     shooter_block = "\n".join(
         [
             f"edit platform {shooter}",
@@ -1669,7 +2090,7 @@ def _cooperative_blocks(rule: BehaviorRule, laydown: Laydown) -> list[str]:
             '               string target_type = trk.TargetType();',
             f"               if (({condition}) && PLATFORM.SlantRangeTo(trk) <= {range_m:g})",
             "               {",
-            '                  WsfWeapon wpn = PLATFORM.Weapon("aam");',
+            f'                  WsfWeapon wpn = PLATFORM.Weapon("{coop_weapon}");',
             "                  if (wpn.IsValid())",
             "                  {",
             "                     wpn.CueToTarget(trk);",

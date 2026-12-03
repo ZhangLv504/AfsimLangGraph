@@ -63,7 +63,21 @@ def _indirect_checks(laydown: Laydown, evidence: dict) -> list[dict]:
         for platform in laydown.platforms
     ):
         return []
-    flights = evidence.get("indirect_flights") or []
+    by_actor = evidence.get("indirect_flights_by_actor")
+    if isinstance(by_actor, dict):
+        indirect_actors = {
+            name
+            for platform in laydown.platforms
+            if {"artillery", "rocket", "mortar"} & set(platform.equipment)
+            for name in instance_names(platform)
+        }
+        flights = [
+            flight
+            for actor in sorted(indirect_actors)
+            for flight in (by_actor.get(actor) or [])
+        ]
+    else:
+        flights = evidence.get("indirect_flights") or []
     if not flights:
         return []
     return [
@@ -90,7 +104,21 @@ def _tbm_checks(laydown: Laydown, evidence: dict) -> list[dict]:
     """
     if not any("tbm" in platform.equipment for platform in laydown.platforms):
         return []
-    flights = evidence.get("indirect_flights") or []
+    by_actor = evidence.get("indirect_flights_by_actor")
+    if isinstance(by_actor, dict):
+        indirect_actors = {
+            name
+            for platform in laydown.platforms
+            if {"artillery", "rocket", "mortar"} & set(platform.equipment)
+            for name in instance_names(platform)
+        }
+        flights = [
+            flight
+            for actor in sorted(indirect_actors)
+            for flight in (by_actor.get(actor) or [])
+        ]
+    else:
+        flights = evidence.get("indirect_flights") or []
     if not flights:
         return []
     return [
@@ -117,7 +145,21 @@ def _ground_fire_checks(laydown: Laydown, evidence: dict) -> list[dict]:
     Returns:
         检查项列表（0–2 项）。
     """
-    flights = evidence.get("indirect_flights") or []
+    by_actor = evidence.get("indirect_flights_by_actor")
+    if isinstance(by_actor, dict):
+        indirect_actors = {
+            name
+            for platform in laydown.platforms
+            if {"artillery", "rocket", "mortar"} & set(platform.equipment)
+            for name in instance_names(platform)
+        }
+        flights = [
+            flight
+            for actor in sorted(indirect_actors)
+            for flight in (by_actor.get(actor) or [])
+        ]
+    else:
+        flights = evidence.get("indirect_flights") or []
     if not flights:
         return []
     checks: list[dict] = []
@@ -409,15 +451,31 @@ def _function_checks(
                 }
             )
     if engaging and any(laydown.has_equipment(side, "jammer") for side in sides):
-        jammings = evidence.get("jammings") or 0
-        checks.append(
-            {
-                "name": "干扰发射",
-                "ok": jammings > 0,
-                "detail": f"干扰尝试 {jammings} 次，最大 J/S "
-                f"{evidence.get('max_jammer_js_db', 0.0):g} dB",
-            }
+        has_enemy_radar = any(
+            laydown.has_equipment(other, "radar")
+            for side in sides
+            if laydown.has_equipment(side, "jammer")
+            for other in sides
+            if other != side
         )
+        if not has_enemy_radar:
+            checks.append(
+                {
+                    "name": "干扰挂载",
+                    "ok": True,
+                    "detail": "敌方没有雷达接收机，干扰机只验挂载、不要求干扰尝试",
+                }
+            )
+        else:
+            jammings = evidence.get("jammings") or 0
+            checks.append(
+                {
+                    "name": "干扰发射",
+                    "ok": jammings > 0,
+                    "detail": f"干扰尝试 {jammings} 次，最大 J/S "
+                    f"{evidence.get('max_jammer_js_db', 0.0):g} dB",
+                }
+            )
     checks += _indirect_checks(laydown, evidence)
     checks += _tbm_checks(laydown, evidence)
     checks += _ground_fire_checks(laydown, evidence)
@@ -536,10 +594,21 @@ CHAIN_REPORT_WORDS = ("通信", "数据链", "组网", "上报", "共享", "协�
 SENSOR_ITEMS = frozenset({"radar", "eoir", "esm"})
 
 
+_COMM_FACILITY_WORDS = ("通信枢纽", "通信中心", "通信站")
+
+
+def _mask_comm_facilities(requirement: str) -> str:
+    """等长屏蔽平台角色设施名，避免“通信枢纽”误触发组网词“通信”。"""
+    masked = requirement
+    for word in _COMM_FACILITY_WORDS:
+        masked = masked.replace(word, " " * len(word))
+    return masked
+
+
 def _c2_sides(requirement: str) -> set[str]:
     """需求里点名要求组网/通信的那几方。
 
-    “指挥所/指挥车”是平台角色而不是组网要求，所以判据只看
+    “指挥所/指挥车/通信枢纽”是平台角色而不是组网要求，所以判据只看
     `CHAIN_REPORT_WORDS`；取该词所在小句的阵营。
 
     Args:
@@ -548,11 +617,12 @@ def _c2_sides(requirement: str) -> set[str]:
     Returns:
         需要验链的阵营集合；需求没提组网时为空。
     """
+    masked = _mask_comm_facilities(requirement)
     sides: set[str] = set()
     for word in CHAIN_REPORT_WORDS:
         start = 0
-        while (index := requirement.find(word, start)) >= 0:
-            side = _side_before(requirement, index)
+        while (index := masked.find(word, start)) >= 0:
+            side = _side_before(masked, index)
             if side:
                 sides.add(side)
             start = index + len(word)
@@ -619,7 +689,7 @@ def _chain_checks(
     Returns:
         每个需要验链的阵营一条检查项。
     """
-    if not any(word in requirement for word in CHAIN_REPORT_WORDS):
+    if not any(word in _mask_comm_facilities(requirement) for word in CHAIN_REPORT_WORDS):
         return []
     # 只验“需求让它组网的那一方”：另一方的航迹本来就不需要上报，
     # 拿它判失败等于凭空加要求（实测开局把蓝方也一起判了）
@@ -638,6 +708,10 @@ def _chain_checks(
         sensors = [p for p in members if SENSOR_ITEMS & set(p.equipment)]
         comms = [p for p in members if "comm" in p.equipment or p.commander]
         if not sensors or not comms:
+            continue
+        if all(p.role in {"command_post", "comm_hub"} for p in sensors) and all(
+            p.domain == "ground" for p in laydown.platforms if p.side != side
+        ):
             continue
         nearest = _nearest_enemy_km(laydown, side, routes)
         # 没有对端或对端在探测范围外时，探测为 0 是几何结果，不是链路问题

@@ -491,6 +491,18 @@ def _build_units(
         else:
             role_word, model_key = _role_words(quote, item.role_key)
         count = _direct_count(quote, item.role_key)
+        if (
+            count is None
+            and item.role_key in {
+                "command_post", "radar_site", "ew_station", "comm_hub",
+                "observation_post", "carrier", "destroyer", "awacs",
+            }
+            and re.search(
+                rf"向\s*(?:红方|蓝方|我方|敌方|绿方|白方)?\s*{re.escape(quote)}[^，。；;\n]{{0,12}}(?:发送|通报)",
+                requirement,
+            )
+        ):
+            count = 1
         per_unit = _per_unit(quote, item.role_key)
         sides = _sides(requirement, quote, start, end, allow_adjacent=allow_adjacent)
         if not sides:
@@ -692,7 +704,8 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
                 candidate[3] == previous[3]
                 and 0 <= candidate[0] - previous[1] <= 2
                 and not _mentioned_roles(gap)
-                and not re.search(r"\d", gap)
+                and not re.search(r"[和与及、,，\d]", gap)
+                and not _COUNT_RE.match(candidate[4])
             ):
                 continue
         merged.append(candidate)

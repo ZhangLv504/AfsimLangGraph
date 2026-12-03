@@ -32,14 +32,6 @@ _UNSUPPORTED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "交会对接/在轨编队不在当前目录，当前只支持单星轨道与一次切向变轨",
     ),
     (
-        re.compile(
-            r"(?:驱逐舰|舰艇|军舰|潜艇).{0,24}(?:A\s*射\s*B\s*导|协同制导|协同接战|协同交战|中继制导|CEC)",
-            re.IGNORECASE,
-        ),
-        "cooperative_engagement_domain",
-        "当前 A射B导 生产闭环只支持空中 shooter/tracker 与 aam；水面/水下协同制导未实现",
-    ),
-    (
         re.compile(r"(箔条|红外诱饵|有源诱饵)"),
         "countermeasure",
         "当前装备目录不含箔条/诱饵弹等消耗性对抗器材",
@@ -151,12 +143,14 @@ _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
 
 _IADS_WORD_RE = re.compile(r"\bIADS\b", re.IGNORECASE)
 _IADS_IFF_RE = re.compile(r"(友方|友军|中立|敌我识别|\bIFF\b|未知目标)", re.IGNORECASE)
-_IADS_MULTI_TARGET_RE = re.compile(r"(多目标|多个目标|同时拦截|分批拦截|多批目标)")
+_IADS_MULTI_TARGET_RE = re.compile(
+    r"(多目标|多个目标|同时拦截|分批拦截|多批目标|分\s*(?:\d+|[两二三四五六七八九十])\s*批)"
+)
 
 _EMCON_BOUNDARY_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达)")
 _EMCON_EXIT_RE = re.compile(
-    r"(?:\d+(?:\.\d+)?\s*(?:秒|s)|发现|探测|进入射程).{0,16}"
-    r"(?:后|之后).{0,10}(?:开启|打开|恢复|TurnOn)",
+    r"(?:第?\s*\d+(?:\.\d+)?\s*(?:秒|s)|发现|探测|进入射程).{0,16}"
+    r"(?:后|之后|时|时刻)?.{0,10}(?:开启|打开|恢复|开机|TurnOn)",
     re.IGNORECASE,
 )
 _ARTILLERY_WORDS = re.compile(
@@ -177,7 +171,10 @@ _TLE_LINE = re.compile(r"^\s*1 [0-9]{5}[A-Z].{20,}\s*$", re.MULTILINE)
 _ELLIPSE_WORDS = re.compile(r"(椭圆轨道|大椭圆)")
 _ELLIPSE_PARAMS = re.compile(r"(近地点|远地点|偏心率)")
 _BURN_WORDS = re.compile(r"(变轨|轨道机动|机动转移)")
-_BURN_PARAMS = re.compile(r"(速度增量|Δv|delta[-_ ]?v)", re.IGNORECASE)
+_BURN_PARAMS = re.compile(
+    r"(?:速度增量|Δv|delta[-_ ]?v|(?:加速|减速|切向)?变轨[^，。；;\n]{0,8}?\d+(?:\.\d+)?\s*(?:米每秒|米/秒|m/s))",
+    re.IGNORECASE,
+)
 _ORG_LEVEL_WORDS = re.compile(
     r"(合成营|合成旅|装甲营|炮兵营|火炮营|导弹营|防空营|工兵营|通信营|"
     r"保障营|保障分队|指挥所群)"
@@ -473,9 +470,35 @@ def _emcon_flags(raw: str) -> list[CapabilityFlagFact]:
     ]
 
 
+_AIR_COOP_TRACKER_RE = re.compile(
+    r"(预警机|空警|战斗机|侦察机|无人机|awacs|e-?2d|e-?3g|kj-?\d+)",
+    re.IGNORECASE,
+)
+
+
+def _cooperative_domain_flags(raw: str) -> list[CapabilityFlagFact]:
+    pattern = re.compile(
+        r"(?:驱逐舰|舰艇|军舰|潜艇).{0,24}(?:A\s*射\s*B\s*导|协同制导|协同接战|协同交战|中继制导|CEC)",
+        re.IGNORECASE,
+    )
+    match = pattern.search(raw)
+    if match is None or _AIR_COOP_TRACKER_RE.search(raw):
+        return []
+    return [
+        _flag(
+            raw,
+            "unsupported",
+            "cooperative_engagement_domain",
+            "当前 A射B导 生产闭环只支持空中/海空协同（需空中跟踪平台）；纯水面/水下协同制导未实现",
+            match.span(),
+        )
+    ]
+
+
 def extract_capability_flags(raw: str) -> list[CapabilityFlagFact]:
     """抽取能力边界事实；硬拦、软拦与 AFSIM 侧证据由消费层映射。"""
     flags = _regex_flags(raw, _UNSUPPORTED_RULES, "unsupported")
+    flags.extend(_cooperative_domain_flags(raw))
     flags.extend(_range_flags(raw))
     flags.extend(_orbit_flags(raw))
     flags.extend(_organization_flags(raw))

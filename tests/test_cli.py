@@ -58,3 +58,28 @@ def test_laydown_summary_exposes_purity_when_enabled(tmp_path):
     summary = _laydown_summary(report)
 
     assert summary["purity"] == purity
+
+
+def test_laydown_summary_exposes_fail_and_default_fallbacks(tmp_path):
+    report = {
+        "run_id": "cli-fallback",
+        "status": "passed",
+        "fail": -1,
+        "fail_reason": "red_x 角色未知，已使用 default_air",
+        "default_fallbacks": ["red_x 角色未知，已使用 default_air"],
+        "run_dir": str(tmp_path),
+        "parse_error": "",
+        "laydown": {"platforms": []},
+        "behavior": {},
+        "behavior_residual": {"clauses": [], "unmapped": 0},
+        "mission": {"ok": True},
+        "checks": [],
+        "evidence": {},
+        "capabilities": {},
+    }
+
+    summary = _laydown_summary(report)
+
+    assert summary["fail"] == -1
+    assert "default_air" in summary["fail_reason"]
+    assert len(summary["default_fallbacks"]) == 1

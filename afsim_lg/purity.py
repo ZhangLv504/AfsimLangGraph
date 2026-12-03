@@ -129,6 +129,13 @@ def audit(
                 "unsupported_capability", f"{item.text}（{item.reason}）"
             )
         )
+    for reason in getattr(laydown, "default_fallbacks", []) or []:
+        violations.append(PurityViolation("default_fallback", str(reason)))
+    for item in attempt.get("checks") or []:
+        if item.get("fallback") and item.get("detail"):
+            violations.append(
+                PurityViolation("default_fallback", str(item["detail"]))
+            )
     return _dedupe(violations)
 
 

@@ -414,6 +414,12 @@ def _complete_declared_units_core(
     """按已抽取单位与坐标补齐声明，legacy 与 Spec 共用应用核心。"""
     if not units:
         return
+    declared_roles_on_side: dict[str, set[str]] = {}
+    declared_models_on_side: dict[str, set[str]] = {}
+    for u_side, u_role, u_model, _ in units:
+        declared_roles_on_side.setdefault(u_side, set()).add(u_role)
+        if u_model:
+            declared_models_on_side.setdefault(u_side, set()).add(u_model)
     for side, role_key, model_key, count in units:
         role = role_by_key(role_key)
         if role is None or count <= 0:
@@ -519,6 +525,32 @@ def _complete_declared_units_core(
                 plain.model = model_key
                 laydown.auto_notes.append(
                     f"{plain.name} 按需求标注型号 {model_key}"
+                )
+                continue
+            # 7B 常把带字母后缀的同系机型误写成基础角色/旧型号（如“歼-16D”写成
+            # red_fighter/j16，或“LHA-6 两栖攻击舰”写成 blue_carrier）：原地升级，避免多生幽灵平台
+            unclaimed = next(
+                (
+                    platform
+                    for platform in laydown.platforms
+                    if platform.side == side
+                    and platform.domain == role.domain
+                    and platform.count == count
+                    and platform.role not in declared_roles_on_side.get(side, set())
+                    and (
+                        platform.model is None
+                        or platform.model not in declared_models_on_side.get(side, set())
+                    )
+                ),
+                None,
+            )
+            if unclaimed is not None:
+                old_desc = f"{unclaimed.role}/{unclaimed.model or 'none'}"
+                unclaimed.role = role.key
+                unclaimed.domain = role.domain
+                unclaimed.model = model_key
+                laydown.auto_notes.append(
+                    f"{unclaimed.name} 由 {old_desc} 原地纠正为 {role.key}/{model_key}"
                 )
                 continue
             _add_declared_platform(
@@ -1311,7 +1343,20 @@ def _avoid_formation_overlap_core(
 
 def _avoid_formation_overlap_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     """Spec 版编队重叠修复；需求间距与方位来自关系 value。"""
-    fact = next(iter(_separation_facts(spec)), None)
+    facts = _separation_facts(spec)
+    sides = laydown.sides
+    fact = (
+        next(
+            (
+                item
+                for item in facts
+                if len(sides) >= 2 and item.value.get("subject_side") == sides[1]
+            ),
+            facts[0] if facts else None,
+        )
+        if facts
+        else None
+    )
     value = fact.value if fact is not None else {}
     _avoid_formation_overlap_core(
         laydown,
@@ -1341,6 +1386,8 @@ def _apply_requirement_geometry_core(
     laydown: Laydown,
     distance_target: float,
     bearing_target: float | None,
+    *,
+    anchor_role: str | None = None,
 ) -> None:
     """按显式距离与可选方位重算后声明阵营的位置。"""
     sides = laydown.sides
@@ -1348,6 +1395,10 @@ def _apply_requirement_geometry_core(
         return
     moving = [platform for platform in laydown.platforms if platform.side == sides[1]]
     anchors = [platform for platform in laydown.platforms if platform.side == sides[0]]
+    if anchor_role:
+        preferred = [platform for platform in anchors if platform.role == anchor_role]
+        if preferred:
+            anchors = preferred + [platform for platform in anchors if platform not in preferred]
     if not moving or not anchors:
         return
     placed = resolve_routes(laydown)
@@ -1395,7 +1446,7 @@ def _apply_requirement_geometry_core(
             # 相对平台的位置由 bearing/distance 决定，平移临时 route 不会写回声明；
             # 直接把相对关系改成需求给定的值，否则方位写反时纠正不生效
             platform.relative = RelativePlacement(
-                anchor=platform.relative.anchor,
+                anchor=anchors[0].name if anchor_role else platform.relative.anchor,
                 bearing_deg=bearing,
                 distance_km=distance_target,
             )
@@ -1411,13 +1462,138 @@ def _apply_requirement_geometry_core(
         )
 
 
-def _apply_requirement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> None:
-    """Spec 版需求几何；只消费关系事实中的距离与方位。"""
-    fact = next(iter(_separation_facts(spec)), None)
-    if fact is not None:
-        _apply_requirement_geometry_core(
-            laydown, fact.value["distance_km"], fact.value.get("bearing_deg")
+def _place_same_side_relative(
+    laydown: Laydown,
+    anchor: PlatformSpec,
+    target: PlatformSpec,
+    distance_km: float,
+    bearing_deg: float | None,
+) -> None:
+    """将同阵营非主锚点平台按需求方位与距离重算到主锚点相对位置。"""
+    if target.domain == "space":
+        return
+    placed = resolve_routes(laydown)
+    anchor_route = placed.get(anchor.name) or anchor.route
+    target_route = placed.get(target.name) or target.route
+    if not anchor_route or not target_route:
+        return
+    bearing = (
+        bearing_deg
+        if bearing_deg is not None
+        else _point_bearing(
+            anchor_route[0].lat,
+            anchor_route[0].lon,
+            target_route[0].lat,
+            target_route[0].lon,
         )
+    )
+    current_distance = _point_distance(
+        anchor_route[0].lat, anchor_route[0].lon, target_route[0].lat, target_route[0].lon
+    )
+    current_bearing = _point_bearing(
+        anchor_route[0].lat, anchor_route[0].lon, target_route[0].lat, target_route[0].lon
+    )
+    if (
+        abs(current_distance - distance_km) <= 0.25 * distance_km
+        and (bearing_deg is None or _angle_diff(current_bearing, bearing_deg) <= 30)
+        and (not target.relative or target.relative.anchor == anchor.name)
+    ):
+        return
+    # 保证声明顺序中 anchor 在 target 之前，避免 relative 引用违反前序声明约束
+    anchor_idx = laydown.platforms.index(anchor)
+    target_idx = laydown.platforms.index(target)
+    if target_idx < anchor_idx:
+        laydown.platforms[anchor_idx], laydown.platforms[target_idx] = (
+            laydown.platforms[target_idx],
+            laydown.platforms[anchor_idx],
+        )
+    target.relative = RelativePlacement(
+        anchor=anchor.name,
+        bearing_deg=bearing,
+        distance_km=distance_km,
+    )
+    laydown.auto_notes.append(
+        f"{target.name} 按需求摆到 {anchor.name} 的 {bearing:.0f}° / {distance_km:g} km"
+    )
+
+
+def _apply_requirement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版需求几何；支持同阵营+跨阵营多相对锚点与纯同阵营多节点部署。"""
+    facts = _separation_facts(spec)
+    if not facts:
+        return
+    sides = laydown.sides
+    if len(sides) == 1:
+        same_platforms = laydown.of_side(sides[0])
+        if len(same_platforms) < 2:
+            return
+        anchor = same_platforms[0]
+        used: set[str] = {anchor.name}
+        for fact in facts:
+            role_key = fact.value.get("subject_role")
+            candidate = next(
+                (
+                    p
+                    for p in same_platforms
+                    if p.name not in used and (not role_key or p.role == role_key)
+                ),
+                next((p for p in same_platforms if p.name not in used), None),
+            )
+            if candidate is None:
+                continue
+            used.add(candidate.name)
+            _place_same_side_relative(
+                laydown,
+                anchor,
+                candidate,
+                fact.value["distance_km"],
+                fact.value.get("bearing_deg"),
+            )
+        return
+
+    cross_fact = next(
+        (
+            fact
+            for fact in facts
+            if fact.value.get("subject_side") == sides[1]
+        ),
+        facts[0],
+    )
+    same_side_facts = [
+        fact
+        for fact in facts
+        if fact is not cross_fact
+        and fact.value.get("subject_side") == sides[0]
+    ]
+    anchor_candidates = laydown.of_side(sides[0])
+    if anchor_candidates and same_side_facts:
+        anchor = anchor_candidates[0]
+        used = {anchor.name}
+        for fact in same_side_facts:
+            role_key = fact.value.get("subject_role")
+            candidate = next(
+                (
+                    p
+                    for p in anchor_candidates
+                    if p.name not in used and (not role_key or p.role == role_key)
+                ),
+                None,
+            )
+            if candidate is not None:
+                used.add(candidate.name)
+                _place_same_side_relative(
+                    laydown,
+                    anchor,
+                    candidate,
+                    fact.value["distance_km"],
+                    fact.value.get("bearing_deg"),
+                )
+    _apply_requirement_geometry_core(
+        laydown,
+        cross_fact.value["distance_km"],
+        cross_fact.value.get("bearing_deg"),
+        anchor_role=cross_fact.value.get("anchor_role"),
+    )
 
 
 # 巡逻/盘旋：按速度与时长生成闭环跑道航路，避免飞出任务区

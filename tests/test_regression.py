@@ -153,26 +153,27 @@ def test_run_case_accepts_expected_approximation_without_hiding_behavior_failure
     """近似回归只豁免能力边界，不豁免行为/机动验收失败。"""
     _patch_settings(monkeypatch, tmp_path)
 
-    def fake_deploy(requirement, run_id, with_behavior=False):
-        return {
-            "status": "failed",
-            "mission": {"ok": True},
-            "capabilities": {"approximated": 1},
-            "checks": [
-                {"name": "能力边界", "ok": False, "detail": "低空近似"},
-                {"name": "行为协同", "ok": True, "detail": "ok"},
-            ],
-            "evidence": {"evt_present": True, "messages": 1, "fires": 1},
-        }
+    for status in ("approximated", "failed"):
+        def fake_deploy(requirement, run_id, with_behavior=False, _status=status):
+            return {
+                "status": _status,
+                "mission": {"ok": True},
+                "capabilities": {"approximated": 1},
+                "checks": [
+                    {"name": "能力边界", "ok": _status == "approximated", "detail": "低空近似"},
+                    {"name": "行为协同", "ok": True, "detail": "ok"},
+                ],
+                "evidence": {"evt_present": True, "messages": 1, "fires": 1},
+            }
 
-    monkeypatch.setattr(regression, "deploy", fake_deploy)
-    case = {
-        "name": "approx",
-        "requirement": "r",
-        "expected_status": "approximated",
-        "metrics": {"messages_min": 1, "fires_min": 1},
-    }
-    assert regression.run_case(case)["passed"] is True
+        monkeypatch.setattr(regression, "deploy", fake_deploy)
+        case = {
+            "name": "approx",
+            "requirement": "r",
+            "expected_status": "approximated",
+            "metrics": {"messages_min": 1, "fires_min": 1},
+        }
+        assert regression.run_case(case)["passed"] is True
 
     def fake_bad(requirement, run_id, with_behavior=False):
         report = fake_deploy(requirement, run_id, with_behavior)

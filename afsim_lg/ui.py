@@ -297,6 +297,7 @@ class MainWindow(QMainWindow):
             "idle": "#334155",
             "running": "#2563eb",
             "passed": "#15803d",
+            "approximated": "#a16207",
             "failed": "#b91c1c",
             "unsupported": "#c2410c",
         }
@@ -340,7 +341,11 @@ class MainWindow(QMainWindow):
         self.report = report
         self._render_report(report)
         status = str(report.get("status", "failed"))
-        level = status if status in {"passed", "failed", "unsupported"} else "failed"
+        level = (
+            status
+            if status in {"passed", "approximated", "failed", "unsupported"}
+            else "failed"
+        )
         self._set_status(f"完成：{status}", level)
 
     def _on_failure(self, message: str) -> None:
@@ -405,7 +410,12 @@ class MainWindow(QMainWindow):
         for key, value in values.items():
             self.summary_labels[key].setText(value)
         status = values["status"]
-        color = {"passed": "#15803d", "failed": "#b91c1c", "unsupported": "#c2410c"}.get(
+        color = {
+            "passed": "#15803d",
+            "approximated": "#a16207",
+            "failed": "#b91c1c",
+            "unsupported": "#c2410c",
+        }.get(
             status, "#b91c1c"
         )
         self.summary_labels["status"].setStyleSheet(f"font-weight: bold; color: {color};")
