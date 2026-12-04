@@ -1,0 +1,51 @@
+[
+  {
+    "component_type": "sensor",
+    "name_zh": "传感器",
+    "afs_command": "sensor",
+    "cardinality": "0..n",
+    "description": "探测、识别和跟踪目标"
+  },
+  {
+    "component_type": "comm",
+    "name_zh": "通信",
+    "afs_command": "comm",
+    "cardinality": "0..n",
+    "description": "在平台或节点之间传输消息"
+  },
+  {
+    "component_type": "processor",
+    "name_zh": "处理器",
+    "afs_command": "processor",
+    "cardinality": "0..n",
+    "description": "执行航迹处理、任务管理和武器控制"
+  },
+  {
+    "component_type": "router",
+    "name_zh": "路由器",
+    "afs_command": "router",
+    "cardinality": "0..n",
+    "description": "在通信网络节点之间转发消息"
+  },
+  {
+    "component_type": "mover",
+    "name_zh": "运动模型",
+    "afs_command": "mover",
+    "cardinality": "0..1",
+    "description": "控制平台的空间运动"
+  },
+  {
+    "component_type": "fuel",
+    "name_zh": "燃油",
+    "afs_command": "fuel",
+    "cardinality": "0..1",
+    "description": "管理燃油容量和消耗"
+  },
+  {
+    "component_type": "weapon",
+    "name_zh": "武器",
+    "afs_command": "weapon",
+    "cardinality": "0..n",
+    "description": "执行武器发射、干扰或杀伤"
+  }
+]

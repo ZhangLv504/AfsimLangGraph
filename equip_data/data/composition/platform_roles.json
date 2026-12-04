@@ -1,0 +1,282 @@
+[
+  {
+    "role_id": "air_tanker",
+    "name_zh": "空中加油机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：空中加油机"
+  },
+  {
+    "role_id": "air_fighter",
+    "name_zh": "战斗机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：战斗机"
+  },
+  {
+    "role_id": "air_awacs",
+    "name_zh": "预警机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：预警机"
+  },
+  {
+    "role_id": "air_bomber",
+    "name_zh": "轰炸机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：轰炸机"
+  },
+  {
+    "role_id": "air_ew_aircraft",
+    "name_zh": "电子战飞机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：电子战飞机"
+  },
+  {
+    "role_id": "air_transport",
+    "name_zh": "运输机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：运输机"
+  },
+  {
+    "role_id": "air_uav",
+    "name_zh": "无人机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：无人机"
+  },
+  {
+    "role_id": "air_recon_aircraft",
+    "name_zh": "侦察机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：侦察机"
+  },
+  {
+    "role_id": "air_asw_aircraft",
+    "name_zh": "反潜巡逻机",
+    "domain": "air",
+    "status": "active",
+    "description": "air 平台角色：反潜巡逻机"
+  },
+  {
+    "role_id": "ground_sam_site",
+    "name_zh": "地空导弹阵地",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：地空导弹阵地"
+  },
+  {
+    "role_id": "ground_radar_site",
+    "name_zh": "雷达站",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：雷达站"
+  },
+  {
+    "role_id": "ground_tbm_launcher",
+    "name_zh": "战术弹道导弹发射车",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：战术弹道导弹发射车"
+  },
+  {
+    "role_id": "ground_comm_hub",
+    "name_zh": "通信枢纽",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：通信枢纽"
+  },
+  {
+    "role_id": "ground_mlrs",
+    "name_zh": "火箭炮",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：火箭炮"
+  },
+  {
+    "role_id": "ground_tank",
+    "name_zh": "坦克",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：坦克"
+  },
+  {
+    "role_id": "ground_ifv",
+    "name_zh": "步兵战车",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：步兵战车"
+  },
+  {
+    "role_id": "ground_spaa",
+    "name_zh": "自行高炮",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：自行高炮"
+  },
+  {
+    "role_id": "ground_atgm",
+    "name_zh": "反坦克导弹发射车",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：反坦克导弹发射车"
+  },
+  {
+    "role_id": "ground_spg",
+    "name_zh": "自行火炮",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：自行火炮"
+  },
+  {
+    "role_id": "ground_observation_post",
+    "name_zh": "观通站",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：观通站"
+  },
+  {
+    "role_id": "ground_towed_artillery",
+    "name_zh": "牵引炮兵",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：牵引炮兵"
+  },
+  {
+    "role_id": "ground_ew_vehicle",
+    "name_zh": "电子战车辆",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：电子战车辆"
+  },
+  {
+    "role_id": "ground_infantry",
+    "name_zh": "步兵",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：步兵"
+  },
+  {
+    "role_id": "ground_utility_vehicle",
+    "name_zh": "通用车辆",
+    "domain": "ground",
+    "status": "active",
+    "description": "ground 平台角色：通用车辆"
+  },
+  {
+    "role_id": "space_recon_satellite",
+    "name_zh": "侦察卫星",
+    "domain": "space",
+    "status": "active",
+    "description": "space 平台角色：侦察卫星"
+  },
+  {
+    "role_id": "space_satellite",
+    "name_zh": "卫星",
+    "domain": "space",
+    "status": "active",
+    "description": "space 平台角色：卫星"
+  },
+  {
+    "role_id": "surface_destroyer",
+    "name_zh": "驱逐舰",
+    "domain": "surface",
+    "status": "active",
+    "description": "surface 平台角色：驱逐舰"
+  },
+  {
+    "role_id": "surface_frigate",
+    "name_zh": "护卫舰",
+    "domain": "surface",
+    "status": "active",
+    "description": "surface 平台角色：护卫舰"
+  },
+  {
+    "role_id": "surface_carrier",
+    "name_zh": "航空母舰",
+    "domain": "surface",
+    "status": "active",
+    "description": "surface 平台角色：航空母舰"
+  },
+  {
+    "role_id": "surface_amphibious",
+    "name_zh": "两栖舰",
+    "domain": "surface",
+    "status": "active",
+    "description": "surface 平台角色：两栖舰"
+  },
+  {
+    "role_id": "surface_recon_ship",
+    "name_zh": "侦察船",
+    "domain": "surface",
+    "status": "active",
+    "description": "surface 平台角色：侦察船"
+  },
+  {
+    "role_id": "surface_missile_boat",
+    "name_zh": "导弹艇",
+    "domain": "surface",
+    "status": "active",
+    "description": "surface 平台角色：导弹艇"
+  },
+  {
+    "role_id": "subsurface_submarine",
+    "name_zh": "潜艇",
+    "domain": "subsurface",
+    "status": "active",
+    "description": "subsurface 平台角色：潜艇"
+  },
+  {
+    "role_id": "weapon_torpedo",
+    "name_zh": "鱼雷",
+    "domain": "weapon",
+    "status": "active",
+    "description": "weapon 平台角色：鱼雷"
+  },
+  {
+    "role_id": "weapon_multirole",
+    "name_zh": "多用途导弹",
+    "domain": "weapon",
+    "status": "active",
+    "description": "weapon 平台角色：多用途导弹"
+  },
+  {
+    "role_id": "weapon_aam",
+    "name_zh": "空空导弹",
+    "domain": "weapon",
+    "status": "active",
+    "description": "weapon 平台角色：空空导弹"
+  },
+  {
+    "role_id": "weapon_agm",
+    "name_zh": "空地/空舰导弹",
+    "domain": "weapon",
+    "status": "active",
+    "description": "weapon 平台角色：空地/空舰导弹"
+  },
+  {
+    "role_id": "weapon_sam",
+    "name_zh": "地空/舰空导弹",
+    "domain": "weapon",
+    "status": "active",
+    "description": "weapon 平台角色：地空/舰空导弹"
+  },
+  {
+    "role_id": "weapon_ssm",
+    "name_zh": "地地/岸舰导弹",
+    "domain": "weapon",
+    "status": "active",
+    "description": "weapon 平台角色：地地/岸舰导弹"
+  },
+  {
+    "role_id": "weapon_asw",
+    "name_zh": "反潜导弹",
+    "domain": "weapon",
+    "status": "active",
+    "description": "weapon 平台角色：反潜导弹"
+  }
+]

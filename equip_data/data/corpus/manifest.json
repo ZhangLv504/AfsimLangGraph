@@ -1,0 +1,52 @@
+{
+  "counts": {
+    "aircraft": 2466,
+    "facilities": 985,
+    "ground": 181,
+    "loadouts": 13234,
+    "mounts": 1925,
+    "platforms": 5475,
+    "satellites": 91,
+    "sensors": 3398,
+    "ships": 1504,
+    "submarines": 248,
+    "weapons": 2136
+  },
+  "data_quality": {
+    "missing_references": {
+      "loadout_weapons": 0,
+      "mount_weapons": 0,
+      "platform_loadouts": 0,
+      "platform_mounts": 0,
+      "platform_sensors": 0,
+      "weapon_sensors": 1199
+    }
+  },
+  "filter": {
+    "exclude_deprecated": true,
+    "include_hypothetical": false,
+    "min_year_commissioned": 2000,
+    "min_year_decommissioned": 2020
+  },
+  "outputs": [
+    "platforms.jsonl",
+    "sensors.jsonl",
+    "weapons.jsonl",
+    "mounts.jsonl",
+    "loadouts.jsonl",
+    "aircrafts.md",
+    "ships.md",
+    "submarines.md",
+    "grounds.md",
+    "facilities.md",
+    "satellites.md",
+    "sensors.md",
+    "weapons.md"
+  ],
+  "schema_version": 1,
+  "source": {
+    "path": "DB\\DB3K_499.db3",
+    "sha256": "0b11f3122e0c83d93221e8e108907b24766a663c08538ff818aa836b1e4048c8",
+    "size_bytes": 51625984
+  }
+}

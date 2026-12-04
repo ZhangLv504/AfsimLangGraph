@@ -1,0 +1,306 @@
+# CMO source: DataAircraft:5999
+# AFSIM profile: f_35a_lightning_ii
+# 中文名称：F-35A 闪电 II 战斗机
+# Equipment: radar, eoir, eoir, eoir, eoir, esm, jammer, aam
+# Radar model: sensor_an_apg_81_aesa_2081
+# Radar frequency: 9000 MHz; one-m2 range: 370.4 km
+# RCS: 0.005 m^2
+# 想定：F-35A Lightning II
+# 生成方式：部署态模板渲染（确定性），时长 5 秒
+
+radar_signature F35A_SIG
+   constant 0.005 m^2
+end_radar_signature
+
+antenna_pattern SEARCH_ANTENNA
+   constant 0 db
+end_antenna_pattern
+
+antenna_pattern JAMMER_ANTENNA
+   circular_pattern
+      peak_gain 10 dB
+      beamwidth 10 deg
+   end_circular_pattern
+end_antenna_pattern
+
+antenna_pattern SEARCH_ANTENNA_B2P5X2P5
+   rectangular_pattern
+      peak_gain 0 dB
+      minimum_gain -20 dB
+      azimuth_beamwidth 2.5 deg
+      elevation_beamwidth 2.5 deg
+   end_rectangular_pattern
+end_antenna_pattern
+
+comm BASIC_COMM WSF_COMM_TRANSCEIVER
+end_comm
+
+radar_signature MISSILE_RADAR_SIG
+   constant 1 m^2
+end_radar_signature
+
+aero MISSILE_AERO WSF_AERO
+   mach_and_cd    0.0 0.34
+   mach_and_cd    0.8 0.34
+   mach_and_cd    1.0 0.46
+   mach_and_cd    1.2 0.50
+   mach_and_cd    1.5 0.45
+   mach_and_cd    2.0 0.41
+   mach_and_cd    3.0 0.30
+   mach_and_cd    4.0 0.25
+   reference_area 0.13635 ft2
+   cl_max 10.0
+   aspect_ratio 17.7
+   oswalds_factor 0.9
+end_aero
+
+platform_type MISSILE WSF_PLATFORM
+   category missile
+   category WEAPON
+   radar_signature MISSILE_RADAR_SIG
+   mover WSF_GUIDED_MOVER
+      total_mass       188.0 lbm
+      fuel_mass         61.0 lbm
+      specific_impulse 222.0 sec
+      thrust          2700.0 lbf
+      thrust_duration    5.1 sec
+      update_interval    0.10 s
+      aero MISSILE_AERO
+   end_mover
+   processor autopilot WSF_GUIDANCE_COMPUTER
+      proportional_navigation_gain 30.0
+      velocity_pursuit_gain        30.0
+      g_bias                        1.0
+      maximum_commanded_g          40.0 g
+      update_interval               0.1 s
+   end_processor
+   processor tracker WSF_PERFECT_TRACKER
+      update_interval 0.10 s
+   end_processor
+   processor fuse WSF_AIR_TARGET_FUSE
+      max_time_of_flight_to_detonate 120.0 sec
+   end_processor
+end_platform_type
+
+weapon_effects MISSILE_EFFECT WSF_GRADUATED_LETHALITY
+   radius_and_pk 20.0 m 0.8
+end_weapon_effects
+
+weapon AAM WSF_EXPLICIT_WEAPON
+   launched_platform_type MISSILE
+   launch_delta_v 10.0 0.0 0.0 m/s
+   weapon_effects MISSILE_EFFECT
+end_weapon
+
+platform_type BLUE_AIR_F35A_EJMOOOOR_C6CE3750BC9_q10_r105p008_d4_i4 WSF_PLATFORM
+   radar_signature F35A_SIG
+   spatial_domain air
+   mover WSF_AIR_MOVER
+   end_mover
+
+   sensor radar WSF_RADAR_SENSOR
+      frame_time 4 sec
+      one_m2_detect_range 200.0 nm
+      maximum_range 260.0 nm
+      ignore_same_side
+      reports_location
+      reports_velocity
+      reports_bearing
+      internal_link track_proc
+      on
+      transmitter
+         antenna_pattern SEARCH_ANTENNA_B2P5X2P5
+         power 160 w
+         frequency 9000 mhz
+         pulse_width 1.0 usec
+         pulse_repetition_interval 350 usec
+      end_transmitter
+      receiver
+         antenna_pattern SEARCH_ANTENNA_B2P5X2P5
+         bandwidth 1.0 mhz
+      end_receiver
+   end_sensor
+   sensor eoir WSF_EOIR_SENSOR
+      frame_time 2 sec
+      maximum_range 40 nm
+      ignore_same_side
+      reports_location
+      angular_resolution 0.1 degrees
+      internal_link track_proc
+      on
+   end_sensor
+   sensor eoir_2 WSF_EOIR_SENSOR
+      frame_time 2 sec
+      maximum_range 40 nm
+      ignore_same_side
+      reports_location
+      angular_resolution 0.1 degrees
+      internal_link track_proc
+      on
+   end_sensor
+   sensor eoir_3 WSF_EOIR_SENSOR
+      frame_time 2 sec
+      maximum_range 40 nm
+      ignore_same_side
+      reports_location
+      angular_resolution 0.1 degrees
+      internal_link track_proc
+      on
+   end_sensor
+   sensor eoir_4 WSF_EOIR_SENSOR
+      frame_time 2 sec
+      maximum_range 40 nm
+      ignore_same_side
+      reports_location
+      angular_resolution 0.1 degrees
+      internal_link track_proc
+      on
+   end_sensor
+   sensor esm WSF_ESM_SENSOR
+      frame_time 2 sec
+      maximum_range 200 nm
+      ignore_same_side
+      reports_bearing
+      reports_frequency
+      frequency_band 19125 mhz 21125 mhz
+      internal_link track_proc
+      on
+   end_sensor
+   weapon jammer WSF_RF_JAMMER
+      transmitter
+         power 2000 w
+         frequency_band 8500 mhz 9500 mhz
+         antenna_pattern JAMMER_ANTENNA
+         electronic_attack
+            technique noise_jamming
+               effect power_effect WSF_JAMMER_POWER_EFFECT
+               end_effect
+            end_technique
+         end_electronic_attack
+      end_transmitter
+   end_weapon
+   processor ecm WSF_SCRIPT_PROCESSOR
+      script_variables
+         bool started = false;
+      end_script_variables
+      update_interval 2 sec
+      on_update
+         if (started == false)
+         {
+            WsfWeapon jam = PLATFORM.Weapon("jammer");
+            if (jam.IsValid())
+            {
+               jam.StartJamming(9000000000.0, 10000000.0, "noise_jamming");
+               started = true;
+            }
+         }
+      end_on_update
+   end_processor
+   weapon aam AAM
+      quantity 4
+      reload_inventory 6
+      reload_increment 4
+      reload_threshold 0
+      reload_time 15 sec
+      inhibit_while_reloading true
+   end_weapon
+   processor shooter WSF_SCRIPT_PROCESSOR
+      script_variables
+         double MAX_RANGE = 105008;
+         double FIRE_RANGE = 40000;
+         double OFF_BORESIGHT = 45;
+         bool OMNI = false;
+         bool EMITTER_ONLY = false;
+         double FIRE_GAP = 3;
+         double RELOAD_WAIT = 15;
+         double next_shot = 3;
+      end_script_variables
+      update_interval 1 sec
+      on_update
+         if (TIME_NOW >= next_shot)
+         {
+            WsfWeapon wpn = PLATFORM.Weapon("aam");
+            if (wpn.IsValid())
+            {
+               int best = -1;
+               double best_range = FIRE_RANGE;
+               for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)
+               {
+                  WsfPlatform tgt = WsfSimulation.PlatformEntry(i);
+                  if (tgt.IsValid() && tgt.Side() != PLATFORM.Side() && !tgt.CategoryMemberOf("WEAPON"))
+                  {
+                     bool usable = true;
+                     if (EMITTER_ONLY)
+                     {
+                        bool emits = false;
+                        for (int s = 0; s < tgt.SensorCount(); s = s + 1)
+                        {
+                           if (tgt.SensorEntry(s).IsTurnedOn()) emits = true;
+                        }
+                        usable = emits;
+                     }
+                     double r = PLATFORM.SlantRangeTo(tgt);
+                     double off = PLATFORM.RelativeBearingTo(tgt);
+                     if (off > 180.0) off = off - 360.0;
+                     if (off < -180.0) off = off + 360.0;
+                     double limit = OFF_BORESIGHT;
+                     if (OMNI || PLATFORM.Speed() < 1.0) limit = 180.0;
+                     if (usable && r <= best_range && off <= limit && off >= -limit)
+                     {
+                        best_range = r;
+                        best = i;
+                     }
+                  }
+               }
+               if (best >= 0)
+               {
+                  WsfPlatform tgt = WsfSimulation.PlatformEntry(best);
+                  WsfTrack trk = tgt.MakeTrack();
+                  wpn.CueToTarget(trk);
+                  if (wpn.Fire(trk))
+                  {
+                     next_shot = TIME_NOW + FIRE_GAP;
+                  }
+                  else
+                  {
+                     next_shot = TIME_NOW + RELOAD_WAIT;
+                  }
+               }
+            }
+         }
+      end_on_update
+   end_processor
+   processor track_proc WSF_TRACK_PROCESSOR
+      report_interval 4 sec
+      update_interval 4 sec
+      circular_report_rejection on
+      purge_interval 60 sec
+      script bool is_track_reportable(WsfTrack aTrack)
+         return true;
+      end_script
+   end_processor
+end_platform_type
+
+platform f_35a_lightning_ii BLUE_AIR_F35A_EJMOOOOR_C6CE3750BC9_q10_r105p008_d4_i4
+   side blue
+   route
+      position 30:00:00.00n 120:00:00.00e altitude 7620 m msl speed 700 kts
+      position 30:03:00.00n 120:00:00.00e altitude 7620 m msl speed 700 kts
+   end_route
+end_platform
+
+event_output
+   file output/events.evt
+   enable PLATFORM_ADDED
+   enable SENSOR_TRACK_INITIATED
+   enable SENSOR_DETECTION_ATTEMPT
+   enable JAMMING_ATTEMPT
+   enable MESSAGE_TRANSMITTED
+   enable MESSAGE_RECEIVED
+   enable WEAPON_FIRED
+   enable WEAPON_HIT
+   enable WEAPON_MISSED
+   enable PLATFORM_BROKEN
+end_event_output
+
+end_time 5 sec

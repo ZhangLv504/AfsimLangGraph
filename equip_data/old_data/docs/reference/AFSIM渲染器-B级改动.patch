@@ -1,0 +1,526 @@
+diff --git a/afsim_lg/catalog/components/radar.py b/afsim_lg/catalog/components/radar.py
+index f6e3d63c..60c149c6 100644
+--- a/afsim_lg/catalog/components/radar.py
++++ b/afsim_lg/catalog/components/radar.py
+@@ -4,14 +4,40 @@ from afsim_lg.catalog.registry import ComponentBuild, ComponentDef, Parameter, r
+ from afsim_lg.catalog.components._common import component, rehead
+ 
+ 
++def _slug(value: float) -> str:
++    return f"{value:g}".replace(".", "P")
++
++
+ def _build(values: dict) -> ComponentBuild:
+-    from afsim_lg.laydown.build_ir.common import DEFAULT_RADAR_RANGE_NM
++    from afsim_lg.laydown.build_ir.common import (
++        DEFAULT_RADAR_RANGE_NM,
++        radar_antenna_pattern_name,
++    )
+     from afsim_lg.laydown.build_ir.sensors import _radar_block
+ 
+     range_km = values["range_km"]
+     frequency = values["frequency_mhz"]
++    power_w = values["power_w"]
++    azimuth_beamwidth = values["azimuth_beamwidth_deg"]
++    elevation_beamwidth = values["elevation_beamwidth_deg"]
++    pulse_width_us = values["pulse_width_us"]
++    prf_hz = values["prf_hz"]
++    pattern = (
++        radar_antenna_pattern_name(azimuth_beamwidth, elevation_beamwidth)
++        if azimuth_beamwidth and elevation_beamwidth
++        else "SEARCH_ANTENNA"
++    )
+     label = f"{round(range_km):g}KM" if range_km else f"{DEFAULT_RADAR_RANGE_NM:g}NM"
+     key = f"RADAR_{label}_{frequency:g}MHZ".replace(".", "P")
++    # 参数进类型名，避免不同功率/波束的雷达共用一个部件定义
++    if power_w is not None:
++        key += f"_P{_slug(power_w)}W"
++    if pattern != "SEARCH_ANTENNA":
++        key += f"_B{_slug(azimuth_beamwidth)}X{_slug(elevation_beamwidth)}"
++    if pulse_width_us is not None:
++        key += f"_PW{_slug(pulse_width_us)}US"
++    if prf_hz is not None:
++        key += f"_PRF{_slug(prf_hz)}HZ"
+     if values["reports_side"]:
+         key += "_SIDE"
+     if not values["initially_on"]:
+@@ -21,6 +47,10 @@ def _build(values: dict) -> ComponentBuild:
+         range_km,
+         reports_side=values["reports_side"],
+         initially_on=values["initially_on"],
++        power_w=power_w,
++        pulse_width_us=pulse_width_us,
++        prf_hz=prf_hz,
++        antenna_pattern=pattern,
+     )
+     node = component(
+         key,
+@@ -40,6 +70,11 @@ register(
+         parameters=(
+             Parameter("range_km", None, minimum=0, maximum=1000, nullable=True),
+             Parameter("frequency_mhz", 9000.0, minimum=0),
++            Parameter("power_w", None, minimum=0, nullable=True),
++            Parameter("azimuth_beamwidth_deg", None, minimum=0, maximum=180, nullable=True),
++            Parameter("elevation_beamwidth_deg", None, minimum=0, maximum=180, nullable=True),
++            Parameter("pulse_width_us", None, minimum=0, nullable=True),
++            Parameter("prf_hz", None, minimum=0, nullable=True),
+             Parameter("reports_side", False, kind="bool"),
+             Parameter("initially_on", True, kind="bool"),
+         ),
+@@ -47,7 +82,10 @@ register(
+         evidence=("Doc/历史/阶段25-蓝图链路.md", "Doc/历史/阶段26-交战门限与解析健壮性.md"),
+         support_level="supported",
+         acceptance=("SENSOR_DETECTION_ATTEMPT", "SENSOR_TRACK_INITIATED"),
+-        description="搜索雷达；range_km=None 保留 80 nm 默认指纹。",
++        description=(
++            "搜索雷达；range_km=None 保留 80 nm 默认指纹。"
++            "power_w/波束/脉宽/PRF 为 None 时保留原模板值。"
++        ),
+     ),
+     default=True,
+ )
+diff --git a/afsim_lg/laydown/build_ir/common.py b/afsim_lg/laydown/build_ir/common.py
+index 20b19429..f8930ba5 100644
+--- a/afsim_lg/laydown/build_ir/common.py
++++ b/afsim_lg/laydown/build_ir/common.py
+@@ -19,6 +19,13 @@ DEFAULT_RADAR_RANGE_NM = 80.0
+ 
+ DEFAULT_RADAR_MAX_NM = 150.0
+ 
++def radar_antenna_pattern_name(azimuth_deg: float, elevation_deg: float) -> str:
++    """按波束宽度生成方向图名；全局定义据此去重，同名只输出一份。"""
++    def fmt(value: float) -> str:
++        return f"{value:g}".replace(".", "P")
++
++    return f"SEARCH_ANTENNA_B{fmt(azimuth_deg)}X{fmt(elevation_deg)}"
++
+ DEFAULT_FIRE_GAP_SEC = 3.0
+ 
+ DEFAULT_RELOAD_SEC = 15.0
+@@ -677,31 +684,36 @@ def instance_creation_sec(platform: PlatformSpec, index: int) -> float:
+     wave = index // instances_per_wave(platform)
+     return platform.wave_start_sec + sum(wave_gaps(platform)[:wave])
+ 
+-def component_ref(platform: PlatformSpec, family: str):
+-    """取平台上的组件引用；旧字符串装备自动视为默认变体。"""
++def component_refs(platform: PlatformSpec, family: str) -> list:
++    """取平台上的同类全部组件引用；旧字符串装备自动视为默认变体。"""
+     from afsim_lg.laydown.schema import ComponentRef
+ 
++    refs = []
+     for item in platform.equipment:
+         ref = item if isinstance(item, ComponentRef) else ComponentRef(item)
+         if ref.family == family:
+-            return ref
+-    return None
++            refs.append(ref)
++    return refs
+ 
+ 
+-def build_platform_component(
++def component_ref(platform: PlatformSpec, family: str):
++    """取平台上的第一个同类组件引用，兼容单槽位路径。"""
++    refs = component_refs(platform, family)
++    return refs[0] if refs else None
++
++
++def build_component_from_ref(
+     platform: PlatformSpec,
+     family: str,
++    ref,
+     params: dict,
+     *,
+     protected: tuple[str, ...] = (),
+ ):
+-    """按 ComponentRef 选择注册表变体；行为控制字段优先于显式参数。"""
++    """按指定 ComponentRef 选择注册表变体；行为控制字段优先于显式参数。"""
+     from afsim_lg.catalog import build as build_component
+     from afsim_lg.catalog import default_for, get as get_component
+ 
+-    ref = component_ref(platform, family)
+-    if ref is None and not (family == "comm" and platform.commander):
+-        raise KeyError(f"平台 {platform.name} 未装备 {family}")
+     definition = (
+         get_component(ref.variant)
+         if ref is not None and ref.variant
+@@ -720,17 +732,84 @@ def build_platform_component(
+     return build_component(definition.key, values)
+ 
+ 
++def build_platform_component(
++    platform: PlatformSpec,
++    family: str,
++    params: dict,
++    *,
++    protected: tuple[str, ...] = (),
++):
++    """单槽位路径：取第一个引用并构建组件。"""
++    ref = component_ref(platform, family)
++    if ref is None and not (family == "comm" and platform.commander):
++        raise KeyError(f"平台 {platform.name} 未装备 {family}")
++    return build_component_from_ref(platform, family, ref, params, protected=protected)
++
++
++def rename_sensor_build(build, name: str):
++    """把传感器块的实例名改为槽位名。
++
++    `ComponentBuild.lines` 里的实例名还是模板通用名（radar/eoir/esm），
++    与 `component.name`（带参数的 key）不同，所以按块首行的第二个词改名。
++    """
++    from dataclasses import replace
++
++    def rename_line(line: str) -> str:
++        stripped = line.lstrip()
++        if not stripped.startswith("sensor "):
++            return line
++        indent = line[: len(line) - len(stripped)]
++        newline = "\n" if line.endswith("\n") else ""
++        parts = stripped.rstrip("\n").split()
++        if len(parts) < 2:
++            return line
++        parts[1] = name
++        return indent + " ".join(parts) + newline
++
++    lines = tuple(rename_line(line) for line in build.lines)
++    text_lines = build.component.text.splitlines()
++    for index, line in enumerate(text_lines):
++        if line.strip().startswith("sensor "):
++            text_lines[index] = rename_line(line)
++            break
++    text = "\n".join(text_lines)
++    if build.component.text.endswith("\n"):
++        text += "\n"
++    mounts = []
++    for mount in build.mounts:
++        parts = mount.split()
++        if len(parts) >= 2 and parts[0] == "sensor":
++            parts[1] = name
++            mounts.append(" ".join(parts))
++        else:
++            mounts.append(mount)
++    node = replace(
++        build.component,
++        key=name,
++        name=name,
++        text=text,
++        mounts=tuple(mounts),
++    )
++    return build.__class__(component=node, lines=lines, mounts=tuple(mounts))
++
++
+ def _explicit_component_suffix(platform: PlatformSpec) -> str:
+     """显式变体或参数必须进入类型名，避免不同组件体共用类型。"""
+-    explicit = [
+-        {
++    explicit = []
++    for item in platform.equipment:
++        variant = getattr(item, "variant", None)
++        params = getattr(item, "params", None)
++        slot = getattr(item, "slot", None)
++        if not (variant or params or slot):
++            continue
++        entry = {
+             "family": str(item),
+-            "variant": getattr(item, "variant", None),
+-            "params": getattr(item, "params", {}),
++            "variant": variant,
++            "params": params or {},
+         }
+-        for item in platform.equipment
+-        if getattr(item, "variant", None) or getattr(item, "params", None)
+-    ]
++        if slot:
++            entry["slot"] = slot
++        explicit.append(entry)
+     if not explicit:
+         return ""
+     payload = json.dumps(explicit, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+diff --git a/afsim_lg/laydown/build_ir/globals.py b/afsim_lg/laydown/build_ir/globals.py
+index 9e8d62e1..7f1078a5 100644
+--- a/afsim_lg/laydown/build_ir/globals.py
++++ b/afsim_lg/laydown/build_ir/globals.py
+@@ -560,6 +560,44 @@ def _header(laydown: Laydown) -> list[str]:
+         "",
+     ]
+ 
++def _radar_antenna_globals(laydown: Laydown) -> list[str]:
++    """显式给了波束宽度的雷达按参数生成专用方向图。
++
++    默认路径仍用全向 SEARCH_ANTENNA；只有装备引用里带波束参数时才多出
++    rectangular_pattern，避免既有场景输出发生变化。
++    """
++    from afsim_lg.laydown.schema import ComponentRef
++    from afsim_lg.laydown.build_ir.common import radar_antenna_pattern_name
++
++    lines: list[str] = []
++    seen: set[str] = set()
++    for platform in laydown.platforms:
++        for item in platform.equipment:
++            ref = item if isinstance(item, ComponentRef) else ComponentRef(item)
++            if ref.family != "radar":
++                continue
++            azimuth = ref.params.get("azimuth_beamwidth_deg")
++            elevation = ref.params.get("elevation_beamwidth_deg")
++            if not azimuth or not elevation:
++                continue
++            name = radar_antenna_pattern_name(azimuth, elevation)
++            if name in seen:
++                continue
++            seen.add(name)
++            lines += [
++                f"antenna_pattern {name}",
++                "   rectangular_pattern",
++                "      peak_gain 0 dB",
++                "      minimum_gain -20 dB",
++                f"      azimuth_beamwidth {azimuth:g} deg",
++                f"      elevation_beamwidth {elevation:g} deg",
++                "   end_rectangular_pattern",
++                "end_antenna_pattern",
++                "",
++            ]
++    return lines
++
++
+ def _globals(laydown: Laydown) -> list[str]:
+     """全局共享定义：信号特征、天线、数据链、通信组。"""
+     # 平台没有通用签名：未引用 radar_signature 时引擎按默认（实测等效 1000 m^2）
+@@ -586,6 +624,9 @@ def _globals(laydown: Laydown) -> list[str]:
+         "   end_circular_pattern",
+         "end_antenna_pattern",
+         "",
++    ]
++    lines += _radar_antenna_globals(laydown)
++    lines += [
+         "comm BASIC_COMM WSF_COMM_TRANSCEIVER",
+         "end_comm",
+         "",
+diff --git a/afsim_lg/laydown/build_ir/platforms.py b/afsim_lg/laydown/build_ir/platforms.py
+index bc8f1a51..8bae3be9 100644
+--- a/afsim_lg/laydown/build_ir/platforms.py
++++ b/afsim_lg/laydown/build_ir/platforms.py
+@@ -12,11 +12,14 @@ from afsim_lg.laydown.build_ir.common import (
+     _route_block,
+     _route_with_profile,
+     artillery_table,
++    build_component_from_ref,
+     build_platform_component,
++    component_refs,
+     default_fire_range_km,
+     instance_names,
+     mortar_table,
+     mover_of,
++    rename_sensor_build,
+     rocket_table,
+     to_dms,
+     total_instances,
+@@ -27,6 +30,27 @@ from afsim_lg.laydown.build_ir.weapons import _artillery_block
+ from afsim_lg.laydown.build_ir.space import _space_instance_block, _space_type_block
+ 
+ 
++def _sensor_lines(
++    platform: PlatformSpec,
++    family: str,
++    params: dict,
++    *,
++    protected: tuple[str, ...] = (),
++) -> list[str]:
++    """渲染同族全部传感器；带 slot 的引用以槽位名作为实例名。"""
++    refs = component_refs(platform, family)
++    lines: list[str] = []
++    for index, ref in enumerate(refs):
++        build = build_component_from_ref(
++            platform, family, ref, params, protected=protected
++        )
++        if ref.slot or len(refs) > 1:
++            name = ref.slot or f"{build.component.name}_{index + 1}"
++            build = rename_sensor_build(build, name)
++        lines += build.lines
++    return lines
++
++
+ def _platform_type_block(
+     platform: PlatformSpec,
+     frequency_mhz: float,
+@@ -53,7 +77,7 @@ def _platform_type_block(
+ 
+     if "radar" in platform.equipment:
+         # 探测距离优先级：需求全局 > 机型指标 > 模板默认 80 nm
+-        lines += build_platform_component(
++        lines += _sensor_lines(
+             platform,
+             "radar",
+             {
+@@ -63,11 +87,11 @@ def _platform_type_block(
+                 "initially_on": platform.name not in getattr(controls, "radar_off", frozenset()),
+             },
+             protected=("reports_side", "initially_on") if controls is not None else (),
+-        ).lines
++        )
+     if "eoir" in platform.equipment:
+-        lines += build_platform_component(platform, "eoir", {}).lines
++        lines += _sensor_lines(platform, "eoir", {})
+     if "esm" in platform.equipment:
+-        lines += build_platform_component(
++        lines += _sensor_lines(
+             platform,
+             "esm",
+             {
+@@ -75,7 +99,7 @@ def _platform_type_block(
+                 "reports_side": platform.name in getattr(controls, "reports_side", frozenset()),
+             },
+             protected=("reports_side",) if controls is not None else (),
+-        ).lines
++        )
+     if "jammer" in platform.equipment:
+         lines += build_platform_component(
+             platform,
+diff --git a/afsim_lg/laydown/build_ir/sensors.py b/afsim_lg/laydown/build_ir/sensors.py
+index b6d88f51..3630cb19 100644
+--- a/afsim_lg/laydown/build_ir/sensors.py
++++ b/afsim_lg/laydown/build_ir/sensors.py
+@@ -12,6 +12,10 @@ def _radar_block(
+     *,
+     reports_side: bool = False,
+     initially_on: bool = True,
++    power_w: float | None = None,
++    pulse_width_us: float | None = None,
++    prf_hz: float | None = None,
++    antenna_pattern: str = "SEARCH_ANTENNA",
+ ) -> list[str]:
+     """搜索雷达：与 blocks 里验证过的参数一致，频率与探测距离按想定替换。
+ 
+@@ -20,6 +24,10 @@ def _radar_block(
+         range_km: 需求给出的探测距离（公里）；None 时用模板默认 80 nm。
+         reports_side: 是否让航迹携带敌我阵营，受控行为编译器按需开启。
+         initially_on: 传感器初始状态；EMCON 初始静默时写 off。
++        power_w: 发射峰值功率（瓦）；None 保留模板 200 kw。
++        pulse_width_us: 脉宽（微秒）；None 保留模板 1.0 usec。
++        prf_hz: 脉冲重复频率；None 保留模板 PRI 350 usec。
++        antenna_pattern: 全局方向图名；默认 SEARCH_ANTENNA（全向 0 dB）。
+ 
+     Returns:
+         渲染出的 sensor 块行。
+@@ -45,14 +53,18 @@ def _radar_block(
+         "      internal_link track_proc",
+         "      on" if initially_on else "      off",
+         "      transmitter",
+-        "         antenna_pattern SEARCH_ANTENNA",
+-        "         power 200 kw",
++        f"         antenna_pattern {antenna_pattern}",
++        f"         power {power_w:g} w" if power_w is not None else "         power 200 kw",
+         f"         frequency {frequency_mhz:g} mhz",
+-        "         pulse_width 1.0 usec",
+-        "         pulse_repetition_interval 350 usec",
++        f"         pulse_width {pulse_width_us:g} usec"
++        if pulse_width_us is not None
++        else "         pulse_width 1.0 usec",
++        f"         pulse_repetition_interval {1e6 / prf_hz:g} usec"
++        if prf_hz
++        else "         pulse_repetition_interval 350 usec",
+         "      end_transmitter",
+         "      receiver",
+-        "         antenna_pattern SEARCH_ANTENNA",
++        f"         antenna_pattern {antenna_pattern}",
+         "         bandwidth 1.0 mhz",
+         "      end_receiver",
+         "   end_sensor",
+diff --git a/afsim_lg/laydown/schema.py b/afsim_lg/laydown/schema.py
+index 6d219afe..0278c3bc 100644
+--- a/afsim_lg/laydown/schema.py
++++ b/afsim_lg/laydown/schema.py
+@@ -55,11 +55,14 @@ class ComponentRef(str):
+         family: str,
+         variant: str | None = None,
+         params: Mapping[str, Any] | None = None,
++        slot: str | None = None,
+     ):
+         if family not in get_args(Equipment):
+             raise ValueError(f"未知装备族：{family}")
+         if variant is not None and (not isinstance(variant, str) or not variant):
+             raise ValueError("variant 必须是非空字符串")
++        if slot is not None and (not isinstance(slot, str) or not slot):
++            raise ValueError("slot 必须是非空字符串")
+         if params is not None and not isinstance(params, Mapping):
+             raise ValueError("组件参数必须是对象")
+         values = dict(params or {})
+@@ -72,6 +75,7 @@ class ComponentRef(str):
+         obj = super().__new__(cls, family)
+         obj.variant = variant
+         obj.params = values
++        obj.slot = slot
+         return obj
+ 
+     @property
+@@ -90,6 +94,7 @@ class ComponentRef(str):
+                     value.get("family"),
+                     value.get("variant"),
+                     value.get("params"),
++                    value.get("slot"),
+                 )
+             raise ValueError("装备必须是 family 字符串或 ComponentRef 对象")
+ 
+@@ -106,6 +111,7 @@ class ComponentRef(str):
+                         "family": {"type": "string", "enum": list(get_args(Equipment))},
+                         "variant": {"type": "string"},
+                         "params": {"type": "object"},
++                        "slot": {"type": "string"},
+                     },
+                     "required": ["family"],
+                     "additionalProperties": False,
+@@ -247,26 +253,46 @@ class PlatformSpec(BaseModel):
+             item
+             if isinstance(item, ComponentRef)
+             else ComponentRef(
+-                item.get("family"), item.get("variant"), item.get("params")
++                item.get("family"),
++                item.get("variant"),
++                item.get("params"),
++                item.get("slot"),
+             )
+             if isinstance(item, Mapping)
+             else ComponentRef(item)
+             for item in value
+         ]
+-        return list(dict.fromkeys(normalized))
++        # 同类多槽位：去重键要带 slot，否则第二个雷达/光电会被字符串相等折叠
++        unique = []
++        seen = set()
++        for item in normalized:
++            key = (
++                str(item),
++                getattr(item, "slot", None),
++                getattr(item, "variant", None),
++                json.dumps(getattr(item, "params", {}), ensure_ascii=False, sort_keys=True),
++            )
++            if key in seen:
++                continue
++            seen.add(key)
++            unique.append(item)
++        return unique
+ 
+     @field_serializer("equipment")
+     def serialize_equipment(self, value):
+         result = []
+         for item in value:
+-            if isinstance(item, ComponentRef) and (item.variant or item.params):
+-                result.append(
+-                    {
+-                        "family": item.family,
+-                        "variant": item.variant,
+-                        "params": item.params,
+-                    }
+-                )
++            if isinstance(item, ComponentRef) and (
++                item.variant or item.params or item.slot
++            ):
++                payload = {
++                    "family": item.family,
++                    "variant": item.variant,
++                    "params": item.params,
++                }
++                if item.slot:
++                    payload["slot"] = item.slot
++                result.append(payload)
+             else:
+                 result.append(str(item))
+         return result
