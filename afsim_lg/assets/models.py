@@ -182,6 +182,116 @@ class PlatformProfile:
 
 
 @dataclass(frozen=True, slots=True)
+class SeekerSpec:
+    """武器导引头规格。
+
+    只承载已核验的截获距离与频段参数；CMO 的 PRF、脉宽等单位未核验字段
+    不进这个结构，避免渲染层误用。
+    """
+
+    slot_id: str
+    kind: str
+    model_id: str = ""
+    range_km: float | None = None
+    frequency_mhz: float | None = None
+    band_mhz: tuple[float, float] | None = None
+    power_w: float | None = None
+    scan_interval_sec: float | None = None
+    resolution_angle_deg: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """转为可写进编译产物的纯字典。"""
+        return {
+            "slot_id": self.slot_id,
+            "kind": self.kind,
+            "model_id": self.model_id,
+            "range_km": self.range_km,
+            "frequency_mhz": self.frequency_mhz,
+            "band_mhz": list(self.band_mhz) if self.band_mhz else None,
+            "power_w": self.power_w,
+            "scan_interval_sec": self.scan_interval_sec,
+            "resolution_angle_deg": self.resolution_angle_deg,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SeekerSpec:
+        """从编译产物恢复 SeekerSpec。"""
+        band = data.get("band_mhz")
+        return cls(
+            slot_id=str(data["slot_id"]),
+            kind=str(data["kind"]),
+            model_id=str(data.get("model_id") or ""),
+            range_km=data.get("range_km"),
+            frequency_mhz=data.get("frequency_mhz"),
+            band_mhz=(float(band[0]), float(band[1])) if band else None,
+            power_w=data.get("power_w"),
+            scan_interval_sec=data.get("scan_interval_sec"),
+            resolution_angle_deg=data.get("resolution_angle_deg"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class WeaponProfile:
+    """统一武器档案：只保留可由需求原文点名的型号与其导引头。"""
+
+    key: str
+    label: str
+    name_en: str = ""
+    name_zh: str = ""
+    role_key: str | None = None
+    role_id: str = ""
+    aliases: tuple[str, ...] = ()
+    seekers: tuple[SeekerSpec, ...] = ()
+    data_notes: tuple[str, ...] = ()
+
+    @property
+    def active_radar_seeker(self) -> SeekerSpec | None:
+        """返回首个主动雷达导引头；没有时返回 None。"""
+        return next(
+            (seeker for seeker in self.seekers if seeker.kind == "active_radar"),
+            None,
+        )
+
+    @property
+    def search_terms(self) -> tuple[str, ...]:
+        """原文匹配词：别名 + 中英文名 + 标签，去重并保持顺序。"""
+        terms: list[str] = []
+        for term in (*self.aliases, self.name_en, self.name_zh, self.label):
+            if term and term not in terms:
+                terms.append(term)
+        return tuple(terms)
+
+    def to_dict(self) -> dict[str, Any]:
+        """转为可写进编译产物的纯字典。"""
+        return {
+            "key": self.key,
+            "label": self.label,
+            "name_en": self.name_en,
+            "name_zh": self.name_zh,
+            "role_key": self.role_key,
+            "role_id": self.role_id,
+            "aliases": list(self.aliases),
+            "seekers": [seeker.to_dict() for seeker in self.seekers],
+            "data_notes": list(self.data_notes),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> WeaponProfile:
+        """从编译产物恢复 WeaponProfile。"""
+        return cls(
+            key=str(data["key"]),
+            label=str(data["label"]),
+            name_en=str(data.get("name_en") or ""),
+            name_zh=str(data.get("name_zh") or ""),
+            role_key=data.get("role_key"),
+            role_id=str(data.get("role_id") or ""),
+            aliases=tuple(data.get("aliases") or ()),
+            seekers=tuple(SeekerSpec.from_dict(item) for item in data.get("seekers") or ()),
+            data_notes=tuple(data.get("data_notes") or ()),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Resolution:
     """一次平台名称解析的结果。
 
@@ -202,5 +312,7 @@ __all__ = [
     "PlatformProfile",
     "Resolution",
     "SCHEMA_VERSION",
+    "SeekerSpec",
     "SensorSpec",
+    "WeaponProfile",
 ]

@@ -18,13 +18,18 @@ from afsim_lg.assets.models import (
     SCHEMA_VERSION,
     OrbitSpec,
     PlatformProfile,
+    SeekerSpec,
     SensorSpec,
+    WeaponProfile,
 )
 from afsim_lg.config import PROJECT_ROOT
 
 DEFAULT_OVERLAY_PATH = Path(__file__).resolve().parent / "curated_overlay.json"
 DEFAULT_CORPUS_DIR = PROJECT_ROOT / "equip_data"
 DEFAULT_COMPILED_PATH = PROJECT_ROOT / "data" / "catalog" / "platforms.compiled.json"
+DEFAULT_COMPILED_WEAPONS_PATH = (
+    PROJECT_ROOT / "data" / "catalog" / "weapons.compiled.json"
+)
 
 VALID_DOMAINS = frozenset({"air", "ground", "surface", "subsurface", "space"})
 RENDER_FAMILIES = frozenset({"radar", "esm", "eoir", "jammer"})
@@ -54,6 +59,23 @@ EQUIPMENT_FAMILIES = frozenset(
 )
 DEFAULT_ORBIT = (550.0, 90.0, 0.0)
 _ALIAS_SEP = re.compile(r"[\s_\-/\\·]+")
+
+# 语料的导引头按 component_model_id 前缀分类；只认确定含义的前缀，
+# 其余（鱼雷、激光照射、杂项）不进武器档案，避免语义错配。
+SEEKER_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("sensor_active_radar_seeker", "active_radar"),
+    ("sensor_sarh_seeker", "sarh"),
+    ("sensor_tsarh_seeker", "sarh"),
+    ("sensor_salh_seeker", "salh"),
+    ("sensor_passive_radar_seeker", "passive_radar"),
+    ("sensor_prk_15_passive_radar_seeker", "passive_radar"),
+    ("sensor_ir_seeker", "ir"),
+    ("sensor_iir_seeker", "ir"),
+    ("sensor_eo_seeker", "ir"),
+    ("sensor_ccd_seeker", "ir"),
+    ("sensor_laser_spot_tracker", "laser"),
+    ("sensor_torpedo_seeker", "torpedo"),
+)
 
 
 class CatalogCompileError(RuntimeError):
@@ -217,6 +239,120 @@ def _validate_corpus(
         preview = "；".join(issues[:10])
         raise CatalogCompileError(f"equip_data 语料校验失败（共 {len(issues)} 项）：{preview}")
     return index
+
+
+def _seeker_kind(model_id: str) -> str | None:
+    """按型号前缀判定导引头类型；未知前缀返回 None，不猜测。"""
+    for prefix, kind in SEEKER_PREFIXES:
+        if model_id.startswith(prefix):
+            return kind
+    return None
+
+
+def _clean_seekers(spec: dict[str, Any]) -> tuple[SeekerSpec, ...]:
+    """从武器装备的 seeker 槽位提取可用导引头规格。
+
+    只保留截获距离与频段这类已核验字段；`frequency_mhz` 与
+    `frequency_band_mhz` 都缺的型号（如部分红外弹）仍保留类型，
+    由渲染层决定能否使用。
+    """
+    seekers: list[SeekerSpec] = []
+    for component in spec.get("components", []):
+        slot = str(component.get("slot_id") or "")
+        if not slot.startswith("seeker"):
+            continue
+        model_id = str(component.get("component_model_id") or "")
+        kind = _seeker_kind(model_id)
+        if kind is None:
+            continue
+        normalized = component.get("parameters_normalized") or {}
+        range_km = normalized.get("range_km_afsim")
+        if range_km is None:
+            range_km = normalized.get("range_km")
+        band = normalized.get("frequency_band_mhz")
+        seekers.append(
+            SeekerSpec(
+                slot_id=slot,
+                kind=kind,
+                model_id=model_id,
+                range_km=float(range_km) if range_km is not None else None,
+                frequency_mhz=normalized.get("frequency_mhz"),
+                band_mhz=(float(band[0]), float(band[1])) if band else None,
+                power_w=normalized.get("power_w"),
+                scan_interval_sec=normalized.get("scan_interval_sec"),
+                resolution_angle_deg=normalized.get("resolution_angle_deg"),
+            )
+        )
+    return tuple(seekers)
+
+
+_WEAPON_BRACKET = re.compile(r"[\[【(（]([^\]】)）]*)[]】)）]")
+# 泛称不允许作为别名，否则“空空导弹”这类需求会被解析成某台具体型号
+_WEAPON_GENERIC = frozenset(
+    {
+        "aam", "sam", "asm", "ssm", "agm", "ir", "rf", "missile",
+        "bvraam", "wvr", "导弹", "空空导弹", "地空导弹", "反舰导弹", "巡航导弹",
+    }
+)
+
+
+def _weapon_aliases(name_en: str, name_zh: str) -> tuple[str, ...]:
+    """从武器名称派生可被需求原文命中的型号别名。
+
+    语料名称常写成 `AIM-120C-5 AMRAAM P3I.2` 或
+    `AA-10 Alamo A [R-27R, MR TSARH]`，而用户原文通常只写
+    `AIM-120C-5` / `R-27R`，因此把括号内分段与首个型号词都收进来。
+    """
+    parts: list[str] = []
+    for text in (name_en, name_zh):
+        if not text:
+            continue
+        for match in _WEAPON_BRACKET.finditer(text):
+            for piece in re.split(r"[,，/]", match.group(1)):
+                if piece.strip():
+                    parts.append(piece.strip())
+        plain = _WEAPON_BRACKET.sub(" ", text).strip()
+        tokens = plain.split()
+        if tokens:
+            parts.append(tokens[0])
+        if plain:
+            parts.append(plain)
+    seen: set[str] = set()
+    aliases: list[str] = []
+    for part in parts:
+        cleaned = re.sub(r"\s+", " ", part).strip(" ,，.。")
+        key = cleaned.casefold()
+        if len(cleaned) < 3 or key in _WEAPON_GENERIC or key in seen:
+            continue
+        seen.add(key)
+        aliases.append(cleaned)
+    return tuple(aliases)
+
+
+def _weapon_profiles(corpus_index: dict[str, dict[str, Any]]) -> list[WeaponProfile]:
+    """从武器域语料生成武器档案；没有可识别导引头的记录不进入档案。"""
+    weapons: list[WeaponProfile] = []
+    for eid, spec in corpus_index.items():
+        if spec.get("domain") != "weapon":
+            continue
+        seekers = _clean_seekers(spec)
+        if not seekers:
+            continue
+        name_en = str(spec.get("name_en") or "")
+        name_zh = str(spec.get("name_zh") or "")
+        weapons.append(
+            WeaponProfile(
+                key=eid,
+                label=str(name_zh or name_en or eid),
+                name_en=name_en,
+                name_zh=name_zh,
+                role_key=spec.get("role_key"),
+                role_id=str(spec.get("role_id") or ""),
+                aliases=_weapon_aliases(name_en, name_zh),
+                seekers=seekers,
+            )
+        )
+    return weapons
 
 
 def _clean_sensors(spec: dict[str, Any]) -> tuple[SensorSpec, ...]:
@@ -466,8 +602,12 @@ def compile_catalog(
             )
         )
 
+    weapons = _weapon_profiles(corpus_index)
     by_tier = Counter(profile.tier for profile in profiles)
     by_domain = Counter(profile.domain for profile in profiles)
+    seeker_kinds = Counter(
+        seeker.kind for weapon in weapons for seeker in weapon.seekers
+    )
     summary = {
         "total_profiles": len(profiles),
         "by_tier": dict(by_tier),
@@ -477,22 +617,55 @@ def compile_catalog(
         "curated_bound_to_corpus": sum(
             1 for profile in profiles if profile.tier == "curated" and profile.corpus_id
         ),
+        "weapons_with_seeker": len(weapons),
+        "seeker_kinds": dict(seeker_kinds),
     }
     return {
         "schema_version": SCHEMA_VERSION,
         "summary": summary,
         "profiles": [profile.to_dict() for profile in profiles],
+        "weapons": [weapon.to_dict() for weapon in weapons],
     }
 
 
 def write_compiled_catalog(
     compiled: dict[str, Any], out_path: Path | None = None
 ) -> Path:
-    """把编译好的资产包写盘。"""
+    """把平台资产包写盘；武器档案单独成文件，不混进平台目录。"""
     target = Path(out_path) if out_path is not None else DEFAULT_COMPILED_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {key: value for key, value in compiled.items() if key != "weapons"}
     target.write_text(
-        json.dumps(compiled, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return target
+
+
+def write_compiled_weapons(
+    compiled: dict[str, Any], out_path: Path | None = None
+) -> Path:
+    """把武器与导引头档案写盘。"""
+    target = (
+        Path(out_path) if out_path is not None else DEFAULT_COMPILED_WEAPONS_PATH
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    weapons = compiled.get("weapons") or []
+    payload = {
+        "schema_version": compiled["schema_version"],
+        "summary": {
+            "total_weapons": len(weapons),
+            "by_seeker_kind": dict(
+                Counter(
+                    seeker["kind"]
+                    for weapon in weapons
+                    for seeker in weapon.get("seekers", [])
+                )
+            ),
+        },
+        "weapons": weapons,
+    }
+    target.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     return target
 
@@ -500,9 +673,11 @@ def write_compiled_catalog(
 __all__ = [
     "CatalogCompileError",
     "DEFAULT_COMPILED_PATH",
+    "DEFAULT_COMPILED_WEAPONS_PATH",
     "DEFAULT_CORPUS_DIR",
     "DEFAULT_OVERLAY_PATH",
     "compile_catalog",
     "load_curated_overlay",
     "write_compiled_catalog",
+    "write_compiled_weapons",
 ]

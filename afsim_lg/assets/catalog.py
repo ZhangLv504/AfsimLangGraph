@@ -16,10 +16,16 @@ from typing import Any, Iterator
 
 from afsim_lg.assets.compiler import (
     DEFAULT_COMPILED_PATH,
+    DEFAULT_COMPILED_WEAPONS_PATH,
     DEFAULT_OVERLAY_PATH,
     compile_catalog,
 )
-from afsim_lg.assets.models import PlatformProfile, Resolution, SCHEMA_VERSION
+from afsim_lg.assets.models import (
+    PlatformProfile,
+    Resolution,
+    SCHEMA_VERSION,
+    WeaponProfile,
+)
 
 # 中文军语简称到语料英文型号词的显式桥接表
 CORPUS_ALIASES: dict[str, str] = {
@@ -347,16 +353,109 @@ def _candidates(profiles: list[PlatformProfile]) -> tuple[str, ...]:
     return tuple(profile.key for profile in profiles[:MAX_CANDIDATES])
 
 
+class WeaponCatalog:
+    """统一武器档案：严格按型号名匹配，不做模糊猜测。"""
+
+    def __init__(
+        self,
+        weapons: tuple[WeaponProfile, ...] = (),
+        summary: dict[str, Any] | None = None,
+    ) -> None:
+        self.weapons = tuple(weapons)
+        self._summary = dict(summary or {})
+        self._by_key = {weapon.key.lower(): weapon for weapon in weapons}
+        # 同一别名可能挂在多个型号上（多国同型弹药），记下冲突集合：
+        # find_mention 遇到歧义直接放弃，绝不猜一个。
+        owners: dict[str, set[str]] = {}
+        for weapon in weapons:
+            for term in weapon.search_terms:
+                owners.setdefault(term.casefold(), set()).add(weapon.key)
+        self._ambiguous_terms = frozenset(
+            term for term, keys in owners.items() if len(keys) > 1
+        )
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> WeaponCatalog:
+        """从编译产物恢复武器档案。"""
+        return cls(
+            tuple(WeaponProfile.from_dict(item) for item in data.get("weapons") or ()),
+            data.get("summary"),
+        )
+
+    @classmethod
+    def load(cls, *, compiled_path: Path | None = None) -> WeaponCatalog:
+        """加载武器档案；文件不存在时返回空目录，不阻断主线。"""
+        target = (
+            Path(compiled_path)
+            if compiled_path is not None
+            else DEFAULT_COMPILED_WEAPONS_PATH
+        )
+        if not target.is_file():
+            return cls(())
+        with target.open(encoding="utf-8") as handle:
+            return cls.from_dict(json.load(handle))
+
+    def __len__(self) -> int:
+        return len(self.weapons)
+
+    def __iter__(self) -> Iterator[WeaponProfile]:
+        return iter(self.weapons)
+
+    def get(self, key: str) -> WeaponProfile | None:
+        """按主键取武器档案。"""
+        return self._by_key.get((key or "").lower())
+
+    def summary(self) -> dict[str, Any]:
+        """返回武器档案统计摘要。"""
+        return {
+            "total": len(self.weapons),
+            "by_seeker_kind": dict(
+                Counter(seeker.kind for weapon in self.weapons for seeker in weapon.seekers)
+            ),
+            **self._summary,
+        }
+
+    def find_mention(self, text: str) -> tuple[WeaponProfile, str] | None:
+        """在原文里找最长命中的武器型号。
+
+        取最长而不是最先，避免 `AIM-120` 抢走 `AIM-120C-5`；有歧义的别名
+        直接跳过，交由调用方按“未识别”处理。
+
+        Returns:
+            (武器档案, 命中的原文片段)；没有命中时返回 None。
+        """
+        folded = text.casefold()
+        best: tuple[WeaponProfile, str] | None = None
+        best_len = 0
+        for weapon in self.weapons:
+            for term in weapon.search_terms:
+                key = term.casefold()
+                if len(term) < 3 or key in self._ambiguous_terms:
+                    continue
+                if key in folded and len(term) > best_len:
+                    best = (weapon, term)
+                    best_len = len(term)
+        return best
+
+
 @lru_cache(maxsize=1)
 def default_catalog() -> PlatformCatalog:
     """返回进程内缓存的默认平台资产库。"""
     return PlatformCatalog.load()
 
 
+@lru_cache(maxsize=1)
+def default_weapon_catalog() -> WeaponCatalog:
+    """返回进程内缓存的默认武器档案。"""
+    return WeaponCatalog.load()
+
+
 __all__ = [
     "CORPUS_ALIASES",
     "NON_MODEL_WORDS",
     "PlatformCatalog",
+    "WeaponCatalog",
     "default_catalog",
+    "default_weapon_catalog",
     "normalize",
 ]
