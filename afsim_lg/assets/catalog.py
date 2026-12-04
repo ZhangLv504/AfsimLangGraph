@@ -415,27 +415,39 @@ class WeaponCatalog:
             **self._summary,
         }
 
-    def find_mention(self, text: str) -> tuple[WeaponProfile, str] | None:
-        """在原文里找最长命中的武器型号。
+    def mentions(
+        self, text: str
+    ) -> list[tuple[WeaponProfile, str, int, int]]:
+        """返回原文中全部不重叠的武器型号命中。
 
-        取最长而不是最先，避免 `AIM-120` 抢走 `AIM-120C-5`；有歧义的别名
-        直接跳过，交由调用方按“未识别”处理。
+        同一位置取最长别名（`AIM-120C-5` 优先于 `AIM-120`）；有歧义的
+        别名直接跳过，绝不猜测。
 
         Returns:
-            (武器档案, 命中的原文片段)；没有命中时返回 None。
+            (武器档案, 命中片段, 起始下标, 结束下标) 列表，按出现顺序。
         """
-        folded = text.casefold()
-        best: tuple[WeaponProfile, str] | None = None
-        best_len = 0
+        spans: list[tuple[int, int, str, WeaponProfile]] = []
         for weapon in self.weapons:
             for term in weapon.search_terms:
                 key = term.casefold()
                 if len(term) < 3 or key in self._ambiguous_terms:
                     continue
-                if key in folded and len(term) > best_len:
-                    best = (weapon, term)
-                    best_len = len(term)
-        return best
+                for match in re.finditer(re.escape(term), text, re.IGNORECASE):
+                    spans.append((match.start(), match.end(), term, weapon))
+        spans.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+        chosen: list[tuple[WeaponProfile, str, int, int]] = []
+        last_end = -1
+        for start, end, term, weapon in spans:
+            if start < last_end:
+                continue
+            chosen.append((weapon, term, start, end))
+            last_end = end
+        return chosen
+
+    def find_mention(self, text: str) -> tuple[WeaponProfile, str] | None:
+        """在原文里找最长命中的武器型号；没有命中时返回 None。"""
+        hits = self.mentions(text)
+        return (hits[0][0], hits[0][1]) if hits else None
 
 
 @lru_cache(maxsize=1)
