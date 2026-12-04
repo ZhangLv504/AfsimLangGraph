@@ -388,7 +388,7 @@ def test_scan_spec_matches_gold_boundary_statuses():
         else:
             assert report.approximated, case["id"]
         checked += 1
-    assert checked == 32
+    assert checked == 33
 
     upgraded_ids = {
         "g92-bomber-escort",

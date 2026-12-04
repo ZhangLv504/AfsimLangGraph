@@ -490,6 +490,31 @@ def _cooperative_domain_flags(raw: str) -> list[CapabilityFlagFact]:
     ]
 
 
+def _weapon_model_flags(raw: str) -> list[CapabilityFlagFact]:
+    """需求点名具体武器型号时，导引头参数未审校，必须显式披露为近似。
+
+    与 `apply_weapon_models` Pass 用同一套型号识别，保证“报告近似”与
+    “实际绑定导引头”口径一致，不会出现绑了却没报告的情况。
+    """
+    from afsim_lg.domain.requirement.extract_loadout import extract_weapon_models
+
+    flags: list[CapabilityFlagFact] = []
+    for fact in extract_weapon_models(raw):
+        flags.append(
+            _flag(
+                raw,
+                "approximated",
+                "weapon_seeker",
+                "弹载导引头参数来自 CMO 语料且为 needs_review，只支持主动雷达型；"
+                "半主动/红外/激光仍按理想跟踪近似",
+                (fact.ref.start, fact.ref.end),
+                blocking="none",
+                afsim_side="has",
+            )
+        )
+    return flags
+
+
 def extract_capability_flags(raw: str) -> list[CapabilityFlagFact]:
     """抽取能力边界事实；硬拦、软拦与 AFSIM 侧证据由消费层映射。"""
     flags = _regex_flags(raw, _UNSUPPORTED_RULES, "unsupported")
@@ -501,6 +526,7 @@ def extract_capability_flags(raw: str) -> list[CapabilityFlagFact]:
     flags.extend(
         _regex_flags(raw, _APPROXIMATED_RULES, "approximated", blocking="none")
     )
+    flags.extend(_weapon_model_flags(raw))
     flags.extend(_emcon_flags(raw))
     unique: list[CapabilityFlagFact] = []
     seen: set[tuple[str, str, int, int]] = set()
