@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
+from afsim_lg.laydown.schema import Laydown, PlatformSpec, SeekerParams, Waypoint
 from afsim_lg.laydown.platforms import PlatformModel, model_by_key
 from afsim_lg.laydown.build_ir.iads import (
     iads_chains,
@@ -23,39 +23,86 @@ from afsim_lg.laydown.build_ir.common import (
 )
 
 
-def _missile_globals(equipment: set[str]) -> list[str]:
-    """导弹平台与武器定义：只有平台真的挂了火力才输出。
+def _missile_seeker_key(seeker: SeekerParams) -> str:
+    """导引头参数指纹：同类参数共用一套导弹类型，避免重复定义。"""
+    return (
+        f"R{seeker.range_km:g}KM_F{seeker.frequency_mhz:g}MHZ".replace(".", "P")
+    )
 
-    阻力系数是这套模板能不能打中的第一决定因素。早期这里给的是 cd 1.35–2.0，
-    比真实空空弹高一个量级：同场景下（巡逻射手 28 km 拦截）导弹末段被阻力
-    拖到只剩 269 m/s，而目标 216 m/s，接近速度 53 m/s，制导再好也追不上。
-    把整条 cd 曲线压到 0.25–0.5 后，同一场景 PCA 从 36 m 收到 0.6 m 并真的
-    击落目标。数值按原曲线等比缩放 0.25，形状（跨声速抬升）保持不变。
+
+def _missile_seeker_lines(seeker: SeekerParams) -> list[str]:
+    """主动雷达导引头的传感器与目标交接块。
+
+    依据 `demos/base_types/weapons/aam/medium_range_radar_missile.txt`：
+    导弹自带的 `WSF_RADAR_SENSOR` 负责末段建迹，`WSF_WEAPON_TRACK_PROCESSOR`
+    控制开机时机，cue 脚本把航迹交给制导计算机。
     """
-    items = sorted(equipment & {"aam", "sam"})
-    if not items:
-        return []
+    frame_time = seeker.scan_interval_sec or 1.0
+    power = seeker.power_w or 35.0
+    maximum_range = seeker.range_km * 1.3
+    return [
+        "   sensor seeker WSF_RADAR_SENSOR",
+        "      off",
+        "      internal_link track_mgr",
+        "      internal_link weapon_manager",
+        f"      frame_time {frame_time:g} sec",
+        f"      one_m2_detect_range {seeker.range_km:g} km",
+        f"      maximum_range {maximum_range:g} km",
+        "      slew_mode azimuth_and_elevation",
+        "      azimuth_slew_limits -60 deg 60 deg",
+        "      elevation_slew_limits -60 deg 60 deg",
+        "      scan_mode azimuth_and_elevation",
+        "      azimuth_scan_limits -60 deg 60 deg",
+        "      elevation_scan_limits -60 deg 60 deg",
+        "      transmitter",
+        "         antenna_pattern SEEKER_ANTENNA",
+        f"         power {power:g} w",
+        f"         frequency {seeker.frequency_mhz:g} mhz",
+        "         pulse_width 1.0 usec",
+        "         pulse_repetition_interval 350 usec",
+        "      end_transmitter",
+        "      receiver",
+        "         bandwidth 1 mhz",
+        "      end_receiver",
+        "      hits_to_establish_track 2 2",
+        "      hits_to_maintain_track 1 3",
+        "      reports_location",
+        "      reports_velocity",
+        "      track_quality 1.0",
+        "      ignore_domain land",
+        "      ignore_domain surface",
+        "      ignore_domain subsurface",
+        "      ignore_domain space",
+        "   end_sensor",
+        "",
+        "   processor track_mgr WSF_TRACK_PROCESSOR",
+        "      master_track_processor",
+        "   end_processor",
+        "",
+        "   processor weapon_manager WSF_WEAPON_TRACK_PROCESSOR",
+        "      turn_on_sensor seeker at_time 20 s before_intercept",
+        "      coast_time 100 s",
+        "      uplink_required false",
+        "   end_processor",
+        "",
+        # 制导计算机读 CurrentTarget；没有航迹时保持最后目标（惯性记忆的近似）
+        "   processor cue WSF_SCRIPT_PROCESSOR",
+        "      update_interval 0.5 sec",
+        "      on_update",
+        '         WsfLocalTrackList tracks = PLATFORM.TrackList("track_mgr");',
+        "         if (tracks.Count() > 0)",
+        "         {",
+        "            PLATFORM.SetCurrentTarget(tracks.Entry(0));",
+        "         }",
+        "      end_on_update",
+        "   end_processor",
+    ]
+
+
+def _missile_type_lines(name: str, seeker: SeekerParams | None = None) -> list[str]:
+    """生成一个导弹 platform_type；seeker 为 None 时保持 perfect tracker。"""
     lines = [
-        "radar_signature MISSILE_RADAR_SIG",
-        "   constant 1 m^2",
-        "end_radar_signature",
-        "",
-        "aero MISSILE_AERO WSF_AERO",
-        "   mach_and_cd    0.0 0.34",
-        "   mach_and_cd    0.8 0.34",
-        "   mach_and_cd    1.0 0.46",
-        "   mach_and_cd    1.2 0.50",
-        "   mach_and_cd    1.5 0.45",
-        "   mach_and_cd    2.0 0.41",
-        "   mach_and_cd    3.0 0.30",
-        "   mach_and_cd    4.0 0.25",
-        "   reference_area 0.13635 ft2",
-        "   cl_max 10.0",
-        "   aspect_ratio 17.7",
-        "   oswalds_factor 0.9",
-        "end_aero",
-        "",
-        "platform_type MISSILE WSF_PLATFORM",
+        f"platform_type {name} WSF_PLATFORM",
         "   category missile",
         # 与 GUN_SHELL 共用“弹药”标记，交战脚本据此跳过在飞的弹丸
         "   category WEAPON",
@@ -76,30 +123,109 @@ def _missile_globals(equipment: set[str]) -> list[str]:
         "      maximum_commanded_g          40.0 g",
         "      update_interval               0.1 s",
         "   end_processor",
-        "   processor tracker WSF_PERFECT_TRACKER",
-        "      update_interval 0.10 s",
-        "   end_processor",
+    ]
+    if seeker is None:
+        lines += [
+            "   processor tracker WSF_PERFECT_TRACKER",
+            "      update_interval 0.10 s",
+            "   end_processor",
+        ]
+    else:
+        lines += _missile_seeker_lines(seeker)
+    lines += [
         "   processor fuse WSF_AIR_TARGET_FUSE",
         "      max_time_of_flight_to_detonate 120.0 sec",
         "   end_processor",
         "end_platform_type",
         "",
-        # 制导已经能把脱靶量收到 1 m 内，10 m/0.5 会让“命中却不毁伤”占掉一半，
-        # 验收读起来像打不中。20 m 是官方中距弹的破片半径量级，pk 取 0.8。
+    ]
+    return lines
+
+
+def _missile_weapon_lines(item: str, platform_type: str, key: str = "") -> list[str]:
+    """生成一枚导弹的 weapon 定义；key 非空时武器名也带同指纹。"""
+    name = MISSILE_WEAPON[item]
+    if key:
+        name = f"{name}_{key}"
+    return [
+        f"weapon {name} WSF_EXPLICIT_WEAPON",
+        f"   launched_platform_type {platform_type}",
+        "   launch_delta_v 10.0 0.0 0.0 m/s",
+        "   weapon_effects MISSILE_EFFECT",
+        "end_weapon",
+        "",
+    ]
+
+
+def _missile_globals(laydown: Laydown, exclude: frozenset[str] | set[str] = frozenset()) -> list[str]:
+    """导弹平台与武器定义：只有平台真的挂了火力才输出。
+
+    阻力系数是这套模板能不能打中的第一决定因素。早期这里给的是 cd 1.35–2.0，
+    比真实空空弹高一个量级：同场景下（巡逻射手 28 km 拦截）导弹末段被阻力
+    拖到只剩 269 m/s，而目标 216 m/s，接近速度 53 m/s，制导再好也追不上。
+    把整条 cd 曲线压到 0.25–0.5 后，同一场景 PCA 从 36 m 收到 0.6 m 并真的
+    击落目标。数值按原曲线等比缩放 0.25，形状（跨声速抬升）保持不变。
+
+    需求点名武器型号时额外生成一套真实主动雷达导引头导弹类型；没点名的
+    想定继续用 perfect tracker，保持既有回归不变。
+    """
+    platforms = [p for p in laydown.platforms if p.name not in exclude]
+    equipment = {str(item) for platform in platforms for item in platform.equipment}
+    items = sorted(equipment & {"aam", "sam"})
+    if not items:
+        return []
+    seekers: dict[str, SeekerParams] = {}
+    for platform in platforms:
+        if platform.weapon_seeker is not None:
+            seekers.setdefault(
+                _missile_seeker_key(platform.weapon_seeker), platform.weapon_seeker
+            )
+    lines = [
+        "radar_signature MISSILE_RADAR_SIG",
+        "   constant 1 m^2",
+        "end_radar_signature",
+        "",
+        "aero MISSILE_AERO WSF_AERO",
+        "   mach_and_cd    0.0 0.34",
+        "   mach_and_cd    0.8 0.34",
+        "   mach_and_cd    1.0 0.46",
+        "   mach_and_cd    1.2 0.50",
+        "   mach_and_cd    1.5 0.45",
+        "   mach_and_cd    2.0 0.41",
+        "   mach_and_cd    3.0 0.30",
+        "   mach_and_cd    4.0 0.25",
+        "   reference_area 0.13635 ft2",
+        "   cl_max 10.0",
+        "   aspect_ratio 17.7",
+        "   oswalds_factor 0.9",
+        "end_aero",
+        "",
+    ]
+    for key in sorted(seekers):
+        lines += _missile_type_lines(f"MISSILE_{key}", seekers[key])
+    # 只有真的存在没绑定导引头的导弹平台时才保留 perfect 模板，避免全
+    # 导引头场景里多出一套没人用的死定义
+    has_plain = any(
+        platform.weapon_seeker is None
+        and {"aam", "sam"} & {str(item) for item in platform.equipment}
+        for platform in platforms
+    )
+    if has_plain:
+        lines += _missile_type_lines("MISSILE")
+    # 制导已经能把脱靶量收到 1 m 内，10 m/0.5 会让“命中却不毁伤”占掉一半，
+    # 验收读起来像打不中。20 m 是官方中距弹的破片半径量级，pk 取 0.8。
+    lines += [
         "weapon_effects MISSILE_EFFECT WSF_GRADUATED_LETHALITY",
         "   radius_and_pk 20.0 m 0.8",
         "end_weapon_effects",
         "",
     ]
-    for item in items:
-        lines += [
-            f"weapon {MISSILE_WEAPON[item]} WSF_EXPLICIT_WEAPON",
-            "   launched_platform_type MISSILE",
-            "   launch_delta_v 10.0 0.0 0.0 m/s",
-            "   weapon_effects MISSILE_EFFECT",
-            "end_weapon",
-            "",
-        ]
+    for key in sorted(seekers):
+        for item in items:
+            lines += _missile_weapon_lines(item, f"MISSILE_{key}", key)
+    if has_plain:
+        for item in items:
+            lines += _missile_weapon_lines(item, "MISSILE")
     return lines
 
 def _cooperative_globals() -> list[str]:
@@ -631,6 +757,22 @@ def _globals(
         "   constant 0 db",
         "end_antenna_pattern",
         "",
+    ]
+    # 只有导弹真的绑定了导引头才输出，避免给普通想定多加无用定义
+    if any(
+        platform.weapon_seeker is not None for platform in laydown.platforms
+    ):
+        lines += [
+            "antenna_pattern SEEKER_ANTENNA",
+            "   circular_pattern",
+            "      beamwidth 4.0 deg",
+            "      peak_gain 30.0 dB",
+            "      minimum_gain -10.0 dB",
+            "   end_circular_pattern",
+            "end_antenna_pattern",
+            "",
+        ]
+    lines += [
         "antenna_pattern JAMMER_ANTENNA",
         "   circular_pattern",
         "      peak_gain 10 dB",
@@ -653,7 +795,7 @@ def _globals(
         if platform.name not in iads_names
         for item in platform.equipment
     }
-    lines += _missile_globals(equipment)
+    lines += _missile_globals(laydown, iads_names)
     if any(
         rule.macro_key == "cooperative_engagement"
         for rule in getattr(laydown, "behaviors", [])

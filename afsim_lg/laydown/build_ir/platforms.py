@@ -23,8 +23,11 @@ from afsim_lg.laydown.build_ir.common import (
     total_instances,
     type_name,
 )
-from afsim_lg.laydown.build_ir.globals import _model_signature_name
-from afsim_lg.laydown.build_ir.weapons import _artillery_block
+from afsim_lg.laydown.build_ir.globals import (
+    _missile_seeker_key,
+    _model_signature_name,
+)
+from afsim_lg.laydown.build_ir.weapons import _artillery_block, _weapon_block
 from afsim_lg.laydown.build_ir.space import _space_instance_block, _space_type_block
 
 
@@ -98,6 +101,19 @@ def _platform_type_block(
     default_range_km = default_fire_range_km(fire_items)
     weapon_range_m = (platform.weapon_range_km or default_range_km) * 1000.0
     for item in fire_items:
+        cooperative = platform.name in getattr(controls, "coop_shooters", frozenset())
+        if item in {"aam", "sam"} and platform.weapon_seeker is not None:
+            # 需求点名型号且已绑定导引头：直接引用带导引头的导弹类型，
+            # 不再经过组件注册表（注册表参数不支持嵌套对象）
+            lines += _weapon_block(
+                item,
+                platform.weapon_quantity,
+                platform.magazine_depth,
+                platform.reload_increment,
+                cooperative=cooperative,
+                seeker_key=_missile_seeker_key(platform.weapon_seeker),
+            )
+            continue
         lines += build_platform_component(
             platform,
             item,
@@ -105,7 +121,7 @@ def _platform_type_block(
                 "quantity": platform.weapon_quantity,
                 "depth": platform.magazine_depth,
                 "increment": platform.reload_increment,
-                "cooperative": platform.name in getattr(controls, "coop_shooters", frozenset()),
+                "cooperative": cooperative,
                 "weapon_range_km": platform.weapon_range_km,
             },
             protected=("weapon_range_km", "cooperative") if controls is not None else ("weapon_range_km",),

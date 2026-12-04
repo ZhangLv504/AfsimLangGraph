@@ -120,6 +120,20 @@ class ComponentRef(str):
         }
 
 
+class SeekerParams(BaseModel):
+    """弹载导引头参数：只保留渲染需要的已核验字段。"""
+
+    model_key: str
+    label: str = ""
+    kind: Literal["active_radar", "sarh", "passive_radar", "ir", "laser", "torpedo", "salh"]
+    range_km: float | None = Field(default=None, gt=0)
+    frequency_mhz: float | None = Field(default=None, gt=0)
+    band_mhz: tuple[float, float] | None = None
+    power_w: float | None = Field(default=None, gt=0)
+    scan_interval_sec: float | None = Field(default=None, gt=0)
+    resolution_angle_deg: float | None = Field(default=None, gt=0)
+
+
 class Waypoint(BaseModel):
     """航路点：十进制度坐标，高度米，速度节。"""
 
@@ -158,6 +172,8 @@ class WeaponLoadout(BaseModel):
     weapon_range_km: float | None = Field(default=None, gt=0, le=500)
     magazine_depth: int = Field(default=2, ge=1, le=24)
     reload_increment: int | None = Field(default=None, ge=1, le=24)
+    # 需求点名武器型号时才有值；None 表示继续用 perfect tracker
+    weapon_seeker: SeekerParams | None = None
 
 
 class GroundOrgFields(BaseModel):

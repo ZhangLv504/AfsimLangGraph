@@ -2893,8 +2893,8 @@ def test_pipeline_contract_and_decision_log():
     log = build._normalize(laydown, _spec("红方 2 架战斗机巡逻，仿真 180 秒"))
 
     assert validate_pipeline(PASSES, SEED_FIELDS) == []
-    assert len(PIPELINE) == 38
-    assert [entry.name for entry in log.entries[:38]] == list(PIPELINE)
+    assert len(PIPELINE) == 39
+    assert [entry.name for entry in log.entries[: len(PIPELINE)]] == list(PIPELINE)
     assert PASSES[PIPELINE[0]].kind == "IDENTITY"
     assert laydown._decision_log is log
     assert any(entry.changed_paths for entry in log.entries)
@@ -2919,6 +2919,7 @@ EXPECTED_PIPELINE = (
     "apply_negations",
     "apply_waves",
     "apply_weapon_params",
+    "apply_weapon_models",
     "apply_formation_spacing",
     "clean_routes",
     "separate_coincident",
@@ -2981,6 +2982,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
         },
         "apply_negations": {"spec.equipment", "equipment"},
         "apply_weapon_params": {"spec.weapon_params", "equipment"},
+        "apply_weapon_models": {"spec.weapon_models", "equipment", "side"},
         "apply_indirect_range": {"spec.weapon_params", "route", "equipment"},
     }
     for name, reads in expected_reads.items():
@@ -3971,7 +3973,7 @@ def test_write_decisions_json(tmp_path):
     payload = json.loads((tmp_path / "decisions.json").read_text(encoding="utf-8"))
 
     assert payload["version"] == 1
-    assert [entry["name"] for entry in payload["passes"][:38]] == list(PIPELINE)
+    assert [entry["name"] for entry in payload["passes"][: len(PIPELINE)]] == list(PIPELINE)
 
 
 def test_apply_formation_spacing_from_requirement():

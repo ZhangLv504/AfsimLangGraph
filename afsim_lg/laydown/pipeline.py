@@ -52,6 +52,7 @@ from afsim_lg.domain.rules.timing import (
     _apply_waves_spec,
 )
 from afsim_lg.domain.rules.tactics import _apply_tactics_spec
+from afsim_lg.domain.rules.weapons import _apply_weapon_models_spec
 from afsim_lg.laydown.schema import Laydown
 
 PassKind = Literal["IDENTITY", "FIELD", "STRUCT"]
@@ -259,6 +260,12 @@ PASSES: dict[str, Pass] = {
         reads=("spec.weapon_params", "equipment"), writes=("weapon",),
         after=("apply_fire_equipment",),
     ),
+    "apply_weapon_models": _pass(
+        "apply_weapon_models", "FIELD", _apply_weapon_models_spec,
+        reads=("spec.weapon_models", "equipment", "side"),
+        writes=("weapon_seeker",),
+        after=("apply_weapon_params",),
+    ),
     "apply_formation_spacing": _pass(
         "apply_formation_spacing", "FIELD", _apply_formation_spacing_spec,
         reads=("spec.relations",),
@@ -366,7 +373,8 @@ PIPELINE: tuple[str, ...] = tuple(PASSES)
 SEED_FIELDS = frozenset(
     {
         "spec.units", "spec.sides", "spec.organization",
-        "spec.equipment", "spec.weapon_params", "spec.orbit", "spec.timing", "spec.motion",
+        "spec.equipment", "spec.weapon_params", "spec.weapon_models",
+        "spec.orbit", "spec.timing", "spec.motion",
         "spec.tactics", "spec.positions", "spec.relations", "spec.iads",
         "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",

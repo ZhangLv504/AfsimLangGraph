@@ -597,6 +597,60 @@ SENSOR_ITEMS = frozenset({"radar", "eoir", "esm"})
 _COMM_FACILITY_WORDS = ("通信枢纽", "通信中心", "通信站")
 
 
+def _seeker_checks(laydown: Laydown, evt) -> list[dict]:
+    """导引头建迹验收：发射后必须由弹载 seeker 建立过航迹。
+
+    探针已证明：导引头失明时导弹仍可能靠发射交接的直线预测命中。只改
+    模板不加这项检查，会出现“参数接进去了、实际没起作用”的假通过。
+
+    Args:
+        laydown: 部署结构。
+        evt: 事件摘要；None 时跳过。
+
+    Returns:
+        每个绑定导引头且已发射的平台一条检查项。
+    """
+    if evt is None:
+        return []
+    detections = evt.sensor_detections or []
+    fires = evt.fires or []
+    hits = evt.hits or []
+    checks: list[dict] = []
+    for platform in laydown.platforms:
+        seeker = platform.weapon_seeker
+        if seeker is None:
+            continue
+        names = set(instance_names(platform))
+        if not any(row.get("actor") in names for row in fires):
+            continue
+        prefix = f"{platform.name}_"
+        tracks = [
+            row
+            for row in detections
+            if row.get("sensor") == "seeker"
+            and str(row.get("actor", "")).startswith(prefix)
+        ]
+        own_hits = [
+            row for row in hits if str(row.get("actor", "")).startswith(prefix)
+        ]
+        first_track = min((row["time"] for row in tracks), default=None)
+        first_hit = min((row["time"] for row in own_hits), default=None)
+        if first_track is None:
+            ok = False
+            detail = f"{platform.name} 已发射，但弹载导引头没有建立航迹"
+        elif first_hit is not None and first_track > first_hit + 0.05:
+            ok = False
+            detail = f"导引头建迹 {first_track:g}s 晚于命中 {first_hit:g}s"
+        else:
+            ok = True
+            detail = (
+                f"导引头 {seeker.label or seeker.model_key} 于 {first_track:g}s 建立航迹"
+                f"（截获 {seeker.range_km:g} km）"
+            )
+        checks.append(_check("导引头建迹", ok, detail))
+    return checks
+
+
 def _mask_comm_facilities(requirement: str) -> str:
     """等长屏蔽平台角色设施名，避免“通信枢纽”误触发组网词“通信”。"""
     masked = requirement

@@ -6,6 +6,7 @@ from afsim_lg.domain.requirement.extract_capability import extract_capability_fl
 from afsim_lg.domain.requirement.extract_loadout import (
     extract_equipment,
     extract_sensing,
+    extract_weapon_models,
     extract_weapon_params,
 )
 from afsim_lg.domain.requirement.extract_motion_timing import extract_motion, extract_timing
@@ -41,6 +42,7 @@ def extract_requirement_spec(
         relations=extract_relations(requirement),
         equipment=extract_equipment(requirement),
         weapon_params=extract_weapon_params(requirement),
+        weapon_models=extract_weapon_models(requirement),
         motion=extract_motion(requirement),
         timing=extract_timing(requirement),
         organization=extract_organization(requirement),

@@ -306,6 +306,7 @@ from afsim_lg.acceptance.function_checks import _c2_sides
 from afsim_lg.acceptance.function_checks import _nearest_enemy_km
 from afsim_lg.acceptance.function_checks import _chain_checks
 from afsim_lg.acceptance.function_checks import _arm_only_without_emitter
+from afsim_lg.acceptance.function_checks import _seeker_checks
 from afsim_lg.acceptance.sequence_checks import _behavior_checks
 from afsim_lg.acceptance.sequence_checks import SEQUENCE_ACTIONS
 from afsim_lg.acceptance.sequence_checks import SEQUENCE_LABELS
@@ -662,6 +663,7 @@ def _attempt(
         )
     checks += evaluate_iads_chain(laydown, summary)
     checks += _function_checks(laydown, evidence, routes, requirement)
+    checks += _seeker_checks(laydown, summary)
     # 逐段检查都通过、链路却可能是断的：这里按同一阵营把四段串起来验收
     checks += _chain_checks(laydown, evidence, routes, requirement)
     checks += _physical_checks(laydown, routes)

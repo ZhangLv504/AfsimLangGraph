@@ -109,6 +109,16 @@ class WeaponParamFact(SourcedFact):
     unit: str
 
 
+class WeaponModelFact(SourcedFact):
+    """需求原文点名的武器型号，用于查表绑定弹载导引头参数。"""
+
+    side: Side | None = None
+    role_key: str | None = None
+    weapon_key: str
+    weapon_family: str
+    label: str = ""
+
+
 class MotionFact(SourcedFact):
     """航向、速度、巡逻、绕飞、转向与中途变速。"""
 
@@ -238,8 +248,8 @@ class ResidualFact(SourcedFact):
 
 _FACT_FIELDS = (
     "units", "sides", "positions", "relations", "equipment", "weapon_params",
-    "motion", "timing", "organization", "orbit", "sensing", "tactics", "iads",
-    "capability_flags", "residual",
+    "weapon_models", "motion", "timing", "organization", "orbit", "sensing",
+    "tactics", "iads", "capability_flags", "residual",
 )
 
 
@@ -253,6 +263,7 @@ class RequirementSpec(BaseModel):
     relations: list[RelationFact] = Field(default_factory=list)
     equipment: list[EquipmentFact] = Field(default_factory=list)
     weapon_params: list[WeaponParamFact] = Field(default_factory=list)
+    weapon_models: list[WeaponModelFact] = Field(default_factory=list)
     motion: list[MotionFact] = Field(default_factory=list)
     timing: list[TimingFact] = Field(default_factory=list)
     organization: list[OrganizationFact] = Field(default_factory=list)

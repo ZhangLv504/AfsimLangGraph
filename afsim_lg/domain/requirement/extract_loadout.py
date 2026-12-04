@@ -3,7 +3,12 @@
 import re
 
 from afsim_lg.domain.requirement.common import role_at, side_at, side_ref, source_ref
-from afsim_lg.domain.requirement.model import EquipmentFact, SensingFact, WeaponParamFact
+from afsim_lg.domain.requirement.model import (
+    EquipmentFact,
+    SensingFact,
+    WeaponModelFact,
+    WeaponParamFact,
+)
 from afsim_lg.domain.requirement.raw import (
     CN_NUMBERS,
     EQUIPMENT_TERMS,
@@ -227,6 +232,48 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
                         side_ref=side_ref(raw, absolute),
                     )
                 )
+    return facts
+
+
+def _weapon_family(role_key: str | None) -> str | None:
+    """从 `weapon_aam` 这类角色键取武器族；不是武器角色时返回 None。
+
+    语料的 `role_key` 常为空，真正的角色 id 落在 `role_id`，调用方两者都传。
+    """
+    if not role_key or not role_key.startswith("weapon_"):
+        return None
+    family = role_key[len("weapon_") :]
+    return family or None
+
+
+def extract_weapon_models(raw: str) -> list[WeaponModelFact]:
+    """抽取需求点名的武器型号，供渲染层查表绑定导引头参数。
+
+    只认资产库里的完整型号别名；泛称（“空空导弹”）与歧义别名由
+    `WeaponCatalog.mentions` 直接拒绝，不产生事实。
+    """
+    from afsim_lg.assets import default_weapon_catalog
+
+    catalog = default_weapon_catalog()
+    if not len(catalog):
+        return []
+    facts: list[WeaponModelFact] = []
+    for weapon, quote, start, end in catalog.mentions(raw):
+        family = _weapon_family(weapon.role_id or weapon.role_key)
+        if family is None:
+            continue
+        role = role_at(raw, start)
+        facts.append(
+            WeaponModelFact(
+                ref=source_ref(raw, start, end),
+                side=side_at(raw, start),
+                side_ref=side_ref(raw, start),
+                role_key=role.key if role is not None else None,
+                weapon_key=weapon.key,
+                weapon_family=family,
+                label=weapon.label,
+            )
+        )
     return facts
 
 

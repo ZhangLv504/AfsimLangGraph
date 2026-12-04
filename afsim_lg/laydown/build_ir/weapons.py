@@ -88,6 +88,7 @@ def _weapon_block(
     increment: int | None = None,
     *,
     cooperative: bool = False,
+    seeker_key: str = "",
 ) -> list[str]:
     """挂载火力武器，并把总弹量分成“挂架 + 多轮装填”。
 
@@ -107,8 +108,11 @@ def _weapon_block(
     """
     loaded = min(quantity, depth)
     reserve = quantity - loaded
+    name = "COOP_AAM" if cooperative else MISSILE_WEAPON[item]
+    if seeker_key and not cooperative:
+        name = f"{name}_{seeker_key}"
     lines = [
-        f"   weapon {item} {'COOP_AAM' if cooperative else MISSILE_WEAPON[item]}",
+        f"   weapon {item} {name}",
         f"      quantity {loaded}",
     ]
     if reserve > 0:
