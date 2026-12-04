@@ -887,6 +887,7 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     side_by_model: dict[str, set[str]] = {}
     unit_models_by_side_role: dict[tuple[str, str], set[str]] = {}
     unit_assets_by_side_role: dict[tuple[str, str], set[str]] = {}
+    unit_assets_by_side: dict[str, set[str]] = {}
     for unit in spec.units:
         if unit.side and unit.model_key:
             side_by_model.setdefault(unit.model_key, set()).add(unit.side)
@@ -904,6 +905,7 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             unit_assets_by_side_role.setdefault((unit.side, unit.role_key), set()).add(
                 unit.asset_key
             )
+            unit_assets_by_side.setdefault(unit.side, set()).add(unit.asset_key)
     catalog = None
     for platform in laydown.platforms:
         pending_model_fallback: str | None = None
@@ -992,7 +994,7 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         if (
             platform.model is None
             and platform.asset_key is None
-            and not platform.model_mention
+            and pending_ambiguous_note is None
             and platform.role
             and platform.side
         ):
@@ -1031,6 +1033,61 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                             laydown,
                             f"{platform.name} 按需求单位事实链接到资产 {profile.key}",
                         )
+
+        if (
+            platform.asset_key is None
+            and platform.side
+            and pending_ambiguous_note is None
+        ):
+            side_keys = unit_assets_by_side.get(platform.side)
+            if side_keys:
+                if catalog is None:
+                    catalog = default_catalog()
+                used_keys = {
+                    item.asset_key
+                    for item in laydown.platforms
+                    if item.side == platform.side and item.asset_key
+                }
+                role_obj = role_by_key(platform.role)
+                effective_domain = (
+                    role_obj.domain if role_obj is not None else platform.domain
+                )
+                norm_name = platform.name.lower().replace("_", "")
+                matched_profiles = []
+                for candidate_key in side_keys:
+                    if candidate_key in used_keys or candidate_key not in catalog:
+                        continue
+                    profile = catalog.get(candidate_key)
+                    if profile.tier != "corpus":
+                        continue
+                    if effective_domain and profile.domain != effective_domain:
+                        continue
+                    if (
+                        role_obj is not None
+                        and profile.role_key
+                        and profile.role_key != role_obj.key
+                    ):
+                        continue
+                    tokens = [
+                        tok
+                        for tok in candidate_key.lower().split("_")
+                        if len(tok) >= 4 and tok.isalpha()
+                    ]
+                    if any(tok in norm_name for tok in tokens):
+                        matched_profiles.append(profile)
+                if len(matched_profiles) == 1:
+                    matched_profile = matched_profiles[0]
+                    platform.asset_key = matched_profile.key
+                    if (
+                        not platform.role
+                        and matched_profile.role_key
+                        and matched_profile.role_key_source in {"direct", "approximate"}
+                    ):
+                        platform.role = matched_profile.role_key
+                    _append_note_once(
+                        laydown,
+                        f"{platform.name} 按平台名特征词与需求单位事实链接到资产 {matched_profile.key}",
+                    )
 
         if platform.model is None and platform.asset_key is None:
             if pending_ambiguous_note:

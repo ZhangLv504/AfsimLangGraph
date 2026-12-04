@@ -267,6 +267,25 @@ def _target_selector(
                 return Selector(
                     kind="group", side=target_side, platform_name=platform.name
                 )
+    if "指挥所" in phrase or "指挥节点" in phrase:
+        for platform in laydown.platforms:
+            if platform.side == target_side and platform.role == "command_post":
+                return Selector(
+                    kind="group", side=target_side, platform_name=platform.name
+                )
+    if "加油机" in phrase:
+        for platform in laydown.platforms:
+            if platform.side == target_side and platform.role == "tanker":
+                return Selector(
+                    kind="group", side=target_side, platform_name=platform.name
+                )
+    if "高价值" in phrase:
+        for role_key in ("awacs", "command_post", "tanker"):
+            for platform in laydown.platforms:
+                if platform.side == target_side and platform.role == role_key:
+                    return Selector(
+                        kind="group", side=target_side, platform_name=platform.name
+                    )
     return Selector(kind="nearest_hostile", side=target_side)
 
 
@@ -685,29 +704,44 @@ def _fallback_payload(
 
     seen_coop_pairs: set[tuple[str, str]] = set()
     for index, match in enumerate(_COOPERATIVE_RE.finditer(requirement), start=1):
-        candidates = [
+        shooter_candidates = [
             platform
             for platform in laydown.platforms
-            if platform.domain in {"air", "surface"} and len(_instance_names(platform)) == 1
+            if (
+                platform.domain in {"air", "surface"}
+                and len(_instance_names(platform)) == 1
+            )
+            or (platform.domain == "air" and len(_instance_names(platform)) == 2)
         ]
         shooter = next(
             (
                 platform
-                for platform in candidates
+                for platform in shooter_candidates
                 if platform.domain == "air" and "aam" in platform.equipment
             ),
             next(
                 (
                     platform
-                    for platform in candidates
+                    for platform in shooter_candidates
                     if "aam" in platform.equipment or "sam" in platform.equipment
                 ),
-                next((platform for platform in candidates if platform.role == "fighter"), None),
+                next(
+                    (
+                        platform
+                        for platform in shooter_candidates
+                        if platform.role == "fighter"
+                    ),
+                    None,
+                ),
             ),
         )
         if shooter is None:
             continue
-        air_candidates = [platform for platform in candidates if platform.domain == "air"]
+        air_candidates = [
+            platform
+            for platform in laydown.platforms
+            if platform.domain == "air" and len(_instance_names(platform)) == 1
+        ]
         tracker = next(
             (
                 platform
@@ -738,11 +772,16 @@ def _fallback_payload(
         if tracker is None or (shooter.name, tracker.name) in seen_coop_pairs:
             continue
         seen_coop_pairs.add((shooter.name, tracker.name))
+        actor_sel = (
+            Selector(kind="slot", platform_name=shooter.name, slot="leader")
+            if len(_instance_names(shooter)) == 2
+            else Selector(kind="group", platform_name=shooter.name)
+        )
         rules.append(
             BehaviorRule(
                 id=f"cooperative_engagement_{index}",
                 source_quote=match.group(0),
-                actor=Selector(kind="group", platform_name=shooter.name),
+                actor=actor_sel,
                 trigger=TriggerSpec(
                     type="on_in_range",
                     observer=Selector(kind="group", platform_name=tracker.name),
@@ -1176,6 +1215,14 @@ def _payload_problem(
                     raise ValueError(
                         f"{rule.id}: 需求未说明何时解除静默，只能按持续雷达静默近似"
                         "（trigger 必须为 on_start 且 actions 仅含 sensor_off，不得凭空添加 sensor_on）"
+                    )
+            if rule.macro_key == "targeted_attack":
+                if (
+                    rule.trigger.type not in {"on_detect", "on_in_range"}
+                    or rule.trigger.target is None
+                ):
+                    raise ValueError(
+                        f"{rule.id}: targeted_attack 必须使用 on_detect/on_in_range 并指定 trigger.target"
                     )
             if rule.macro_key == "dynamic_sead_jamming":
                 if rule.trigger.type != "on_detect":

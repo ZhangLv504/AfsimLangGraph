@@ -87,6 +87,19 @@ def _number(text: str) -> int:
 
 def _alias_match(quote: str, alias: str) -> re.Match | None:
     escaped = re.escape(alias)
+    if (
+        alias.endswith(("型", "式"))
+        and len(alias) >= 2
+        and alias[-2].isascii()
+        and alias[-2].isalnum()
+    ):
+        prefix = re.escape(alias[:-1])
+        suffix = re.escape(alias[-1])
+        if alias[:-1].isascii():
+            return re.search(
+                rf"(?<![A-Za-z0-9-]){prefix}\s*{suffix}", quote, re.IGNORECASE
+            )
+        return re.search(rf"{prefix}\s*{suffix}", quote, re.IGNORECASE)
     if alias.isascii():
         pattern = rf"(?<![A-Za-z0-9-]){escaped}(?![A-Za-z0-9-])"
         return re.search(pattern, quote, re.IGNORECASE)

@@ -102,16 +102,27 @@ def _role_count_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
     declared = _declared_counts(spec)
     if not declared:
         return []
+    declared_roles_on_side: dict[str, set[str]] = {}
+    for side, role_key in declared:
+        declared_roles_on_side.setdefault(side, set()).add(role_key)
     problems: list[str] = []
     for (side, role_key), want in sorted(declared.items()):
         role = role_by_key(role_key)
         if role is None:
             continue
+        covered_roles = {
+            covered
+            for covered in role.covers
+            if covered not in declared_roles_on_side.get(side, set())
+        }
         actual = sum(
             platform.count
             for platform in laydown.platforms
             if platform.side == side
-            and _platform_role(platform) is role
+            and (
+                (p_role := _platform_role(platform)) is role
+                or (p_role is not None and p_role.key in covered_roles)
+            )
         )
         if actual != want:
             problems.append(f"{SIDE_WORDS.get(side, side)}{role.label} 需求 {want}，部署 {actual}")
@@ -240,6 +251,12 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
     for item in sorted(positive_equipment):
         options = EQUIPMENT_OPTIONS.get(item, frozenset({item}))
         if options & {"esm", "eoir"} and any(platform.domain == "space" for platform in laydown.platforms):
+            continue
+        if (
+            options == {"radar"}
+            and laydown.platforms
+            and all(platform.domain == "space" for platform in laydown.platforms)
+        ):
             continue
         if not any(laydown.has_equipment(side, option) for side in laydown.sides for option in options):
             missing_equipment.append(item)

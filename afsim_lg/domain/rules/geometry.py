@@ -463,7 +463,15 @@ def _complete_declared_units_core(
         members = [
             platform
             for platform in laydown.platforms
-            if platform.side == side and _role_of_platform(platform) is role
+            if platform.side == side
+            and (
+                (p_role := _role_of_platform(platform)) is role
+                or (
+                    p_role is not None
+                    and p_role.key in role.covers
+                    and p_role.key not in declared_roles_on_side.get(side, set())
+                )
+            )
         ]
         if not members:
             recoverable = next(
@@ -1425,8 +1433,12 @@ def _avoid_formation_overlap_core(
                 )
                 if closest is None or distance < closest[0]:
                     closest = (distance, first, second)
+        gun_short_gap = required <= 4.0 and any(
+            "gun" in platform.equipment for platform in laydown.platforms
+        )
+        target_gap = max(0.5, required - 0.01) if gun_short_gap else required
         # 留 10 m 余量：外推后浮点距离常差几厘米，不然会白跑剩下的轮次
-        if closest is None or closest[0] >= required - 0.01:
+        if closest is None or closest[0] >= target_gap - 0.01:
             return
         distance, first, second = closest
         moving = next(
@@ -1453,7 +1465,7 @@ def _avoid_formation_overlap_core(
             if bearing_hint is not None
             else _point_bearing(first[2], first[3], second[2], second[3])
         )
-        lat, lon = destination(second[2], second[3], bearing, required - distance)
+        lat, lon = destination(second[2], second[3], bearing, target_gap - distance)
         anchor_route = routes.get(anchor.name) or anchor.route
         if not anchor_route:
             return
@@ -2239,28 +2251,35 @@ def _shift_scenario_to_water(laydown: Laydown) -> None:
     ]
     if not naval:
         return
-    placed = resolve_routes(laydown)
-    for platform in naval:
-        route = placed.get(platform.name) or []
-        if not route or not is_land(route[0].lat, route[0].lon):
-            continue
-        water = nearest_water(route[0].lat, route[0].lon)
-        if not water:
-            break
-        shift_lat = water[0] - route[0].lat
-        shift_lon = water[1] - route[0].lon
-        shift_km = _point_distance(route[0].lat, route[0].lon, water[0], water[1])
-        for item in laydown.platforms:
-            # 卫星的星下点是需求点名的绝对位置，不随海面平移
-            if item.domain == "space":
+    for _ in range(len(naval)):
+        placed = resolve_routes(laydown)
+        moved = False
+        for platform in naval:
+            route = placed.get(platform.name) or []
+            if not route or not is_land(route[0].lat, route[0].lon):
                 continue
-            for point in item.route:
-                point.lat += shift_lat
-                point.lon += shift_lon
-        laydown.auto_notes.append(
-            f"{platform.name} 落在陆地，整个想定平移 {shift_km:.0f} km 到海上"
-        )
-        break
+            water = nearest_water(route[0].lat, route[0].lon)
+            if not water:
+                continue
+            shift_lat = water[0] - route[0].lat
+            shift_lon = water[1] - route[0].lon
+            shift_km = _point_distance(
+                route[0].lat, route[0].lon, water[0], water[1]
+            )
+            for item in laydown.platforms:
+                # 卫星的星下点是需求点名的绝对位置，不随海面平移
+                if item.domain == "space":
+                    continue
+                for point in item.route:
+                    point.lat += shift_lat
+                    point.lon += shift_lon
+            laydown.auto_notes.append(
+                f"{platform.name} 落在陆地，整个想定平移 {shift_km:.0f} km 到海上"
+            )
+            moved = True
+            break
+        if not moved:
+            break
 
 
 # 无方位交战：把目标摆到射程的这个比例上，留出接近与武器解锁的余量
@@ -2630,6 +2649,33 @@ def _apply_declared_positions_core(
             laydown.auto_notes.append(
                 f"{platform.name} 按需求坐标 {lat:g}N/{lon:g}E 落位"
             )
+    if len(positions) == 1:
+        theater_lat, theater_lon, _, _ = positions[0]
+        for platform in laydown.platforms:
+            if (
+                platform.relative
+                or platform.name in anchored
+                or platform.domain == "space"
+                or not platform.route
+            ):
+                continue
+            if (
+                _point_distance(
+                    platform.route[0].lat,
+                    platform.route[0].lon,
+                    theater_lat,
+                    theater_lon,
+                )
+                > 200.0
+            ):
+                shift_lat = theater_lat - platform.route[0].lat
+                shift_lon = theater_lon - platform.route[0].lon
+                for point in platform.route:
+                    point.lat += shift_lat
+                    point.lon += shift_lon
+                laydown.auto_notes.append(
+                    f"{platform.name} 落位偏离战区基准超过 200 km，拉回 {theater_lat:g}N/{theater_lon:g}E"
+                )
 
 
 def _apply_declared_positions_spec(laydown: Laydown, spec: RequirementSpec) -> None:

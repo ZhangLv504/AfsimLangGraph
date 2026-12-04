@@ -31,6 +31,7 @@ from afsim_lg.assets.models import (
 CORPUS_ALIASES: dict[str, str] = {
     "苏57": "Su-57",
     "枭龙": "JF-17",
+    "运8": "Y-8F-200W",
     "红旗9": "HQ-9",
     "东风21": "DF-21",
     "815a": "Type 815A",

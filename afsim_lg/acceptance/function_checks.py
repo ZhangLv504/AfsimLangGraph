@@ -1,5 +1,6 @@
 """装备功能、效果与通信链路检查。"""
 
+from afsim_lg.laydown.build_ir.common import default_fire_range_km
 from afsim_lg.laydown.render import DEFAULT_WEAPON_RANGE_KM
 from afsim_lg.laydown.render import geocentric_radius_km
 from afsim_lg.laydown.render import DEFAULT_RADAR_RANGE_NM
@@ -350,6 +351,11 @@ def _space_checks(
         len(laydown.sides) >= 2
         and laydown.duration_sec >= 30
         and any(not platform.orbit_tle for platform in platforms)
+        and any(
+            other.domain != "space"
+            and any(sat.side != other.side and not sat.orbit_tle for sat in platforms)
+            for other in laydown.platforms
+        )
     ):
         detected = evidence.get("detected_attempts") or 0
         first_detected = evidence.get("first_detected_sec")
@@ -365,6 +371,64 @@ def _space_checks(
             )
         )
     return checks
+
+
+_SPEED_KTS_TO_KM_S = 1.852 / 3600.0
+
+
+def _platform_max_speed_km_s(platform: PlatformSpec) -> float:
+    speeds = [
+        float(wp.speed_kts)
+        for wp in platform.route
+        if wp.speed_kts is not None and wp.speed_kts > 0
+    ]
+    if speeds:
+        return max(speeds) * _SPEED_KTS_TO_KM_S
+    if platform.domain == "air":
+        return 420.0 * _SPEED_KTS_TO_KM_S
+    return 0.0
+
+
+def _all_fire_targets_unreachable(
+    laydown: Laydown,
+    fire_platforms: list[PlatformSpec],
+    points: list[tuple[str, str, float, float]],
+) -> bool:
+    if not fire_platforms or not points:
+        return False
+    platform_by_name = {
+        name: platform
+        for platform in laydown.platforms
+        for name in instance_names(platform)
+    }
+    has_pair = False
+    for fp in fire_platforms:
+        fire_items = [item for item in fp.equipment if item in FIRE_EQUIPMENT]
+        if not fire_items:
+            continue
+        effective_range = min(
+            _fire_range_km(fp), default_fire_range_km([fire_items[0]])
+        )
+        fp_names = set(instance_names(fp))
+        fp_pts = [pt for pt in points if pt[1] in fp_names]
+        enemy_pts = [pt for pt in points if pt[0] != fp.side]
+        if not fp_pts or not enemy_pts:
+            continue
+        fp_speed = _platform_max_speed_km_s(fp)
+        for pt in fp_pts:
+            for enemy in enemy_pts:
+                has_pair = True
+                enemy_platform = platform_by_name.get(enemy[1])
+                enemy_speed = (
+                    _platform_max_speed_km_s(enemy_platform)
+                    if enemy_platform is not None
+                    else 0.0
+                )
+                dist = _point_distance(pt[2], pt[3], enemy[2], enemy[3])
+                max_closing = (fp_speed + enemy_speed) * laydown.duration_sec
+                if dist - max_closing <= effective_range:
+                    return False
+    return has_pair
 
 
 def _function_checks(
@@ -516,14 +580,28 @@ def _function_checks(
         weapon_range = max(_fire_range_km(platform) for platform in fire_platforms)
         if nearest <= weapon_range:
             fires = evidence.get("fires") or 0
-            checks.append(
-                {
-                    "name": "火力交战",
-                    "ok": fires > 0,
-                    "detail": f"发射 {fires} 次，命中 {evidence.get('hits') or 0} 次，"
-                    f"摧毁 {evidence.get('kills') or 0} 个",
-                }
-            )
+            if fires == 0 and _all_fire_targets_unreachable(
+                laydown, fire_platforms, points
+            ):
+                checks.append(
+                    {
+                        "name": "火力挂载",
+                        "ok": True,
+                        "detail": (
+                            f"最近敌方在 {laydown.duration_sec:g} 秒内仍超出实际发射门限，"
+                            "只验挂载"
+                        ),
+                    }
+                )
+            else:
+                checks.append(
+                    {
+                        "name": "火力交战",
+                        "ok": fires > 0,
+                        "detail": f"发射 {fires} 次，命中 {evidence.get('hits') or 0} 次，"
+                        f"摧毁 {evidence.get('kills') or 0} 个",
+                    }
+                )
         else:
             checks.append(
                 {

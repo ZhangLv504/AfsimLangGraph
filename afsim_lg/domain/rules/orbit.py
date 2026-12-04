@@ -5,6 +5,7 @@ import re
 
 from afsim_lg.assets import default_catalog
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.domain.requirement.raw import _side_before
 from afsim_lg.laydown.render import EARTH_RADIUS_KM
 from afsim_lg.laydown.schema import (
     DEFAULT_ORBIT_ALT_KM,
@@ -35,7 +36,10 @@ SPACE_POINT_CJK_RE = re.compile(
 
 
 # 同步/静止轨道：高度与倾角由轨道力学定死（35786 km、i≈0），需求只能改定点经度
-SPACE_GEO_RE = re.compile(r"(地球同步|地球静止|同步轨道|静止轨道|GEO)", re.IGNORECASE)
+SPACE_GEO_RE = re.compile(
+    r"(地球同步|地球静止|同步轨道|静止轨道|(?<![A-Za-z0-9])GEO(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
 
 
 SPACE_GEO_ALT_KM = 35786.0
@@ -121,9 +125,19 @@ def _apply_orbits(laydown: Laydown, requirement: str) -> None:
         requirement
     )
     incl_match = SPACE_INCL_RE.search(requirement)
-    point_match = SPACE_POINT_RE.search(requirement) or SPACE_POINT_CJK_RE.search(
-        requirement
+    point_matches = sorted(
+        (
+            *SPACE_POINT_RE.finditer(requirement),
+            *SPACE_POINT_CJK_RE.finditer(requirement),
+        ),
+        key=lambda item: item.start(),
     )
+    side_points: dict[str, tuple[float, float]] = {}
+    for match in point_matches:
+        side = _side_before(requirement, match.start())
+        if side and side not in side_points:
+            side_points[side] = (float(match.group(1)), float(match.group(2)))
+    point_match = point_matches[0] if point_matches else None
     # 椭圆的两种写法：近/远地点高度，或“高度 A 到 B 公里”的区间；也可以只给偏心率
     perigee_match = SPACE_PERIGEE_RE.search(requirement)
     apogee_match = SPACE_APOGEE_RE.search(requirement)
@@ -158,6 +172,7 @@ def _apply_orbits(laydown: Laydown, requirement: str) -> None:
             if point_match
             else None
         ),
+        side_points=side_points,
         perigee_km=want_peri,
         apogee_km=want_apo,
         eccentricity=want_ecc,
@@ -197,7 +212,13 @@ def _apply_orbits_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         ),
         None,
     )
-    point_fact = next((fact for fact in facts if fact.kind == "subpoint"), None)
+    subpoints = [fact for fact in facts if fact.kind == "subpoint"]
+    point_fact = subpoints[0] if subpoints else None
+    side_points: dict[str, tuple[float, float]] = {}
+    for fact in subpoints:
+        side = fact.value.get("side")
+        if side and side not in side_points:
+            side_points[side] = (float(fact.value["lat"]), float(fact.value["lon"]))
     altitude_fact = next((fact for fact in facts if fact.kind == "altitude"), None)
     inclination_fact = next((fact for fact in facts if fact.kind == "inclination"), None)
     perigee_fact = next((fact for fact in facts if fact.kind == "perigee"), None)
@@ -237,6 +258,7 @@ def _apply_orbits_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             if point_fact is not None
             else None
         ),
+        side_points=side_points,
         perigee_km=want_peri,
         apogee_km=want_apo,
         eccentricity=(
@@ -272,6 +294,7 @@ def _apply_orbit_values(
     altitude_km: float | None,
     inclination_deg: float | None,
     point: tuple[float, float] | None,
+    side_points: dict[str, tuple[float, float]] | None = None,
     perigee_km: float | None,
     apogee_km: float | None,
     eccentricity: float,
@@ -312,8 +335,8 @@ def _apply_orbit_values(
             laydown.auto_notes.append(
                 f"{platform.name} 按地球同步轨道部署，定点 {lon:g}E"
             )
-        elif point is not None:
-            lat, lon = point
+        elif (effective_point := (side_points or {}).get(platform.side, point)) is not None:
+            lat, lon = effective_point
             waypoint = Waypoint(lat=lat, lon=lon)
             if platform.route:
                 old = platform.route[0]

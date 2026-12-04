@@ -122,6 +122,13 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
             else:
                 item = items[0]
             term = next(term for term in terms if term in masked_clause)
+            # “雷达卫星”是天基平台角色词，不应拆出对地面/机载雷达的额外装备要求
+            if (
+                item == "radar"
+                and term == "雷达"
+                and masked_clause[position + len(term) :].lstrip().startswith("卫星")
+            ):
+                continue
             facts.append(
                 EquipmentFact(
                     side=_fact_side(raw, start + position, side),
@@ -162,6 +169,12 @@ def extract_equipment(raw: str) -> list[EquipmentFact]:
             if term is None:
                 continue
             position = masked_clause.find(term)
+            # “雷达卫星”是天基平台角色词，不应拆出对地面/机载雷达的额外装备要求
+            if (
+                term == "雷达"
+                and masked_clause[position + len(term) :].lstrip().startswith("卫星")
+            ):
+                continue
             absolute = start + position
             if any(
                 fact.ref.start <= absolute < fact.ref.end

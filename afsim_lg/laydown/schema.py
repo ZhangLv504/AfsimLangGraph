@@ -229,7 +229,7 @@ class PlatformSpec(BaseModel):
     equipment: list[ComponentRef] = Field(default_factory=list)
     commander: bool = False
     relative: RelativePlacement | None = None
-    spacing_km: float = Field(default=1.0, ge=0, le=200)
+    spacing_km: float = Field(default=1.0, ge=0, le=1000)
     spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
     member_roles: list[MemberSlot] = Field(default_factory=list)
     altitude_profile: Literal["low", "medium", "high"] | None = None
@@ -401,7 +401,7 @@ class GroupSpec(BaseModel):
     members: list[str] = Field(min_length=1)
     leader: str | None = None
     formation: Literal["line", "column", "wedge", "echelon", "free"] = "free"
-    spacing_km: float = Field(default=1.0, ge=0, le=200)
+    spacing_km: float = Field(default=1.0, ge=0, le=1000)
     spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
     source: Literal["explicit", "derived"] = "explicit"
     behavior_ids: list[str] = Field(default_factory=list)

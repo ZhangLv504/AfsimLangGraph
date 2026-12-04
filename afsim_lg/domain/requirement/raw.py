@@ -61,6 +61,17 @@ _ROLE_COUNT_PATTERNS = tuple(
 def _model_alias_pattern(alias: str) -> str:
     """机型别名的匹配式：纯 ASCII 加前后词边界，混合词尾带 ASCII 字母数字加尾部边界。"""
     escaped = re.escape(alias)
+    if (
+        alias.endswith(("型", "式"))
+        and len(alias) >= 2
+        and alias[-2].isascii()
+        and alias[-2].isalnum()
+    ):
+        prefix = re.escape(alias[:-1])
+        suffix = re.escape(alias[-1])
+        if alias[:-1].isascii():
+            return rf"(?<![A-Za-z0-9]){prefix}\s*{suffix}"
+        return rf"{prefix}\s*{suffix}"
     if alias.isascii():
         return rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])"
     if alias and alias[-1].isascii() and alias[-1].isalnum():
@@ -637,7 +648,10 @@ SPACE_POINT_CJK_RE = re.compile(
     r"北纬\s*(\d+(?:\.\d+)?)\s*度\s*[，,、\s]*东经\s*(\d+(?:\.\d+)?)\s*度"
 )
 
-SPACE_GEO_RE = re.compile(r"(地球同步|地球静止|同步轨道|静止轨道|GEO)", re.IGNORECASE)
+SPACE_GEO_RE = re.compile(
+    r"(地球同步|地球静止|同步轨道|静止轨道|(?<![A-Za-z0-9])GEO(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
 
 SPACE_GEO_LON_RE = re.compile(
     r"(?:定点|固定|定位|位于|在)\s*(?:于)?\s*(\d+(?:\.\d+)?)\s*(?:度|°)\s*"

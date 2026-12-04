@@ -25,6 +25,7 @@ from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.domain.rules.equipment import RADAR_RANGE_RE
 from afsim_lg.laydown.roles import role_by_key
 from afsim_lg.laydown.roles import REQUIRED_ROLE_WORDS
+import math
 import re
 from afsim_lg.laydown.behavior_compiler import parse_behaviors
 from afsim_lg.laydown.behavior_compiler import apply_behavior_payload
@@ -248,9 +249,34 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
         就地清洗后的同一对象。
     """
     norm_req = normalize_asset_text(requirement) if requirement is not None else None
-    for platform in data.get("platforms") or []:
-        if not isinstance(platform, dict):
+    raw_platforms = [p for p in (data.get("platforms") or []) if isinstance(p, dict)]
+    used_names = {
+        p["name"].strip()
+        for p in raw_platforms
+        if isinstance(p.get("name"), str)
+        and p["name"].strip()
+        and not p["name"].strip()[0].isdigit()
+    }
+    name_renames: dict[str, str] = {}
+    for platform in raw_platforms:
+        raw_name = platform.get("name")
+        if not isinstance(raw_name, str):
             continue
+        stripped = raw_name.strip()
+        if stripped and stripped[0].isdigit():
+            side = platform.get("side")
+            prefix = side.strip() if isinstance(side, str) and side.strip() else "p"
+            candidate = f"{prefix}_{stripped}"
+            if candidate in used_names:
+                idx = 2
+                while f"{candidate}_{idx}" in used_names:
+                    idx += 1
+                candidate = f"{candidate}_{idx}"
+            used_names.add(candidate)
+            name_renames[stripped] = candidate
+            name_renames[raw_name] = candidate
+            platform["name"] = candidate
+    for platform in raw_platforms:
         # asset_key 只能由归一化阶段确定性写入
         platform.pop("asset_key", None)
         # 无路径点模式下模型输出单个 position 对象，这里统一折叠成单点 route
@@ -258,7 +284,39 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
         if isinstance(position, dict) and not platform.get("route"):
             platform["route"] = [position]
         _lift_route_relative(platform)
+        raw_route = platform.get("route")
+        if isinstance(raw_route, list):
+            cleaned_route = []
+            for wp in raw_route:
+                if not isinstance(wp, dict):
+                    continue
+                lat = wp.get("lat")
+                lon = wp.get("lon")
+                if (
+                    isinstance(lat, bool)
+                    or isinstance(lon, bool)
+                    or not isinstance(lat, (int, float))
+                    or not isinstance(lon, (int, float))
+                    or not math.isfinite(lat)
+                    or not math.isfinite(lon)
+                    or not (-90.0 <= float(lat) <= 90.0)
+                    or not (-180.0 <= float(lon) <= 180.0)
+                ):
+                    continue
+                spd = wp.get("speed_kts")
+                if (
+                    isinstance(spd, (int, float))
+                    and not isinstance(spd, bool)
+                    and spd < 0
+                ):
+                    wp["speed_kts"] = abs(float(spd))
+                cleaned_route.append(wp)
+            platform["route"] = cleaned_route
         relative = platform.get("relative")
+        if isinstance(relative, dict) and isinstance(relative.get("anchor"), str) and name_renames:
+            mapped_anchor = name_renames.get(relative["anchor"].strip())
+            if mapped_anchor:
+                relative["anchor"] = mapped_anchor
         if relative is not None:
             if not isinstance(relative, dict):
                 platform.pop("relative", None)
@@ -496,7 +554,13 @@ def _merge_sibling_declarations(laydown: Laydown) -> None:
             (round(point.lat, 3), round(point.lon, 3), round(point.alt_m, 1))
             for point in platform.route
         )
-        key = (platform.side, platform.role, shape)
+        key = (
+            platform.side,
+            platform.role,
+            platform.model or "",
+            (platform.model_mention or "").strip().lower(),
+            shape,
+        )
         if key not in route_groups:
             route_groups[key] = []
             route_order.append(key)
@@ -515,6 +579,8 @@ def _merge_sibling_declarations(laydown: Laydown) -> None:
         key = (
             platform.side,
             platform.role,
+            platform.model or "",
+            (platform.model_mention or "").strip().lower(),
             relative.anchor,
             round(relative.bearing_deg, 1),
             round(relative.distance_km, 2),

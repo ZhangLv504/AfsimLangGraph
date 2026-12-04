@@ -74,12 +74,22 @@ def extract_orbit(raw: str) -> list[OrbitFact]:
     ):
         return []
     facts: list[OrbitFact] = []
-    point = SPACE_POINT_RE.search(raw) or SPACE_POINT_CJK_RE.search(raw)
-    if point:
+    point_matches = sorted(
+        (*SPACE_POINT_RE.finditer(raw), *SPACE_POINT_CJK_RE.finditer(raw)),
+        key=lambda item: item.start(),
+    )
+    for point in point_matches:
+        sub_value: dict[str, object] = {
+            "lat": float(point.group(1)),
+            "lon": float(point.group(2)),
+        }
+        side = _side_before(raw, point.start())
+        if side:
+            sub_value["side"] = side
         facts.append(
             OrbitFact(
                 kind="subpoint",
-                value={"lat": float(point.group(1)), "lon": float(point.group(2))},
+                value=sub_value,
                 ref=source_ref(raw, point.start(), point.end()),
             )
         )
