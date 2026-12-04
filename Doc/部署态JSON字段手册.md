@@ -8,10 +8,10 @@
 | --- | --- |
 | 部署结构定义 | `afsim_lg/laydown/schema.py` |
 | 解析与流程编排 | `afsim_lg/laydown/build.py`（`parse_laydown` / `_contract_of` / `deploy` / `_function_checks` / `_requirement_checks` / `_effect_checks` / `_behavior_checks`） |
-| 模板渲染 | `afsim_lg/laydown/render.py`（`render` / `type_name` / `to_dms`） |
+| 模板渲染 | `afsim_lg/laydown/build_ir/`（`common` / `globals` / `platforms` / `weapons` / `sensors` / `space` / `iads`；`render.py` 只剩 `render` / `build_ir` / `_render_legacy` 并兼容导出 `type_name` / `to_dms`；`AFSIM_RENDER=ir` 默认） |
 | 契约定义 | `afsim_lg/contract.py`（`ScenarioContract` / `PlatformSpec` / `Expectation`） |
-| 检查与证据 | `afsim_lg/acceptance/checks.py`（`evaluate`）、`afsim_lg/laydown/build.py`（需求与行为检查） |
-| 命令行 | `afsim_lg/cli.py`（`laydown` / `build` 子命令） |
+| 检查与证据 | `afsim_lg/acceptance/checks.py`（`evaluate`）+ `function_checks.py` / `requirement_checks.py` / `geometry_checks.py` / `sequence_checks.py` / `iads_checks.py`（`spec_utils.py` 提供 spec 口径工具）；`AFSIM_CHECKS=spec` 默认，`legacy` 回退 `acceptance_legacy/` |
+| 命令行 | `afsim_lg/cli.py`（11 个子命令，详见 `使用流程.md` §6） |
 
 ---
 
@@ -69,6 +69,8 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 | `side` | 枚举 | `red` / `blue` / `green` / `white` | 必填 | 阵营。渲染成 `side <值>`，并决定通信组名 `<SIDE>_NET` 与类型名前缀 |
 | `role` | `str \| None` | 见 1.8 的角色表 | `None` | 机型角色。决定 `domain`、必备装备与高度/速度包线；缺省时按平台名里的英文别名推断 |
 | `model` | `str \| None` | 见 1.9 的机型表 | `None` | 具体机型。决定 `platform_type` 命名、雷达特征（`radar_signature`）与对 1 m² 目标的探测距离，并提供比角色更精确的包线；缺省时按平台名推断（`red_j20` → `j20`），都认不出则忽略并留痕 |
+| `model_mention` | `str \| None` | — | `None` | 需求原文点名的装备型号原词（可超出内置机型表），由抽取层写入，供资产库链接使用；模型输入 schema 不开放该字段 |
+| `asset_key` | `str \| None` | — | `None` | 统一资产库链接结果（`afsim_lg/assets/` 解析出的语料键）。**只由归一化链接写入、不开放给模型**；歧义或多义时保持 `None` 并记 `default_fallbacks` |
 | `domain` | 枚举 | `air` / `ground` / `surface` / `subsurface` / `space` | `air` | 空间域。决定 mover 类型；`air`/`space` 额外写 `spatial_domain`；`space` 不写 route，改写 `initial_state_lla` |
 | `count` | `int` | `1 ≤ count ≤ 200` | `1` | 同型平台总数，只影响实例个数，不复制类型定义 |
 | `heading_deg` | `float \| None` | `0 ≤ 值 < 360` | `None` | 绝对朝向（0=正北，顺时针）。有值时实例块写 `heading <值> deg`；有航路的平台由首段方向决定朝向，通常留空。需求只点名一方时，其它方被模型补上的值由 `_prune_heading` 清空并留痕 |
@@ -170,7 +172,7 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 
 - `equipment` 先规范为 `ComponentRef`，再按 family 去重并保持声明顺序；纯 family 字符串序列化仍输出字符串，显式 variant/params 输出对象。
 - v1 输入自动迁移到 v2；`schema_version=1/2` 都可读，未来版本拒绝。`export_v1_subset()` 提供旧字段投影。
-- 38 个显式 Pass 中，`project_v2_entities` 只投影通用关系实体；最后的 `apply_iads_chain` 再生成 IADS 单链的组、网、任务和平台，两者都不改通用 AFSIM 文本。
+- 39 个显式 Pass 中，`project_v2_entities` 只投影通用关系实体；最后的 `apply_iads_chain` 再生成 IADS 单链的组、网、任务和平台，两者都不改通用 AFSIM 文本。
 - 解析后的 `_normalize` 还会按需求补装备、夹包线、写波次、清掉未点名阵营的多余朝向、按显式朝向重设航路首段、重建航向、分离重叠、避陆、按公里/小时换算速度等；这些都是确定性默认值，全部写 `auto_notes`。
 - 数值越界（`lat`/`lon`/`alt_m`/`speed_kts`/`count`/`duration_sec`/`radar_frequency_mhz`）由 pydantic 拒绝，`ValidationError` 属于 `ValueError`。
 - 解析失败最多重试 **3 次**（`laydown.build.parse_laydown`），从第二次起把上一次的错误文本回传给模型。
@@ -296,7 +298,7 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 
 ### 1.9 机型表（`model`）
 
-`afsim_lg/laydown/platforms.py` 的 `MODELS`，当前 19 条。**机型比角色具体**：角色只给“战斗机”这一类的通用包线（5000–13000 m），机型给的是这一型自己的包线、雷达特征与探测距离。解析顺序是 `_apply_models` → `_apply_roles`，即角色由机型反推；机型填了包线时，角色不再往回夹取。
+`afsim_lg/laydown/platforms.py` 的 `MODELS`（由 `afsim_lg/assets/curated_overlay.json` 加载），当前 61 条，其中 `in_prompt` 子集 19 条写进提示词。**机型比角色具体**：角色只给“战斗机”这一类的通用包线（5000–13000 m），机型给的是这一型自己的包线、雷达特征与探测距离。解析顺序是 `_apply_models` → `_apply_roles`，即角色由机型反推；机型填了包线时，角色不再往回夹取。
 
 | key | 机型 | role | 迎头 RCS (m²) | 对 1 m² 探测 (km) | 高度 (m) | 速度 (kt) | 固有装备 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -689,7 +691,7 @@ PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，
 4. **首点速度不校验**：`speed_kts` 只受 `≥ 0` 与 `≤ 3000` 约束，是否有速度靠 prompt 约束，schema 不强制。
 5. **同类型合并不看 `route`/`count`/`name`**：只要 `side + domain + 机型 + 装备组合 + 火力参数 + 显式组件指纹` 相同就共用一个 `platform_type`，因此同类不同航路不会冲突，但航路完全靠实例行区分；显式 `ComponentRef.variant/params` 必须进入指纹。
 6. **需求几何抽取是字面匹配**：只认「相距/距离/间隔/方向/方位」+「N 公里」以及「N 公里外/处」，容差 ±25%（方位 ±30°）。相对运动只覆盖迎面/追击/背向三类，按每方**代表点**判定，同方多机统一航向；编队内部各机的相对朝向不建模；绝对朝向见第 18 条。
-7. **角色表覆盖 33 种角色**（含坦克/步战车、迫击炮、自行高炮、反坦克导弹发射车、电子侦察船与固定站点）；表外角色需要往 `roles.py` 里加。识别依赖 `role` 字段或平台名里的英文别名。
+7. **角色表覆盖 40 种角色**（另有 6 个 `DEFAULT_FALLBACK_ROLES`；含坦克/步战车、迫击炮、自行高炮、反坦克导弹发射车、电子侦察船、固定站点与 IADS 六节点）；表外角色需要往 `roles.py` 里加。识别依赖 `role` 字段或平台名里的英文别名。
 8. **重叠自动归一化**：需求没给相对关系、敌对平台又落在同一点时，`parse_laydown` 会把后声明的一方沿正东平移 40 km，并写进 `auto_notes`。这是布局默认值，不是需求推导结果。
 9. **需求检查以确定性裁决层为主**：数量、相对方位、同位声明、目录内装备否定与部分指代已由 `_normalize` 按需求覆写；词表仍不覆盖所有表达，表外语义可能漏报。「各 / 分别」等含糊数量写法仍会跳过对应检查。
 10. **功能检查不分阵营**：`雷达探测`/`干扰发射`/`通信链路` 只验证"产生了事件"，"红方压制蓝方"与"蓝方压制红方"都会通过。`通信链路` 只在已形成航迹（`detections > 0`）时判定，没有航迹可共享时跳过；`干扰压制` 只卡 J/S 阈值，不看 `detect_attempt_rate` 是否下降。
