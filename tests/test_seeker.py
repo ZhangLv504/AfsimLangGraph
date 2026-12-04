@@ -158,3 +158,22 @@ def test_seeker_checks_fail_when_blind() -> None:
 def test_seeker_checks_skip_without_launch() -> None:
     evt = EvtSummary()
     assert _seeker_checks(_laydown(_seeker()), evt) == []
+
+
+def test_catalog_mentions_respects_ascii_word_boundaries(weapons: WeaponCatalog) -> None:
+    """#146：BlackSky 卫星名称不得被武器别名 Black 误匹配。"""
+    assert weapons.mentions("红方 1 颗 BlackSky 遥感卫星在 4.0 度北 124.0 度东运行") == []
+    assert weapons.find_mention("携带 PL-15") is not None
+    assert weapons.find_mention("携带 AIM-120C-5") is not None
+    assert weapons.find_mention("携带PL-15导弹") is not None
+
+
+def test_extract_weapon_models_skips_platform_unit_names(weapons: WeaponCatalog) -> None:
+    """#41：防空阵地/系统等平台型号名（HQ-22）不得误抽为武器导引头或近似能力。"""
+    spec, error = extract_requirement_spec(
+        "红方 1 个 HQ-22 防空阵地在 31.8 度北 119.8 度东部署防空导弹，射程 120 公里，蓝方 2 架战斗机从正东 100 公里外接近，仿真 360 秒。"
+    )
+    assert error == ""
+    assert spec.weapon_models == []
+    assert spec.capability_flags == []
+    assert spec.units[0].asset_key == "mobile_sam_bn_hq_22"

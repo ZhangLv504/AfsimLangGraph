@@ -283,6 +283,94 @@ def _allocate_declared(total: int, weights: list[int]) -> list[int]:
     return shares
 
 
+def _trim_excess_declarations(
+    laydown: Laydown,
+    items: list[PlatformSpec],
+    want: int,
+    label: str,
+) -> None:
+    """当同角色声明条数多于需求总数时，优先淘汰无型号无资产的冗余声明。"""
+    referenced = {
+        platform.relative.anchor
+        for platform in laydown.platforms
+        if platform.relative
+    }
+
+    def _sig(platform: PlatformSpec) -> tuple[str | None, str | None]:
+        return (platform.model, platform.asset_key)
+
+    while len(items) > want:
+        extra = next(
+            (
+                platform
+                for platform in reversed(items)
+                if _sig(platform) == (None, None) and platform.name not in referenced
+            ),
+            None,
+        )
+        if extra is None:
+            counts: dict[tuple[str | None, str | None], int] = {}
+            for platform in items:
+                sig = _sig(platform)
+                counts[sig] = counts.get(sig, 0) + 1
+            extra = next(
+                (
+                    platform
+                    for platform in reversed(items)
+                    if _sig(platform) != (None, None)
+                    and counts[_sig(platform)] > 1
+                    and platform.name not in referenced
+                ),
+                None,
+            )
+        if extra is None:
+            extra = next(
+                (
+                    platform
+                    for platform in reversed(items)
+                    if _sig(platform) == (None, None)
+                ),
+                None,
+            )
+        if extra is None:
+            extra = items[-1]
+
+        items.remove(extra)
+        extra_sig = _sig(extra)
+        keeper = (
+            next((p for p in items if _sig(p) == extra_sig), None)
+            if extra_sig != (None, None)
+            else None
+        ) or items[0]
+        if extra.model and not any(p.model == extra.model for p in items) and keeper.model is None:
+            keeper.model = extra.model
+        if extra.asset_key and not any(p.asset_key == extra.asset_key for p in items) and keeper.asset_key is None:
+            keeper.asset_key = extra.asset_key
+        for other in laydown.platforms:
+            if other.relative and other.relative.anchor == extra.name:
+                other.relative.anchor = keeper.name
+        referenced = {
+            platform.relative.anchor
+            for platform in laydown.platforms
+            if platform.relative
+        }
+        laydown.platforms.remove(extra)
+        laydown.auto_notes.append(
+            f"{extra.name} 与 {keeper.name} 重复声明，按{label} {want} 个合并"
+        )
+
+    if len(items) == 1:
+        items[0].count = min(want, MAX_PLATFORM_COUNT)
+        return
+    shares = _allocate_declared(want, [platform.count for platform in items])
+    for platform, share in zip(items, shares):
+        if platform.count != share:
+            laydown.auto_notes.append(
+                f"{platform.name} 数量按{label} {want} 个从 {platform.count} 改为 {share}"
+            )
+            platform.count = share
+
+
 def _apply_declared_counts(laydown: Laydown, requirement: str) -> None:
     """需求明确写出“N 架/艘/辆 + 角色”时，按需求覆写该（阵营, 角色）的数量。
 
@@ -327,14 +415,8 @@ def _apply_declared_counts(laydown: Laydown, requirement: str) -> None:
             items[0].count = capped
             continue
         if want < len(items):
-            # 声明条数已经超过需求总数：只留第一条，其余并入并留痕，避免凭空多出平台
-            keeper = items[0]
-            for extra in items[1:]:
-                laydown.platforms.remove(extra)
-                laydown.auto_notes.append(
-                    f"{extra.name} 与 {keeper.name} 重复声明，按{label} {want} 个合并"
-                )
-            keeper.count = want
+            # 声明条数已经超过需求总数：优先淘汰无型号冗余声明并留痕，保留不同型号
+            _trim_excess_declarations(laydown, items, want, label)
             continue
         shares = _allocate_declared(want, [platform.count for platform in items])
         for platform, share in zip(items, shares):
@@ -601,13 +683,7 @@ def _apply_declared_counts_spec(laydown: Laydown, spec: RequirementSpec) -> None
             items[0].count = capped
             continue
         if want < len(items):
-            keeper = items[0]
-            for extra in items[1:]:
-                laydown.platforms.remove(extra)
-                laydown.auto_notes.append(
-                    f"{extra.name} 与 {keeper.name} 重复声明，按{label} {want} 个合并"
-                )
-            keeper.count = want
+            _trim_excess_declarations(laydown, items, want, label)
             continue
         shares = _allocate_declared(want, [platform.count for platform in items])
         for platform, share in zip(items, shares):

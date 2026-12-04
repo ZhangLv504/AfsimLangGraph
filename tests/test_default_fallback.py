@@ -156,3 +156,63 @@ def test_deploy_sets_fail_codes_for_normal_fallback_failure_and_pure(tmp_path, m
     assert rep_pure["status"] == "failed"
     assert rep_pure["fail"] == 1
     assert any(v["category"] == "default_fallback" for v in rep_pure["purity"]["violations"])
+
+
+def test_ambiguous_mention_resolved_by_unit_asset_clears_default_fallback():
+    """#34/#35：模型只写短型号（e7a/c130j），但单位事实已唯一绑定语料资产时不应记 default_fallback。"""
+    spec34, _ = extract_requirement_spec(
+        "红方 2 架 H-6J 轰炸机在 22.8 度北 120.5 度东海域上空巡航，蓝方 1 架 E-7A Wedgetail 在正东 150 公里外盘旋警戒，仿真 300 秒。"
+    )
+    ld34 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_h6j", side="red", domain="air", role="bomber", model_mention="h6j", count=2),
+            PlatformSpec(name="blue_e7a", side="blue", domain="air", role="awacs", model_mention="e7a", count=1),
+        ]
+    )
+    _apply_models_spec(ld34, spec34)
+    assert ld34.platforms[1].asset_key == "e_7a_wedgetail"
+    assert ld34.default_fallbacks == []
+
+    spec35, _ = extract_requirement_spec(
+        "我方 2 架 C-130J Hercules 运输机从 31.0 度北 119.5 度东向 31.6 度北 120.2 度东飞行，敌方 1 架苏-57在 110 公里外巡逻，仿真 300 秒。"
+    )
+    ld35 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_transport", side="red", domain="air", role="transport", model_mention="c130j", count=2),
+            PlatformSpec(name="blue_fighter", side="blue", domain="air", role="fighter", count=1),
+        ]
+    )
+    _apply_models_spec(ld35, spec35)
+    assert ld35.platforms[0].asset_key == "c_130j_hercules"
+    assert ld35.default_fallbacks == []
+
+
+def test_genuine_ambiguous_or_missing_assets_still_record_default_fallback():
+    """#45/#46：真正歧义或未知资产时仍保持不瞎猜并记录 default_fallbacks。"""
+    spec45, _ = extract_requirement_spec(
+        "蓝方 2 架 F-16C 战斗机在 29.8 度北 122.0 度东巡逻，红方 1 个 S-300 防空阵地在 29.8 度北 120.6 度东部署警戒，仿真 300 秒。"
+    )
+    ld45 = Laydown(
+        platforms=[
+            PlatformSpec(name="blue_fighter", side="blue", domain="air", role="fighter", model_mention="f16c", count=2),
+            PlatformSpec(name="red_sam_site", side="red", domain="ground", role="sam_site", model_mention="s300", count=1),
+        ]
+    )
+    _apply_models_spec(ld45, spec45)
+    assert ld45.platforms[0].asset_key is None
+    assert ld45.platforms[1].asset_key is None
+    assert len(ld45.default_fallbacks) == 2
+
+    spec46, _ = extract_requirement_spec(
+        "红方 3 辆 ZSL-93 型侦察车在 34.5 度北 119.2 度东部署，蓝方 5 辆 EQ240 卡车后勤运输车搭载无线电从 34.8 度北 119.6 度东向南机动，仿真 480 秒。"
+    )
+    ld46 = Laydown(
+        platforms=[
+            PlatformSpec(name="red_zsl93", side="red", domain="ground", role="ifv", model_mention="zsl93", count=3),
+            PlatformSpec(name="blue_eq240", side="blue", domain="ground", role="truck", model_mention="eq240", count=5),
+        ]
+    )
+    _apply_models_spec(ld46, spec46)
+    assert ld46.platforms[0].asset_key is None
+    assert ld46.platforms[1].asset_key is None
+    assert len(ld46.default_fallbacks) == 2

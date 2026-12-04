@@ -432,7 +432,10 @@ class WeaponCatalog:
                 key = term.casefold()
                 if len(term) < 3 or key in self._ambiguous_terms:
                     continue
-                for match in re.finditer(re.escape(term), text, re.IGNORECASE):
+                prefix = r"(?<![0-9A-Za-z])" if term[0].isascii() and term[0].isalnum() else ""
+                suffix = r"(?![0-9A-Za-z])" if term[-1].isascii() and term[-1].isalnum() else ""
+                pattern = prefix + re.escape(term) + suffix
+                for match in re.finditer(pattern, text, re.IGNORECASE):
                     spans.append((match.start(), match.end(), term, weapon))
         spans.sort(key=lambda item: (item[0], -(item[1] - item[0])))
         chosen: list[tuple[WeaponProfile, str, int, int]] = []

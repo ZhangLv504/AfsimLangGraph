@@ -246,19 +246,37 @@ def _weapon_family(role_key: str | None) -> str | None:
     return family or None
 
 
-def extract_weapon_models(raw: str) -> list[WeaponModelFact]:
+_PLATFORM_SUFFIX_RE = re.compile(
+    r"^\s*(?:防空阵地|防空系统|防空导弹营|防空营|反导系统|发射车|雷达站|指挥所|战车|步战车|坦克|潜艇|驱逐舰|护卫舰|航母|航空母舰|卫星)"
+)
+
+
+def extract_weapon_models(raw: str, *, units: list | None = None) -> list[WeaponModelFact]:
     """抽取需求点名的武器型号，供渲染层查表绑定导引头参数。
 
     只认资产库里的完整型号别名；泛称（“空空导弹”）与歧义别名由
-    `WeaponCatalog.mentions` 直接拒绝，不产生事实。
+    `WeaponCatalog.mentions` 直接拒绝，不产生事实；已被单位事实认领为
+    平台/阵地型号（如 `1 个 HQ-22 防空阵地`）的跨度也不重复算作武器型号。
     """
     from afsim_lg.assets import default_weapon_catalog
 
     catalog = default_weapon_catalog()
     if not len(catalog):
         return []
+    hits = catalog.mentions(raw)
+    if not hits:
+        return []
+    if units is None:
+        from afsim_lg.domain.requirement.extract_units import extract_units
+
+        units, _ = extract_units(raw)
+    unit_spans = [(unit.ref.start, unit.ref.end) for unit in units]
     facts: list[WeaponModelFact] = []
-    for weapon, quote, start, end in catalog.mentions(raw):
+    for weapon, quote, start, end in hits:
+        if any(u_start <= start and end <= u_end for u_start, u_end in unit_spans):
+            continue
+        if _PLATFORM_SUFFIX_RE.match(raw[end : end + 10]):
+            continue
         family = _weapon_family(weapon.role_id or weapon.role_key)
         if family is None:
             continue

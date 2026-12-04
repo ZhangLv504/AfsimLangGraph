@@ -1332,3 +1332,70 @@ def test_message_report_check_verifies_causality_and_periodic_ticks():
     fail_time = next(c for c in evaluate_behaviors(timed_laydown, early_evt, "") if c["name"] == "行为通联")
     assert fail_time["ok"] is False
     assert "早于定时阈值" in fail_time["detail"]
+
+
+def test_dynamic_sead_ignores_collateral_hostile_rf_coupling():
+    """#80：合法截获并干扰一处敌方雷达后，同刻耦合到其它敌方目标的物理事件不应判为缺 ESM。"""
+    from afsim_lg.domain.tactics import BehaviorRule, Selector, TriggerSpec
+
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_j16d", side="red", role="ew_aircraft", count=1, equipment=["esm", "jammer"]),
+            PlatformSpec(name="blue_sam_site", side="blue", role="sam_site", domain="ground", equipment=["radar"]),
+            PlatformSpec(name="blue_patriot", side="blue", role="sam_site", domain="ground", equipment=["radar"]),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="dynamic_sead_1",
+                source_quote="动态电子压制",
+                actor=Selector(kind="group", platform_name="red_j16d"),
+                trigger=TriggerSpec(type="on_detect", target=Selector(kind="nearest_hostile", side="blue")),
+                macro_key="dynamic_sead_jamming",
+            )
+        ],
+    )
+    ok_evt = EvtSummary(
+        platform_sides={"red_j16d": "red", "blue_sam_site": "blue", "blue_patriot": "blue"},
+        sensor_detections=[
+            {"time": 0.0, "actor": "red_j16d", "target": "blue_sam_site", "sensor": "esm"},
+        ],
+        jammings=[
+            {"time": 0.0, "jammer": "red_j16d", "victim": "blue_sam_site", "js_db": 25.0},
+            {"time": 0.0, "jammer": "red_j16d", "victim": "blue_patriot", "js_db": 20.0},
+        ],
+    )
+    ok_check = next(c for c in evaluate_behaviors(laydown, ok_evt, "") if c["name"] == "行为干扰")
+    assert ok_check["ok"] is True, ok_check
+
+    # 若耦合事件早于首次合法 ESM→干扰，仍必须拒绝
+    early_evt = EvtSummary(
+        platform_sides={"red_j16d": "red", "blue_sam_site": "blue", "blue_patriot": "blue"},
+        sensor_detections=[
+            {"time": 2.0, "actor": "red_j16d", "target": "blue_sam_site", "sensor": "esm"},
+        ],
+        jammings=[
+            {"time": 1.0, "jammer": "red_j16d", "victim": "blue_patriot", "js_db": 20.0},
+            {"time": 2.0, "jammer": "red_j16d", "victim": "blue_sam_site", "js_db": 25.0},
+        ],
+    )
+    bad_check = next(c for c in evaluate_behaviors(laydown, early_evt, "") if c["name"] == "行为干扰")
+    assert bad_check["ok"] is False
+    assert "前没有对应 ESM 截获事件" in bad_check["detail"]
+
+
+def test_behavior_compiler_dedupes_dynamic_sead_same_actor():
+    """#80：同一句中同时出现“动态电子压制（截获即干扰）”时只编译一条规则。"""
+    from afsim_lg.laydown.behavior_compiler import _fallback_payload
+
+    laydown = Laydown(
+        platforms=[
+            PlatformSpec(name="red_j16d", side="red", role="ew_aircraft", count=2, equipment=["esm", "jammer", "comm"]),
+            PlatformSpec(name="blue_sam_site", side="blue", role="sam_site", domain="ground", equipment=["radar"]),
+        ]
+    )
+    payload = _fallback_payload(
+        "蓝方 1 个萨德反导系统在 31.5 度北 121.8 度东开机搜索，红方 2 架歼-16D 在正西 50 公里外实施动态电子压制（截获即干扰），仿真 240 秒。",
+        laydown,
+    )
+    sead_rules = [r for r in payload.behaviors if r.macro_key == "dynamic_sead_jamming"]
+    assert len(sead_rules) == 1

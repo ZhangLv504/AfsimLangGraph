@@ -906,6 +906,9 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             )
     catalog = None
     for platform in laydown.platforms:
+        pending_model_fallback: str | None = None
+        pending_mention_fallback: str | None = None
+        pending_ambiguous_note: str | None = None
         model = model_by_key(platform.model) or model_by_name(platform.name)
         if model is None:
             if platform.model:
@@ -913,7 +916,7 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                 laydown.auto_notes.append(
                     f"{platform.name} 的机型「{raw_model}」不在机型目录里，已忽略"
                 )
-                laydown.record_default_fallback(
+                pending_model_fallback = (
                     f"{platform.name} 型号「{raw_model}」不在审校机型目录中，"
                     f"已使用角色 {platform.role or platform.domain} 默认配置"
                 )
@@ -972,17 +975,16 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                 )
             elif resolution.kind == "ambiguous":
                 preview = "、".join(resolution.candidates[:3])
-                _append_note_once(
-                    laydown,
+                pending_ambiguous_note = (
                     f"{platform.name} 点名型号「{platform.model_mention}」存在多个候选"
-                    f"（{preview}），保持角色模板",
+                    f"（{preview}），保持角色模板"
                 )
-                laydown.record_default_fallback(
+                pending_mention_fallback = (
                     f"{platform.name} 点名型号「{platform.model_mention}」未唯一匹配具体资产"
                     f"（ambiguous），已使用角色 {platform.role or platform.domain} 默认配置"
                 )
             elif resolution.kind != "ambiguous":
-                laydown.record_default_fallback(
+                pending_mention_fallback = (
                     f"{platform.name} 点名型号「{platform.model_mention}」未匹配具体资产"
                     f"（{resolution.kind}），已使用角色 {platform.role or platform.domain} 默认配置"
                 )
@@ -1029,6 +1031,14 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                             laydown,
                             f"{platform.name} 按需求单位事实链接到资产 {profile.key}",
                         )
+
+        if platform.model is None and platform.asset_key is None:
+            if pending_ambiguous_note:
+                _append_note_once(laydown, pending_ambiguous_note)
+            if pending_model_fallback:
+                laydown.record_default_fallback(pending_model_fallback)
+            if pending_mention_fallback:
+                laydown.record_default_fallback(pending_mention_fallback)
 
 
 def _prune_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:

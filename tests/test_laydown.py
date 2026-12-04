@@ -129,7 +129,7 @@ class _GuardedFact:
         self.ref = _GuardedRef(fact.ref.start, fact.ref.end)
         for name in (
             "side", "role_key", "kind", "key", "relation", "item", "polarity",
-            "count", "model_key", "per_unit", "commander",
+            "count", "model_key", "asset_key", "per_unit", "commander",
         ):
             if hasattr(fact, name):
                 setattr(self, name, getattr(fact, name))

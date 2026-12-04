@@ -1181,6 +1181,7 @@ def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
             for j in jammings
         )
         actor_valid_jammings: list[dict] = []
+        unmatched_enemy_jammings: list[dict] = []
         for jam in jammings:
             victim = jam.get("victim")
             victim_side = _side_of(evt, victim)
@@ -1208,14 +1209,23 @@ def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
                 if row.get("target") == victim and row.get("time", 0.0) <= jam["time"]
             ]
             if not prior:
-                problems.append(
-                    f"{actor} 干扰 {victim} 前没有对应 ESM 截获事件"
-                )
+                unmatched_enemy_jammings.append(jam)
                 continue
             actor_valid_jammings.append(jam)
             valid_jammings.append(jam)
             first_detections.append(min(row["time"] for row in prior))
             first_jammings.append(jam["time"])
+        first_causal_jam_time = min(
+            (row["time"] for row in actor_valid_jammings),
+            default=None,
+        )
+        for jam in unmatched_enemy_jammings:
+            # 开启干扰后，同频段的其它敌方目标也会在物理层耦合 JAMMING_ATTEMPT；
+            # 只要已有合法 ESM→干扰因果，且耦合事件不早于首次合法干扰，就视为副耦合忽略
+            if first_causal_jam_time is not None and jam["time"] >= first_causal_jam_time:
+                continue
+            victim = jam.get("victim")
+            problems.append(f"{actor} 干扰 {victim} 前没有对应 ESM 截获事件")
         if actor_valid_jammings:
             actor_max_js = max(
                 (row.get("js_db") or 0.0 for row in actor_valid_jammings),

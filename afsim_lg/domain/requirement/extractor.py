@@ -42,7 +42,7 @@ def extract_requirement_spec(
         relations=extract_relations(requirement),
         equipment=extract_equipment(requirement),
         weapon_params=extract_weapon_params(requirement),
-        weapon_models=extract_weapon_models(requirement),
+        weapon_models=extract_weapon_models(requirement, units=units),
         motion=extract_motion(requirement),
         timing=extract_timing(requirement),
         organization=extract_organization(requirement),

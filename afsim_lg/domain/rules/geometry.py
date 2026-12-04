@@ -3,6 +3,7 @@
 import math
 import re
 
+from afsim_lg.assets import default_catalog
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.requirement.coords import iter_declared_points
 from afsim_lg.domain.rules.orbit import SPACE_POINT_CJK_RE, SPACE_POINT_RE
@@ -15,6 +16,7 @@ from afsim_lg.domain.rules.quantities import (
     _side_before,
 )
 from afsim_lg.laydown.geo import is_land, nearest_water
+from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
     DEFAULT_WEAPON_RANGE_KM,
     EARTH_RADIUS_KM,
@@ -22,7 +24,13 @@ from afsim_lg.laydown.render import (
     instance_names,
     resolve_routes,
 )
-from afsim_lg.laydown.roles import ROLES, Role, role_by_key, role_by_name
+from afsim_lg.laydown.roles import (
+    REQUIRED_ROLE_WORDS,
+    ROLES,
+    Role,
+    role_by_key,
+    role_by_name,
+)
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, RelativePlacement, Waypoint
 
 # 需求里“相隔多远”的写法。只看数字前面的短语判断是不是部署间距：
@@ -406,10 +414,38 @@ def _complete_declared_units(laydown: Laydown, requirement: str) -> None:
     _complete_declared_units_core(laydown, _declared_units(requirement), point)
 
 
+def _match_corpus_asset_platform(
+    platform: PlatformSpec,
+    asset_keys: list[str],
+    catalog,
+) -> str | None:
+    """判断未认领平台是否对应某一语料资产（通过歧义 model_mention 或平台名特征词）。"""
+    if platform.model_mention:
+        resolution = catalog.resolve(platform.model_mention)
+        if resolution.profile is not None and resolution.profile.key in asset_keys:
+            return resolution.profile.key
+        if resolution.candidates:
+            matched = next((ak for ak in asset_keys if ak in resolution.candidates), None)
+            if matched is not None:
+                return matched
+    norm_name = platform.name.lower().replace("_", "")
+    for asset_key in asset_keys:
+        tokens = [
+            tok
+            for tok in asset_key.lower().split("_")
+            if len(tok) >= 4 and tok.isalpha()
+        ]
+        if any(tok in norm_name for tok in tokens):
+            return asset_key
+    return None
+
+
 def _complete_declared_units_core(
     laydown: Laydown,
     units: list[tuple[str, str, str | None, int]],
     point: tuple[float, float] | None,
+    *,
+    corpus_assets: dict[tuple[str, str], list[str]] | None = None,
 ) -> None:
     """按已抽取单位与坐标补齐声明，legacy 与 Spec 共用应用核心。"""
     if not units:
@@ -566,6 +602,35 @@ def _complete_declared_units_core(
         # 只到角色：已经有这个角色的声明时，数量由 `_apply_declared_counts` 负责
         if members:
             continue
+        asset_keys = (corpus_assets or {}).get((side, role_key)) or []
+        if asset_keys:
+            catalog = default_catalog()
+            upgraded = False
+            for candidate in laydown.platforms:
+                if candidate.side != side or candidate.count != count:
+                    continue
+                if candidate.model is not None or candidate.asset_key is not None:
+                    continue
+                if candidate.role in declared_roles_on_side.get(side, set()):
+                    continue
+                c_role = role_by_key(candidate.role)
+                effective_domain = c_role.domain if c_role is not None else candidate.domain
+                if effective_domain != role.domain:
+                    continue
+                matched_asset = _match_corpus_asset_platform(candidate, asset_keys, catalog)
+                if matched_asset is None:
+                    continue
+                old_desc = f"{candidate.role}/{candidate.model_mention or 'none'}"
+                candidate.role = role.key
+                candidate.domain = role.domain
+                candidate.asset_key = matched_asset
+                laydown.auto_notes.append(
+                    f"{candidate.name} 由 {old_desc} 原地升级为 {role.key}/{matched_asset}"
+                )
+                upgraded = True
+                break
+            if upgraded:
+                continue
         peers = laydown.of_side(side)
         _add_declared_platform(
             laydown, side, role, None, count, peers[0] if peers else None, point=point
@@ -580,9 +645,55 @@ def _complete_declared_units_spec(laydown: Laydown, spec: RequirementSpec) -> No
         None,
     )
     point = (fact.value["lat"], fact.value["lon"]) if fact is not None else None
+    corpus_assets: dict[tuple[str, str], list[str]] = {}
+    for unit in spec.units:
+        if (
+            unit.side is not None
+            and unit.model_key is None
+            and unit.asset_key is not None
+            and unit.count is not None
+        ):
+            corpus_assets.setdefault((unit.side, unit.role_key), []).append(unit.asset_key)
     _complete_declared_units_core(
-        laydown, _declared_units_from_spec(spec), point
+        laydown,
+        _declared_units_from_spec(spec),
+        point,
+        corpus_assets=corpus_assets,
     )
+    required_keys = {role.key for role in REQUIRED_ROLE_WORDS}
+    for unit in spec.units:
+        if unit.side is None or unit.count is not None or unit.role_key not in required_keys:
+            continue
+        role = role_by_key(unit.role_key)
+        if role is None:
+            continue
+        side_roles = {
+            r.key
+            for p in laydown.platforms
+            if p.side == unit.side and (r := _role_of_platform(p)) is not None
+        }
+        if unit.role_key in side_roles or any(cov in side_roles for cov in role.covers):
+            continue
+        if (
+            unit.role_key == "spaa"
+            and any(key in side_roles for key in ("sam_site", "sam_battalion"))
+        ):
+            continue
+        if (
+            unit.role_key == "atgm"
+            and "helicopter" in side_roles
+        ):
+            continue
+        peers = laydown.of_side(unit.side)
+        _add_declared_platform(
+            laydown,
+            unit.side,
+            role,
+            unit.model_key,
+            1,
+            peers[0] if peers else None,
+            point=point,
+        )
 
 
 def _normalize_anchors(laydown: Laydown) -> None:
@@ -833,6 +944,30 @@ def _clean_routes(laydown: Laydown) -> None:
     resolved = resolve_routes(laydown)
     for platform in laydown.platforms:
         route = platform.route
+        if not route and platform.relative and platform.domain in {"air", "subsurface"}:
+            actual = resolved.get(platform.name) or []
+            if actual:
+                model = model_by_key(platform.model)
+                role = role_by_key(platform.role)
+                if model and model.alt_m:
+                    default_alt = round(0.5 * (model.alt_m[0] + model.alt_m[1]), 1)
+                elif role:
+                    default_alt = round(0.5 * (role.alt_m[0] + role.alt_m[1]), 1)
+                else:
+                    default_alt = 3000.0 if platform.domain == "air" else -50.0
+                default_speed = _default_route_speed_kts(platform)
+                route = [
+                    Waypoint(
+                        lat=actual[0].lat,
+                        lon=actual[0].lon,
+                        alt_m=default_alt,
+                        speed_kts=default_speed,
+                    )
+                ]
+                platform.route = route
+                laydown.auto_notes.append(
+                    f"{platform.name} 仅给相对位置未给航路，补默认高度 {default_alt:g} m"
+                )
         if not route:
             continue
         start = route[0]

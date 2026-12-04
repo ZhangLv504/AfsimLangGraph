@@ -622,6 +622,7 @@ def _fallback_payload(
                 )
             )
 
+    seen_dynamic_actors: set[str] = set()
     for index, match in enumerate(_DYNAMIC_SEAD_RE.finditer(requirement), start=1):
         candidates = [
             platform
@@ -637,6 +638,9 @@ def _fallback_payload(
                 requirement.rfind(_SIDE_NAMES[platform.side], 0, match.start()),
             ),
         )
+        if declaration.name in seen_dynamic_actors:
+            continue
+        seen_dynamic_actors.add(declaration.name)
         side = declaration.side
         clause_end = min(
             (
