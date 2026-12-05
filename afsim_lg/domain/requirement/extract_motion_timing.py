@@ -1,5 +1,7 @@
 """运动与时间事实抽取。"""
 
+import re
+
 from afsim_lg.domain.requirement.common import side_at, side_ref, source_ref
 from afsim_lg.domain.requirement.model import MotionFact, TimingFact
 from afsim_lg.domain.requirement.raw import (
@@ -257,11 +259,36 @@ def extract_timing(raw: str) -> list[TimingFact]:
         ("fire", ("发射", "开火", "打击", "攻击", "拦截")),
         ("kill", ("摧毁", "击落", "命中")),
     )
+    negated_prefix_re = re.compile(
+        r"(?:不|无|未|禁|免|关闭|禁用)(?:携带|挂载|配备|装备|开启|使用|实施|进行|发射)?\s*$"
+    )
+
+    def _first_positive_action_pos(text: str, word: str) -> int:
+        start_idx = 0
+        while True:
+            pos = text.find(word, start_idx)
+            if pos < 0:
+                return -1
+            clause_start = max(
+                (text.rfind(sep, 0, pos) for sep in ("，", "。", "；", ";", "\n")),
+                default=-1,
+            ) + 1
+            prefix = text[max(clause_start, pos - 6) : pos]
+            if not negated_prefix_re.search(prefix):
+                return pos
+            start_idx = pos + len(word)
+
     hits: list[tuple[int, str]] = []
+    pos_spans: list[tuple[int, int]] = []
     for key, words in actions:
-        positions = [raw.find(word) for word in words if word in raw]
-        if positions:
-            hits.append((min(positions), key))
+        matched = [
+            (pos, pos + len(word))
+            for word in words
+            if (pos := _first_positive_action_pos(raw, word)) >= 0
+        ]
+        if matched:
+            hits.append((min(p for p, _ in matched), key))
+            pos_spans.extend(matched)
     chain: list[str] = []
     for _, key in sorted(hits):
         if not chain or chain[-1] != key:
@@ -271,7 +298,11 @@ def extract_timing(raw: str) -> list[TimingFact]:
             TimingFact(
                 kind="sequence",
                 value={"actions": chain},
-                ref=source_ref(raw, min(pos for pos, _ in hits), max(raw.find(word) + len(word) for _, key in hits for word in actions[[k for k, _ in actions].index(key)][1] if word in raw)),
+                ref=source_ref(
+                    raw,
+                    min(s for s, _ in pos_spans),
+                    max(e for _, e in pos_spans),
+                ),
             )
         )
     return facts

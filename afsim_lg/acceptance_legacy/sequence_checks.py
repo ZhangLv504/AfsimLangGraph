@@ -63,6 +63,27 @@ SEQUENCE_ACTIONS = (    ("radar", ("发现", "探测", "搜索", "侦察", "识�
 SEQUENCE_LABELS = {"radar": "探测", "jam": "干扰", "fire": "发射", "kill": "摧毁"}
 
 
+_NEGATED_ACTION_PREFIX_RE = re.compile(
+    r"(?:不|无|未|禁|免|关闭|禁用)(?:携带|挂载|配备|装备|开启|使用|实施|进行|发射)?\s*$"
+)
+
+
+def _first_positive_action_pos(text: str, word: str) -> int:
+    start_idx = 0
+    while True:
+        pos = text.find(word, start_idx)
+        if pos < 0:
+            return -1
+        clause_start = max(
+            (text.rfind(sep, 0, pos) for sep in ("，", "。", "；", ";", "\n")),
+            default=-1,
+        ) + 1
+        prefix = text[max(clause_start, pos - 6) : pos]
+        if not _NEGATED_ACTION_PREFIX_RE.search(prefix):
+            return pos
+        start_idx = pos + len(word)
+
+
 def _requirement_sequence(requirement: str) -> list[str]:
     """按需求原文里关键词出现的先后，提取事件顺序（去重相邻重复）。
 
@@ -74,7 +95,11 @@ def _requirement_sequence(requirement: str) -> list[str]:
     """
     hits: list[tuple[int, str]] = []
     for key, words in SEQUENCE_ACTIONS:
-        positions = [requirement.find(word) for word in words if word in requirement]
+        positions = [
+            pos
+            for word in words
+            if (pos := _first_positive_action_pos(requirement, word)) >= 0
+        ]
         if positions:
             hits.append((min(positions), key))
     chain: list[str] = []

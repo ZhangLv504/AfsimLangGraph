@@ -1084,10 +1084,11 @@ def _wingman_cover_checks(
     heading_change = max(
         _heading_change_deg(baseline, row) for row in post_trigger[1:]
     )
-    # 每个 actor 样本配时间最近的 leader 样本；掩护期间所有采样点都不得失联过 50 km
-    separation_km = max(
-        _air_distance_m(
-            row,
+    # 每个 actor 样本配时间最近的 leader 样本；只在双方同时存活窗口（<=15s）内检查 <=50 km
+    paired_distances = [
+        _air_distance_m(row, nearest_leader)
+        for row in post_trigger
+        for nearest_leader in (
             min(
                 leader_samples,
                 key=lambda leader_row: abs(
@@ -1095,8 +1096,17 @@ def _wingman_cover_checks(
                 ),
             ),
         )
-        for row in post_trigger
-    ) / 1000.0
+        if abs(float(nearest_leader["time"]) - float(row["time"])) <= 15.0
+    ]
+    if not paired_distances:
+        nearest_first = min(
+            leader_samples,
+            key=lambda leader_row: abs(
+                float(leader_row["time"]) - float(post_trigger[0]["time"])
+            ),
+        )
+        paired_distances = [_air_distance_m(post_trigger[0], nearest_first)]
+    separation_km = max(paired_distances) / 1000.0
     moved = displacement > 500.0 or heading_change > 5.0
     near_leader = separation_km <= 50.0
     ok = moved and near_leader

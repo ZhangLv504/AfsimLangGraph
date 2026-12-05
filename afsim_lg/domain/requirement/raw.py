@@ -262,6 +262,8 @@ HEADING_RELATIONS = (
     ("接近", "opposite"),
     ("逼近", "opposite"),
     ("来袭", "opposite"),
+    ("拦截", "opposite"),
+    ("截击", "opposite"),
     ("追击", "same"),
     ("尾追", "same"),
     ("同向", "same"),

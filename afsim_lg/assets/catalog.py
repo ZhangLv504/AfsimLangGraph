@@ -32,6 +32,7 @@ CORPUS_ALIASES: dict[str, str] = {
     "苏57": "Su-57",
     "枭龙": "JF-17",
     "运8": "Y-8F-200W",
+    "p8a": "p_8a_poseidon",
     "红旗9": "HQ-9",
     "东风21": "DF-21",
     "815a": "Type 815A",
@@ -333,6 +334,9 @@ class PlatformCatalog:
 
         alias_term = CORPUS_ALIASES.get(key)
         if alias_term:
+            direct = self._by_key.get(alias_term.lower())
+            if direct is not None:
+                return Resolution(direct, "alias")
             hits = self._search_token(alias_term)
             if len(hits) == 1:
                 return Resolution(hits[0], "alias")

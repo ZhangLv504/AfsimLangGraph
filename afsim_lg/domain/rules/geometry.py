@@ -867,6 +867,8 @@ HEADING_RELATIONS = (
     ("接近", "opposite"),
     ("逼近", "opposite"),
     ("来袭", "opposite"),
+    ("拦截", "opposite"),
+    ("截击", "opposite"),
     ("追击", "same"),
     ("尾追", "same"),
     ("同向", "same"),
@@ -2616,8 +2618,12 @@ def _apply_declared_positions(laydown: Laydown, requirement: str) -> None:
 def _apply_declared_positions_core(
     laydown: Laydown,
     positions: list[tuple[float, float, str | None, str | None]],
+    *,
+    allow_theater_pull: bool | None = None,
 ) -> None:
     """把已抽取坐标按角色与阵营落到平台航路；同一平台多途经点只用首点落位。"""
+    if allow_theater_pull is None:
+        allow_theater_pull = len(positions) == 1
     anchored: set[str] = set()
     for lat, lon, role_key, side in positions:
         role = role_by_key(role_key) if role_key else None
@@ -2649,7 +2655,7 @@ def _apply_declared_positions_core(
             laydown.auto_notes.append(
                 f"{platform.name} 按需求坐标 {lat:g}N/{lon:g}E 落位"
             )
-    if len(positions) == 1:
+    if allow_theater_pull and len(positions) == 1:
         theater_lat, theater_lon, _, _ = positions[0]
         for platform in laydown.platforms:
             if (
@@ -2682,8 +2688,11 @@ def _apply_declared_positions_spec(laydown: Laydown, spec: RequirementSpec) -> N
     """Spec 版绝对坐标落位；坐标、角色和阵营只读 PositionFact.value。"""
     positions: list[tuple[float, float, str | None, str | None]] = []
     seen: set[tuple[int, int]] = set()
+    all_spans: set[tuple[int, int]] = set()
     for fact in sorted(spec.positions, key=lambda item: item.ref.start):
         span = (fact.ref.start, fact.ref.end)
+        if fact.kind in {"point", "region"}:
+            all_spans.add(span)
         if fact.kind != "point" or span in seen:
             continue
         seen.add(span)
@@ -2691,7 +2700,9 @@ def _apply_declared_positions_spec(laydown: Laydown, spec: RequirementSpec) -> N
         positions.append((
             value["lat"], value["lon"], value.get("role_key"), value.get("side")
         ))
-    _apply_declared_positions_core(laydown, positions)
+    _apply_declared_positions_core(
+        laydown, positions, allow_theater_pull=(len(all_spans) == 1)
+    )
 
 
 WEAPON_ITEMS = frozenset(

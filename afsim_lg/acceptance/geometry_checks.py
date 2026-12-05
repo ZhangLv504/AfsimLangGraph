@@ -15,8 +15,8 @@ from afsim_lg.laydown.render import instance_names
 from afsim_lg.laydown.schema import Laydown
 
 
-def _same_side_pairs(laydown: Laydown, routes: dict) -> list[tuple[float, float]]:
-    """计算同阵营不同平台声明之间的有向距离与方位对。"""
+def _same_side_pairs(laydown: Laydown, routes: dict) -> list[tuple[float, float, str]]:
+    """计算同阵营不同平台声明之间的有向距离、方位与目标阵营。"""
     platform_heads: list[tuple[str, str, float, float]] = []
     for platform in laydown.platforms:
         if platform.domain == "space":
@@ -25,7 +25,7 @@ def _same_side_pairs(laydown: Laydown, routes: dict) -> list[tuple[float, float]
         if not route:
             continue
         platform_heads.append((platform.side, platform.name, route[0].lat, route[0].lon))
-    pairs: list[tuple[float, float]] = []
+    pairs: list[tuple[float, float, str]] = []
     for i, first in enumerate(platform_heads):
         for j, second in enumerate(platform_heads):
             if i == j or first[0] != second[0] or first[1] == second[1]:
@@ -34,6 +34,26 @@ def _same_side_pairs(laydown: Laydown, routes: dict) -> list[tuple[float, float]
                 (
                     _point_distance(first[2], first[3], second[2], second[3]),
                     _point_bearing(first[2], first[3], second[2], second[3]),
+                    second[0],
+                )
+            )
+    return pairs
+
+
+def _directed_cross_pairs(
+    points: list[tuple[str, str, float, float]],
+) -> list[tuple[float, float, str]]:
+    """计算跨阵营实例间的双向距离、方位与目标阵营（与平台声明顺序无关）。"""
+    pairs: list[tuple[float, float, str]] = []
+    for first in points:
+        for second in points:
+            if first[0] == second[0]:
+                continue
+            pairs.append(
+                (
+                    _point_distance(first[2], first[3], second[2], second[3]),
+                    _point_bearing(first[2], first[3], second[2], second[3]),
+                    second[0],
                 )
             )
     return pairs
@@ -42,7 +62,8 @@ def _same_side_pairs(laydown: Laydown, routes: dict) -> list[tuple[float, float]
 def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> list[dict]:
     """对照 Spec 中的相对关系，检查部署出来的几何是否成立。"""
     checks: list[dict] = []
-    pairs = _cross_pairs(_instance_points(laydown, routes))
+    points = _instance_points(laydown, routes)
+    pairs = _cross_pairs(points)
     nearest_pair = min(pairs, key=lambda item: item[0]) if pairs else None
     if nearest_pair:
         checks.append(
@@ -55,20 +76,21 @@ def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> l
         )
 
     targets = [
-        (fact.distance_km, fact.bearing_deg)
+        (fact.distance_km, fact.bearing_deg, fact.subject_side)
         for fact in spec.relations
         if fact.relation in {"separation", "approach"} and fact.distance_km is not None
     ]
     if targets:
         same_pairs = _same_side_pairs(laydown, routes)
-        check_pairs = pairs + same_pairs
+        directed_pairs = _directed_cross_pairs(points) + same_pairs
+        check_pairs = pairs + [(distance, bearing) for distance, bearing, _ in same_pairs]
         if not check_pairs:
             checks.append(_check("需求间距", False, "需求给了相对距离，但没有可对照的平台对"))
         else:
             ref_pair = nearest_pair or min(check_pairs, key=lambda item: item[0])
             missing = [
                 f"{distance:g} km"
-                for distance, _ in targets
+                for distance, _, _ in targets
                 if not any(abs(actual - distance) <= 0.25 * distance for actual, _ in check_pairs)
             ]
             checks.append(
@@ -80,15 +102,20 @@ def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> l
                     else f"最近一对 {ref_pair[0]:.0f} km，与需求一致",
                 )
             )
-        directional = [item for item in targets if item[1] is not None]
-        if directional and check_pairs:
+        directional = [
+            (distance, bearing, subject_side)
+            for distance, bearing, subject_side in targets
+            if bearing is not None
+        ]
+        if directional and directed_pairs:
             wrong = [
                 f"{int(bearing)}°/{distance:g} km"
-                for distance, bearing in directional
+                for distance, bearing, subject_side in directional
                 if not any(
                     abs(actual - distance) <= 0.3 * distance
                     and _angle_diff(actual_bearing, bearing) <= 30
-                    for actual, actual_bearing in check_pairs
+                    for actual, actual_bearing, dst_side in directed_pairs
+                    if subject_side is None or dst_side == subject_side
                 )
             ]
             checks.append(

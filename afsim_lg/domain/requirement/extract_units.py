@@ -232,7 +232,14 @@ def _role_words(quote: str, role_key: str) -> tuple[str, str | None]:
             if (
                 res.profile is not None
                 and res.profile.role_key == role_key
-                and not (_mentioned_roles(quote) - {role_key})
+                and all(
+                    m == role_key
+                    or (
+                        (parent := role_by_key(m)) is not None
+                        and role_key in parent.covers
+                    )
+                    for m in _mentioned_roles(quote)
+                )
             ):
                 return remainder, None
         raise ValueError(f"quote 中没有角色 {role_key} 的原文词：{quote}")
