@@ -10,17 +10,28 @@ from datetime import datetime, timezone
 
 import pytest
 
+from pathlib import Path
+
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.laydown.build_ir.common import destination
+from afsim_lg.viz import icons as viz_icons
 from afsim_lg.viz.czml import (
     DEFAULT_EPOCH,
+    MODEL_NEAR_M,
     build_czml,
     instance_layout,
     radar_range_km,
     route_timeline,
     weapon_range_km,
 )
-from afsim_lg.viz.icons import icon_category, icon_image, icon_key, side_rgba
+from afsim_lg.viz.icons import (
+    ICON_CATEGORIES,
+    icon_category,
+    icon_image,
+    icon_key,
+    model_for_category,
+    side_rgba,
+)
 
 LAYDOWN = {
     "schema_version": 2,
@@ -463,6 +474,56 @@ def test_heading_geometry_matches_render_bearing():
     expected = destination(first.lat, first.lon, 90.0, 2.0)
     assert second.lat == pytest.approx(expected[0], abs=1e-9)
     assert second.lon == pytest.approx(expected[1], abs=1e-9)
+
+
+def test_model_manifest_files_exist_in_web_public():
+    """清单里的每个模型文件必须真实躺在 web/public/models 下（部署时随 dist 走）。"""
+    manifest = viz_icons._model_manifest()
+    assert manifest, "模型清单为空：先跑 scripts/import_res_models.py"
+    models_dir = Path(__file__).resolve().parent.parent / "web" / "public" / "models"
+    for category, entry in manifest.items():
+        assert category in ICON_CATEGORIES
+        assert entry["scale"] > 0
+        assert (models_dir / entry["file"]).is_file(), category
+        assert model_for_category(category) == (f"/models/{entry['file']}", entry["scale"])
+
+
+def test_near_models_attach_by_category(monkeypatch):
+    """有模型的分类挂 model 图形并给军标加远距离条件；无模型的分类只显示军标。"""
+    fake = {
+        "fighter": {"file": "av8.glb", "scale": 58.8235},
+        "satellite": {"file": "sat.glb", "scale": 40.0},
+    }
+    monkeypatch.setattr(viz_icons, "_model_manifest", lambda: fake)
+    packets = build_czml(LAYDOWN, include_events=False, include_models=True)
+
+    fighter = next(item for item in packets if item["id"] == "plat-red_fighter_1")
+    assert fighter["model"]["gltf"] == "/models/av8.glb"
+    assert fighter["model"]["scale"] == pytest.approx(58.8235)
+    assert fighter["model"]["distanceDisplayCondition"] == {
+        "lowerBound": 0.0,
+        "upperBound": MODEL_NEAR_M,
+    }
+    assert fighter["billboard"]["distanceDisplayCondition"] == {
+        "lowerBound": MODEL_NEAR_M,
+        "upperBound": 1.0e308,
+    }
+    assert fighter["properties"]["model_uri"] == "/models/av8.glb"
+
+    # 驱逐舰分类 warship 不在假清单里：无模型、军标无距离条件（始终显示）
+    ship = next(item for item in packets if item["id"] == "plat-red_destroyer")
+    assert "model" not in ship
+    assert "distanceDisplayCondition" not in ship["billboard"]
+
+    # 卫星走轨道包，同样挂近景模型
+    satellite = next(item for item in packets if item["id"] == "plat-blue_sat")
+    assert satellite["model"]["gltf"] == "/models/sat.glb"
+
+    plain = build_czml(LAYDOWN, include_events=False, include_models=False)
+    assert not any("model" in item for item in plain)
+    # 默认关闭：当前通用模型质量未达标，路由层不传参时只显示军标
+    default = build_czml(LAYDOWN, include_events=False)
+    assert not any("model" in item for item in default)
 
 
 def test_epoch_is_deterministic():

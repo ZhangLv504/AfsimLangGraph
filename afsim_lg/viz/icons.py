@@ -14,6 +14,9 @@
 
 from __future__ import annotations
 
+import json
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from afsim_lg.wizard_view import ICON_SYNONYMS, ROLE_ICONS
@@ -272,3 +275,36 @@ def side_rgba(side: str, alpha: int = 255) -> list[int]:
 def event_rgba(event_type: str, alpha: int = 255) -> list[int]:
     """事件类型色的 CZML rgba。"""
     return rgba(EVENT_COLORS.get(event_type, "#94a3b8"), alpha)
+
+
+# 近景 3D 模型清单：由 scripts/import_res_models.py 按类别生成
+# （分类 → {file, scale, source}）。清单缺失或损坏时全部回退军标，
+# 不让可选资产缺失拖垮三维链路。
+_MODEL_MANIFEST_PATH = Path(__file__).with_name("model_manifest.json")
+
+
+@lru_cache(maxsize=1)
+def _model_manifest() -> dict[str, Any]:
+    """读取模型清单（进程内缓存）；读不到时返回空字典。"""
+    try:
+        data = json.loads(_MODEL_MANIFEST_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def model_for_category(category: str) -> tuple[str, float] | None:
+    """军标分类 → 近景模型的 `(uri, scale)`，uri 相对站点根；无模型返回 None。
+
+    只用清单里文件名的基名拼 URI，防止清单被写坏时带出路径穿越。
+    """
+    entry = _model_manifest().get(category)
+    if not isinstance(entry, dict):
+        return None
+    filename = entry.get("file")
+    scale = entry.get("scale")
+    if not isinstance(filename, str) or not filename:
+        return None
+    if not isinstance(scale, (int, float)) or isinstance(scale, bool) or scale <= 0:
+        return None
+    return (f"/models/{Path(filename).name}", float(scale))

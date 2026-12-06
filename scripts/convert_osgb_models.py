@@ -46,7 +46,9 @@ from afsim_lg.viz import icons as viz_icons  # noqa: E402
 from afsim_lg.wizard_view import ROLE_ICONS  # noqa: E402
 
 MODELS_OUT = PROJECT_ROOT / "web" / "public" / "models"
-MANIFEST_PATH = PROJECT_ROOT / "afsim_lg" / "viz" / "model_manifest.json"
+# 注意与 res 模型清单（model_manifest.json）区分：本脚本按 icon_key 转换留档，
+# 清单文件名加 _osgb 后缀，避免覆盖 import_res_models.py 的分类清单
+MANIFEST_PATH = PROJECT_ROOT / "afsim_lg" / "viz" / "model_manifest_osgb.json"
 
 # 与 aiPostProcess.h 的取值一致：JoinIdenticalVertices | Triangulate |
 # ImproveCacheLocality | RemoveRedundantMaterials

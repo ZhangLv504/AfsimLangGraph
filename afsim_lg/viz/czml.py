@@ -40,6 +40,7 @@ from afsim_lg.viz.icons import (
     event_rgba,
     icon_category,
     icon_image,
+    model_for_category,
     side_rgba,
 )
 
@@ -57,6 +58,10 @@ TRAJECTORY_SAMPLES = 9
 MAX_EVENT_PACKETS = 800
 MAX_POSITION_SAMPLES = 240
 MAX_ORBIT_POINTS = 180
+
+# 近景 3D 模型与远景军标的切换距离（相机到实体，米）：拉近看轮廓，
+# 拉远只剩军标+名称，避免几十个真实比例模型在全球尺度上糊成一片
+MODEL_NEAR_M = 200_000.0
 
 # 轨道推进常数（与 build_ir 同源，避免两套物理量）
 EARTH_MU = 3.986004418e14
@@ -487,6 +492,7 @@ def build_czml(
     include_envelopes: bool = True,
     include_topology: bool = True,
     include_orbits: bool = True,
+    include_models: bool = False,
     max_events: int = MAX_EVENT_PACKETS,
 ) -> list[dict]:
     """编译一份完整的 CZML 文档。
@@ -500,6 +506,10 @@ def build_czml(
         include_envelopes: 是否输出雷达/射程包线。
         include_topology: 是否输出编组与指挥链连线。
         include_orbits: 是否输出卫星轨道与星下点。
+        include_models: 是否给平台/卫星包加近景 3D 模型（清单见
+            `viz.icons.model_for_category`，无模型的分类只显示军标）。
+            默认关闭：当前 res 通用模型无纹理且法线异常（全白平涂），
+            质量达标后再打开路由层开关。
         max_events: 事件实体上限。
 
     Returns:
@@ -547,11 +557,20 @@ def build_czml(
     # 卫星的位置由轨道推进接管；关掉轨道层时才退回静态落位
     packets.extend(
         _platform_packets(
-            parsed, layout, duration, skip_space=include_orbits, destroyed=destroyed
+            parsed,
+            layout,
+            duration,
+            skip_space=include_orbits,
+            destroyed=destroyed,
+            include_models=include_models,
         )
     )
     if include_orbits:
-        packets.extend(_orbit_packets(parsed, layout, duration, destroyed=destroyed))
+        packets.extend(
+            _orbit_packets(
+                parsed, layout, duration, destroyed=destroyed, include_models=include_models
+            )
+        )
     if include_envelopes:
         packets.extend(_envelope_packets(parsed, layout, duration))
     packets.extend(_area_packets(parsed, duration))
@@ -591,6 +610,7 @@ def _platform_packets(
     *,
     skip_space: bool,
     destroyed: dict[str, float] | None = None,
+    include_models: bool = True,
 ) -> list[dict]:
     """平台实体 + 静态航路 + 高空垂线。"""
     packets: list[dict] = []
@@ -658,6 +678,24 @@ def _platform_packets(
                 "properties": properties,
             }
         )
+        # 近景 3D 模型与远景军标共用一个实体，靠各自的距离条件分段显示：
+        # 相机进入 MODEL_NEAR_M 后由模型接管，退出后军标继续（缩放无关紧要）
+        model_entry = model_for_category(category) if include_models else None
+        if model_entry is not None:
+            model_uri, model_scale = model_entry
+            packets[-1]["model"] = {
+                "gltf": model_uri,
+                "scale": model_scale,
+                "distanceDisplayCondition": {
+                    "lowerBound": 0.0,
+                    "upperBound": MODEL_NEAR_M,
+                },
+            }
+            packets[-1]["billboard"]["distanceDisplayCondition"] = {
+                "lowerBound": MODEL_NEAR_M,
+                "upperBound": 1.0e308,
+            }
+            packets[-1]["properties"]["model_uri"] = model_uri
         route_points = placement.route
         if len(route_points) > 1:
             packets.append(
@@ -720,6 +758,7 @@ def _orbit_packets(
     layout: dict[str, InstancePlacement],
     duration: float,
     destroyed: dict[str, float] | None = None,
+    include_models: bool = True,
 ) -> list[dict]:
     """卫星：三维轨道弧线、星下点轨迹与场景内位置采样。"""
     packets: list[dict] = []
@@ -840,6 +879,23 @@ def _orbit_packets(
                 },
             }
         )
+        # 卫星与地面平台同一套近景规则：拉近看星体，拉远看卫星军标
+        model_entry = model_for_category("satellite") if include_models else None
+        if model_entry is not None:
+            model_uri, model_scale = model_entry
+            packets[-1]["model"] = {
+                "gltf": model_uri,
+                "scale": model_scale,
+                "distanceDisplayCondition": {
+                    "lowerBound": 0.0,
+                    "upperBound": MODEL_NEAR_M,
+                },
+            }
+            packets[-1]["billboard"]["distanceDisplayCondition"] = {
+                "lowerBound": MODEL_NEAR_M,
+                "upperBound": 1.0e308,
+            }
+            packets[-1]["properties"]["model_uri"] = model_uri
     return packets
 
 

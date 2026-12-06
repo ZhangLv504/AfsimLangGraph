@@ -1,0 +1,52 @@
+{
+  "armor": {
+    "file": "tank.glb",
+    "scale": 25.9259,
+    "source": "res/glb/simple/tank.glb"
+  },
+  "awacs": {
+    "file": "a50.glb",
+    "scale": 51.8135,
+    "source": "res/glb/simple/a50.glb"
+  },
+  "carrier": {
+    "file": "carrier.glb",
+    "scale": 16.129,
+    "source": "res/glb/simple/carrier.glb"
+  },
+  "command": {
+    "file": "pentagon.glb",
+    "scale": 30.0,
+    "source": "res/glb/simple/pentagon.glb"
+  },
+  "fighter": {
+    "file": "av8.glb",
+    "scale": 58.8235,
+    "source": "res/glb/simple/av8.glb"
+  },
+  "helicopter": {
+    "file": "chinook.glb",
+    "scale": 35.3829,
+    "source": "res/glb/simple/chinook.glb"
+  },
+  "radar": {
+    "file": "ground_radar.glb",
+    "scale": 150.0,
+    "source": "res/glb/simple/ground_radar.glb"
+  },
+  "submarine": {
+    "file": "submarine.glb",
+    "scale": 32.0513,
+    "source": "res/glb/simple/submarine.glb"
+  },
+  "vehicle": {
+    "file": "fuel_truck.glb",
+    "scale": 93.75,
+    "source": "res/glb/simple/fuel_truck.glb"
+  },
+  "warship": {
+    "file": "carrier.glb",
+    "scale": 16.129,
+    "source": "res/glb/simple/carrier.glb"
+  }
+}
