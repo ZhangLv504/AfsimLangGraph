@@ -12,6 +12,9 @@ export const useUiStore = defineStore('ui', () => {
   const leftOpen = ref(true)
   const rightOpen = ref(true)
   const layerMenuOpen = ref(false)
+  // 并排对比：compareId 为第二画布加载的方案 id（不影响主画布的选中方案）
+  const compareOpen = ref(false)
+  const compareId = ref<number | null>(null)
   const toast = ref('')
   const toastKind = ref<'info' | 'error'>('info')
 
@@ -34,16 +37,28 @@ export const useUiStore = defineStore('ui', () => {
     rightOpen.value = !rightOpen.value
   }
 
+  function toggleCompare(): void {
+    compareOpen.value = !compareOpen.value
+  }
+
+  function closeCompare(): void {
+    compareOpen.value = false
+  }
+
   return {
     leftTab,
     rightTab,
     leftOpen,
     rightOpen,
     layerMenuOpen,
+    compareOpen,
+    compareId,
     toast,
     toastKind,
     notify,
     toggleLeft,
     toggleRight,
+    toggleCompare,
+    closeCompare,
   }
 })

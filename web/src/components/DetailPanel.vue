@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { Platform, PlatformEquipment } from '@/api/types'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
@@ -31,6 +31,22 @@ function pick(platform: Platform): void {
 function coord(value: number | null, digits = 3): string {
   return value === null || value === undefined ? '—' : value.toFixed(digits)
 }
+
+// 标签编辑：输入框与后端逗号串互转，保存后以服务端标签为准刷新（watch 触发）
+const tagsDraft = ref('')
+watch(
+  current,
+  (value) => {
+    tagsDraft.value = (value?.tags ?? []).join(', ')
+  },
+  { immediate: true },
+)
+
+async function saveTags(): Promise<void> {
+  const parts = tagsDraft.value.split(/[,，、\s]+/).map((item) => item.trim())
+  const tags = [...new Set(parts.filter(Boolean))]
+  await scenario.updateTags(tags)
+}
 </script>
 
 <template>
@@ -61,6 +77,22 @@ function coord(value: number | null, digits = 3): string {
         <span class="v" :class="current.mission_ok ? 'ok' : 'bad'">
           {{ current.mission_ok ? '成功' : '失败' }}
         </span>
+      </div>
+    </div>
+
+    <div class="tags-editor">
+      <div class="section-title">标签</div>
+      <div v-if="current.tags.length" class="tags">
+        <span v-for="tag in current.tags" :key="tag" class="chip">{{ tag }}</span>
+      </div>
+      <div class="tags-row">
+        <input
+          v-model="tagsDraft"
+          class="input"
+          placeholder="逗号分隔：空战, 红方"
+          @keyup.enter="saveTags"
+        />
+        <button class="btn" @click="saveTags">保存</button>
       </div>
     </div>
 
@@ -282,6 +314,33 @@ function coord(value: number | null, digits = 3): string {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+}
+
+.chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(56, 189, 248, 0.12);
+  color: #bae6fd;
+  font-size: 11px;
+}
+
+.tags-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tags-row .input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(9, 16, 27, 0.9);
+  color: var(--text);
+  font-size: 12px;
 }
 
 .waypoints {

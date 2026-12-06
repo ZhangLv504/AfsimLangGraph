@@ -66,6 +66,14 @@ async function syncWorkspace(): Promise<void> {
         </div>
       </div>
 
+      <button
+        class="btn"
+        :class="ui.compareOpen ? 'btn-primary' : 'btn-ghost'"
+        @click="ui.toggleCompare"
+      >
+        {{ ui.compareOpen ? '关闭对比' : '并排对比' }}
+      </button>
+
       <button class="btn" :disabled="scenario.syncing" @click="syncWorkspace">
         {{ scenario.syncing ? '同步中…' : '同步本地库' }}
       </button>

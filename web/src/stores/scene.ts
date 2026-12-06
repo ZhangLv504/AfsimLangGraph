@@ -18,6 +18,7 @@ import {
   clockDuration,
   clockSeconds,
   collectDestroyed,
+  configureClustering,
   focusEntity,
   focusPlatforms,
   focusPoint,
@@ -99,6 +100,8 @@ export const useSceneStore = defineStore('scene', () => {
       destroyedEntries = collectDestroyed(source)
       lastDestroyedSecond = -1
       applyDestroyed(destroyedEntries, 0, visibility.platforms)
+      // 百级平台先聚类看分布，拉近自动展开（阈值见 CLUSTER_THRESHOLD）
+      configureClustering(source)
       Object.assign(counts, countLayers(source))
       platforms.value = scenes
       duration.value = clockDuration(instance)

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, watch } from 'vue'
 import { api } from '@/api/client'
+import CompareGlobe from '@/components/CompareGlobe.vue'
 import GlobeCanvas from '@/components/GlobeCanvas.vue'
 import LeftDrawer from '@/components/LeftDrawer.vue'
 import RightDrawer from '@/components/RightDrawer.vue'
@@ -75,7 +76,10 @@ watch(
       :class="{ 'left-closed': !ui.leftOpen, 'right-closed': !ui.rightOpen }"
     >
       <LeftDrawer />
-      <GlobeCanvas />
+      <div class="globe-split">
+        <GlobeCanvas />
+        <CompareGlobe v-if="ui.compareOpen" />
+      </div>
       <RightDrawer />
     </div>
     <TimelineBar />
@@ -109,6 +113,17 @@ watch(
 
 .workspace.left-closed.right-closed {
   grid-template-columns: 0 minmax(0, 1fr) 0;
+}
+
+.globe-split {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.globe-split > * {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .toast {

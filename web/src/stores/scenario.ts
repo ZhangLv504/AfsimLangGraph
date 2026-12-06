@@ -137,6 +137,21 @@ export const useScenarioStore = defineStore('scenario', () => {
     }
   }
 
+  async function updateTags(tags: string[]): Promise<void> {
+    if (!current.value) return
+    try {
+      const updated = await api.patchScenario(current.value.id, {
+        tags: tags.join(','),
+      })
+      current.value.tags = updated.tags
+      const row = items.value.find((item) => item.id === updated.id)
+      if (row) row.tags = updated.tags
+      flash('标签已更新')
+    } catch (cause) {
+      fail(cause)
+    }
+  }
+
   async function remove(id: number, deleteFiles = false): Promise<void> {
     try {
       await api.deleteScenario(id, deleteFiles)
@@ -205,6 +220,7 @@ export const useScenarioStore = defineStore('scenario', () => {
     refreshCurrent,
     toggleFavorite,
     rename,
+    updateTags,
     remove,
     sync,
     openArtifact,
