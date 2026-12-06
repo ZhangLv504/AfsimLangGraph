@@ -2,6 +2,7 @@
 import * as Cesium from 'cesium'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { createViewer, destroyViewer } from '@/cesium/viewer'
+import SelectedEventsPanel from '@/components/SelectedEventsPanel.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -61,17 +62,7 @@ onBeforeUnmount(() => {
 
     <div v-if="hint" class="hint">{{ hint }}</div>
 
-    <div v-if="scenario.current" class="hud">
-      <div class="hud-title">{{ scenario.current.title || scenario.current.run_id }}</div>
-      <div class="hud-meta">
-        <span class="dot" :style="{ background: catalog.statusColor(scenario.current.status) }"></span>
-        <span>{{ catalog.statusLabel(scenario.current.status) }}</span>
-        <span class="muted">·</span>
-        <span class="muted">{{ scenario.current.platform_count }} 平台</span>
-        <span class="muted">·</span>
-        <span class="muted">{{ Math.round(scene.duration) }} s</span>
-      </div>
-    </div>
+    <SelectedEventsPanel />
 
     <div class="credits">Cesium ion · AFSIM 2.9</div>
   </section>
@@ -105,35 +96,6 @@ onBeforeUnmount(() => {
   color: var(--muted);
   pointer-events: none;
   z-index: 4;
-}
-
-.hud {
-  position: absolute;
-  left: 14px;
-  top: 12px;
-  padding: 8px 14px;
-  border-radius: 10px;
-  background: rgba(8, 15, 26, 0.82);
-  border: 1px solid var(--border);
-  z-index: 4;
-  pointer-events: none;
-  backdrop-filter: blur(4px);
-}
-
-.hud-title {
-  font-weight: 600;
-  max-width: 46vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hud-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  margin-top: 3px;
 }
 
 .credits {

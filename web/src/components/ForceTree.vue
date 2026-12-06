@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Platform } from '@/api/types'
+import { instanceNames } from '@/utils/platform'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -51,6 +52,20 @@ function select(platform: Platform): void {
   ui.rightOpen = true
   scene.focus(platform.name)
 }
+
+/** 实例行：选中并飞行定位到该实例（声明行在多实例时没有对应地图实体）。 */
+function selectInstance(name: string): void {
+  ui.rightTab = 'detail'
+  ui.rightOpen = true
+  scene.focus(name)
+}
+
+function isDeclarationActive(platform: Platform): boolean {
+  return (
+    scene.selected === platform.name ||
+    scene.selected.startsWith(`${platform.name}_`)
+  )
+}
 </script>
 
 <template>
@@ -79,17 +94,29 @@ function select(platform: Platform): void {
       <div v-for="[domain, items] in group.domains" :key="domain" class="domain">
         <div class="domain-head muted">{{ DOMAIN_LABELS[domain] ?? domain }}</div>
         <ul class="items">
-          <li
-            v-for="platform in items"
-            :key="platform.name"
-            class="item"
-            :class="{ active: scene.selected === platform.name }"
-            @click="select(platform)"
-          >
-            <span class="dot sm" :style="{ background: group.color }"></span>
-            <span class="name">{{ platform.name }}</span>
-            <span v-if="platform.count > 1" class="count">×{{ platform.count }}</span>
-            <span class="model muted">{{ platform.model || platform.role }}</span>
+          <li v-for="platform in items" :key="platform.name" class="entry">
+            <div
+              class="item"
+              :class="{ active: isDeclarationActive(platform) }"
+              @click="select(platform)"
+            >
+              <span class="dot sm" :style="{ background: group.color }"></span>
+              <span class="name">{{ platform.name }}</span>
+              <span v-if="platform.count > 1" class="count">×{{ platform.count }}</span>
+              <span class="model muted">{{ platform.model || platform.role }}</span>
+            </div>
+            <ul v-if="platform.count > 1" class="instances">
+              <li
+                v-for="instance in instanceNames(platform)"
+                :key="instance"
+                class="item instance"
+                :class="{ active: scene.selected === instance }"
+                @click="selectInstance(instance)"
+              >
+                <span class="dot sm" :style="{ background: group.color }"></span>
+                <span class="name mono">{{ instance }}</span>
+              </li>
+            </ul>
           </li>
         </ul>
       </div>
@@ -189,5 +216,29 @@ function select(platform: Platform): void {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 40%;
+}
+
+.entry {
+  list-style: none;
+}
+
+/* 实例行缩进在声明行之下，左边框示意隶属关系 */
+.instances {
+  list-style: none;
+  margin: 2px 0 6px 14px;
+  padding: 0 0 0 8px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.item.instance {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.item.instance.active {
+  color: var(--text);
 }
 </style>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Platform, PlatformEquipment } from '@/api/types'
+import { declarationFor, instanceNames } from '@/utils/platform'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -14,8 +15,12 @@ const mission = computed(() => {
   const value = current.value?.manifest?.['mission']
   return (value ?? null) as { ok?: boolean; errors?: string[]; summary?: string } | null
 })
+// 选中可能是实例名（地图拾取/兵力树实例行），详情卡始终按所属声明展示
 const selected = computed<Platform | null>(
-  () => current.value?.platforms.find((item) => item.name === scene.selected) ?? null,
+  () => declarationFor(current.value?.platforms ?? [], scene.selected),
+)
+const selectedInstance = computed(() =>
+  selected.value && scene.selected !== selected.value.name ? scene.selected : '',
 )
 const waypoints = computed(() => selected.value?.route?.waypoints ?? [])
 
@@ -25,7 +30,8 @@ function equipmentLabel(item: PlatformEquipment | string): string {
 }
 
 function pick(platform: Platform): void {
-  scene.focus(platform.name)
+  // 多实例声明没有同名地图实体，定位到首个实例
+  scene.focus(instanceNames(platform)[0] ?? platform.name)
 }
 
 function coord(value: number | null, digits = 3): string {
@@ -120,7 +126,11 @@ async function saveTags(): Promise<void> {
         <tr
           v-for="platform in current.platforms"
           :key="platform.name"
-          :class="{ active: scene.selected === platform.name }"
+          :class="{
+            active:
+              scene.selected === platform.name ||
+              declarationFor(current.platforms, scene.selected)?.name === platform.name,
+          }"
           @click="pick(platform)"
         >
           <td class="mono">{{ platform.name }}</td>
@@ -137,7 +147,7 @@ async function saveTags(): Promise<void> {
     <div v-if="selected" class="card">
       <div class="section-title">
         选中平台
-        <span class="muted mono">{{ selected.name }}</span>
+        <span class="muted mono">{{ selectedInstance || selected.name }}</span>
       </div>
       <div class="kv"><span>阵营</span><b>{{ catalog.sideLabel(selected.side) }}</b></div>
       <div class="kv"><span>角色</span><b>{{ selected.role || '—' }}</b></div>
