@@ -1,8 +1,10 @@
-"""PySide6 首片界面的离线测试。"""
+"""PySide6 想定工作台的离线测试。"""
 
+import json
 import os
 import threading
 import time
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -38,15 +40,22 @@ def _tree_text(item):
     return parts
 
 
+def _set_chain(window, key):
+    index = window.chain_combo.findData(key)
+    assert index >= 0, f"未找到链路 {key}"
+    window.chain_combo.setCurrentIndex(index)
+
+
 def _report(tmp_path, status="passed"):
     return {
         "run_id": "ui-test",
+        "chain": "laydown",
         "status": status,
         "requirement": "测试需求",
         "laydown": {
             "platforms": [
-                {"side": "red", "domain": "air"},
-                {"side": "blue", "domain": "air"},
+                {"side": "red", "domain": "air", "name": "red_fighter"},
+                {"side": "blue", "domain": "air", "name": "blue_awacs"},
             ]
         },
         "mission": {"ok": status == "passed", "errors": []},
@@ -81,6 +90,7 @@ def test_send_uses_behavior_mode_and_renders_report(qapp, tmp_path, monkeypatch)
 
     monkeypatch.setattr(ui, "deploy", fake_deploy)
     window = ui.MainWindow()
+    _set_chain(window, "laydown")
     window.requirement_input.setPlainText("红方战斗机发现目标后发射")
     window.legacy_checkbox.setChecked(True)
 
@@ -91,7 +101,7 @@ def test_send_uses_behavior_mode_and_renders_report(qapp, tmp_path, monkeypatch)
     assert window.summary_labels["status"].text() == "passed"
     assert window.summary_labels["platforms"].text() == "2"
     assert window.summary_labels["schema"].text() == "v2 / 编组 1、网络 1、区域 1、任务 0"
-    assert window.summary_labels["sides"].text() == "blue、red"
+    assert window.summary_labels["sides"].text() == "红方、蓝方"
     assert window.checks_tree.topLevelItemCount() == 2
     assert window.open_dir_button.isEnabled()
     assert window.send_button.isEnabled()
@@ -107,6 +117,7 @@ def test_send_pure_mode_passes_flag_and_disables_legacy(qapp, tmp_path, monkeypa
 
     monkeypatch.setattr(ui, "deploy", fake_deploy)
     window = ui.MainWindow()
+    _set_chain(window, "laydown")
     window.requirement_input.setPlainText("红方 2 架战斗机巡逻，仿真 120 秒")
     window.pure_checkbox.setChecked(True)
 
@@ -137,6 +148,30 @@ def test_pure_and_legacy_are_mutually_exclusive(qapp):
 
     window.legacy_checkbox.setChecked(False)
     assert window.pure_checkbox.isEnabled()
+    window.close()
+
+
+def test_blueprint_chain_only_enables_customer_file(qapp, tmp_path, monkeypatch):
+    calls = []
+
+    def fake_blueprint(requirement, *, customer_path=None):
+        calls.append((requirement, customer_path))
+        return _report(tmp_path)
+
+    monkeypatch.setattr(ui, "deploy_blueprint", fake_blueprint)
+    window = ui.MainWindow()
+    _set_chain(window, "blueprint")
+
+    assert window.customer_input.isEnabled()
+    assert not window.pure_checkbox.isEnabled()
+    assert not window.legacy_checkbox.isEnabled()
+
+    window.requirement_input.setPlainText("红方 2 架歼-20 巡逻")
+    window.send_button.click()
+
+    assert _wait_for(lambda: window.report is not None and window.send_button.isEnabled())
+    assert calls == [("红方 2 架歼-20 巡逻", None)]
+    assert window.summary_labels["status"].text() == "passed"
     window.close()
 
 
@@ -178,6 +213,7 @@ def test_worker_failure_restores_controls(qapp, monkeypatch):
 
     monkeypatch.setattr(ui, "deploy", fail)
     window = ui.MainWindow()
+    _set_chain(window, "laydown")
     window.requirement_input.setPlainText("测试需求")
 
     window.send_button.click()
@@ -193,7 +229,7 @@ def test_worker_failure_restores_controls(qapp, monkeypatch):
     window.close()
 
 
-def test_render_without_run_dir_disables_open_button(qapp, tmp_path):
+def test_render_without_run_dir_disables_open_buttons(qapp, tmp_path):
     window = ui.MainWindow()
     report = _report(tmp_path)
     report["run_dir"] = ""
@@ -203,6 +239,7 @@ def test_render_without_run_dir_disables_open_button(qapp, tmp_path):
     assert window.summary_labels["run_dir"].text() == "—"
     assert window.summary_labels["manifest"].text() == "—"
     assert not window.open_dir_button.isEnabled()
+    assert not window.open_main_button.isEnabled()
     window.close()
 
 
@@ -215,6 +252,7 @@ def test_window_stays_responsive_while_worker_runs(qapp, tmp_path, monkeypatch):
 
     monkeypatch.setattr(ui, "deploy", blocking_deploy)
     window = ui.MainWindow()
+    _set_chain(window, "laydown")
     window.requirement_input.setPlainText("测试需求")
     window.send_button.click()
     try:
@@ -228,6 +266,162 @@ def test_window_stays_responsive_while_worker_runs(qapp, tmp_path, monkeypatch):
 
     assert _wait_for(lambda: window.report is not None and window.send_button.isEnabled())
     assert window.send_button.isEnabled()
+    window.close()
+
+
+def test_summary_exposes_chain_warnings_fallbacks_and_issues(qapp, tmp_path):
+    window = ui.MainWindow()
+    report = _report(tmp_path)
+    report["chain"] = "blueprint"
+    report["warnings"] = [
+        {"name": "交战射程", "code": "engagement_out_of_range", "detail": "全程未进射程"}
+    ]
+    report["default_fallbacks"] = ["fighter 未点名型号，按角色默认机型"]
+    report["issues"] = [
+        {
+            "code": "EVENT_EXPECTATION",
+            "path": "events",
+            "name": "雷达探测",
+            "detail": "探测次数不足",
+        }
+    ]
+
+    window._render_report(report)
+
+    assert window.summary_labels["chain"].text() == "三层蓝图（blueprint）"
+    assert "1 条" in window.summary_labels["warnings"].text()
+    assert "1 条" in window.summary_labels["fallbacks"].text()
+    assert "1 条" in window.summary_labels["issues"].text()
+    assert "fighter 未点名型号" in window.fallback_label.text()
+    window.close()
+
+
+def test_capability_tab_lists_sorted_items(qapp, tmp_path):
+    window = ui.MainWindow()
+    report = _report(tmp_path)
+    report["capabilities"] = {
+        "items": [
+            {"status": "approximated", "category": "low_alt", "text": "低空突防", "reason": "无 DTED"},
+            {"status": "unsupported", "category": "space", "text": "交会对接", "reason": "边界外"},
+        ],
+        "approximated": 1,
+        "unsupported": 1,
+    }
+
+    window._render_report(report)
+
+    assert window.capability_tree.topLevelItemCount() == 2
+    first = window.capability_tree.topLevelItem(0)
+    assert first.text(0) == "unsupported"
+    assert first.text(1) == "space"
+    window.close()
+
+
+def test_decision_tab_renders_changed_passes(qapp, tmp_path):
+    window = ui.MainWindow()
+    report = _report(tmp_path)
+    report["decisions"] = {
+        "version": 1,
+        "passes": [
+            {
+                "name": "apply_models",
+                "kind": "IDENTITY",
+                "changed_paths": ["platforms[0].model"],
+                "notes": ["未点名型号，按类别处理"],
+            },
+            {"name": "apply_speed", "kind": "FIELD", "changed_paths": [], "notes": []},
+        ],
+    }
+
+    window._render_report(report)
+
+    header = window.decision_tree.topLevelItem(0)
+    assert "共 2 个 Pass" in header.text(2)
+    assert window.decision_tree.topLevelItemCount() == 2
+    first = window.decision_tree.topLevelItem(1)
+    assert first.text(0) == "apply_models"
+    assert first.childCount() == 2
+    window.close()
+
+
+def test_asset_tab_populates_catalog_and_run_links(qapp, tmp_path):
+    window = ui.MainWindow()
+    window._render_report(_report(tmp_path))
+
+    window._ensure_assets_loaded()
+
+    assert window.asset_table.rowCount() > 1000
+    assert "平台" in window.asset_summary_label.text()
+    keys = [
+        window.asset_table.item(row, 0).text()
+        for row in range(window.asset_table.rowCount())
+    ]
+    assert "j20" in keys
+    assert window.asset_run_tree.topLevelItemCount() == 2
+    window.close()
+
+
+def test_asset_search_filters_table(qapp):
+    window = ui.MainWindow()
+    window._ensure_assets_loaded()
+    before = window.asset_table.rowCount()
+
+    window.asset_search.setText("j20")
+
+    assert window.asset_table.rowCount() < before
+    assert window.asset_table.rowCount() >= 1
+    window.close()
+
+
+def test_asset_selection_returns_unique_keys(qapp):
+    window = ui.MainWindow()
+    window._ensure_assets_loaded()
+    window.asset_table.selectRow(0)
+
+    keys = window._selected_asset_keys()
+
+    assert len(keys) == 1
+    assert keys[0] == window.asset_table.item(0, 0).text()
+    window.close()
+
+
+def test_recent_runs_lists_and_loads_manifest(qapp, tmp_path, monkeypatch):
+    run_dir = tmp_path / "20261206-test"
+    run_dir.mkdir()
+    (run_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "run_id": "20261206-test",
+                "status": "passed",
+                "chain": "laydown",
+                "requirement": "历史需求",
+                "laydown": {"platforms": [{"side": "red", "domain": "air"}]},
+                "mission": {"ok": True, "errors": []},
+                "checks": [],
+                "evidence": {},
+                "attempts": 1,
+                "run_dir": str(run_dir),
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    settings = SimpleNamespace(
+        runs_dir=tmp_path,
+        project_root=tmp_path,
+        llm_model="test-model",
+        rag_backend="fts",
+        afsim_home=tmp_path,
+    )
+    monkeypatch.setattr(ui, "get_settings", lambda: settings)
+
+    window = ui.MainWindow()
+    assert window.recent_combo.count() == 1
+    window.load_run_button.click()
+
+    assert window.report is not None
+    assert window.report["run_id"] == "20261206-test"
+    assert "历史运行" in window.status_label.text()
     window.close()
 
 
@@ -282,7 +476,7 @@ def test_behavior_tab_exposes_rules_expansion_residual_and_evidence(qapp, tmp_pa
                     "bandwidth_mhz": 3.0,
                     "bandwidth_source": "固定默认",
                 },
-            }
+            },
         ],
         "unmapped": [
             {"source_quote": "实施复杂协同", "reason": "词库未覆盖"}
@@ -318,8 +512,8 @@ def test_behavior_tab_exposes_rules_expansion_residual_and_evidence(qapp, tmp_pa
 
     window._render_report(report)
 
-    assert window.result_tabs.count() == 3
-    assert window.result_tabs.tabText(2) == "战术行为"
+    assert window.result_tabs.count() == 7
+    assert window.result_tabs.tabText(3) == "战术行为"
     assert "1 条规则" in window.summary_labels["behavior"].text()
     text = "\n".join(
         part
@@ -337,7 +531,7 @@ def test_behavior_tab_exposes_rules_expansion_residual_and_evidence(qapp, tmp_pa
         "保留未解析条件",
         "长机航迹共享先于僚机发射",
         "low_alt_penetration",
-        "动态 SEAD",
+        "动态SEAD",
         "A射B导",
         "Noise_J/N >= 10 dB",
         "WSF_UPLINK_PROCESSOR",
@@ -349,7 +543,7 @@ def test_behavior_tab_exposes_rules_expansion_residual_and_evidence(qapp, tmp_pa
     window.close()
 
 
-def test_behavior_tab_always_shows_tier3_gates_without_controlled_rules(qapp, tmp_path):
+def test_behavior_tab_tier3_gates_follow_macro_grounding(qapp, tmp_path):
     window = ui.MainWindow()
     window._render_report(_report(tmp_path))
 
@@ -359,7 +553,8 @@ def test_behavior_tab_always_shows_tier3_gates_without_controlled_rules(qapp, tm
         for part in _tree_text(window.behavior_tree.topLevelItem(index))
     )
     assert "第 3 梯队准入门禁" in text
-    assert "当前未开放" in text
     assert "dynamic_sead_jamming" in text
     assert "cooperative_engagement" in text
+    assert "已准入（exact）" in text
+    assert "当前未开放" not in text
     window.close()

@@ -1,22 +1,40 @@
-"""PySide6 桌面界面：输入需求并复用现有部署链路。"""
+"""PySide6 桌面界面：需求 → 想定工作台。
+
+界面只做三件事：调度既有链路（自动 / 部署态 / 三层蓝图 / 资产库）、只读展示
+报告、把代码里的权威表（角色、资产库、战术门禁）转成可浏览视图。生成与验收
+口径仍由 `afsim_lg` 现有模块决定，GUI 不复制任何业务判断。
+"""
 
 from __future__ import annotations
 
+import json
 import sys
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtCore import QThread, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
+    QGridLayout,
+    QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -24,133 +42,134 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from afsim_lg import ui_data
+from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
-from afsim_lg.domain.tactics import TIER3_GATES
+from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.build import deploy
+from afsim_lg.router import detect_mode
 
-_SIDE_LABELS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
-_SELECTOR_LABELS = {
-    "side": "阵营",
-    "group": "平台组",
-    "slot": "实例槽位",
-    "trigger_target": "触发目标",
-    "nearest_hostile": "最近敌方",
-}
-_TRIGGER_LABELS = {
-    "on_start": "仿真开始",
-    "on_time": "到达时刻",
-    "on_detect": "建立探测",
-    "on_in_range": "进入射程",
-    "on_track_received": "收到共享航迹",
-}
-_ACTION_LABELS = {
-    "set_altitude_profile": "设置高度剖面",
-    "sensor_off": "关闭传感器",
-    "sensor_on": "开启传感器",
-    "hold_fire": "保持停火",
-    "engage_target": "交战",
-    "share_track": "共享航迹",
-    "maneuver_intercept": "截击机动",
-    "maneuver_escort": "伴随机动",
-}
-
-
-def _format_selector(selector: dict | None) -> str:
-    if not isinstance(selector, dict):
-        return "—"
-    kind = str(selector.get("kind") or "")
-    label = _SELECTOR_LABELS.get(kind, kind or "—")
-    parts = [label]
-    side = selector.get("side")
-    if side:
-        parts.append(_SIDE_LABELS.get(str(side), str(side)))
-    platform = selector.get("platform_name")
-    if platform:
-        parts.append(str(platform))
-    slot = selector.get("slot")
-    if slot:
-        parts.append(str(slot))
-    return " / ".join(parts)
-
-
-def _format_trigger(trigger: dict | None) -> str:
-    if not isinstance(trigger, dict):
-        return "—"
-    kind = str(trigger.get("type") or "")
-    parts = [_TRIGGER_LABELS.get(kind, kind or "—")]
-    if trigger.get("time_sec") is not None:
-        parts.append(f"{trigger['time_sec']:g}s")
-    if trigger.get("range_km") is not None:
-        parts.append(f"{trigger['range_km']:g}km")
-    if trigger.get("observer"):
-        parts.append(f"观察者={_format_selector(trigger['observer'])}")
-    if trigger.get("target"):
-        parts.append(f"目标={_format_selector(trigger['target'])}")
-    return "；".join(parts)
-
-
-def _format_action(action: dict) -> str:
-    op = str(action.get("op") or "")
-    parts = [_ACTION_LABELS.get(op, op or "—")]
-    for key, label in (
-        ("target", "目标"),
-        ("protect", "保护对象"),
-        ("sensor", "传感器"),
-        ("weapon", "武器"),
-        ("profile", "剖面"),
-    ):
-        value = action.get(key)
-        if value:
-            parts.append(f"{label}={_format_selector(value) if key in {'target', 'protect'} else value}")
-    for key, label, unit in (
-        ("altitude_m", "高度", "m"),
-        ("speed_mps", "速度", "m/s"),
-        ("duration_sec", "持续", "s"),
-        ("count", "次数", ""),
-        ("interval_sec", "间隔", "s"),
-        ("frequency_mhz", "频率", "MHz"),
-        ("bandwidth_mhz", "带宽", "MHz"),
-    ):
-        value = action.get(key)
-        if value is not None:
-            parts.append(f"{label}={value:g}{unit}")
-    return "；".join(parts)
+CHAIN_CHOICES = ("auto", "laydown", "blueprint")
 
 
 class DeployWorker(QThread):
-    """后台执行部署链路，避免阻塞界面线程。"""
+    """后台执行生成链路，避免阻塞界面线程。"""
 
     succeeded = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, requirement: str, with_behavior: bool, pure: bool):
+    def __init__(
+        self,
+        requirement: str,
+        with_behavior: bool,
+        pure: bool,
+        chain: str = "laydown",
+        customer_path: str | None = None,
+    ) -> None:
         super().__init__()
         self.requirement = requirement
         self.with_behavior = with_behavior
         self.pure = pure
+        self.chain = chain
+        self.customer_path = customer_path
+
+    def _wants_behavior(self) -> bool:
+        """自动路由：命中受控/自由行为才追加行为层；抽取失败按纯部署继续。"""
+        if self.with_behavior:
+            return True
+        try:
+            spec, error = extract_requirement_spec(self.requirement)
+        except Exception:  # noqa: BLE001 - 路由失败不阻断部署，deploy 会给出报告
+            return False
+        if error:
+            return False
+        try:
+            mode, _reason = detect_mode(spec)
+        except Exception:  # noqa: BLE001 - 同上
+            return False
+        return mode in {"controlled", "legacy"}
 
     def run(self) -> None:
         try:
-            report = deploy(
-                self.requirement,
-                with_behavior=self.with_behavior,
-                pure=self.pure,
-            )
+            if self.chain == "blueprint":
+                report = deploy_blueprint(
+                    self.requirement, customer_path=self.customer_path
+                )
+            else:
+                report = deploy(
+                    self.requirement,
+                    with_behavior=(
+                        self._wants_behavior() if self.chain == "auto" else self.with_behavior
+                    ),
+                    pure=self.pure,
+                )
         except Exception as exc:  # noqa: BLE001 - GUI 需要把任意异常反馈给用户
             self.failed.emit(f"{type(exc).__name__}: {exc}")
             return
         self.succeeded.emit(report)
 
 
-class MainWindow(QMainWindow):
-    """AfsimLangGraph 首片桌面窗口。"""
+class AssetWorker(QThread):
+    """统一资产库 → 部署态基线（不调模型、不跑 mission）。"""
 
-    def __init__(self):
+    succeeded = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, keys: tuple[str, ...], side: str, duration_sec: float) -> None:
+        super().__init__()
+        self.keys = keys
+        self.side = side
+        self.duration_sec = duration_sec
+
+    def run(self) -> None:
+        try:
+            from afsim_lg.assets.catalog import PlatformCatalog
+            from afsim_lg.assets.render_bridge import build_asset_scenario, select_profiles
+
+            catalog = PlatformCatalog.load()
+            profiles, issues, matches = select_profiles(catalog, ids=self.keys)
+            if not profiles:
+                detail = "；".join(
+                    f"{item.query}（{item.kind}）" for item in issues
+                ) or "没有选中资产"
+                raise ValueError(f"资产无法唯一解析：{detail}")
+            build = build_asset_scenario(
+                profiles,
+                side=self.side,
+                duration_sec=self.duration_sec,
+                queries=matches,
+            )
+            out_dir = get_settings().runs_dir / f"asset-{time.strftime('%Y%m%d-%H%M%S')}"
+            written = build.write(out_dir)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return
+        self.succeeded.emit(
+            {
+                "out_dir": str(out_dir),
+                "files": written,
+                "report": build.report,
+                "laydown": build.laydown.model_dump(),
+                "issues": [item.as_dict() for item in issues],
+            }
+        )
+
+
+class MainWindow(QMainWindow):
+    """想定工作台：链路选择、报告浏览、资产库与历史运行。"""
+
+    def __init__(self) -> None:
         super().__init__()
         self.worker: DeployWorker | None = None
+        self.asset_worker: AssetWorker | None = None
         self.report: dict | None = None
-        self.setWindowTitle("AfsimLangGraph")
-        self.resize(920, 720)
+        self._asset_rows: list[dict] = []
+        self._asset_loaded = False
+        self._recent_rows: list[dict] = []
+        self._asset_out_dir: str | None = None
+        self._started_at: float | None = None
+        self.setWindowTitle("AfsimLangGraph 想定工作台")
+        self.resize(1180, 860)
 
         central = QWidget(self)
         self.setCentralWidget(central)
@@ -159,42 +178,24 @@ class MainWindow(QMainWindow):
         settings = get_settings()
         self.context_label = QLabel(
             f"模型：{settings.llm_model}    RAG：{settings.rag_backend}    "
-            f"AFSIM：{settings.afsim_home}",
+            f"AFSIM：{settings.afsim_home}    角色：{ui_data.role_count()}",
             central,
         )
         self.context_label.setStyleSheet("color: #64748b;")
         layout.addWidget(self.context_label)
 
-        mode_row = QHBoxLayout()
-        self.pure_checkbox = QCheckBox("纯净基础（P0：仅部署，不含行为）", central)
-        self.pure_checkbox.setToolTip(
-            "只允许纯部署；出现任何行为、近似能力或残差时直接失败。"
-        )
-        self.legacy_checkbox = QCheckBox("允许自由行为片段", central)
-        self.legacy_checkbox.setToolTip(
-            "遇到受控词库未覆盖的行为时，允许本地模型生成近似 edit platform 片段。"
-        )
-        mode_row.addWidget(self.pure_checkbox)
-        mode_row.addWidget(self.legacy_checkbox)
-        mode_row.addStretch()
-        layout.addLayout(mode_row)
+        layout.addWidget(self._build_options(central))
+        layout.addWidget(self._build_recent_row(central))
 
         self.requirement_input = QPlainTextEdit(central)
         self.requirement_input.setObjectName("requirementInput")
         self.requirement_input.setPlaceholderText(
             "例如：红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机接近，仿真 120 秒"
         )
-        self.requirement_input.setMinimumHeight(150)
+        self.requirement_input.setMinimumHeight(120)
         layout.addWidget(self.requirement_input)
 
-        action_row = QHBoxLayout()
-        self.send_button = QPushButton("生成", central)
-        self.send_button.setObjectName("sendButton")
-        self.clear_button = QPushButton("清空", central)
-        action_row.addWidget(self.send_button)
-        action_row.addWidget(self.clear_button)
-        action_row.addStretch()
-        layout.addLayout(action_row)
+        layout.addLayout(self._build_action_row(central))
 
         self.progress = QProgressBar(central)
         self.progress.setRange(0, 0)
@@ -206,11 +207,117 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.status_label)
 
         self.result_tabs = QTabWidget(central)
-        summary_tab = QWidget()
-        summary_layout = QFormLayout(summary_tab)
+        self.result_tabs.addTab(self._build_summary_tab(), "摘要")
+        self.result_tabs.addTab(self._build_checks_tab(), "检查项")
+        self.result_tabs.addTab(self._build_capability_tab(), "能力边界")
+        self.result_tabs.addTab(self._build_behavior_tab(), "战术行为")
+        self.result_tabs.addTab(self._build_decision_tab(), "决策留痕")
+        self.result_tabs.addTab(self._build_asset_tab(), "资产与装备")
+        self.result_tabs.addTab(self._build_raw_tab(), "原始报告")
+        self.result_tabs.currentChanged.connect(self._on_tab_changed)
+        layout.addWidget(self.result_tabs)
+
+        self.send_button.clicked.connect(self._send)
+        self.clear_button.clicked.connect(self._clear_input)
+        self.open_dir_button.clicked.connect(self._open_run_dir)
+        self.open_main_button.clicked.connect(self._open_main)
+        self.open_manifest_button.clicked.connect(self._open_manifest)
+        self.open_events_button.clicked.connect(self._open_events)
+        self.pure_checkbox.toggled.connect(self._on_pure_toggled)
+        self.legacy_checkbox.toggled.connect(self._on_legacy_toggled)
+        self.chain_combo.currentIndexChanged.connect(self._on_chain_changed)
+        self.customer_button.clicked.connect(self._choose_customer)
+        self.refresh_runs_button.clicked.connect(self._refresh_recent)
+        self.load_run_button.clicked.connect(self._load_recent)
+        self.asset_search.textChanged.connect(self._fill_asset_table)
+        self.asset_build_button.clicked.connect(self._build_assets)
+        self.open_asset_dir_button.clicked.connect(self._open_asset_dir)
+        self.copy_report_button.clicked.connect(self._copy_report)
+
+        self._refresh_recent()
+        self._sync_controls()
+
+    # ------------------------------------------------------------------ 构建界面
+
+    def _build_options(self, parent: QWidget) -> QGroupBox:
+        box = QGroupBox("生成链路与选项", parent)
+        grid = QGridLayout(box)
+        self.chain_combo = QComboBox(box)
+        self.chain_combo.setObjectName("chainCombo")
+        for key in CHAIN_CHOICES:
+            self.chain_combo.addItem(ui_data.CHAIN_LABELS[key], key)
+        self.chain_combo.setToolTip(
+            "自动：按需求路由到部署态或行为层；部署态：单文件模板；蓝图：三层装配"
+        )
+        self.pure_checkbox = QCheckBox("纯净基础（P0：仅部署，不含行为）", box)
+        self.pure_checkbox.setToolTip(
+            "只允许纯部署；出现任何行为、近似能力或残差时直接失败。"
+        )
+        self.legacy_checkbox = QCheckBox("允许自由行为片段", box)
+        self.legacy_checkbox.setToolTip(
+            "遇到受控词库未覆盖的行为时，允许本地模型生成近似 edit platform 片段。"
+        )
+        self.customer_input = QLineEdit(box)
+        self.customer_input.setObjectName("customerInput")
+        self.customer_input.setPlaceholderText("客户组件覆盖表 JSON（仅蓝图链路，可留空）")
+        self.customer_button = QPushButton("选择…", box)
+        self.customer_hint = QLabel("蓝图链路可由客户文件整体接管组件槽位", box)
+        self.customer_hint.setStyleSheet("color: #94a3b8;")
+
+        grid.addWidget(QLabel("链路", box), 0, 0)
+        grid.addWidget(self.chain_combo, 0, 1)
+        grid.addWidget(self.pure_checkbox, 0, 2)
+        grid.addWidget(self.legacy_checkbox, 0, 3)
+        grid.addWidget(QLabel("客户覆盖", box), 1, 0)
+        grid.addWidget(self.customer_input, 1, 1, 1, 2)
+        grid.addWidget(self.customer_button, 1, 3)
+        grid.addWidget(self.customer_hint, 2, 1, 1, 3)
+        grid.setColumnStretch(1, 1)
+        return box
+
+    def _build_recent_row(self, parent: QWidget) -> QWidget:
+        row = QWidget(parent)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(QLabel("最近运行", row))
+        self.recent_combo = QComboBox(row)
+        self.recent_combo.setMinimumWidth(420)
+        layout.addWidget(self.recent_combo, 1)
+        self.refresh_runs_button = QPushButton("刷新", row)
+        self.load_run_button = QPushButton("载入", row)
+        layout.addWidget(self.refresh_runs_button)
+        layout.addWidget(self.load_run_button)
+        return row
+
+    def _build_action_row(self, parent: QWidget) -> QHBoxLayout:
+        row = QHBoxLayout()
+        self.send_button = QPushButton("生成", parent)
+        self.send_button.setObjectName("sendButton")
+        self.clear_button = QPushButton("清空", parent)
+        self.open_dir_button = QPushButton("打开产物目录", parent)
+        self.open_dir_button.setEnabled(False)
+        self.open_main_button = QPushButton("main.txt", parent)
+        self.open_main_button.setEnabled(False)
+        self.open_manifest_button = QPushButton("manifest.json", parent)
+        self.open_manifest_button.setEnabled(False)
+        self.open_events_button = QPushButton("events.evt", parent)
+        self.open_events_button.setEnabled(False)
+        row.addWidget(self.send_button)
+        row.addWidget(self.clear_button)
+        row.addStretch()
+        row.addWidget(self.open_dir_button)
+        row.addWidget(self.open_main_button)
+        row.addWidget(self.open_manifest_button)
+        row.addWidget(self.open_events_button)
+        return row
+
+    def _build_summary_tab(self) -> QWidget:
+        tab = QWidget()
+        form = QFormLayout(tab)
         self.summary_labels: dict[str, QLabel] = {}
         for key, title in (
             ("status", "结论"),
+            ("chain", "链路"),
             ("platforms", "平台数量"),
             ("schema", "Schema / 实体"),
             ("sides", "阵营"),
@@ -220,44 +327,145 @@ class MainWindow(QMainWindow):
             ("purity", "纯净度"),
             ("residual", "语义残差"),
             ("attempts", "尝试轮数"),
+            ("capabilities", "能力边界"),
+            ("warnings", "显式告警"),
+            ("fallbacks", "默认兜底"),
+            ("issues", "问题码"),
             ("run_dir", "运行目录"),
             ("manifest", "manifest"),
         ):
-            value = QLabel("—", summary_tab)
+            value = QLabel("—", tab)
             value.setWordWrap(True)
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.summary_labels[key] = value
-            summary_layout.addRow(title, value)
-        self.result_tabs.addTab(summary_tab, "摘要")
+            form.addRow(title, value)
+        return tab
 
-        self.checks_tree = QTreeWidget(central)
+    def _build_checks_tab(self) -> QWidget:
+        self.checks_tree = QTreeWidget()
         self.checks_tree.setObjectName("checksTree")
         self.checks_tree.setHeaderLabels(["检查项", "结果", "详情"])
         self.checks_tree.setRootIsDecorated(False)
         self.checks_tree.header().stretchLastSection()
-        self.result_tabs.addTab(self.checks_tree, "检查项")
+        return self.checks_tree
 
-        self.behavior_tree = QTreeWidget(central)
+    def _build_capability_tab(self) -> QWidget:
+        self.capability_tree = QTreeWidget()
+        self.capability_tree.setObjectName("capabilityTree")
+        self.capability_tree.setHeaderLabels(["状态", "类别", "说明", "阻断"])
+        self.capability_tree.setRootIsDecorated(False)
+        self.capability_tree.header().stretchLastSection()
+        return self.capability_tree
+
+    def _build_behavior_tab(self) -> QWidget:
+        self.behavior_tree = QTreeWidget()
         self.behavior_tree.setObjectName("behaviorTree")
         self.behavior_tree.setHeaderLabels(["项目", "状态", "说明"])
-        self.behavior_tree.setColumnWidth(0, 280)
-        self.behavior_tree.setColumnWidth(1, 110)
+        self.behavior_tree.setColumnWidth(0, 300)
+        self.behavior_tree.setColumnWidth(1, 120)
         self.behavior_tree.header().stretchLastSection()
-        self.result_tabs.addTab(self.behavior_tree, "战术行为")
-        layout.addWidget(self.result_tabs)
+        return self.behavior_tree
 
-        bottom_row = QHBoxLayout()
-        self.open_dir_button = QPushButton("打开产物目录", central)
-        self.open_dir_button.setEnabled(False)
-        bottom_row.addWidget(self.open_dir_button)
-        bottom_row.addStretch()
-        layout.addLayout(bottom_row)
+    def _build_decision_tab(self) -> QWidget:
+        self.decision_tree = QTreeWidget()
+        self.decision_tree.setObjectName("decisionTree")
+        self.decision_tree.setHeaderLabels(["归一化 Pass", "类型", "说明"])
+        self.decision_tree.setColumnWidth(0, 220)
+        self.decision_tree.setColumnWidth(1, 100)
+        self.decision_tree.header().stretchLastSection()
+        return self.decision_tree
 
-        self.send_button.clicked.connect(self._send)
-        self.clear_button.clicked.connect(self._clear_input)
-        self.open_dir_button.clicked.connect(self._open_run_dir)
-        self.pure_checkbox.toggled.connect(self._on_pure_toggled)
-        self.legacy_checkbox.toggled.connect(self._on_legacy_toggled)
-        self._sync_controls()
+    def _build_asset_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        header = QHBoxLayout()
+        self.asset_summary_label = QLabel("—", tab)
+        self.asset_summary_label.setWordWrap(True)
+        header.addWidget(self.asset_summary_label, 1)
+        layout.addLayout(header)
+
+        search_row = QHBoxLayout()
+        self.asset_search = QLineEdit(tab)
+        self.asset_search.setPlaceholderText("搜索主键 / 名称 / 角色 / 域 / 装备")
+        search_row.addWidget(QLabel("过滤", tab))
+        search_row.addWidget(self.asset_search, 1)
+        layout.addLayout(search_row)
+
+        splitter = QSplitter(Qt.Vertical, tab)
+
+        self.asset_table = QTableWidget(0, 7, splitter)
+        self.asset_table.setObjectName("assetTable")
+        self.asset_table.setHorizontalHeaderLabels(
+            ["主键", "名称", "等级", "域", "角色", "装备", "传感器"]
+        )
+        self.asset_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.asset_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.asset_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.asset_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.asset_table.horizontalHeader().setSectionResizeMode(5, QHeaderView.Stretch)
+        splitter.addWidget(self.asset_table)
+
+        run_panel = QWidget(splitter)
+        run_layout = QVBoxLayout(run_panel)
+        run_layout.setContentsMargins(0, 0, 0, 0)
+        self.asset_run_tree = QTreeWidget(run_panel)
+        self.asset_run_tree.setObjectName("assetRunTree")
+        self.asset_run_tree.setHeaderLabels(
+            ["本次平台", "阵营 / 角色", "型号 / asset_key", "装备 / 航点"]
+        )
+        self.asset_run_tree.header().stretchLastSection()
+        run_layout.addWidget(self.asset_run_tree)
+
+        self.fallback_label = QLabel("默认兜底：—", run_panel)
+        self.fallback_label.setWordWrap(True)
+        run_layout.addWidget(self.fallback_label)
+        splitter.addWidget(run_panel)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        layout.addWidget(splitter, 1)
+
+        build_row = QHBoxLayout()
+        self.asset_side_combo = QComboBox(tab)
+        for side in ("blue", "red", "green", "white"):
+            self.asset_side_combo.addItem(ui_data.side_label(side), side)
+        self.asset_duration = QDoubleSpinBox(tab)
+        self.asset_duration.setRange(10.0, 86400.0)
+        self.asset_duration.setValue(300.0)
+        self.asset_duration.setSuffix(" s")
+        self.asset_build_button = QPushButton("用选中资产生成基线", tab)
+        self.open_asset_dir_button = QPushButton("打开基线目录", tab)
+        self.open_asset_dir_button.setEnabled(False)
+        self.asset_result_label = QLabel("选中若干资产后可直达 main.txt（不调模型）", tab)
+        self.asset_result_label.setStyleSheet("color: #64748b;")
+        build_row.addWidget(QLabel("阵营", tab))
+        build_row.addWidget(self.asset_side_combo)
+        build_row.addWidget(QLabel("时长", tab))
+        build_row.addWidget(self.asset_duration)
+        build_row.addWidget(self.asset_build_button)
+        build_row.addWidget(self.open_asset_dir_button)
+        build_row.addWidget(self.asset_result_label, 1)
+        layout.addLayout(build_row)
+        return tab
+
+    def _build_raw_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        row = QHBoxLayout()
+        self.copy_report_button = QPushButton("复制报告 JSON", tab)
+        row.addWidget(self.copy_report_button)
+        row.addStretch()
+        layout.addLayout(row)
+        self.raw_report_view = QPlainTextEdit(tab)
+        self.raw_report_view.setObjectName("rawReportView")
+        self.raw_report_view.setReadOnly(True)
+        layout.addWidget(self.raw_report_view, 1)
+        return tab
+
+    # ------------------------------------------------------------------ 控制状态
+
+    def _current_chain(self) -> str:
+        return str(self.chain_combo.currentData() or "laydown")
 
     def _clear_input(self) -> None:
         self.requirement_input.clear()
@@ -265,27 +473,40 @@ class MainWindow(QMainWindow):
         self._set_status("就绪", "idle")
 
     def _on_pure_toggled(self, checked: bool) -> None:
-        """纯净基础与自由片段互斥：勾选纯净时关闭自由片段。"""
         if checked:
             self.legacy_checkbox.setChecked(False)
         self._sync_controls()
 
     def _on_legacy_toggled(self, checked: bool) -> None:
-        """自由片段与纯净基础互斥：勾选自由片段时关闭纯净基础。"""
         if checked:
             self.pure_checkbox.setChecked(False)
         self._sync_controls()
 
+    def _on_chain_changed(self, _index: int) -> None:
+        """链路切换只改变可用选项，不把索引当成 busy 标记。"""
+        self._sync_controls()
+
     def _sync_controls(self, busy: bool | None = None) -> None:
-        """根据运行状态与互斥关系更新三个控制入口。"""
         if busy is None:
-            busy = self.worker is not None and self.worker.isRunning()
+            busy = bool(
+                (self.worker is not None and self.worker.isRunning())
+                or (self.asset_worker is not None and self.asset_worker.isRunning())
+            )
+        chain = self._current_chain()
+        deployment = chain in {"auto", "laydown"}
         pure = self.pure_checkbox.isChecked()
         legacy = self.legacy_checkbox.isChecked()
         self.send_button.setEnabled(not busy)
         self.clear_button.setEnabled(not busy)
-        self.pure_checkbox.setEnabled(not busy and not legacy)
-        self.legacy_checkbox.setEnabled(not busy and not pure)
+        self.chain_combo.setEnabled(not busy)
+        self.pure_checkbox.setEnabled(not busy and deployment and not legacy)
+        self.legacy_checkbox.setEnabled(not busy and deployment and not pure)
+        blueprint = chain == "blueprint"
+        self.customer_input.setEnabled(not busy and blueprint)
+        self.customer_button.setEnabled(not busy and blueprint)
+        self.asset_build_button.setEnabled(
+            not busy and self.asset_table.selectionModel() is not None
+        )
 
     def _set_busy(self, busy: bool) -> None:
         self._sync_controls(busy)
@@ -296,24 +517,43 @@ class MainWindow(QMainWindow):
         colors = {
             "idle": "#334155",
             "running": "#2563eb",
-            "passed": "#15803d",
-            "approximated": "#a16207",
-            "failed": "#b91c1c",
-            "unsupported": "#c2410c",
+            "passed": ui_data.status_color("passed"),
+            "approximated": ui_data.status_color("approximated"),
+            "failed": ui_data.status_color("failed"),
+            "unsupported": ui_data.status_color("unsupported"),
         }
         self.status_label.setText(text)
         self.status_label.setStyleSheet(
             f"font-weight: bold; color: {colors.get(level, '#334155')};"
         )
 
+    def _choose_customer(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择客户组件覆盖表", str(get_settings().project_root), "JSON (*.json)"
+        )
+        if path:
+            self.customer_input.setText(path)
+
     def _clear_result(self) -> None:
         self.report = None
         for label in self.summary_labels.values():
             label.setText("—")
         self.checks_tree.clear()
+        self.capability_tree.clear()
         self.behavior_tree.clear()
-        self.open_dir_button.setEnabled(False)
+        self.decision_tree.clear()
+        self.asset_run_tree.clear()
+        self.raw_report_view.clear()
+        for button in (
+            self.open_dir_button,
+            self.open_main_button,
+            self.open_manifest_button,
+            self.open_events_button,
+        ):
+            button.setEnabled(False)
         self.result_tabs.setCurrentIndex(0)
+
+    # ------------------------------------------------------------------ 生成链路
 
     def _send(self) -> None:
         requirement = self.requirement_input.toPlainText().strip()
@@ -324,13 +564,22 @@ class MainWindow(QMainWindow):
         if self.worker is not None and self.worker.isRunning():
             return
 
+        chain = self._current_chain()
+        customer_path = self.customer_input.text().strip() or None
+        if customer_path is not None and not Path(customer_path).is_absolute():
+            customer_path = str(get_settings().project_root / customer_path)
+
         self._clear_result()
         self._set_busy(True)
-        self._set_status("正在解析、渲染并仿真…", "running")
+        self._started_at = time.monotonic()
+        label = ui_data.CHAIN_LABELS.get(chain, chain)
+        self._set_status(f"{label}：正在解析、渲染并仿真…", "running")
         self.worker = DeployWorker(
             requirement,
             self.legacy_checkbox.isChecked(),
             self.pure_checkbox.isChecked(),
+            chain=chain,
+            customer_path=customer_path,
         )
         self.worker.succeeded.connect(self._on_success)
         self.worker.failed.connect(self._on_failure)
@@ -341,27 +590,38 @@ class MainWindow(QMainWindow):
         self.report = report
         self._render_report(report)
         status = str(report.get("status", "failed"))
-        level = (
-            status
-            if status in {"passed", "approximated", "failed", "unsupported"}
-            else "failed"
-        )
-        self._set_status(f"完成：{status}", level)
+        level = status if status in {"passed", "approximated", "failed", "unsupported"} else "failed"
+        elapsed = self._elapsed()
+        self._set_status(f"完成：{status}（{elapsed}）", level)
+        self._refresh_recent()
 
     def _on_failure(self, message: str) -> None:
         self.report = None
         self.summary_labels["status"].setText("失败")
-        self.summary_labels["status"].setStyleSheet("font-weight: bold; color: #b91c1c;")
+        self.summary_labels["status"].setStyleSheet(
+            f"font-weight: bold; color: {ui_data.status_color('failed')};"
+        )
         self._set_status(f"运行失败：{message}", "failed")
 
     def _on_finished(self) -> None:
         self._set_busy(False)
         self.worker = None
 
+    def _elapsed(self) -> str:
+        if self._started_at is None:
+            return ""
+        return f"{time.monotonic() - self._started_at:.1f}s"
+
+    # ------------------------------------------------------------------ 报告渲染
+
     def _render_report(self, report: dict) -> None:
+        report = report or {}
         laydown = report.get("laydown") or {}
         platforms = laydown.get("platforms") or []
-        sides = sorted({str(item.get("side")) for item in platforms if item.get("side")})
+        sides = sorted(
+            {str(item.get("side")) for item in platforms if item.get("side")},
+            key=ui_data.side_sort_key,
+        )
         mission = report.get("mission") or {}
         evidence = report.get("evidence") or {}
         behavior = report.get("behavior") or {}
@@ -371,6 +631,11 @@ class MainWindow(QMainWindow):
         run_dir_value = str(report.get("run_dir") or "")
         run_dir = Path(run_dir_value) if run_dir_value else None
         manifest = run_dir / "manifest.json" if run_dir else None
+
+        capabilities = report.get("capabilities") or {}
+        warnings = ui_data.warning_rows(report)
+        fallbacks = ui_data.collect_fallbacks(report)
+        issues = ui_data.issue_rows(report)
         evidence_parts = [
             f"{label} {evidence.get(key, 0)}"
             for key, label in (
@@ -387,8 +652,17 @@ class MainWindow(QMainWindow):
             purity_text = "通过" if purity.get("pure") else "不通过"
             if purity.get("violations"):
                 purity_text += f"（{len(purity['violations'])} 项违规）"
+        behavior_text = (
+            f"{behavior.get('mode', '未启用')} / {len(behavior.get('rules') or [])} 条规则"
+        )
+        if report.get("chain") == "asset":
+            behavior_text = "资产基线（无行为层）"
         values = {
             "status": str(report.get("status", "failed")),
+            "chain": ui_data.CHAIN_LABELS.get(
+                str(report.get("chain") or "laydown"),
+                str(report.get("chain") or "laydown"),
+            ),
             "platforms": str(len(platforms)),
             "schema": (
                 f"v{laydown_summary.get('schema_version', '—')} / "
@@ -397,46 +671,140 @@ class MainWindow(QMainWindow):
                 f"区域 {laydown_summary.get('areas', 0)}、"
                 f"任务 {laydown_summary.get('missions', 0)}"
             ),
-            "sides": "、".join(sides) or "—",
+            "sides": "、".join(ui_data.side_label(side) for side in sides) or "—",
             "mission": "通过" if mission.get("ok") else "失败",
             "evidence": "，".join(evidence_parts),
-            "behavior": f"{behavior.get('mode', '未启用')} / {len(behavior.get('rules') or [])} 条规则",
+            "behavior": behavior_text,
             "purity": purity_text,
             "residual": f"{residual.get('unmapped', 0)} 条未映射",
             "attempts": str(report.get("attempts", 0)),
+            "capabilities": (
+                f"不支持 {capabilities.get('unsupported', 0)} / "
+                f"近似 {capabilities.get('approximated', 0)} / "
+                f"共 {len(capabilities.get('items') or [])} 项"
+            ),
+            "warnings": f"{len(warnings)} 条" if warnings else "无",
+            "fallbacks": f"{len(fallbacks)} 条" if fallbacks else "无",
+            "issues": f"{len(issues)} 条" if issues else "无",
             "run_dir": run_dir_value or "—",
             "manifest": str(manifest) if manifest else "—",
         }
         for key, value in values.items():
             self.summary_labels[key].setText(value)
-        status = values["status"]
-        color = {
-            "passed": "#15803d",
-            "approximated": "#a16207",
-            "failed": "#b91c1c",
-            "unsupported": "#c2410c",
-        }.get(
-            status, "#b91c1c"
+        self.summary_labels["status"].setStyleSheet(
+            f"font-weight: bold; color: {ui_data.status_color(values['status'])};"
         )
-        self.summary_labels["status"].setStyleSheet(f"font-weight: bold; color: {color};")
 
+        self._render_checks(report)
+        self._render_capabilities(report)
+        self._render_behaviors(report)
+        self._render_decisions(report)
+        self._render_assets(report)
+        self.raw_report_view.setPlainText(ui_data.report_json(report))
+
+        has_dir = run_dir is not None and run_dir.is_dir()
+        self.open_dir_button.setEnabled(has_dir)
+        self.open_main_button.setEnabled(bool(has_dir and (run_dir / "main.txt").is_file()))
+        self.open_manifest_button.setEnabled(
+            bool(has_dir and (run_dir / "manifest.json").is_file())
+        )
+        self.open_events_button.setEnabled(
+            bool(has_dir and (run_dir / "output" / "events.evt").is_file())
+        )
+
+    def _render_checks(self, report: dict) -> None:
         self.checks_tree.clear()
         for check in report.get("checks") or []:
             ok = bool(check.get("ok"))
             warning = check.get("severity") == "warning"
+            detail = str(check.get("detail", ""))
+            code = str(check.get("code") or "")
+            if code:
+                detail = f"[{code}] {detail}"
             item = QTreeWidgetItem(
                 [
                     str(check.get("name", "")),
                     "警告" if warning else ("通过" if ok else "失败"),
-                    str(check.get("detail", "")),
+                    detail,
                 ]
             )
-            # 警示色只用于“显式告警”：它不阻断通过，但必须让人看见
-            color = "#b45309" if warning else ("#15803d" if ok else "#b91c1c")
+            color = (
+                "#b45309"
+                if warning
+                else ("#15803d" if ok else "#b91c1c")
+            )
             item.setForeground(1, QColor(color))
             self.checks_tree.addTopLevelItem(item)
-        self._render_behaviors(report)
-        self.open_dir_button.setEnabled(run_dir is not None and run_dir.is_dir())
+
+    def _render_capabilities(self, report: dict) -> None:
+        self.capability_tree.clear()
+        rows = ui_data.capability_rows(report)
+        if not rows:
+            self.capability_tree.addTopLevelItem(
+                QTreeWidgetItem(["—", "信息", "未扫描到能力项", ""])
+            )
+            return
+        for row in rows:
+            item = QTreeWidgetItem(
+                [row["status"], row["category"], row["text"], row["blocking"]]
+            )
+            item.setForeground(0, QColor(ui_data.status_color(row["status"])))
+            item.setToolTip(2, row["reason"])
+            if row["afsim_side"]:
+                item.setToolTip(3, f"AFSIM 侧：{row['afsim_side']}")
+            self.capability_tree.addTopLevelItem(item)
+
+    def _render_decisions(self, report: dict) -> None:
+        self.decision_tree.clear()
+        rows = ui_data.decision_rows(report)
+        total = ui_data.decision_total(report)
+        header = QTreeWidgetItem(
+            ["归一化管线", "信息", f"共 {total} 个 Pass，{len(rows)} 个有变更或说明"]
+        )
+        self.decision_tree.addTopLevelItem(header)
+        header.setExpanded(True)
+        if not rows:
+            header.addChild(QTreeWidgetItem(["—", "信息", "本次没有归一化变更"]))
+            return
+        for row in rows:
+            item = QTreeWidgetItem(
+                [
+                    row["name"],
+                    row["kind"],
+                    f"{len(row['changed_paths'])} 处变更 / {len(row['notes'])} 条说明",
+                ]
+            )
+            for path in row["changed_paths"][:50]:
+                item.addChild(QTreeWidgetItem(["路径", "变更", str(path)]))
+            for note in row["notes"]:
+                item.addChild(QTreeWidgetItem(["说明", "信息", str(note)]))
+            self.decision_tree.addTopLevelItem(item)
+
+    def _render_assets(self, report: dict) -> None:
+        self.asset_summary_label.setText(ui_data.asset_summary_text())
+        self.asset_run_tree.clear()
+        laydown = report.get("laydown") or {}
+        for row in ui_data.platform_rows(laydown):
+            model = row["asset_key"] or row["model"] or "—"
+            item = QTreeWidgetItem(
+                [
+                    row["name"],
+                    f"{ui_data.side_label(row['side'])} / {row['role']}",
+                    model,
+                    f"装备：{row['equipment']}；航点 {row['waypoints']}"
+                    f"；数量 {row['count']}",
+                ]
+            )
+            if row["mention"]:
+                item.setToolTip(2, f"原文型号：{row['mention']}")
+            self.asset_run_tree.addTopLevelItem(item)
+
+        fallbacks = ui_data.collect_fallbacks(report)
+        self.fallback_label.setText(
+            "默认兜底：" + ("；".join(fallbacks) if fallbacks else "无")
+        )
+
+    # ------------------------------------------------------------------ 战术行为
 
     def _add_behavior_item(
         self,
@@ -447,15 +815,15 @@ class MainWindow(QMainWindow):
     ) -> QTreeWidgetItem:
         item = QTreeWidgetItem([name, status, detail])
         colors = {
-            "passed": "#15803d",
-            "exact": "#15803d",
-            "通过": "#15803d",
-            "approximated": "#a16207",
-            "近似": "#a16207",
-            "unsupported": "#c2410c",
-            "未开放": "#c2410c",
-            "failed": "#b91c1c",
-            "失败": "#b91c1c",
+            "exact": ui_data.status_color("passed"),
+            "approximated": ui_data.status_color("approximated"),
+            "unsupported": ui_data.status_color("unsupported"),
+            "passed": ui_data.status_color("passed"),
+            "通过": ui_data.status_color("passed"),
+            "近似": ui_data.status_color("approximated"),
+            "未开放": ui_data.status_color("unsupported"),
+            "failed": ui_data.status_color("failed"),
+            "失败": ui_data.status_color("failed"),
         }
         color = colors.get(status, "#475569")
         item.setForeground(1, QColor(color))
@@ -479,44 +847,40 @@ class MainWindow(QMainWindow):
         if mode == "legacy":
             channel_detail += "；自由片段仅为近似兜底"
         channel = self._add_behavior_item(
-            None,
-            "行为通道",
-            channel_status,
-            channel_detail,
+            None, "行为通道", channel_status, channel_detail
         )
         channel.setExpanded(True)
 
         for rule in behavior.get("rules") or []:
             rule_id = str(rule.get("id") or "未命名规则")
-            resolution = str(rule.get("resolution") or "exact")
+            rule_resolution = str(rule.get("resolution") or "exact")
             rule_item = self._add_behavior_item(
                 channel,
                 rule_id,
-                resolution,
+                rule_resolution,
                 str(rule.get("source_quote") or ""),
             )
             self._add_behavior_item(
-                rule_item, "执行者", "信息", _format_selector(rule.get("actor"))
+                rule_item, "执行者", "信息", ui_data.format_selector(rule.get("actor"))
             )
             self._add_behavior_item(
-                rule_item, "触发条件", "信息", _format_trigger(rule.get("trigger"))
+                rule_item,
+                "触发条件",
+                "信息",
+                ui_data.format_trigger(rule.get("trigger")),
             )
-            initial = rule.get("initial_state") or []
-            if initial:
-                self._add_behavior_item(
-                    rule_item, "初始状态", "信息", "、".join(initial)
-                )
+            for state in rule.get("initial_state") or []:
+                self._add_behavior_item(rule_item, "初始状态", "信息", str(state))
             for action in rule.get("actions") or []:
                 self._add_behavior_item(
-                    rule_item, "动作", "信息", _format_action(action)
+                    rule_item, "动作", "信息", ui_data.format_action(action)
                 )
-            note = rule.get("approximation_note")
-            if resolution == "approximated":
+            if rule_resolution == "approximated":
                 self._add_behavior_item(
                     rule_item,
                     "近似说明",
                     "approximated",
-                    str(note or "该规则未提供近似说明"),
+                    str(rule.get("approximation_note") or "该规则未提供近似说明"),
                 )
 
         profiles = behavior.get("altitude_profiles") or []
@@ -525,16 +889,18 @@ class MainWindow(QMainWindow):
                 channel, "高度剖面", "信息", f"{len(profiles)} 个平台声明"
             )
             for profile in profiles:
+                name = str(profile.get("platform") or "")
+                level = str(profile.get("profile") or "")
                 note = (
                     "无 DTED 地形数据，不含真实地形遮蔽"
-                    if profile.get("profile") == "low"
+                    if level == "low"
                     else "按声明剖面渲染"
                 )
                 self._add_behavior_item(
                     profile_group,
-                    str(profile.get("platform") or ""),
-                    "approximated" if profile.get("profile") == "low" else "信息",
-                    f"{profile.get('profile')}；{note}",
+                    name,
+                    "approximated" if level == "low" else "信息",
+                    f"{level}；{note}",
                 )
 
         expansions = behavior.get("macro_expansions") or []
@@ -544,10 +910,11 @@ class MainWindow(QMainWindow):
             )
             for expansion in expansions:
                 status = str(expansion.get("resolution") or "信息")
-                detail = (
-                    f"tier={expansion.get('tier')}；"
-                    f"actions={' → '.join(_ACTION_LABELS.get(str(op), str(op)) for op in expansion.get('actions') or [])}"
+                actions = " → ".join(
+                    ui_data.ACTION_LABELS.get(str(op), str(op))
+                    for op in expansion.get("actions") or []
                 )
+                detail = f"tier={expansion.get('tier')}；actions={actions}"
                 if expansion.get("approximation_note"):
                     detail += f"；{expansion['approximation_note']}"
                 parameters = expansion.get("parameters") or {}
@@ -580,9 +947,7 @@ class MainWindow(QMainWindow):
             f"{len(unmapped)} 条",
         )
         for quote, reason in unmapped.items():
-            self._add_behavior_item(
-                residual_group, quote, "unsupported", reason
-            )
+            self._add_behavior_item(residual_group, quote, "unsupported", reason)
 
         behavior_checks = [
             check
@@ -601,47 +966,283 @@ class MainWindow(QMainWindow):
                     str(check.get("detail") or ""),
                 )
 
-        capabilities = report.get("capabilities") or {}
-        capability_items = capabilities.get("items") or []
-        if capability_items:
+        rows = ui_data.capability_rows(report)
+        if rows:
             capability_group = self._add_behavior_item(
-                channel, "能力边界", "信息", f"{len(capability_items)} 项"
+                channel, "能力边界", "信息", f"{len(rows)} 项（明细见“能力边界”页）"
             )
-            for item in capability_items:
+            for row in rows:
                 self._add_behavior_item(
                     capability_group,
-                    str(item.get("category") or ""),
-                    str(item.get("status") or "信息"),
-                    f"{item.get('text')}：{item.get('reason')}",
+                    row["category"],
+                    row["status"],
+                    f"{row['text']}：{row['reason']}",
                 )
 
         gate_group = self._add_behavior_item(
-            None, "第 3 梯队准入门禁", "分级", "仅已过探针且明确准入的能力开放"
+            None,
+            "第 3 梯队准入门禁",
+            "分级",
+            "状态取自战术宏 grounding_level，不在界面硬编码",
         )
         gate_group.setExpanded(True)
-        gate_labels = {
-            "dynamic_sead_jamming": "动态 SEAD",
-            "cooperative_engagement": "A射B导",
-        }
-        for key, reason in TIER3_GATES.items():
-            opened = key == "dynamic_sead_jamming"
+        for gate in ui_data.tier3_rows():
             self._add_behavior_item(
                 gate_group,
-                f"{gate_labels[key]}（{key}）",
-                "approximated" if opened else "unsupported",
-                reason + ("；已准入" if opened else "；当前未开放"),
+                f"{gate['label']}（{gate['key']}）",
+                gate["level"],
+                f"tier={gate['tier']}；{gate['status']}；{gate['reason']}",
             )
 
-    def _open_run_dir(self) -> None:
-        if self.report is None:
+    # ------------------------------------------------------------------ 资产库
+
+    def _ensure_assets_loaded(self) -> None:
+        if self._asset_loaded:
             return
-        run_dir_value = str(self.report.get("run_dir") or "")
-        run_dir = Path(run_dir_value) if run_dir_value else None
-        if run_dir is not None and run_dir.is_dir():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(run_dir.resolve())))
+        self._asset_rows = ui_data.asset_rows()
+        self._fill_asset_table()
+        self._asset_loaded = True
+
+    def _fill_asset_table(self, *_args) -> None:
+        needle = self.asset_search.text().strip().lower()
+        rows = [
+            row
+            for row in self._asset_rows
+            if not needle
+            or needle
+            in " ".join(
+                str(row[key])
+                for key in ("key", "label", "role", "domain", "equipment", "corpus_id")
+            ).lower()
+        ]
+        self.asset_table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            values = (
+                row["key"],
+                row["label"],
+                row["tier"],
+                row["domain"],
+                row["role"],
+                row["equipment"],
+                f"{row['sensors']} 路",
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(str(value))
+                if column == 0:
+                    item.setData(Qt.UserRole, row["key"])
+                self.asset_table.setItem(index, column, item)
+
+    def _selected_asset_keys(self) -> tuple[str, ...]:
+        selection = self.asset_table.selectionModel()
+        if selection is None:
+            return ()
+        keys: list[str] = []
+        for index in selection.selectedRows():
+            item = self.asset_table.item(index.row(), 0)
+            if item is None:
+                continue
+            key = str(item.data(Qt.UserRole) or item.text())
+            if key and key not in keys:
+                keys.append(key)
+        return tuple(keys)
+
+    def _build_assets(self) -> None:
+        keys = self._selected_asset_keys()
+        if not keys:
+            self._set_status("请先在“资产与装备”页选择资产。", "failed")
+            return
+        if self.asset_worker is not None and self.asset_worker.isRunning():
+            return
+        self._set_busy(True)
+        self.asset_result_label.setText(f"正在生成 {len(keys)} 个平台的资产基线…")
+        self.asset_worker = AssetWorker(
+            keys,
+            str(self.asset_side_combo.currentData() or "blue"),
+            float(self.asset_duration.value()),
+        )
+        self.asset_worker.succeeded.connect(self._on_asset_built)
+        self.asset_worker.failed.connect(self._on_asset_failed)
+        self.asset_worker.finished.connect(self._on_asset_finished)
+        self.asset_worker.start()
+
+    def _on_asset_built(self, payload: dict) -> None:
+        self._asset_out_dir = str(payload.get("out_dir") or "")
+        summary = (payload.get("report") or {}).get("summary") or {}
+        issues = payload.get("issues") or []
+        suffix = f"；{len(issues)} 项查询未命中" if issues else ""
+        self.asset_result_label.setText(
+            f"已生成 {summary.get('platforms', 0)} 个平台 → {self._asset_out_dir}{suffix}"
+        )
+        self.open_asset_dir_button.setEnabled(bool(self._asset_out_dir))
+        self.report = self._asset_report(payload)
+        self._render_report(self.report)
+        self._set_status("资产基线已生成（未运行 mission.exe）", "passed")
+        self._refresh_recent()
+
+    def _on_asset_failed(self, message: str) -> None:
+        self._set_status(f"资产基线失败：{message}", "failed")
+        self.asset_result_label.setText(message)
+
+    def _on_asset_finished(self) -> None:
+        self.asset_worker = None
+        self._set_busy(False)
+
+    def _asset_report(self, payload: dict) -> dict:
+        """把资产基线包装成与部署态同构的只读报告。"""
+        laydown = payload.get("laydown") or {}
+        asset_report = payload.get("report") or {}
+        issues = payload.get("issues") or []
+        out_dir = str(payload.get("out_dir") or self._asset_out_dir or "")
+        return {
+            "run_id": Path(out_dir).name,
+            "chain": "asset",
+            "status": "approximated" if issues else "passed",
+            "requirement": "统一资产库基线",
+            "laydown": laydown,
+            "laydown_summary": {
+                "schema_version": laydown.get("schema_version", 2),
+                "groups": 0,
+                "networks": 0,
+                "areas": 0,
+                "missions": 0,
+            },
+            "checks": [],
+            "warnings": [],
+            "issues": [],
+            "evidence": {},
+            "mission": {"ok": True, "errors": []},
+            "capabilities": {},
+            "behavior": {},
+            "behavior_residual": {"clauses": [], "unmapped": 0},
+            "attempts": 0,
+            "run_dir": out_dir,
+            "default_fallbacks": [],
+            "asset_report": asset_report,
+        }
+
+    def _open_asset_dir(self) -> None:
+        if self._asset_out_dir:
+            directory = Path(self._asset_out_dir)
+            if directory.is_dir():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory.resolve())))
+
+    # ------------------------------------------------------------------ 历史运行
+
+    def _refresh_recent(self) -> None:
+        self.recent_combo.clear()
+        self._recent_rows = ui_data.recent_runs(get_settings().runs_dir, limit=15)
+        for row in self._recent_rows:
+            kind = "资产基线" if row["kind"] == "asset" else "想定"
+            stamp = time.strftime("%m-%d %H:%M", time.localtime(row["mtime"]))
+            self.recent_combo.addItem(
+                f"{row['run_id']} · {kind} · {stamp}", row["path"]
+            )
+        self.recent_combo.setEnabled(bool(self._recent_rows))
+        self.load_run_button.setEnabled(bool(self._recent_rows))
+
+    def _load_recent(self) -> None:
+        if not self._recent_rows:
+            return
+        path = Path(str(self.recent_combo.currentData()))
+        report = ui_data.load_manifest(path)
+        if report is None:
+            report = self._report_from_asset_dir(path)
+        if report is None:
+            self._set_status(f"无法读取运行目录：{path}", "failed")
+            return
+        self.report = report
+        self._render_report(report)
+        status = str(report.get("status") or "failed")
+        self._set_status(f"已载入历史运行：{path.name}", status)
+
+    def _report_from_asset_dir(self, path: Path) -> dict | None:
+        target = path / "asset_report.json"
+        if not target.is_file():
+            return None
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        platforms = []
+        for row in data.get("platforms") or []:
+            equipment = [
+                str(item.get("family") or "")
+                for item in row.get("equipment") or []
+            ]
+            platforms.append(
+                {
+                    "name": row.get("label") or row.get("key"),
+                    "side": data.get("side", "blue"),
+                    "role": row.get("role_key"),
+                    "model": row.get("label"),
+                    "asset_key": row.get("key"),
+                    "domain": row.get("domain"),
+                    "count": 1,
+                    "equipment": equipment,
+                    "route": [],
+                }
+            )
+        return self._asset_report(
+            {
+                "out_dir": str(path),
+                "report": data,
+                "laydown": {"schema_version": 2, "platforms": platforms},
+                "issues": [],
+            }
+        )
+
+    # ------------------------------------------------------------------ 打开产物
+
+    def _run_dir(self) -> Path | None:
+        if self.report is None:
+            return None
+        value = str(self.report.get("run_dir") or "")
+        path = Path(value) if value else None
+        return path if path is not None and path.is_dir() else None
+
+    def _open_run_dir(self) -> None:
+        path = self._run_dir()
+        if path is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
+
+    def _open_main(self) -> None:
+        path = self._run_dir()
+        if path is not None:
+            target = path / "main.txt"
+            if target.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve())))
+
+    def _open_manifest(self) -> None:
+        path = self._run_dir()
+        if path is not None:
+            target = path / "manifest.json"
+            if target.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve())))
+
+    def _open_events(self) -> None:
+        path = self._run_dir()
+        if path is not None:
+            target = path / "output" / "events.evt"
+            if target.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve())))
+
+    def _copy_report(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        text = self.raw_report_view.toPlainText()
+        if text:
+            QApplication.clipboard().setText(text)
+            self._set_status("报告 JSON 已复制到剪贴板", "passed")
+
+    def _on_tab_changed(self, _index: int) -> None:
+        if self.result_tabs.tabText(_index) == "资产与装备":
+            self._ensure_assets_loaded()
 
     def closeEvent(self, event) -> None:
-        if self.worker is not None and self.worker.isRunning():
+        busy = (self.worker is not None and self.worker.isRunning()) or (
+            self.asset_worker is not None and self.asset_worker.isRunning()
+        )
+        if busy:
             QMessageBox.information(self, "任务运行中", "请等待当前任务完成后再关闭窗口。")
             event.ignore()
             return
