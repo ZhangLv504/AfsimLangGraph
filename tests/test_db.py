@@ -280,6 +280,18 @@ def test_unconfigured_database_degrades_quietly(tmp_path: Path):
     assert ok is False and "未配置" in detail
 
 
+def test_configured_url_distinguishes_none_from_empty(monkeypatch):
+    """`None` 才回落配置层；显式空串表示「本次不用数据库」。"""
+    from afsim_lg.db import engine
+
+    monkeypatch.setattr(
+        engine, "db_url", lambda: "mysql+pymysql://u:p@localhost:3306/afsim_bs_db"
+    )
+    assert engine.configured_url(None).startswith("mysql+pymysql")
+    assert engine.configured_url("") == ""
+    assert engine.configured_url(" sqlite:// ") == "sqlite://"
+
+
 def test_mysql_ddl_matches_plan():
     """不连服务器也能校验方言：类型、字符集、索引与级联删除必须与规划一致。"""
     from sqlalchemy.dialects import mysql

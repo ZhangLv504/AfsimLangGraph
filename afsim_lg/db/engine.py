@@ -29,8 +29,15 @@ _FACTORIES: dict[str, sessionmaker] = {}
 
 
 def configured_url(url: str | None = None) -> str:
-    """当前生效的 DSN；空串表示未配置数据库。"""
-    return (url if url is not None else db_url()).strip()
+    """当前生效的 DSN；空串表示未配置数据库。
+
+    语义刻意区分「未指定」与「显式关闭」：`None` 才回落到配置层，显式传入
+    的字符串（包括空串）原样生效。否则应用启动时判定为「无数据库」，路由层
+    再按同一句柄解析时又会从配置读到 MySQL，两处口径不一致。
+    """
+    if url is not None:
+        return url.strip()
+    return db_url().strip()
 
 
 def _engine_options(target: str) -> dict:
