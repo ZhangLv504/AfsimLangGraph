@@ -12,3 +12,10 @@ beifen/
 
 # 参考项目区：第三方源码、构建产物与本地笔记，只读参考，不入库
 otherUsefulProjs/
+
+# 本地密钥与凭据（如 Cesium Token、数据库密码），禁止提交
+/code/
+
+# 前端工程依赖与构建产物
+/web/node_modules/
+/web/dist/

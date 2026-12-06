@@ -51,6 +51,7 @@
 |---|---|
 | `使用流程.md` | 环境、安装、CLI、GUI 全流程 |
 | `Doc/GUI想定工作台说明.md` | GUI 逐块说明：链路选项、摘要字段口径、七个结果页签、常见误读 |
+| `Doc/BS架构与Cesium三维可视化规划.md` | B/S 工作台、Cesium 三维可视化、MySQL（`afsim_bs_db`）与凭据隔离设计规划 |
 | `注释风格.md` | 写代码前看：注释解释为什么，docstring 写契约 |
 | `Doc/部署态JSON字段手册.md` | `Laydown` 每个字段的语义 |
 | `Doc/当前框架图.md` | 一页看懂链路 |
