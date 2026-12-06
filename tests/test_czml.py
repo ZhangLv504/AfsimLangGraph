@@ -477,9 +477,15 @@ def test_heading_geometry_matches_render_bearing():
 
 
 def test_model_manifest_files_exist_in_web_public():
-    """清单里的每个模型文件必须真实躺在 web/public/models 下（部署时随 dist 走）。"""
+    """清单非空时每个模型文件必须真实躺在 web/public/models 下（部署时随 dist 走）。
+
+    模型资产可被整体移除（当前状态）：清单缺失/为空时所有分类都必须回退
+    到军标（`model_for_category` 返回 None），三维链路不受影响。
+    """
     manifest = viz_icons._model_manifest()
-    assert manifest, "模型清单为空：先跑 scripts/import_res_models.py"
+    if not manifest:
+        assert model_for_category("fighter") is None
+        return
     models_dir = Path(__file__).resolve().parent.parent / "web" / "public" / "models"
     for category, entry in manifest.items():
         assert category in ICON_CATEGORIES
