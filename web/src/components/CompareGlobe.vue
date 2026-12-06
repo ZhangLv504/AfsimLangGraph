@@ -9,6 +9,7 @@ import { defaultVisibility } from '@/cesium/layers'
 import { createViewer, destroyViewer } from '@/cesium/viewer'
 import {
   applyDestroyed,
+  clearScenario,
   collectDestroyed,
   configureClustering,
   focusPlatforms,
@@ -32,6 +33,8 @@ const title = ref('')
 
 let viewer: Cesium.Viewer | null = null
 let destroyedEntries: DestroyedEntry[] = []
+// 异步加载序号：快速切方案/关闭面板时让过期请求自然失效（见 isCurrentLoad）
+let loadSeq = 0
 
 // 候选方案：已加载的历史列表里排除主画布当前方案
 const candidates = computed(() =>
@@ -51,28 +54,47 @@ function ensureSelection(): void {
   if (first) ui.compareId = first.id
 }
 
+/** 本次加载是否仍有效：序号未被新请求/卸载取代、Viewer 存活且仍选中该方案。 */
+function isCurrentLoad(id: number, seq: number): boolean {
+  return (
+    seq === loadSeq &&
+    viewer !== null &&
+    !viewer.isDestroyed() &&
+    ui.compareId === id
+  )
+}
+
 async function loadCompare(id: number): Promise<void> {
   if (!viewer) return
+  const seq = ++loadSeq
   loading.value = true
   try {
     const [czml, detail] = await Promise.all([
       api.czml(id),
       api.getScenario(id).catch(() => null),
     ])
+    if (!isCurrentLoad(id, seq)) return
     title.value = detail?.title ?? ''
-    const source = await loadCzml(viewer, czml, defaultVisibility())
+    const source = await loadCzml(
+      viewer,
+      czml,
+      defaultVisibility(),
+      () => isCurrentLoad(id, seq),
+    )
+    if (!isCurrentLoad(id, seq)) return
     destroyedEntries = collectDestroyed(source)
     applyDestroyed(destroyedEntries, scene.currentTime, true)
     configureClustering(source)
     setClockTime(viewer, scene.currentTime)
     if (detail) focusPlatforms(viewer, detail.platforms)
   } catch (cause) {
+    if (seq !== loadSeq) return
     ui.notify(
       `对比方案加载失败：${cause instanceof Error ? cause.message : String(cause)}`,
       'error',
     )
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -95,7 +117,26 @@ watch(candidates, ensureSelection)
 watch(
   () => ui.compareId,
   (id) => {
-    if (id !== null && viewer) void loadCompare(id)
+    if (id !== null) {
+      if (viewer) void loadCompare(id)
+      return
+    }
+    // 无候选可选（列表为空或只剩主画布方案）时清空画布，避免残留旧方案
+    loadSeq += 1
+    destroyedEntries = []
+    title.value = ''
+    if (viewer && !viewer.isDestroyed()) clearScenario(viewer)
+  },
+)
+
+// 主画布切到正在对比的同一方案时，对比侧自动换到第一个候选（保持两侧不同，
+// 下拉框的选项也始终包含当前值）
+watch(
+  () => scenario.selectedId,
+  (selected) => {
+    if (selected === null || ui.compareId !== selected) return
+    ui.compareId = null
+    ensureSelection()
   },
 )
 
@@ -103,13 +144,14 @@ watch(
 watch(
   () => scene.currentTime,
   (seconds) => {
-    if (!viewer) return
+    if (!viewer || viewer.isDestroyed()) return
     setClockTime(viewer, seconds)
     applyDestroyed(destroyedEntries, seconds, true)
   },
 )
 
 onBeforeUnmount(() => {
+  loadSeq += 1
   destroyViewer(viewer)
   viewer = null
   destroyedEntries = []
@@ -136,6 +178,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="loading" class="compare-hint">正在加载对比方案…</div>
+    <div v-else-if="!candidates.length" class="compare-hint">暂无可对比的其他方案</div>
     <div v-else-if="compareTitle" class="compare-title">{{ compareTitle }}</div>
   </section>
 </template>

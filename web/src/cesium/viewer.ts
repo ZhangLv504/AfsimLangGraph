@@ -69,6 +69,8 @@ export function createViewer(
   } else {
     Cesium.createWorldImageryAsync()
       .then((provider) => {
+        // 对比面板会频繁创建/销毁 Viewer，异步影像回来时组件可能已销毁
+        if (viewer.isDestroyed()) return
         const layer = viewer.imageryLayers.addImageryProvider(provider)
         onImagery?.('ion')
         let failures = 0

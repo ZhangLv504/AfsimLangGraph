@@ -80,9 +80,13 @@ export async function loadCzml(
   viewer: Cesium.Viewer,
   packets: unknown[],
   visibility: LayerVisibility,
+  isCurrent?: () => boolean,
 ): Promise<Cesium.CzmlDataSource> {
   clearScenario(viewer)
   const dataSource = await Cesium.CzmlDataSource.load(packets as never)
+  // 异步加载期间调用方可能已切换方案或销毁 Viewer（如对比面板快速切方案）：
+  // 过期结果不挂载，避免新旧两个数据源叠加或对已销毁 Viewer 操作
+  if (isCurrent && !isCurrent()) return dataSource
   await viewer.dataSources.add(dataSource)
   applyLayers(dataSource, visibility)
   // 数据源自带 clock 时 Viewer 会接管时间轴；这里统一回到起点并暂停

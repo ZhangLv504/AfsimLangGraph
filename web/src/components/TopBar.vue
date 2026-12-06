@@ -11,7 +11,12 @@ const scenario = useScenarioStore()
 const scene = useSceneStore()
 const ui = useUiStore()
 
-const healthOk = computed(() => catalog.health?.status === 'ok')
+// 后端顶层 status 只含 mission/Ollama（数据库是可选能力单列在 checks 里），
+// 灯要把 database.ok 一起算进去，否则 MySQL 断开时仍显示绿色就绪
+const healthOk = computed(() => {
+  const health = catalog.health
+  return health?.status === 'ok' && health.checks.database.ok
+})
 const healthText = computed(() => {
   const health = catalog.health
   if (!health) return '后端离线'
