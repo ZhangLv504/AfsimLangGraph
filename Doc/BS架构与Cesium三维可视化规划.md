@@ -402,7 +402,7 @@ CREATE TABLE IF NOT EXISTS `scenario_tasks` (
   - 连续切换 10 个以上方案无 WebGL 报错与明显内存泄漏。
 - **进度登记（2026-12-06）**：
   - **P3-1 事件动画增强已落地**（交付清单第 1 项）：`viz/czml.py` 事件端点改为按事件时刻沿航路插值取位；FIRE 与同发射方/同目标/同交战编号的终端事件配对生成弹道弧线（球面插值，高度线性，不叠加人为抬升）+ 移动弹体点，配不到终端时退回瞬时连线；DETECTION/JAMMING 生成波束线 + 目标锁定标记（JAMMING 标记带 `js_db`）；BM_ASSIGNMENT 生成「指配节点→射手（虚线）→目标（实线）」两段链；KILL 生成持续到场景结束的残骸标记，平台包写 `destroyed_at_sec`，前端（`cesium/scenario.ts` 的 `collectDestroyed/applyDestroyed` + `stores/scene.ts`）在时钟越过该时刻时隐藏平台实体、拖动/切层时同步重算。验收：`tests/test_czml.py` 新增轨迹配对、残骸与毁伤属性、BM 两段链、时刻位置、干扰标记 5 组用例（连同更新旧口径断言），相关测试与前端 typecheck/构建全过。限制：卫星事件端点仍用初始落位（轨道逐时刻位置未接入事件端点）。
-  - **P3-2 `.glb` 3D 模型待实施**（交付清单第 2 项）：仓库目前没有 `.glb` 资产，先定资产来源（程序生成的低模占位 vs 外部模型文件），再按 `icon_category` 接到 CZML 的 `model` 图形并与 `billboard` 用 `distanceDisplayCondition` 分段显示（近景模型 / 远景军标）。
+  - **P3-2 `.glb` 3D 模型搁置（2026-12-06）**（交付清单第 2 项）：资产来源已确认走 AFSIM 自带 `afsim2.9en/resources/models` 的 `.osgb`，转换管线已探通并留脚本 `scripts/convert_osgb_models.py`（osgconv 转 OBJ → Assimp Blob 导出 glb，依赖见脚本头），首批 49 个 icon_key 模型可转；但 `simple/` 下 10 个模型（b1/cruiser/c17 等）OBJ 导入 Assimp 报顶点索引越界未解决、且 OBJ 路线丢失内嵌纹理。先做 P3-3，本项后续再准备（修 simple 模型导入 + 纹理保留）后按 `icon_key` 接到 CZML 的 `model` 图形并与 `billboard` 用 `distanceDisplayCondition` 分段显示（近景模型 / 远景军标）；glb 产物不入库，恢复时重跑脚本即可。
   - **P3-3 对比/标签/聚簇待实施**（交付清单第 3 项）：标签后端 `PATCH /api/scenarios/{id}` 已有，前端标签编辑未接；多方案并排对比与 Cesium 实体聚簇（百级平台）未实现。
 
 ---
