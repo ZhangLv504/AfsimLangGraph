@@ -104,6 +104,21 @@
 
 「Wizard 打开」只启动外部编辑器，不改 `main.txt`、不自动重跑、不影响本次报告；Wizard 里的修改属于人工操作，需要重新生成或重新验收才能进入留痕。
 
+### 6.1 Wizard 3D 模型视图
+
+为了让 Wizard 显示 3D 模型而不是默认类型名，点击「Wizard 打开」时会先尝试生成只读副本：
+
+- `main.wizard.txt`：在 `main.txt` 基础上，给每个平台块注入 `icon <模型名>`；
+- `wizard_view.json`：记录每个平台的 icon 来源（`model` / `role`）、是否近似与原始机型 key。
+
+解析规则：
+
+1. 平台点名了机型（`platform.model`）时，用机型 key/别名去 `afsim2.9en/resources/models/models.txt` 的 `model` 与 `alias` 中精确匹配；
+2. 匹配不到或未点名机型时，退回角色默认模型（例如 `fighter → f16`、`awacs → e3_awacs`），并在状态栏标为「角色近似」；
+3. 仍无法确认的平台不注入 `icon`，Wizard 保持默认类型名显示。
+
+两种文件都只写进 run 目录，不参与验收；`main.txt`、`manifest.json` 与报告保持不变。若要禁用近似，可在需求里点名具体机型，或后续给 `ROLE_ICONS` 做更严格的裁剪。
+
 ## 7. 状态与进度
 
 - 运行时显示不确定进度条与蓝色提示，例如「部署态（laydown）：正在解析、渲染并仿真…」。

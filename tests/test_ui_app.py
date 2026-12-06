@@ -420,6 +420,42 @@ def test_wizard_button_launches_with_run_dir_as_cwd(qapp, tmp_path, monkeypatch)
     window.close()
 
 
+def test_wizard_prefers_3d_view_copy(qapp, tmp_path, monkeypatch):
+    (tmp_path / "main.txt").write_text(
+        "platform red_fighter T\nend_platform\n", encoding="utf-8"
+    )
+    wizard_txt = tmp_path / "main.wizard.txt"
+    wizard_txt.write_text(
+        "platform red_fighter T\n   icon j20\nend_platform\n", encoding="utf-8"
+    )
+    wizard = tmp_path / "wizard.exe"
+    wizard.write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        ui,
+        "write_wizard_view",
+        lambda path: SimpleNamespace(assignments=[1, 2], approximate=1),
+    )
+    calls = []
+    monkeypatch.setattr(
+        ui,
+        "launch_wizard",
+        lambda main_txt, workdir, exe: calls.append((main_txt, workdir, exe)),
+    )
+    window = ui.MainWindow()
+    window._render_report(_report(tmp_path))
+    monkeypatch.setattr(
+        ui,
+        "get_settings",
+        lambda: SimpleNamespace(afsim_bin=tmp_path),
+    )
+
+    window.open_wizard_button.click()
+
+    assert calls == [(wizard_txt, tmp_path, wizard)]
+    assert "3D 模型" in window.status_label.text()
+    window.close()
+
+
 def test_recent_runs_lists_and_loads_manifest(qapp, tmp_path, monkeypatch):
     run_dir = tmp_path / "20261206-test"
     run_dir.mkdir()

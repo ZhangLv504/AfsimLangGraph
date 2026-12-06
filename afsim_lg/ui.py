@@ -49,6 +49,7 @@ from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.build import deploy
 from afsim_lg.router import detect_mode
+from afsim_lg.wizard_view import write_view as write_wizard_view
 
 CHAIN_CHOICES = ("auto", "laydown", "blueprint")
 
@@ -1270,14 +1271,33 @@ class MainWindow(QMainWindow):
                 f"未找到 {wizard}\n请检查 AFSIM 安装或 AFSIM_BIN 配置。",
             )
             return
+
+        # 优先打开注入了 3D 模型 icon 的只读副本；失败时退回原始 main.txt
+        target = main_txt
+        note = ""
         try:
-            launch_wizard(main_txt, path, wizard)
+            view = write_wizard_view(path)
+        except Exception:  # noqa: BLE001 - 视图生成失败不能挡住打开想定
+            view = None
+        if view is not None and view.assignments:
+            wizard_txt = path / "main.wizard.txt"
+            if wizard_txt.is_file():
+                target = wizard_txt
+                note = (
+                    f"（3D 模型 {len(view.assignments)} 个，"
+                    f"其中角色近似 {view.approximate} 个）"
+                )
+        elif view is not None:
+            note = "（未匹配到 3D 模型，按默认类型名显示）"
+
+        try:
+            launch_wizard(target, path, wizard)
         except OSError as exc:
             QMessageBox.warning(
                 self, "Wizard 启动失败", f"{type(exc).__name__}: {exc}"
             )
             return
-        self._set_status(f"已用 Wizard 打开：{main_txt.name}", "passed")
+        self._set_status(f"已用 Wizard 打开：{target.name}{note}", "passed")
 
     def _copy_report(self) -> None:
         from PySide6.QtWidgets import QApplication
