@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -155,6 +156,19 @@ class AssetWorker(QThread):
         )
 
 
+def launch_wizard(main_txt: Path, workdir: Path, wizard: Path) -> None:
+    """在工作目录内启动 AFSIM Wizard 打开想定，不阻塞 GUI。
+
+    官方用法为 `wizard.exe <file>.txt`，并要求先切到想定目录再启动，否则
+    `main.txt` 里的相对路径（例如 `output/`）会解析到调用方目录。
+    """
+    subprocess.Popen(
+        [str(wizard), str(main_txt)],
+        cwd=str(workdir),
+        close_fds=True,
+    )
+
+
 class MainWindow(QMainWindow):
     """想定工作台：链路选择、报告浏览、资产库与历史运行。"""
 
@@ -223,6 +237,7 @@ class MainWindow(QMainWindow):
         self.open_main_button.clicked.connect(self._open_main)
         self.open_manifest_button.clicked.connect(self._open_manifest)
         self.open_events_button.clicked.connect(self._open_events)
+        self.open_wizard_button.clicked.connect(self._open_wizard)
         self.pure_checkbox.toggled.connect(self._on_pure_toggled)
         self.legacy_checkbox.toggled.connect(self._on_legacy_toggled)
         self.chain_combo.currentIndexChanged.connect(self._on_chain_changed)
@@ -302,6 +317,12 @@ class MainWindow(QMainWindow):
         self.open_manifest_button.setEnabled(False)
         self.open_events_button = QPushButton("events.evt", parent)
         self.open_events_button.setEnabled(False)
+        self.open_wizard_button = QPushButton("Wizard 打开", parent)
+        self.open_wizard_button.setObjectName("openWizardButton")
+        self.open_wizard_button.setToolTip(
+            "用 AFSIM Wizard 打开本次生成的 main.txt（工作目录设为 run 目录）"
+        )
+        self.open_wizard_button.setEnabled(False)
         row.addWidget(self.send_button)
         row.addWidget(self.clear_button)
         row.addStretch()
@@ -309,6 +330,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.open_main_button)
         row.addWidget(self.open_manifest_button)
         row.addWidget(self.open_events_button)
+        row.addWidget(self.open_wizard_button)
         return row
 
     def _build_summary_tab(self) -> QWidget:
@@ -549,6 +571,7 @@ class MainWindow(QMainWindow):
             self.open_main_button,
             self.open_manifest_button,
             self.open_events_button,
+            self.open_wizard_button,
         ):
             button.setEnabled(False)
         self.result_tabs.setCurrentIndex(0)
@@ -616,6 +639,8 @@ class MainWindow(QMainWindow):
 
     def _render_report(self, report: dict) -> None:
         report = report or {}
+        # 渲染与“当前报告”保持同一份：Wizard / 打开产物等按钮依赖它定位 run_dir
+        self.report = report
         laydown = report.get("laydown") or {}
         platforms = laydown.get("platforms") or []
         sides = sorted(
@@ -703,14 +728,16 @@ class MainWindow(QMainWindow):
         self.raw_report_view.setPlainText(ui_data.report_json(report))
 
         has_dir = run_dir is not None and run_dir.is_dir()
+        has_main = bool(has_dir and (run_dir / "main.txt").is_file())
         self.open_dir_button.setEnabled(has_dir)
-        self.open_main_button.setEnabled(bool(has_dir and (run_dir / "main.txt").is_file()))
+        self.open_main_button.setEnabled(has_main)
         self.open_manifest_button.setEnabled(
             bool(has_dir and (run_dir / "manifest.json").is_file())
         )
         self.open_events_button.setEnabled(
             bool(has_dir and (run_dir / "output" / "events.evt").is_file())
         )
+        self.open_wizard_button.setEnabled(has_main)
 
     def _render_checks(self, report: dict) -> None:
         self.checks_tree.clear()
@@ -1225,6 +1252,32 @@ class MainWindow(QMainWindow):
             target = path / "output" / "events.evt"
             if target.is_file():
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.resolve())))
+
+    def _open_wizard(self) -> None:
+        """用 AFSIM Wizard 打开本次生成的 main.txt（工作目录设为 run 目录）。"""
+        path = self._run_dir()
+        if path is None:
+            return
+        main_txt = path / "main.txt"
+        if not main_txt.is_file():
+            self._set_status("本次没有 main.txt，无法用 Wizard 打开", "failed")
+            return
+        wizard = get_settings().afsim_bin / "wizard.exe"
+        if not wizard.is_file():
+            QMessageBox.warning(
+                self,
+                "找不到 Wizard",
+                f"未找到 {wizard}\n请检查 AFSIM 安装或 AFSIM_BIN 配置。",
+            )
+            return
+        try:
+            launch_wizard(main_txt, path, wizard)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "Wizard 启动失败", f"{type(exc).__name__}: {exc}"
+            )
+            return
+        self._set_status(f"已用 Wizard 打开：{main_txt.name}", "passed")
 
     def _copy_report(self) -> None:
         from PySide6.QtWidgets import QApplication

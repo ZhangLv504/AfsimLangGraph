@@ -98,8 +98,11 @@
 | main.txt | 打开本次渲染的单文件工程 | `run_dir/main.txt` 存在 |
 | manifest.json | 打开完整报告 | `run_dir/manifest.json` 存在 |
 | events.evt | 打开引擎事件流 | `run_dir/output/events.evt` 存在 |
+| Wizard 打开 | 以 run 目录为工作目录启动 `afsim_bin/wizard.exe main.txt`，交给 AFSIM Wizard 查看/编辑/运行 | `run_dir/main.txt` 存在；找不到 `wizard.exe` 时弹窗提示 |
 
 产物固定写在 `workspace/runs/<run_id>/`，包含 `main.txt`、`laydown.json`、`manifest.json`、`decisions.json`、`capabilities.json` 与 `output/`。
+
+「Wizard 打开」只启动外部编辑器，不改 `main.txt`、不自动重跑、不影响本次报告；Wizard 里的修改属于人工操作，需要重新生成或重新验收才能进入留痕。
 
 ## 7. 状态与进度
 

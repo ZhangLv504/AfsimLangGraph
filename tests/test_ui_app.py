@@ -385,6 +385,41 @@ def test_asset_selection_returns_unique_keys(qapp):
     window.close()
 
 
+def test_wizard_button_requires_main_txt(qapp, tmp_path):
+    window = ui.MainWindow()
+
+    window._render_report(_report(tmp_path))
+
+    assert not window.open_wizard_button.isEnabled()
+    window.close()
+
+
+def test_wizard_button_launches_with_run_dir_as_cwd(qapp, tmp_path, monkeypatch):
+    (tmp_path / "main.txt").write_text("end_time 1 sec\n", encoding="utf-8")
+    wizard = tmp_path / "wizard.exe"
+    wizard.write_text("", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(
+        ui,
+        "launch_wizard",
+        lambda main_txt, workdir, exe: calls.append((main_txt, workdir, exe)),
+    )
+    window = ui.MainWindow()
+    window._render_report(_report(tmp_path))
+    assert window.open_wizard_button.isEnabled()
+
+    monkeypatch.setattr(
+        ui,
+        "get_settings",
+        lambda: SimpleNamespace(afsim_bin=tmp_path),
+    )
+    window.open_wizard_button.click()
+
+    assert calls == [(tmp_path / "main.txt", tmp_path, wizard)]
+    assert "Wizard" in window.status_label.text()
+    window.close()
+
+
 def test_recent_runs_lists_and_loads_manifest(qapp, tmp_path, monkeypatch):
     run_dir = tmp_path / "20261206-test"
     run_dir.mkdir()
