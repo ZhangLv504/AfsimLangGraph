@@ -86,6 +86,39 @@ export function pickEntityId(
   return typeof id === 'string' ? id : null
 }
 
+/** 平台毁伤条目：实体与其被毁时刻（来自 CZML 属性 `destroyed_at_sec`）。 */
+export interface DestroyedEntry {
+  entity: Cesium.Entity
+  atSec: number
+}
+
+/** 收集全部带 `destroyed_at_sec` 的平台实体（卫星包同样有这个属性）。 */
+export function collectDestroyed(dataSource: Cesium.CzmlDataSource): DestroyedEntry[] {
+  const rows: DestroyedEntry[] = []
+  for (const entity of dataSource.entities.values) {
+    const value = entity.properties?.['destroyed_at_sec']?.getValue()
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      rows.push({ entity, atSec: value })
+    }
+  }
+  return rows
+}
+
+/**
+ * 按当前时钟应用毁伤状态：越过毁伤时刻的平台实体隐藏（残骸标记是独立
+ * 实体，继续显示到场景结束），时刻之前且平台层开启时恢复可见。只在整秒
+ * 变化或拖动时调用，不进逐帧路径。
+ */
+export function applyDestroyed(
+  entries: DestroyedEntry[],
+  seconds: number,
+  platformsVisible: boolean,
+): void {
+  for (const entry of entries) {
+    entry.entity.show = platformsVisible && seconds < entry.atSec
+  }
+}
+
 export function setClockTime(viewer: Cesium.Viewer, seconds: number): void {
   const start = viewer.clock.startTime
   const stop = viewer.clock.stopTime

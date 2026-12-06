@@ -302,20 +302,145 @@ def test_events_render_only_spatial_ones_and_respect_cap():
     ]
     packets = build_czml(LAYDOWN, events=events)
     event_packets = packets_of(packets, "evt-")
-    assert len(event_packets) == 3
+    # 一个事件现在带多个动画包：探测波束+锁定、发射弹道+弹体、毁伤标记+残骸
+    assert len(event_packets) == 6
+    assert {item["properties"]["subkind"] for item in event_packets} == {
+        "beam", "lock", "trajectory", "missile", "marker", "wreck",
+    }
 
     detection = next(item for item in event_packets if item["properties"]["event_type"] == "DETECTION")
+    assert detection["properties"]["subkind"] == "beam"
     assert detection["availability"].endswith("/2026-01-01T00:00:04.000Z")
     assert len(detection["polyline"]["positions"]["cartographicDegrees"]) == 6
 
     kill = next(item for item in event_packets if item["properties"]["event_type"] == "KILL")
     assert kill["label"]["text"] == "毁伤"
-    # cartographicDegrees 静态写法是 [lon, lat, height]
-    assert kill["position"]["cartographicDegrees"][:2] == pytest.approx([123.0, 31.0])
+    # cartographicDegrees 静态写法是 [lon, lat, height]；位置取目标在 t=3s 时刻的航路位置
+    assert kill["position"]["cartographicDegrees"][:2] == pytest.approx([123.0, 31.0], abs=0.02)
 
+    # 上限限制的是输入事件数（只留第一条探测），不是动画包数
     capped = build_czml(LAYDOWN, events=events, max_events=1)
-    assert len(packets_of(capped, "evt-")) == 1
+    capped_packets = packets_of(capped, "evt-")
+    assert {item["properties"]["event_type"] for item in capped_packets} == {"DETECTION"}
+    assert {item["properties"]["subkind"] for item in capped_packets} == {"beam", "lock"}
     assert not packets_of(build_czml(LAYDOWN, events=events, include_events=False), "evt-")
+
+
+def _event(event_type: str, moment: float, actor: str, target: str, **extra) -> dict:
+    """构造一条路由口径的归一化事件（payload 键，与 event_row 一致）。"""
+    base = {
+        "sim_time_sec": moment,
+        "event_type": event_type,
+        "actor": actor,
+        "target": target,
+        "lat": None,
+        "lon": None,
+        "alt_m": None,
+        "payload": {},
+    }
+    base.update(extra)
+    return base
+
+
+def test_fire_trajectory_pairs_matching_engagement():
+    events = [
+        _event("FIRE", 10.0, "red_fighter_1", "blue_awacs",
+               payload={"weapon": "PL-15", "engagement": 7}),
+        _event("HIT", 40.0, "red_fighter_1", "blue_awacs",
+               payload={"engagement": 7, "result": "KILLED"}),
+        # 交战编号对不上的终端事件不许配给这发弹
+        _event("HIT", 50.0, "red_fighter_1", "blue_awacs",
+               payload={"engagement": 8, "result": "KILLED"}),
+        # 没有任何终端事件的发射退回瞬时连线，不编造飞行时长
+        _event("FIRE", 100.0, "red_fighter_1", "blue_awacs",
+               payload={"weapon": "PL-15", "engagement": 9}),
+    ]
+    packets = build_czml(LAYDOWN, events=events)
+    traj = next(item for item in packets if item["id"] == "evt-0-fire-traj")
+    assert traj["availability"].startswith("2026-01-01T00:00:10.000Z/")
+    assert traj["availability"].endswith("/2026-01-01T00:00:40.000Z")
+    coords = traj["polyline"]["positions"]["cartographicDegrees"]
+    assert len(coords) == 27  # 9 个采样点 × (lon, lat, alt)
+    assert coords[:2] == pytest.approx([120.0, 30.0], abs=0.1)
+    assert coords[-3:-1] == pytest.approx([123.0, 31.1], abs=0.1)
+
+    missile = next(item for item in packets if item["id"] == "evt-0-fire-msl")
+    samples = missile["position"]["cartographicDegrees"]
+    assert len(samples) == 8  # 发射/命中两个时刻 × (t, lon, lat, alt)
+    assert samples[0].startswith("2026-01-01T00:00:10")
+    assert samples[4].startswith("2026-01-01T00:00:40")
+    assert missile["label"]["text"] == "PL-15"
+
+    unpaired = next(item for item in packets if item["id"] == "evt-3-fire")
+    assert unpaired["properties"]["subkind"] == "line"
+    assert unpaired["availability"].endswith("/2026-01-01T00:01:43.000Z")
+
+
+def test_kill_wreck_marker_and_platform_destroyed_property():
+    events = [_event("KILL", 30.0, "red_fighter_1", "blue_awacs")]
+    packets = build_czml(LAYDOWN, events=events)
+
+    wreck = next(item for item in packets if item["id"] == "evt-0-kill-wreck")
+    # 残骸标记持续到场景结束（600 s），而不是命中后只闪 5 秒
+    assert wreck["availability"].endswith("/2026-01-01T00:10:00.000Z")
+    assert "损毁" in wreck["label"]["text"]
+    assert wreck["properties"]["destroyed_at_sec"] == pytest.approx(30.0)
+
+    victim = next(item for item in packets if item["id"] == "plat-blue_awacs")
+    assert victim["properties"]["destroyed_at_sec"] == pytest.approx(30.0)
+    shooter = next(item for item in packets if item["id"] == "plat-red_fighter_1")
+    assert "destroyed_at_sec" not in shooter["properties"]
+
+    plain = build_czml(LAYDOWN, events=events, include_events=False)
+    assert not any("destroyed_at_sec" in item.get("properties", {}) for item in plain)
+
+
+def test_bm_assignment_links_assigning_shooter_and_target():
+    events = [
+        _event("BM_ASSIGNMENT", 5.0, "red_destroyer", "blue_awacs",
+               payload={"assigned": "red_fighter_1", "weapon_type": "AAM",
+                        "track_id": "T1"}),
+    ]
+    packets = build_czml(LAYDOWN, events=events)
+    assign = next(item for item in packets if item["id"] == "evt-0-bm-assign")
+    engage = next(item for item in packets if item["id"] == "evt-0-bm-engage")
+    # 指配段画虚线（节点→射手），交战段画实线（射手→目标）
+    assert "polylineDash" in assign["polyline"]["material"]
+    assert "polylineGlow" in engage["polyline"]["material"]
+    assign_coords = assign["polyline"]["positions"]["cartographicDegrees"]
+    assert assign_coords[:2] == pytest.approx([122.0, 29.0], abs=0.05)
+    assert assign_coords[3:5] == pytest.approx([120.0, 30.0], abs=0.05)
+    engage_coords = engage["polyline"]["positions"]["cartographicDegrees"]
+    assert engage_coords[3:5] == pytest.approx([123.0, 31.0], abs=0.05)
+
+
+def test_event_endpoints_follow_route_position_at_event_time():
+    """t=200s 时红机已向北飞约 43 km（0.39°），蓝机约 36 km（0.32°）。"""
+    events = [_event("DETECTION", 200.0, "red_fighter_1", "blue_awacs")]
+    packets = build_czml(LAYDOWN, events=events)
+    beam = next(item for item in packets if item["properties"].get("subkind") == "beam")
+    start_lon, start_lat, _alt = beam["polyline"]["positions"]["cartographicDegrees"][:3]
+    end_lon, end_lat, _alt2 = beam["polyline"]["positions"]["cartographicDegrees"][3:]
+    assert start_lon == pytest.approx(120.0, abs=0.01)
+    assert start_lat == pytest.approx(30.39, abs=0.06)
+    assert end_lon == pytest.approx(123.0, abs=0.01)
+    assert end_lat == pytest.approx(31.32, abs=0.06)
+    # 锁定标记落在目标的同一时刻位置
+    lock = next(item for item in packets if item["properties"].get("subkind") == "lock")
+    assert lock["position"]["cartographicDegrees"][1] == pytest.approx(end_lat)
+
+
+def test_jamming_beam_carries_js_db_on_lock_marker():
+    events = [
+        _event("JAMMING", 5.0, "red_fighter_1", "blue_awacs",
+               payload={"js_db": 12.5, "range_km": 80.0}),
+    ]
+    packets = build_czml(LAYDOWN, events=events)
+    beam = next(item for item in packets if item["properties"].get("subkind") == "beam")
+    assert beam["polyline"]["width"] == 4
+    lock = next(item for item in packets if item["properties"].get("subkind") == "lock")
+    assert lock["properties"]["js_db"] == pytest.approx(12.5)
+    assert lock["label"]["text"] == "压制"
 
 
 def test_icon_mapping_matches_wizard_rules():

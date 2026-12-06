@@ -6,8 +6,9 @@
 - 多实例偏移、波次入场时刻与航路时刻全部复用 `laydown/build_ir/common.py`
   的 `instance_names` / `offset_route` / `instance_creation_sec`，三维位置与
   `main.txt` 里 `mission.exe` 实际执行的位置一致；
-- 事件位置取数据库写入口径（`db.repository` 的归一化事件），CZML 不再二次
-  解析 `events.evt`，避免两套口径漂移；
+- 事件取数据库写入口径（`db.repository` 的归一化事件），CZML 不再二次
+  解析 `events.evt`，避免两套口径漂移；端点优先按事件时刻沿平台航路
+  插值取位（见 `_position_at`），平台找不到时才回退事件自带坐标；
 - 缺失参数（雷达量程、射程、轨道）一律**不画**，不用默认值编造包线。
 
 时间约定：文档包声明 `epoch`（默认 2026-01-01T00:00:00Z）与场景时长，
@@ -46,9 +47,12 @@ DEFAULT_EPOCH = "2026-01-01T00:00:00Z"
 EPOCH_DT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 KTS_TO_MPS = 0.514444
-# 事件几何：连线显示 3 秒，命中/毁伤标记显示 5 秒
+# 事件几何：连线显示 3 秒，命中/毁伤标记显示 5 秒，BM 分配连线显示 6 秒
 LINE_WINDOW_SEC = 3.0
 MARK_WINDOW_SEC = 5.0
+BM_WINDOW_SEC = 6.0
+# 发射轨迹弧线采样点数：CZML 只需画出弹道形状，采样太密只会占包体
+TRAJECTORY_SAMPLES = 9
 # 前端一次加载的实体与事件上限：超出按时间顺序截断，宁少勿卡
 MAX_EVENT_PACKETS = 800
 MAX_POSITION_SAMPLES = 240
@@ -533,12 +537,21 @@ def build_czml(
         return packets
 
     layout = instance_layout(parsed)
+    # 毁伤时刻要在平台包里落 `destroyed_at_sec`，前端据此做状态切换；
+    # 必须在平台包生成前算好，关掉事件层时不标记（口径保持一致）
+    destroyed = (
+        _destroyed_map(events or (), layout)
+        if include_events and events
+        else {}
+    )
     # 卫星的位置由轨道推进接管；关掉轨道层时才退回静态落位
     packets.extend(
-        _platform_packets(parsed, layout, duration, skip_space=include_orbits)
+        _platform_packets(
+            parsed, layout, duration, skip_space=include_orbits, destroyed=destroyed
+        )
     )
     if include_orbits:
-        packets.extend(_orbit_packets(parsed, layout, duration))
+        packets.extend(_orbit_packets(parsed, layout, duration, destroyed=destroyed))
     if include_envelopes:
         packets.extend(_envelope_packets(parsed, layout, duration))
     packets.extend(_area_packets(parsed, duration))
@@ -577,6 +590,7 @@ def _platform_packets(
     duration: float,
     *,
     skip_space: bool,
+    destroyed: dict[str, float] | None = None,
 ) -> list[dict]:
     """平台实体 + 静态航路 + 高空垂线。"""
     packets: list[dict] = []
@@ -604,6 +618,19 @@ def _platform_packets(
                     [(moment, point.model_copy(update={"alt_m": 0.0}))
                      for moment, point in samples]
                 )
+        properties = {
+            "kind": "platform",
+            "platform": placement.platform,
+            "side": placement.side,
+            "domain": placement.domain,
+            "role": placement.role,
+            "model": placement.model,
+            "icon_category": category,
+            "alt_m": placement.alt_m,
+        }
+        # 毁伤状态切换的唯一事实：前端在该时刻后隐藏平台实体、显示残骸标记
+        if destroyed and placement.name in destroyed:
+            properties["destroyed_at_sec"] = destroyed[placement.name]
         packets.append(
             {
                 "id": f"plat-{placement.name}",
@@ -628,16 +655,7 @@ def _platform_packets(
                     "horizontalOrigin": "CENTER",
                     "verticalOrigin": "TOP",
                 },
-                "properties": {
-                    "kind": "platform",
-                    "platform": placement.platform,
-                    "side": placement.side,
-                    "domain": placement.domain,
-                    "role": placement.role,
-                    "model": placement.model,
-                    "icon_category": category,
-                    "alt_m": placement.alt_m,
-                },
+                "properties": properties,
             }
         )
         route_points = placement.route
@@ -701,6 +719,7 @@ def _orbit_packets(
     laydown: Laydown,
     layout: dict[str, InstancePlacement],
     duration: float,
+    destroyed: dict[str, float] | None = None,
 ) -> list[dict]:
     """卫星：三维轨道弧线、星下点轨迹与场景内位置采样。"""
     packets: list[dict] = []
@@ -813,6 +832,11 @@ def _orbit_packets(
                     "icon_category": "satellite",
                     "orbit_alt_km": platform.orbit_alt_km,
                     "orbit_incl_deg": platform.orbit_incl_deg,
+                    **(
+                        {"destroyed_at_sec": destroyed[placement.name]}
+                        if destroyed and placement.name in destroyed
+                        else {}
+                    ),
                 },
             }
         )
@@ -1046,16 +1070,140 @@ def _topology_packets(
     return packets
 
 
+def _payload_of(item: dict) -> dict:
+    """取事件负载：路由层给的是 `payload`，测试与旧数据可能用 `payload_json`。"""
+    for key in ("payload", "payload_json"):
+        value = item.get(key)
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
+def _placement_by_name(
+    name: str,
+    layout: dict[str, InstancePlacement],
+) -> InstancePlacement | None:
+    """名称 → 实例落位；按平台声明名给时取首个实例（与 `_anchor_position` 同口径）。"""
+    if not name:
+        return None
+    placement = layout.get(name)
+    if placement is not None:
+        return placement
+    for item in layout.values():
+        if item.platform == name:
+            return item
+    return None
+
+
+def _position_at(
+    placement: InstancePlacement,
+    moment: float,
+) -> tuple[float, float, float]:
+    """平台在 `moment` 时刻的位置 `(lon, lat, alt)`，沿已解算航路插值。
+
+    事件发生在飞行途中时用初始落位画线会明显错位（长航路场景偏差可达
+    数十公里），因此端点一律按事件时刻取位；时刻早于入场时钳制到首点，
+    晚于末点时钳制到末点，不外推编造位置。
+    """
+    if len(placement.route) <= 1:
+        return placement.lon, placement.lat, placement.alt_m
+    samples = route_timeline(placement.route, placement.create_sec)
+    if moment <= samples[0][0]:
+        point = samples[0][1]
+        return point.lon, point.lat, point.alt_m
+    for (t0, a), (t1, b) in zip(samples, samples[1:]):
+        if t0 <= moment <= t1:
+            fraction = 0.0 if t1 <= t0 else (moment - t0) / (t1 - t0)
+            return (
+                a.lon + (b.lon - a.lon) * fraction,
+                a.lat + (b.lat - a.lat) * fraction,
+                a.alt_m + (b.alt_m - a.alt_m) * fraction,
+            )
+    point = samples[-1][1]
+    return point.lon, point.lat, point.alt_m
+
+
+def _position_at_name(
+    name: str,
+    layout: dict[str, InstancePlacement],
+    moment: float,
+) -> tuple[float, float, float] | None:
+    """按名称取事件时刻的位置；平台不存在时返回 None，由调用方决定回退。"""
+    placement = _placement_by_name(name, layout)
+    if placement is None:
+        return None
+    return _position_at(placement, moment)
+
+
+def _arc_points(
+    start: tuple[float, float, float],
+    end: tuple[float, float, float],
+    count: int = TRAJECTORY_SAMPLES,
+) -> list[float]:
+    """两点之间的球面插值弧线（`[lon, lat, alt, ...]`），高度线性插值。
+
+    弹道只知道起点（发射）与终点（命中/脱靶）两个真实时刻，中间路径是
+    展示性插值而不是仿真真值，因此不叠加任何人为抬升；两点重合或近乎
+    同点时退回到端点本身，避免除零。
+    """
+    lat1, lon1 = math.radians(start[1]), math.radians(start[0])
+    lat2, lon2 = math.radians(end[1]), math.radians(end[0])
+    a = (math.cos(lat1) * math.cos(lon1), math.cos(lat1) * math.sin(lon1), math.sin(lat1))
+    b = (math.cos(lat2) * math.cos(lon2), math.cos(lat2) * math.sin(lon2), math.sin(lat2))
+    dot = max(-1.0, min(1.0, sum(x * y for x, y in zip(a, b))))
+    omega = math.acos(dot)
+    values: list[float] = []
+    steps = max(2, count)
+    for index in range(steps):
+        fraction = index / (steps - 1)
+        if omega < 1e-9:
+            lon = start[0] + (end[0] - start[0]) * fraction
+            lat = start[1] + (end[1] - start[1]) * fraction
+        else:
+            sin_omega = math.sin(omega)
+            wa = math.sin((1.0 - fraction) * omega) / sin_omega
+            wb = math.sin(fraction * omega) / sin_omega
+            x = wa * a[0] + wb * b[0]
+            y = wa * a[1] + wb * b[1]
+            z = wa * a[2] + wb * b[2]
+            lat = math.degrees(math.asin(max(-1.0, min(1.0, z))))
+            lon = math.degrees(math.atan2(y, x))
+        alt = start[2] + (end[2] - start[2]) * fraction
+        values.extend([lon, lat, alt])
+    return values
+
+
+def _destroyed_map(
+    events: Sequence[dict],
+    layout: dict[str, InstancePlacement],
+) -> dict[str, float]:
+    """KILL 事件 → 「实例名 → 首次被毁时刻」，供平台包写 `destroyed_at_sec`。"""
+    result: dict[str, float] = {}
+    ordered = sorted(
+        (item for item in events if isinstance(item, dict)),
+        key=lambda item: float(item.get("sim_time_sec") or 0.0),
+    )
+    for item in ordered:
+        if str(item.get("event_type") or "") != "KILL":
+            continue
+        placement = _placement_by_name(str(item.get("target") or ""), layout)
+        if placement is not None and placement.name not in result:
+            result[placement.name] = float(item.get("sim_time_sec") or 0.0)
+    return result
+
+
 def _event_packets(
     events: Sequence[dict],
     layout: dict[str, InstancePlacement],
     duration: float,
     max_events: int,
 ) -> list[dict]:
-    """事件动画：连线（探测/发射/干扰）与标记（命中/脱靶/毁伤）。
+    """事件动画：波束、弹道、BM 链路、命中标记与毁伤状态切换。
 
     只渲染有空间含义的事件：既没有目标、也没有自带坐标的（例如无收方的
-    通信广播）留在数据库里供列表查看，不占三维实体配额。
+    通信广播）留在数据库里供列表查看，不占三维实体配额。端点一律取事件
+    时刻的平台位置；FIRE 与其后的 HIT/MISS/KILL 配成一条完整弹道，中间
+    路径是球面插值（见 `_arc_points`），不是仿真轨迹真值。
     """
     usable = [
         item
@@ -1066,19 +1214,98 @@ def _event_packets(
         usable,
         key=lambda item: float(item.get("sim_time_sec") or 0.0),
     )[: max(0, max_events)]
+    # 发射轨迹要和终端事件配对；同一发弹的命中/脱靶/毁伤只能被一发 FIRE 占用
+    terminals = [
+        item
+        for item in ordered
+        if str(item.get("event_type") or "") in {"HIT", "MISS", "KILL"}
+    ]
+    used_terminals: set[int] = set()
     packets: list[dict] = []
+
+    def line_packet(
+        packet_id: str,
+        name: str,
+        begin: float,
+        finish: float,
+        first: tuple[float, float, float],
+        second: tuple[float, float, float],
+        color: list[int],
+        width: int,
+        properties: dict,
+        *,
+        dashed: bool = False,
+        positions: list[float] | None = None,
+    ) -> dict:
+        """一条事件连线包：positions 给定时画多点弧线，否则画两点直线。"""
+        coords = positions if positions is not None else [
+            first[0], first[1], first[2], second[0], second[1], second[2],
+        ]
+        material = (
+            {"polylineDash": {"color": {"rgba": color}}}
+            if dashed
+            else {"polylineGlow": {"color": {"rgba": color}, "glowPower": 0.25}}
+        )
+        return {
+            "id": packet_id,
+            "name": name,
+            "availability": _availability(begin, min(duration, finish)),
+            "polyline": {
+                "positions": {"cartographicDegrees": coords},
+                "material": material,
+                "width": width,
+                "arcType": "GEODESIC",
+            },
+            "properties": properties,
+        }
+
+    def marker_packet(
+        packet_id: str,
+        name: str,
+        begin: float,
+        finish: float,
+        point: tuple[float, float, float],
+        color: list[int],
+        label: str,
+        properties: dict,
+        *,
+        pixel_size: int = 10,
+    ) -> dict:
+        """一个事件点标记包：命中/锁定/毁伤残骸共用同一形态。"""
+        return {
+            "id": packet_id,
+            "name": name,
+            "availability": _availability(begin, min(duration, finish)),
+            "position": _static_position(point[0], point[1], point[2]),
+            "point": {
+                "pixelSize": pixel_size,
+                "color": {"rgba": color},
+                "outlineColor": {"rgba": [15, 23, 42, 220]},
+                "outlineWidth": 2,
+            },
+            "label": {
+                "text": label,
+                "font": "12px 'Segoe UI', 'Microsoft YaHei', sans-serif",
+                "style": "FILL_AND_OUTLINE",
+                "fillColor": {"rgba": color},
+                "outlineColor": {"rgba": [15, 23, 42, 220]},
+                "outlineWidth": 2,
+                "pixelOffset": {"cartesian2": [0, -22]},
+            },
+            "properties": properties,
+        }
     for index, item in enumerate(ordered):
         event_type = str(item.get("event_type") or "")
         moment = float(item.get("sim_time_sec") or 0.0)
         if event_type in {"HIT", "MISS", "KILL"}:
-            lat = item.get("lat")
-            lon = item.get("lon")
-            alt = item.get("alt_m")
-            if lat is None or lon is None:
-                point = _locate(str(item.get("target") or ""), layout)
-                if point is None:
-                    continue
-                lon, lat, alt = point
+            # 目标位置按事件时刻取（目标可能已离开初始落位）；找不到平台时
+            # 才回退到事件自带坐标，坐标也没有才放弃这一条
+            point = _position_at_name(str(item.get("target") or ""), layout, moment)
+            if point is None:
+                point = _event_point(item)
+            if point is None:
+                continue
+            lon, lat, alt = point
             color = event_rgba(event_type, 255)
             packets.append(
                 {
@@ -1111,42 +1338,188 @@ def _event_packets(
                         "actor": item.get("actor", ""),
                         "target": item.get("target", ""),
                         "sim_time_sec": moment,
+                        "subkind": "marker",
                     },
                 }
             )
+            if event_type == "KILL":
+                # 毁伤状态切换：残骸标记持续到场景结束，平台实体由前端在
+                # destroyed_at_sec 后隐藏（见 web 的 applyDestroyed）
+                packets.append(
+                    marker_packet(
+                        f"evt-{index}-kill-wreck",
+                        f"残骸 {item.get('target', '')}",
+                        moment,
+                        duration,
+                        (lon, lat, alt or 0.0),
+                        [148, 163, 184, 255],
+                        f"✕ 损毁 {item.get('target', '')}",
+                        {
+                            "kind": "event",
+                            "event_type": event_type,
+                            "actor": item.get("actor", ""),
+                            "target": item.get("target", ""),
+                            "sim_time_sec": moment,
+                            "subkind": "wreck",
+                            "destroyed_at_sec": moment,
+                        },
+                        pixel_size=11,
+                    )
+                )
             continue
-        start = _locate(str(item.get("actor") or ""), layout) or _event_point(item)
-        end = _locate(str(item.get("target") or ""), layout)
-        if start is None or end is None:
-            continue
+        payload = _payload_of(item)
+        actor_name = str(item.get("actor") or "")
+        target_name = str(item.get("target") or "")
+        start = _position_at_name(actor_name, layout, moment) or _event_point(item)
         color = event_rgba(event_type, 220)
-        packets.append(
-            {
-                "id": f"evt-{index}-{event_type.lower()}",
-                "name": f"{event_type} {item.get('actor', '')} → {item.get('target', '')}",
-                "availability": _availability(
-                    moment, min(duration, moment + LINE_WINDOW_SEC)
-                ),
-                "polyline": {
-                    "positions": {
-                        "cartographicDegrees": [
-                            start[0], start[1], start[2],
-                            end[0], end[1], end[2],
-                        ]
-                    },
-                    "material": {"polylineGlow": {"color": {"rgba": color}, "glowPower": 0.25}},
-                    "width": 3 if event_type == "FIRE" else 2,
-                    "arcType": "GEODESIC",
+        base = {
+            "kind": "event",
+            "event_type": event_type,
+            "actor": item.get("actor", ""),
+            "target": item.get("target", ""),
+            "sim_time_sec": moment,
+        }
+        name = f"{event_type} {item.get('actor', '')} → {item.get('target', '')}"
+
+        if event_type == "FIRE":
+            # 配对规则：同发射方、同目标、时刻不早于发射的第一条终端事件；
+            # 两边都带交战编号时必须一致（间瞄齐射靠编号区分是哪一发）
+            terminal_moment: float | None = None
+            for candidate in terminals:
+                if id(candidate) in used_terminals:
+                    continue
+                if str(candidate.get("actor") or "") != actor_name:
+                    continue
+                if str(candidate.get("target") or "") != target_name:
+                    continue
+                candidate_moment = float(candidate.get("sim_time_sec") or 0.0)
+                if candidate_moment < moment:
+                    continue
+                engagement = payload.get("engagement")
+                candidate_engagement = _payload_of(candidate).get("engagement")
+                if (
+                    engagement is not None
+                    and candidate_engagement is not None
+                    and engagement != candidate_engagement
+                ):
+                    continue
+                used_terminals.add(id(candidate))
+                terminal_moment = candidate_moment
+                break
+            end_moment = terminal_moment if terminal_moment is not None else moment
+            end = _position_at_name(target_name, layout, end_moment)
+            if start is None or end is None:
+                continue
+            if terminal_moment is None:
+                # 配不到终端事件：保留旧口径的瞬时发射连线，不编造飞行时长
+                packets.append(line_packet(
+                    f"evt-{index}-fire", name, moment, moment + LINE_WINDOW_SEC,
+                    start, end, color, 3, {**base, "subkind": "line"},
+                ))
+                continue
+            finish = min(duration, terminal_moment)
+            packets.append(line_packet(
+                f"evt-{index}-fire-traj", f"弹道 {name}", moment, finish,
+                start, end, color, 3,
+                {**base, "subkind": "trajectory",
+                 "engagement": payload.get("engagement")},
+                positions=_arc_points(start, end),
+            ))
+            weapon = str(payload.get("weapon") or "弹道")
+            packets.append({
+                "id": f"evt-{index}-fire-msl",
+                "name": f"弹 {weapon} {actor_name} → {target_name}",
+                "availability": _availability(moment, finish),
+                "position": {"cartographicDegrees": [
+                    _iso(moment), start[0], start[1], start[2],
+                    _iso(terminal_moment), end[0], end[1], end[2],
+                ]},
+                "point": {
+                    "pixelSize": 8,
+                    "color": {"rgba": color},
+                    "outlineColor": {"rgba": [15, 23, 42, 220]},
+                    "outlineWidth": 2,
+                },
+                "label": {
+                    "text": weapon,
+                    "font": "11px 'Segoe UI', 'Microsoft YaHei', sans-serif",
+                    "style": "FILL_AND_OUTLINE",
+                    "fillColor": {"rgba": color},
+                    "outlineColor": {"rgba": [15, 23, 42, 220]},
+                    "outlineWidth": 2,
+                    "pixelOffset": {"cartesian2": [0, -18]},
                 },
                 "properties": {
-                    "kind": "event",
-                    "event_type": event_type,
-                    "actor": item.get("actor", ""),
-                    "target": item.get("target", ""),
-                    "sim_time_sec": moment,
+                    **base, "subkind": "missile",
+                    "weapon": payload.get("weapon", ""),
+                    "engagement": payload.get("engagement"),
                 },
-            }
-        )
+            })
+            continue
+
+        if event_type == "BM_ASSIGNMENT":
+            # 分配链是两段的：指配节点 → 射手 → 目标。只画指配→目标会把
+            # 承担射击的平台藏起来，IADS 回放时看不出是谁在打
+            assigned = str(payload.get("assigned") or "")
+            mid = _position_at_name(assigned, layout, moment) if assigned else None
+            end = _position_at_name(target_name, layout, moment)
+            drawn = False
+            if start is not None and mid is not None:
+                packets.append(line_packet(
+                    f"evt-{index}-bm-assign", f"BM指配 {actor_name} → {assigned}",
+                    moment, moment + BM_WINDOW_SEC, start, mid, color, 2,
+                    {**base, "subkind": "bm-assign", "assigned": assigned},
+                    dashed=True,
+                ))
+                drawn = True
+            if mid is not None and end is not None:
+                packets.append(line_packet(
+                    f"evt-{index}-bm-engage", f"BM交战 {assigned} → {target_name}",
+                    moment, moment + BM_WINDOW_SEC, mid, end, color, 2,
+                    {**base, "subkind": "bm-engage", "assigned": assigned},
+                ))
+                drawn = True
+            if not drawn and start is not None and end is not None:
+                packets.append(line_packet(
+                    f"evt-{index}-bm-assignment", name, moment,
+                    moment + BM_WINDOW_SEC, start, end, color, 2,
+                    {**base, "subkind": "line"},
+                ))
+            continue
+
+        end = _position_at_name(target_name, layout, moment)
+        if start is None or end is None:
+            continue
+        if event_type in {"DETECTION", "JAMMING"}:
+            # 波束 = 发射方到目标的连线，锁定/压制标记落在目标当前位置；
+            # 干扰线加粗只是同色系内的视觉区分，不改变事件口径
+            packets.append(line_packet(
+                f"evt-{index}-{event_type.lower()}", name, moment,
+                moment + LINE_WINDOW_SEC, start, end, color,
+                4 if event_type == "JAMMING" else 2,
+                {**base, "subkind": "beam"},
+            ))
+            packets.append(marker_packet(
+                f"evt-{index}-{event_type.lower()}-lock",
+                f"{'锁定' if event_type == 'DETECTION' else '压制'} {target_name}",
+                moment, moment + LINE_WINDOW_SEC, end, color,
+                "锁定" if event_type == "DETECTION" else "压制",
+                {
+                    **base, "subkind": "lock",
+                    **(
+                        {"js_db": payload.get("js_db")}
+                        if event_type == "JAMMING" and payload.get("js_db") is not None
+                        else {}
+                    ),
+                },
+                pixel_size=9,
+            ))
+            continue
+        packets.append(line_packet(
+            f"evt-{index}-{event_type.lower()}", name, moment,
+            moment + LINE_WINDOW_SEC, start, end, color, 2,
+            {**base, "subkind": "line"},
+        ))
     return packets
 
 
@@ -1155,16 +1528,6 @@ def _is_spatial_event(item: dict) -> bool:
     if str(item.get("target") or ""):
         return True
     return item.get("lat") is not None and item.get("lon") is not None
-
-
-def _locate(
-    name: str,
-    layout: dict[str, InstancePlacement],
-) -> tuple[float, float, float] | None:
-    """事件端点定位：实例名优先，其次平台声明的首个实例。"""
-    if not name:
-        return None
-    return _anchor_position(name, layout)
 
 
 def _event_point(item: dict) -> tuple[float, float, float] | None:

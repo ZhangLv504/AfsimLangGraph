@@ -14,14 +14,17 @@ import {
   type LayerVisibility,
 } from '@/cesium/layers'
 import {
+  applyDestroyed,
   clockDuration,
   clockSeconds,
+  collectDestroyed,
   focusEntity,
   focusPlatforms,
   focusPoint,
   loadCzml,
   pickEntityId,
   setClockTime,
+  type DestroyedEntry,
 } from '@/cesium/scenario'
 
 function emptyCounts(): Record<LayerKey, number> {
@@ -47,6 +50,9 @@ export const useSceneStore = defineStore('scene', () => {
   const selected = ref('')
 
   let clockBound = false
+  // 毁伤状态只在整秒跨界时重算一次；拖动（setTime）与图层开关时立即重算
+  let destroyedEntries: DestroyedEntry[] = []
+  let lastDestroyedSecond = -1
 
   function attach(instance: Cesium.Viewer): void {
     viewer.value = markRaw(instance)
@@ -59,6 +65,11 @@ export const useSceneStore = defineStore('scene', () => {
         if (Math.abs(seconds - currentTime.value) >= 0.05) currentTime.value = seconds
         if (clock.multiplier !== multiplier.value) multiplier.value = clock.multiplier
         if (clock.shouldAnimate !== playing.value) playing.value = clock.shouldAnimate
+        const wholeSecond = Math.floor(seconds)
+        if (wholeSecond !== lastDestroyedSecond) {
+          lastDestroyedSecond = wholeSecond
+          applyDestroyed(destroyedEntries, seconds, visibility.platforms)
+        }
       })
     }
   }
@@ -72,6 +83,8 @@ export const useSceneStore = defineStore('scene', () => {
     selected.value = ''
     duration.value = 0
     currentTime.value = 0
+    destroyedEntries = []
+    lastDestroyedSecond = -1
     Object.assign(counts, emptyCounts())
   }
 
@@ -83,6 +96,9 @@ export const useSceneStore = defineStore('scene', () => {
     try {
       const source = await loadCzml(instance, czml, visibility)
       dataSource.value = markRaw(source)
+      destroyedEntries = collectDestroyed(source)
+      lastDestroyedSecond = -1
+      applyDestroyed(destroyedEntries, 0, visibility.platforms)
       Object.assign(counts, countLayers(source))
       platforms.value = scenes
       duration.value = clockDuration(instance)
@@ -100,6 +116,8 @@ export const useSceneStore = defineStore('scene', () => {
   function setLayer(key: LayerKey, visible: boolean): void {
     visibility[key] = visible
     if (dataSource.value) applyLayers(dataSource.value, visibility)
+    // 平台层开关会覆盖全部 show，毁伤状态必须按当前时钟重新压一遍
+    if (key === 'platforms') applyDestroyed(destroyedEntries, currentTime.value, visible)
   }
 
   function toggleLayer(key: LayerKey): void {
@@ -110,6 +128,9 @@ export const useSceneStore = defineStore('scene', () => {
     if (!viewer.value) return
     setClockTime(viewer.value, seconds)
     currentTime.value = seconds
+    // 暂停时拖动没有逐帧 tick，毁伤状态在这里同步应用
+    applyDestroyed(destroyedEntries, seconds, visibility.platforms)
+    lastDestroyedSecond = Math.floor(seconds)
   }
 
   function setPlaying(value: boolean): void {
@@ -168,6 +189,8 @@ export const useSceneStore = defineStore('scene', () => {
     dataSource.value = null
     duration.value = 0
     currentTime.value = 0
+    destroyedEntries = []
+    lastDestroyedSecond = -1
     Object.assign(counts, emptyCounts())
   }
 

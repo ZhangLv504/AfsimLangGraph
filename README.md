@@ -45,7 +45,10 @@ cd web && npm install && npm run build && cd ..          # 构建前端到 web/d
 DSN 走 `AFSIM_DB_URL` 或本地 `code/db-config.json`（不入库），前端产物由
 `web/dist/` 静态托管（`dist/`、`node_modules/` 均不入库）。无 Cesium Ion Token
 或断网时自动降级为内置经纬网格底图，兵力/航路/包线不依赖外网。
-规划与接口清单见 `Doc/BS架构与Cesium三维可视化规划.md`。
+规划与接口清单见 `Doc/BS架构与Cesium三维可视化规划.md`。Phase 3 的
+P3-1 事件动画增强（弹道轨迹、探测/干扰波束、BM 分配链、毁伤状态切换）
+已落地，P3-2 `.glb` 模型与 P3-3 多方案对比/标签编辑/聚簇待实施，
+进度登记见规划 §9。
 
 ## 2. 文档三档
 
