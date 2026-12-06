@@ -3,6 +3,7 @@
 // 平台（实例）相关的全部事件，带发生时间；点击任意一条跳到该时刻并聚焦。
 import { computed } from 'vue'
 import type { EventItem } from '@/api/types'
+import { describeEventForSelected, eventLabelForSelected } from '@/utils/eventFormat'
 import { declarationFor, matchesSelectedPlatform } from '@/utils/platform'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
@@ -40,21 +41,15 @@ function eventColor(type: string): string {
   return catalog.meta?.event_colors?.[type] ?? '#94a3b8'
 }
 
-function detail(event: EventItem): string {
-  const text = `${event.actor || '—'} → ${event.target || '—'}`
-  const payload = event.payload ?? {}
-  const extras: string[] = []
-  if (typeof payload['sensor'] === 'string' && payload['sensor']) {
-    extras.push(String(payload['sensor']))
-  }
-  if (typeof payload['weapon'] === 'string' && payload['weapon']) {
-    extras.push(String(payload['weapon']))
-  }
-  if (typeof payload['js_db'] === 'number') {
-    extras.push(`J/S ${payload['js_db']}dB`)
-  }
-  return extras.length ? `${text} · ${extras.join(' · ')}` : text
-}
+// 每行预先算好中文标签与视角描述，模板只负责渲染与悬停全文
+const rows = computed(() => {
+  const decl = declaration.value
+  return events.value.map((event) => ({
+    event,
+    label: decl ? eventLabelForSelected(event, decl, scene.selected) : event.event_type,
+    text: decl ? describeEventForSelected(event, decl, scene.selected) : event.event_type,
+  }))
+})
 
 function jump(event: EventItem): void {
   scene.setPlaying(false)
@@ -81,18 +76,18 @@ function jump(event: EventItem): void {
     </div>
     <div class="ep-list">
       <button
-        v-for="(event, index) in events"
-        :key="`${event.id}-${index}`"
+        v-for="(row, index) in rows"
+        :key="`${row.event.id}-${index}`"
         class="ep-row"
-        :title="`跳到 ${clock(event.sim_time_sec)}`"
-        @click="jump(event)"
+        :title="`${clock(row.event.sim_time_sec)} · ${row.label} · ${row.text}`"
+        @click="jump(row.event)"
       >
-        <span class="time mono">{{ clock(event.sim_time_sec) }}</span>
-        <span class="dot" :style="{ background: eventColor(event.event_type) }"></span>
-        <span class="etype">{{ event.event_type }}</span>
-        <span class="etext">{{ detail(event) }}</span>
+        <span class="time mono">{{ clock(row.event.sim_time_sec) }}</span>
+        <span class="dot" :style="{ background: eventColor(row.event.event_type) }"></span>
+        <span class="etype">{{ row.label }}</span>
+        <span class="etext">{{ row.text }}</span>
       </button>
-      <div v-if="!events.length" class="ep-empty muted">
+      <div v-if="!rows.length" class="ep-empty muted">
         该平台暂无事件（事件数据取最近 500 条）
       </div>
     </div>
@@ -104,7 +99,7 @@ function jump(event: EventItem): void {
   position: absolute;
   bottom: 14px;
   /* 两侧抽屉都展开时画布可能只有三百多px宽，给足可用宽度优先于固定宽 */
-  width: min(340px, calc(100% - 28px));
+  width: min(400px, calc(100% - 28px));
   max-height: 248px;
   display: flex;
   flex-direction: column;

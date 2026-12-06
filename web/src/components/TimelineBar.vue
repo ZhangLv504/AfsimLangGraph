@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { EventItem } from '@/api/types'
+import { describeEvent, eventLabel } from '@/utils/eventFormat'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -43,6 +44,7 @@ const legend = computed(() => {
   for (const event of scenario.events) counts[event.event_type] = (counts[event.event_type] ?? 0) + 1
   return Object.entries(counts).map(([type, count]) => ({
     type,
+    label: eventLabel(type),
     count,
     color: catalog.meta?.event_colors?.[type] ?? '#94a3b8',
   }))
@@ -97,7 +99,7 @@ function scrub(value: string): void {
           :key="index"
           class="marker"
           :style="{ left: `${marker.left}%`, background: marker.color }"
-          :title="`${marker.event_type} @ ${clock(marker.sim_time_sec)} · ${marker.actor} → ${marker.target}`"
+          :title="`${clock(marker.sim_time_sec)} · ${eventLabel(marker.event_type)} · ${describeEvent(marker)}`"
           @click="jump(marker)"
         ></button>
         <div class="playhead" :style="{ left: `${progress}%` }"></div>
@@ -107,7 +109,7 @@ function scrub(value: string): void {
     <div class="legend">
       <span v-for="item in legend" :key="item.type" class="legend-item">
         <span class="dot" :style="{ background: item.color }"></span>
-        {{ item.type }} {{ item.count }}
+        {{ item.label }} {{ item.count }}
       </span>
       <span v-if="!legend.length" class="muted">无事件锚点</span>
     </div>
