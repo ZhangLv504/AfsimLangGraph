@@ -38,6 +38,7 @@ ID_TYPE = mysql.BIGINT(unsigned=True).with_variant(Integer, "sqlite")
 TS_TYPE = DateTime().with_variant(mysql.DATETIME(fsp=3), "mysql")
 
 MYSQL_TABLE_ARGS = {
+    "mysql_engine": "InnoDB",
     "mysql_charset": "utf8mb4",
     "mysql_collate": "utf8mb4_0900_ai_ci",
 }

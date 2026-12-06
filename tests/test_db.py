@@ -280,6 +280,38 @@ def test_unconfigured_database_degrades_quietly(tmp_path: Path):
     assert ok is False and "未配置" in detail
 
 
+def test_mysql_ddl_matches_plan():
+    """不连服务器也能校验方言：类型、字符集、索引与级联删除必须与规划一致。"""
+    from sqlalchemy.dialects import mysql
+    from sqlalchemy.schema import CreateIndex, CreateTable
+
+    from afsim_lg.db.models import Scenario, ScenarioEvent, ScenarioPlatform
+
+    dialect = mysql.dialect()
+    scenario_ddl = str(CreateTable(Scenario.__table__).compile(dialect=dialect))
+    assert "BIGINT UNSIGNED NOT NULL AUTO_INCREMENT" in scenario_ddl
+    assert "DATETIME(3)" in scenario_ddl
+    assert "JSON" in scenario_ddl
+    assert "ENGINE=InnoDB" in scenario_ddl
+    assert "CHARSET=utf8mb4" in scenario_ddl
+    assert "COLLATE utf8mb4_0900_ai_ci" in scenario_ddl
+    assert "uk_run_id UNIQUE (run_id)" in scenario_ddl
+
+    platform_ddl = str(CreateTable(ScenarioPlatform.__table__).compile(dialect=dialect))
+    assert "ON DELETE CASCADE" in platform_ddl
+    event_ddl = str(CreateTable(ScenarioEvent.__table__).compile(dialect=dialect))
+    assert "ON DELETE CASCADE" in event_ddl
+
+    index_names = {index.name for index in Scenario.__table__.indexes}
+    assert {"idx_status_created", "idx_favorite"} <= index_names
+    status_index = next(
+        index for index in Scenario.__table__.indexes if index.name == "idx_status_created"
+    )
+    index_ddl = str(CreateIndex(status_index).compile(dialect=dialect))
+    assert "CREATE INDEX idx_status_created" in index_ddl
+    assert "status" in index_ddl and "created_at" in index_ddl
+
+
 def test_sqlite_schema_is_created(db_url: str):
     """建表可重复执行（幂等），表名与文档一致。"""
     from sqlalchemy import inspect
