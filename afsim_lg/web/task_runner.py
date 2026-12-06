@@ -102,6 +102,13 @@ class TaskState:
                 self.scenario_id = scenario_id
             if stage in {"done", "error"}:
                 self.finished = True
+            # 观察线程每 0.4 秒都会重推同一阶段：状态未变时不重复入队
+            if (
+                self.events
+                and self.events[-1]["stage"] == self.stage
+                and self.events[-1]["message"] == self.message
+            ):
+                return {}
             event = {
                 "task_id": self.task_id,
                 "stage": self.stage,

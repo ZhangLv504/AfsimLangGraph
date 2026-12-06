@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -266,6 +267,33 @@ def test_task_pipeline_with_fake_deploy(client: TestClient, runs_dir: Path, monk
     assert stages[0] == "queued"
     assert stages[-1] == "done"
     assert "parsing" in stages
+
+
+def test_run_watcher_advances_stages_once(tmp_path: Path):
+    """观察线程按产物落地推进阶段，重复轮询不产生重复事件。"""
+    from afsim_lg.web.task_runner import TaskState, _RunWatcher
+
+    state = TaskState(
+        task_id="watch-1", requirement="x", chain="auto", mode="standard", run_id="run-1"
+    )
+    state.push("parsing", "解析")
+    watcher = _RunWatcher(state, tmp_path)
+    watcher.start()
+    try:
+        (tmp_path / "laydown.json").write_text("{}", encoding="utf-8")
+        (tmp_path / "main.txt").write_text("x", encoding="utf-8")
+        (tmp_path / "output").mkdir()
+        (tmp_path / "output" / "events.evt").write_text("x", encoding="utf-8")
+        for _ in range(40):
+            if state.stage == "evaluating":
+                break
+            time.sleep(0.05)
+    finally:
+        watcher.stop()
+
+    assert state.stage == "evaluating"
+    stages = [item["stage"] for item in state.events]
+    assert stages == ["parsing", "rendering", "simulating", "evaluating"]
 
 
 def test_unknown_task_and_missing_scenario(client: TestClient):
