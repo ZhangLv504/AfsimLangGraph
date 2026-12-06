@@ -1,0 +1,299 @@
+"""持久层测试：SQLite 作 MySQL 替身，验证入库口径、检索与幂等同步。
+
+这些用例不连真实 MySQL，也不跑 `mission.exe`：运行目录、`manifest.json` 与
+`events.evt` 全部由夹具合成，保证离线可重复。MySQL 专属的建库语句只在
+`test_mysql_ddl_*` 里做文本级断言，不触网。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from afsim_lg.db import (
+    delete_scenario,
+    dispose_all,
+    event_type_counts,
+    get_scenario,
+    init_schema,
+    list_events,
+    list_platforms,
+    list_scenarios,
+    patch_scenario,
+    payload_from_run,
+    session_scope,
+    sync_runs,
+    upsert_scenario,
+)
+from afsim_lg.db.engine import ensure_database, probe
+
+LAYDOWN = {
+    "schema_version": 2,
+    "scenario": "红方两架战斗机巡逻，蓝方一架预警机警戒",
+    "duration_sec": 120.0,
+    "platforms": [
+        {
+            "name": "red_fighter",
+            "side": "red",
+            "role": "fighter",
+            "model": "j10c",
+            "domain": "air",
+            "count": 2,
+            "spacing_km": 2.0,
+            "wave_count": 2,
+            "wave_interval_sec": 30.0,
+            "equipment": ["radar", "aam"],
+            "weapon_range_km": 80.0,
+            "route": [
+                {"lat": 30.0, "lon": 120.0, "alt_m": 8000.0, "speed_kts": 420.0},
+                {"lat": 30.2, "lon": 120.2, "alt_m": 8000.0},
+            ],
+        },
+        {
+            "name": "blue_awacs",
+            "side": "blue",
+            "role": "awacs",
+            "domain": "air",
+            "model": "e3g",
+            "route": [{"lat": 31.0, "lon": 123.0, "alt_m": 10000.0, "speed_kts": 350.0}],
+            "equipment": ["radar"],
+        },
+        {
+            "name": "blue_sat",
+            "side": "blue",
+            "role": "recon_satellite",
+            "domain": "space",
+            "orbit_alt_km": 550.0,
+            "orbit_incl_deg": 60.0,
+            "route": [{"lat": 20.0, "lon": 110.0, "alt_m": 0.0}],
+        },
+    ],
+    "networks": [
+        {"name": "blue_net", "members": ["blue_awacs"], "kind": "command_chain"}
+    ],
+}
+
+MANIFEST = {
+    "run_id": "laydown-test-1",
+    "requirement": "红方两架战斗机巡逻，蓝方一架预警机警戒；仿真 120 秒",
+    "chain": "laydown",
+    "status": "passed",
+    "attempts": 2,
+    "mission": {"ok": True, "errors": []},
+    "laydown": LAYDOWN,
+    "checks": [
+        {"name": "平台数量", "ok": True, "detail": "要求 4，实际 4"},
+        {"name": "仿真时长", "ok": True, "detail": "120s"},
+        {"name": "交战", "ok": False, "severity": "warning", "detail": "未发生交战"},
+    ],
+}
+
+EVT = """\
+0.00000 PLATFORM_ADDED red_fighter_1 Type: FIGHTER Side: red
+0.00000 PLATFORM_ADDED blue_awacs Type: AWACS Side: blue
+1.50000 SENSOR_TRACK_INITIATED red_fighter_1 blue_awacs Sensor: radar TrackId: 1
+2.00000 WEAPON_FIRED red_fighter_1 blue_awacs AAM Engagement: 7
+2.50000 WEAPON_HIT red_fighter_1 blue_awacs Result: KILLED Engagement: 7
+3.00000 SENSOR_DETECTION_ATTEMPT blue_awacs red_fighter_1 Range: 80.0 km Pd: 0.9 Detected: 1
+"""
+
+
+def make_run(
+    root: Path,
+    name: str = "laydown-test-1",
+    *,
+    requirement: str | None = None,
+    laydown: dict | None = None,
+) -> Path:
+    """合成一个运行目录：manifest + laydown + events.evt。"""
+    run_dir = root / name
+    (run_dir / "output").mkdir(parents=True)
+    content = laydown or LAYDOWN
+    manifest = dict(MANIFEST)
+    manifest["run_id"] = name
+    manifest["laydown"] = content
+    if requirement is not None:
+        manifest["requirement"] = requirement
+    (run_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+    )
+    (run_dir / "laydown.json").write_text(
+        json.dumps(content, ensure_ascii=False), encoding="utf-8"
+    )
+    (run_dir / "main.txt").write_text("platform x WSF_PLATFORM\nend_platform\n", encoding="utf-8")
+    (run_dir / "output" / "events.evt").write_text(EVT, encoding="utf-8")
+    return run_dir
+
+
+@pytest.fixture()
+def db_url(tmp_path: Path) -> str:
+    url = f"sqlite:///{(tmp_path / 'afsim_bs.db').as_posix()}"
+    assert init_schema(url)
+    yield url
+    dispose_all()
+
+
+def test_payload_from_run_expands_instances(tmp_path: Path):
+    """实例按波次展开，落位复用 render 规则。"""
+    run_dir = make_run(tmp_path)
+    payload = payload_from_run(run_dir)
+
+    assert payload is not None
+    assert payload["run_id"] == "laydown-test-1"
+    assert payload["status"] == "passed"
+    assert payload["attempts"] == 2
+    # count=2 + wave_count=2 → 每批 1 架 × 2 批 = 2 实例；另有预警机与卫星
+    assert len(payload["platforms"]) == 3
+    assert payload["platform_count"] == 4
+    fighter = payload["platforms"][0]
+    assert fighter["count"] == 2
+    assert fighter["icon_key"] == "j10"
+    assert fighter["lat"] == pytest.approx(30.0)
+    assert fighter["route_json"]["wave_count"] == 2
+    assert payload["platforms"][2]["orbit_json"]["orbit_alt_km"] == 550.0
+
+
+def test_events_are_normalized_with_positions(tmp_path: Path):
+    """事件按类型归一化，位置取发起方/被命中方的实例坐标。"""
+    payload = payload_from_run(make_run(tmp_path))
+    assert payload is not None
+    types = [item["event_type"] for item in payload["events"]]
+    assert types[0] == "DETECTION"
+    assert "FIRE" in types and "KILL" in types
+    kill = next(item for item in payload["events"] if item["event_type"] == "KILL")
+    # 毁伤事件取受害者坐标（预警机在 31N/123E）
+    assert kill["target"] == "blue_awacs"
+    assert kill["lat"] == pytest.approx(31.0)
+    assert kill["lon"] == pytest.approx(123.0)
+    fire = next(item for item in payload["events"] if item["event_type"] == "FIRE")
+    assert fire["payload_json"]["weapon"] == "AAM"
+    assert fire["side"] == "red"
+
+
+def test_upsert_is_idempotent_and_filters_work(db_url: str, tmp_path: Path):
+    run_dir = make_run(tmp_path)
+    with session_scope(db_url) as session:
+        first = upsert_scenario(session, payload_from_run(run_dir))
+        first_id = first.id
+    with session_scope(db_url) as session:
+        second = upsert_scenario(session, payload_from_run(run_dir))
+        assert second.id == first_id
+        rows, total = list_scenarios(session)
+        assert (len(rows), total) == (1, 1)
+        # 明细整体替换，不产生重复行
+        assert len(list_platforms(session, first_id)) == 3
+        events, event_total = list_events(session, first_id)
+        assert event_total == len(events) == 4
+        assert event_type_counts(session, first_id)["KILL"] == 1
+
+
+def test_query_filters(db_url: str, tmp_path: Path):
+    blue_only = {
+        "schema_version": 2,
+        "scenario": "蓝方一艘驱逐舰在东海巡逻",
+        "duration_sec": 60.0,
+        "platforms": [
+            {
+                "name": "blue_destroyer",
+                "side": "blue",
+                "role": "destroyer",
+                "domain": "surface",
+                "route": [{"lat": 29.0, "lon": 123.0, "alt_m": 0.0, "speed_kts": 28.0}],
+                "equipment": ["radar"],
+            }
+        ],
+    }
+    make_run(tmp_path, "laydown-a")
+    make_run(tmp_path, "laydown-b", requirement="蓝方一艘驱逐舰在东海巡逻", laydown=blue_only)
+    with session_scope(db_url) as session:
+        upsert_scenario(session, payload_from_run(tmp_path / "laydown-a"))
+        upsert_scenario(session, payload_from_run(tmp_path / "laydown-b"))
+
+    with session_scope(db_url) as session:
+        _rows, total = list_scenarios(session, side="blue")
+        assert total == 2  # 两个方案都有蓝方平台
+        rows, total = list_scenarios(session, side="red")
+        assert total == 1  # 只有第一个方案有红方平台
+        assert rows[0].run_id == "laydown-a"
+        _rows, total = list_scenarios(session, side="green")
+        assert total == 0
+
+    with session_scope(db_url) as session:
+        rows, total = list_scenarios(session, keyword="驱逐舰")
+        assert total == 1 and rows[0].run_id == "laydown-b"
+        _rows, total = list_scenarios(session, status="failed")
+        assert total == 0
+
+
+def test_patch_and_delete_cascade(db_url: str, tmp_path: Path):
+    with session_scope(db_url) as session:
+        scenario = upsert_scenario(session, payload_from_run(make_run(tmp_path)))
+        scenario_id = scenario.id
+    with session_scope(db_url) as session:
+        patched = patch_scenario(session, scenario_id, title="东海巡逻", is_favorite=True)
+        assert patched is not None and patched.title == "东海巡逻"
+        _rows, total = list_scenarios(session, favorite_only=True)
+        assert total == 1
+    with session_scope(db_url) as session:
+        assert delete_scenario(session, scenario_id) is not None
+    with session_scope(db_url) as session:
+        assert get_scenario(session, scenario_id) is None
+        assert list_platforms(session, scenario_id) == []
+        assert list_events(session, scenario_id)[1] == 0
+
+
+def test_sync_runs_is_idempotent_and_force_reimports(tmp_path: Path):
+    runs_dir = tmp_path / "runs"
+    make_run(runs_dir, "laydown-sync-1")
+    make_run(runs_dir, "laydown-sync-2")
+    (runs_dir / "not-a-run").mkdir()
+    url = f"sqlite:///{(tmp_path / 'sync.db').as_posix()}"
+    init_schema(url)
+    try:
+        with session_scope(url) as session:
+            stats = sync_runs(session, runs_dir, limit=10)
+            assert stats == {
+                "scanned": 2,
+                "imported": 2,
+                "skipped": 0,
+                "failed": 0,
+                "errors": [],
+            }
+        with session_scope(url) as session:
+            stats = sync_runs(session, runs_dir, limit=10)
+            assert stats["imported"] == 0 and stats["skipped"] == 2
+        with session_scope(url) as session:
+            stats = sync_runs(session, runs_dir, limit=10, force=True)
+            assert stats["imported"] == 2
+            _rows, total = list_scenarios(session)
+            assert total == 2
+    finally:
+        dispose_all()
+
+
+def test_unconfigured_database_degrades_quietly(tmp_path: Path):
+    assert init_schema("") is False
+    assert ensure_database("") is False
+    ok, detail = probe("")
+    assert ok is False and "未配置" in detail
+
+
+def test_sqlite_schema_is_created(db_url: str):
+    """建表可重复执行（幂等），表名与文档一致。"""
+    from sqlalchemy import inspect
+
+    from afsim_lg.db.engine import get_engine
+
+    assert init_schema(db_url)
+    engine = get_engine(db_url)
+    assert engine is not None
+    tables = set(inspect(engine).get_table_names())
+    assert {
+        "scenarios",
+        "scenario_platforms",
+        "scenario_checks",
+        "scenario_events",
+        "scenario_tasks",
+    } <= tables

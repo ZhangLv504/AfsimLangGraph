@@ -1,0 +1,742 @@
+"""方案仓储：把一次运行目录解析成结构化记录，并提供检索/更新/删除。
+
+数据来源固定为文件系统（`manifest.json` + `laydown.json` + `output/*.evt`），
+数据库只是它的索引视图。因此：
+
+- 同一个 `run_id` 反复导入结果一致（幂等 upsert，明细整段替换）；
+- 任何一步解析失败都降级为「该字段留空」，不猜、不编造；
+- 事件条数受 `MAX_EVENTS` 限制，与 `evt.MAX_DETAILS` 的口径一致，避免长时长
+  想定把数据库单次写入撑爆。
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from afsim_lg.afsim.evt import EvtSummary, find_evt, parse_evt
+from afsim_lg.db.models import (
+    Scenario,
+    ScenarioCheck,
+    ScenarioEvent,
+    ScenarioPlatform,
+    ScenarioTask,
+    utcnow,
+)
+from afsim_lg.laydown.schema import Laydown
+from afsim_lg.viz.czml import InstancePlacement, instance_layout
+from afsim_lg.viz.icons import icon_key
+
+# 单方案入库的关键事件上限：与 evt 明细上限同量级，超过按时间截断
+MAX_EVENTS = 5000
+# 通信事件只保留抽样：数据链每帧一条，全量入库既撑库也没有三维价值
+MAX_MESSAGES = 60
+TITLE_LEN = 60
+
+
+# --------------------------------------------------------------------------- #
+# 运行目录 → 记录
+# --------------------------------------------------------------------------- #
+def _read_json(path: Path) -> dict | None:
+    """读 JSON 对象；缺失或损坏返回 None。"""
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _title_of(requirement: str) -> str:
+    """方案标题：需求首个分句，超长截断，保持确定性。"""
+    text = " ".join(requirement.split())
+    if not text:
+        return ""
+    head = text.split("；")[0]
+    return head[:TITLE_LEN]
+
+
+def _attempt_count(value: Any) -> int:
+    """`attempts` 在旧报告里是明细列表，新报告里是整数，两种都要兼容。"""
+    if isinstance(value, list):
+        return len(value)
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    return 0
+
+
+def _mode_of(manifest: dict) -> str:
+    """模式推断：有纯净审计字段即 pure，行为兜底标记即 legacy。"""
+    if manifest.get("purity"):
+        return "pure"
+    behavior = manifest.get("behavior") or {}
+    if isinstance(behavior, dict) and behavior.get("legacy"):
+        return "legacy"
+    return "standard"
+
+
+def _duration_of(manifest: dict, laydown: dict | None) -> float:
+    """仿真时长：优先部署态，其次契约，最后 0。"""
+    if laydown and isinstance(laydown.get("duration_sec"), (int, float)):
+        return float(laydown["duration_sec"])
+    contract = manifest.get("contract") or {}
+    if isinstance(contract.get("duration_sec"), (int, float)):
+        return float(contract["duration_sec"])
+    return 0.0
+
+
+def _platform_rows(
+    laydown: Laydown,
+) -> tuple[list[dict], dict[str, dict]]:
+    """把部署态展开成平台明细行与「实例名 → 位置」索引。
+
+    多实例偏移规则直接复用 `viz.czml.instance_layout`（其内部再复用
+    `build_ir.common`）：三维展示、数据库索引与 `main.txt` 里的实际位置
+    必须是同一份事实，任何一层都不允许自行猜测偏移。
+
+    Returns:
+        (平台行列表, 实例名到 {side, lat, lon, alt_m, platform} 的索引)。
+    """
+    rows: list[dict] = []
+    index: dict[str, dict] = {}
+    by_platform: dict[str, list[InstancePlacement]] = {}
+    for placement in instance_layout(laydown).values():
+        by_platform.setdefault(placement.platform, []).append(placement)
+        index[placement.name] = {
+            "platform": placement.platform,
+            "side": placement.side,
+            "lat": placement.lat,
+            "lon": placement.lon,
+            "alt_m": placement.alt_m,
+        }
+    for platform in laydown.platforms:
+        placements = by_platform.get(platform.name) or []
+        route = list(placements[0].route) if placements else list(platform.route)
+        dumped = platform.model_dump()
+        rows.append(
+            {
+                "name": platform.name,
+                "side": platform.side,
+                "domain": platform.domain,
+                "role": platform.role or "",
+                "model": platform.model or "",
+                "asset_key": platform.asset_key or "",
+                "icon_key": icon_key(dumped),
+                "count": len(placements),
+                "lat": placements[0].lat if placements else None,
+                "lon": placements[0].lon if placements else None,
+                "alt_m": placements[0].alt_m if placements else None,
+                "heading_deg": platform.heading_deg,
+                "equipment_json": dumped.get("equipment") or [],
+                "route_json": {
+                    "waypoints": [
+                        {
+                            "lat": point.lat,
+                            "lon": point.lon,
+                            "alt_m": point.alt_m,
+                            "speed_kts": point.speed_kts,
+                        }
+                        for point in route
+                    ],
+                    "wave_count": platform.wave_count,
+                    "wave_start_sec": platform.wave_start_sec,
+                    "wave_interval_sec": platform.wave_interval_sec,
+                    "spacing_km": platform.spacing_km,
+                    "spacing_bearing_deg": platform.spacing_bearing_deg,
+                },
+                "orbit_json": (
+                    {
+                        "orbit_alt_km": platform.orbit_alt_km,
+                        "orbit_incl_deg": platform.orbit_incl_deg,
+                        "orbit_ecc": platform.orbit_ecc,
+                        "orbit_apo_alt_km": platform.orbit_apo_alt_km,
+                        "orbit_tle": list(platform.orbit_tle),
+                        "orbit_burn_sec": platform.orbit_burn_sec,
+                        "orbit_burn_dv_mps": platform.orbit_burn_dv_mps,
+                    }
+                    if platform.domain == "space"
+                    else None
+                ),
+            }
+        )
+    return rows, index
+
+
+def _event_rows(
+    summary: EvtSummary,
+    index: dict[str, dict],
+) -> list[dict]:
+    """把 evt 摘要压成关键态势事件。
+
+    只保留对三维回放有意义的事件类型：探测、发射、命中、脱靶、毁伤、干扰、
+    通信与 BM 分配。位置取发起方（命中/毁伤取被命中方）的实例坐标；实例
+    不存在时留空，不按平台名猜坐标。
+    """
+    rows: list[dict] = []
+
+    def side_of(name: str) -> str:
+        entry = index.get(name)
+        if entry:
+            return str(entry.get("side") or "")
+        return str(summary.platform_sides.get(name) or "").lower()
+
+    def place(name: str) -> dict:
+        entry = index.get(name) or {}
+        return {
+            "lat": entry.get("lat"),
+            "lon": entry.get("lon"),
+            "alt_m": entry.get("alt_m"),
+        }
+
+    def add(
+        time_sec: float,
+        event_type: str,
+        actor: str,
+        target: str,
+        *,
+        at: str | None = None,
+        payload: dict | None = None,
+    ) -> None:
+        location = place(at or actor)
+        rows.append(
+            {
+                "sim_time_sec": float(time_sec),
+                "event_type": event_type,
+                "actor": actor or "",
+                "target": target or "",
+                "side": side_of(actor),
+                "lat": location["lat"],
+                "lon": location["lon"],
+                "alt_m": location["alt_m"],
+                "payload_json": payload or {},
+            }
+        )
+
+    for item in summary.detections:
+        add(item["time"], "DETECTION", item.get("actor", ""), item.get("target", ""),
+            payload={"sensor": item.get("sensor", "")})
+    for item in summary.fires:
+        add(item["time"], "FIRE", item.get("actor", ""), item.get("target", ""),
+            payload={"weapon": item.get("weapon", ""),
+                     "engagement": item.get("engagement")})
+    for item in summary.hits:
+        add(item["time"], "HIT", item.get("actor", ""), item.get("target", ""),
+            at=item.get("target", ""),
+            payload={"result": item.get("result", ""),
+                     "miss_distance_m": item.get("miss_distance_m")})
+    for item in summary.misses:
+        add(item["time"], "MISS", item.get("actor", ""), item.get("target", ""),
+            at=item.get("target", ""),
+            payload={"result": item.get("result", ""),
+                     "miss_distance_m": item.get("miss_distance_m")})
+    for item in summary.kills:
+        add(item["time"], "KILL", item.get("killer", ""), item.get("victim", ""),
+            at=item.get("victim", ""))
+    for item in summary.jammings:
+        add(item["time"], "JAMMING", item.get("jammer", ""), item.get("victim", ""),
+            payload={"js_db": item.get("js_db"), "range_km": item.get("range_km")})
+    messages = [item for item in summary.messages if item.get("direction") == "tx"]
+    for item in messages[:MAX_MESSAGES]:
+        # 收发两端各一条记录会把事件量翻倍，只留发射端；条数另有上限
+        add(item["time"], "MESSAGE", item.get("actor", ""), "",
+            payload={"system": item.get("system", ""), "type": item.get("type", ""),
+                     "track_id": item.get("track_id", "")})
+    for item in summary.bm_assignments:
+        add(item["time"], "BM_ASSIGNMENT", item.get("assigning", ""),
+            item.get("target", ""),
+            payload={"assigned": item.get("assigned", ""),
+                     "weapon_type": item.get("weapon_type", ""),
+                     "track_id": item.get("track_id", "")})
+
+    rows.sort(key=lambda row: row["sim_time_sec"])
+    return rows[:MAX_EVENTS]
+
+
+def payload_from_run(
+    run_dir: str | Path,
+    *,
+    mode: str | None = None,
+    tags: str = "",
+) -> dict | None:
+    """把一次运行目录解析为可入库的记录。
+
+    Args:
+        run_dir: `workspace/runs/<run_id>/` 目录。
+        mode: 覆盖模式推断（任务提交时已知是 pure/standard）。
+        tags: 初始标签。
+
+    Returns:
+        记录字典；缺 `manifest.json` 或部署态损坏时返回 None。
+    """
+    root = Path(run_dir)
+    manifest = _read_json(root / "manifest.json")
+    if manifest is None:
+        return None
+    laydown_payload = _read_json(root / "laydown.json") or manifest.get("laydown")
+    laydown: Laydown | None = None
+    if isinstance(laydown_payload, dict):
+        try:
+            laydown = Laydown.model_validate(laydown_payload)
+        except ValueError:
+            laydown = None
+
+    platforms: list[dict] = []
+    index: dict[str, dict] = {}
+    if laydown is not None:
+        platforms, index = _platform_rows(laydown)
+
+    checks = [
+        {
+            "name": str(item.get("name") or ""),
+            "ok": bool(item.get("ok")),
+            "severity": str(item.get("severity") or "error"),
+            "detail": str(item.get("detail") or ""),
+        }
+        for item in manifest.get("checks") or []
+        if isinstance(item, dict)
+    ]
+
+    events: list[dict] = []
+    evt_path = find_evt(root)
+    if evt_path is not None:
+        try:
+            events = _event_rows(parse_evt(evt_path), index)
+        except OSError:
+            events = []
+
+    requirement = str(manifest.get("requirement") or "")
+    mission = manifest.get("mission") or {}
+    return {
+        "run_id": str(manifest.get("run_id") or root.name),
+        "title": _title_of(requirement) or root.name,
+        "requirement_text": requirement,
+        "chain": str(manifest.get("chain") or "laydown"),
+        "mode": mode or _mode_of(manifest),
+        "status": str(manifest.get("status") or "running"),
+        "duration_sec": _duration_of(manifest, laydown_payload),
+        "attempts": _attempt_count(manifest.get("attempts")),
+        "mission_ok": bool(mission.get("ok")),
+        "platform_count": sum(item["count"] for item in platforms),
+        "run_dir": str(root),
+        "laydown_json": laydown_payload if isinstance(laydown_payload, dict) else None,
+        "manifest_json": manifest,
+        "tags": tags,
+        "platforms": platforms,
+        "checks": checks,
+        "events": events,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 写入
+# --------------------------------------------------------------------------- #
+def _replace_children(session: Session, scenario: Scenario, payload: dict) -> None:
+    """整体替换明细表：幂等重导不需要做逐行 diff。"""
+    for model in (ScenarioPlatform, ScenarioCheck, ScenarioEvent):
+        session.execute(delete(model).where(model.scenario_id == scenario.id))
+    session.add_all(
+        ScenarioPlatform(scenario_id=scenario.id, **item)
+        for item in payload.get("platforms") or []
+    )
+    session.add_all(
+        ScenarioCheck(scenario_id=scenario.id, **item)
+        for item in payload.get("checks") or []
+    )
+    session.add_all(
+        ScenarioEvent(scenario_id=scenario.id, **item)
+        for item in payload.get("events") or []
+    )
+
+
+def upsert_scenario(
+    session: Session,
+    payload: dict,
+    *,
+    touch_updated_at: bool = True,
+) -> Scenario:
+    """按 `run_id` 幂等写入方案与其明细。
+
+    Args:
+        session: 数据库会话（由调用方负责提交）。
+        payload: `payload_from_run` 的结果，允许额外字段被忽略。
+        touch_updated_at: 是否刷新 `updated_at`；同步时用于判断「是否已导入」。
+
+    Returns:
+        已持久化的方案对象。
+    """
+    run_id = str(payload["run_id"])
+    scenario = session.execute(
+        select(Scenario).where(Scenario.run_id == run_id)
+    ).scalar_one_or_none()
+    if scenario is None:
+        scenario = Scenario(run_id=run_id)
+        session.add(scenario)
+        session.flush()
+    for field in (
+        "title",
+        "requirement_text",
+        "chain",
+        "mode",
+        "status",
+        "duration_sec",
+        "attempts",
+        "mission_ok",
+        "platform_count",
+        "run_dir",
+        "laydown_json",
+        "manifest_json",
+        "tags",
+    ):
+        if field in payload and payload[field] is not None:
+            setattr(scenario, field, payload[field])
+    if touch_updated_at:
+        scenario.updated_at = utcnow()
+    session.flush()
+    _replace_children(session, scenario, payload)
+    session.flush()
+    return scenario
+
+
+def import_run(
+    session: Session,
+    run_dir: str | Path,
+    *,
+    mode: str | None = None,
+    tags: str = "",
+) -> Scenario | None:
+    """解析并导入单个运行目录；不可解析时返回 None。"""
+    payload = payload_from_run(run_dir, mode=mode, tags=tags)
+    if payload is None:
+        return None
+    return upsert_scenario(session, payload)
+
+
+def save_task(
+    session: Session,
+    task_id: str,
+    *,
+    stage: str = "queued",
+    progress: int = 0,
+    message: str = "",
+    scenario_id: int | None = None,
+    error_message: str | None = None,
+) -> ScenarioTask:
+    """写入或更新异步任务行（按 `task_id` 幂等）。"""
+    task = session.execute(
+        select(ScenarioTask).where(ScenarioTask.task_id == task_id)
+    ).scalar_one_or_none()
+    if task is None:
+        task = ScenarioTask(task_id=task_id, stage=stage, progress=progress)
+        task.started_at = utcnow() if stage != "queued" else None
+        session.add(task)
+    task.stage = stage
+    task.progress = max(0, min(100, int(progress)))
+    task.message = message[:512]
+    if scenario_id is not None:
+        task.scenario_id = scenario_id
+    if error_message is not None:
+        task.error_message = error_message[:4000]
+    if stage in {"done", "error"}:
+        task.finished_at = utcnow()
+    session.flush()
+    return task
+
+
+# --------------------------------------------------------------------------- #
+# 查询
+# --------------------------------------------------------------------------- #
+def _filters(
+    *,
+    status: str | None,
+    chain: str | None,
+    side: str | None,
+    keyword: str | None,
+    favorite_only: bool,
+) -> list:
+    conditions = []
+    if status:
+        conditions.append(Scenario.status == status)
+    if chain:
+        conditions.append(Scenario.chain == chain)
+    if favorite_only:
+        conditions.append(Scenario.is_favorite.is_(True))
+    if keyword:
+        pattern = f"%{keyword.strip()}%"
+        conditions.append(
+            Scenario.title.like(pattern)
+            | Scenario.requirement_text.like(pattern)
+            | Scenario.run_id.like(pattern)
+            | Scenario.tags.like(pattern)
+        )
+    if side:
+        # 阵营是平台级属性：存在该阵营平台的方案才算命中
+        conditions.append(
+            select(ScenarioPlatform.id)
+            .where(
+                ScenarioPlatform.scenario_id == Scenario.id,
+                ScenarioPlatform.side == side,
+            )
+            .exists()
+        )
+    return conditions
+
+
+def list_scenarios(
+    session: Session,
+    *,
+    status: str | None = None,
+    chain: str | None = None,
+    side: str | None = None,
+    keyword: str | None = None,
+    favorite_only: bool = False,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[Sequence[Scenario], int]:
+    """分页检索方案，按创建时间倒序。
+
+    Returns:
+        (当前页方案列表, 符合条件的总数)。
+    """
+    conditions = _filters(
+        status=status,
+        chain=chain,
+        side=side,
+        keyword=keyword,
+        favorite_only=favorite_only,
+    )
+    total = session.execute(
+        select(func.count(Scenario.id)).where(*conditions)
+    ).scalar_one()
+    rows = (
+        session.execute(
+            select(Scenario)
+            .where(*conditions)
+            .order_by(Scenario.created_at.desc(), Scenario.id.desc())
+            .limit(max(1, min(200, limit)))
+            .offset(max(0, offset))
+        )
+        .scalars()
+        .all()
+    )
+    return rows, int(total)
+
+
+def get_scenario(
+    session: Session,
+    scenario_id: int | None = None,
+    *,
+    run_id: str | None = None,
+) -> Scenario | None:
+    """按主键或 `run_id` 取方案。"""
+    if scenario_id is not None:
+        return session.get(Scenario, scenario_id)
+    if run_id:
+        return session.execute(
+            select(Scenario).where(Scenario.run_id == run_id)
+        ).scalar_one_or_none()
+    return None
+
+
+def patch_scenario(
+    session: Session,
+    scenario_id: int,
+    *,
+    title: str | None = None,
+    is_favorite: bool | None = None,
+    tags: str | None = None,
+) -> Scenario | None:
+    """更新标题、收藏与标签；未提供的字段保持原值。"""
+    scenario = session.get(Scenario, scenario_id)
+    if scenario is None:
+        return None
+    if title is not None:
+        scenario.title = title[:200]
+    if is_favorite is not None:
+        scenario.is_favorite = bool(is_favorite)
+    if tags is not None:
+        scenario.tags = tags[:255]
+    scenario.updated_at = utcnow()
+    session.flush()
+    return scenario
+
+
+def delete_scenario(session: Session, scenario_id: int) -> Scenario | None:
+    """删除方案记录（明细随外键级联删除）；磁盘产物由调用方决定是否清理。"""
+    scenario = session.get(Scenario, scenario_id)
+    if scenario is None:
+        return None
+    session.delete(scenario)
+    session.flush()
+    return scenario
+
+
+def list_platforms(session: Session, scenario_id: int) -> list[ScenarioPlatform]:
+    """方案的平台明细，按声明顺序（插入主键）返回。"""
+    return list(
+        session.execute(
+            select(ScenarioPlatform)
+            .where(ScenarioPlatform.scenario_id == scenario_id)
+            .order_by(ScenarioPlatform.id)
+        )
+        .scalars()
+        .all()
+    )
+
+
+def list_checks(session: Session, scenario_id: int) -> list[ScenarioCheck]:
+    """方案的检查项，按插入顺序返回。"""
+    return list(
+        session.execute(
+            select(ScenarioCheck)
+            .where(ScenarioCheck.scenario_id == scenario_id)
+            .order_by(ScenarioCheck.id)
+        )
+        .scalars()
+        .all()
+    )
+
+
+def list_events(
+    session: Session,
+    scenario_id: int,
+    *,
+    event_type: str | None = None,
+    min_time: float | None = None,
+    max_time: float | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> tuple[list[ScenarioEvent], int]:
+    """按类型与时间窗分页取事件。"""
+    conditions = [ScenarioEvent.scenario_id == scenario_id]
+    if event_type:
+        conditions.append(ScenarioEvent.event_type == event_type)
+    if min_time is not None:
+        conditions.append(ScenarioEvent.sim_time_sec >= min_time)
+    if max_time is not None:
+        conditions.append(ScenarioEvent.sim_time_sec <= max_time)
+    total = session.execute(
+        select(func.count(ScenarioEvent.id)).where(*conditions)
+    ).scalar_one()
+    rows = list(
+        session.execute(
+            select(ScenarioEvent)
+            .where(*conditions)
+            .order_by(ScenarioEvent.sim_time_sec, ScenarioEvent.id)
+            .limit(max(1, min(2000, limit)))
+            .offset(max(0, offset))
+        )
+        .scalars()
+        .all()
+    )
+    return rows, int(total)
+
+
+def event_type_counts(session: Session, scenario_id: int) -> dict[str, int]:
+    """事件类型分布，供时间轴图例统计。"""
+    rows = session.execute(
+        select(ScenarioEvent.event_type, func.count(ScenarioEvent.id))
+        .where(ScenarioEvent.scenario_id == scenario_id)
+        .group_by(ScenarioEvent.event_type)
+    ).all()
+    return {str(name): int(count) for name, count in rows}
+
+
+# --------------------------------------------------------------------------- #
+# 序列化
+# --------------------------------------------------------------------------- #
+def _iso(value) -> str | None:
+    return value.isoformat(timespec="seconds") if value is not None else None
+
+
+def scenario_summary(scenario: Scenario) -> dict:
+    """列表行：不展开 JSON 快照，避免响应体膨胀。"""
+    return {
+        "id": scenario.id,
+        "run_id": scenario.run_id,
+        "title": scenario.title,
+        "chain": scenario.chain,
+        "mode": scenario.mode,
+        "status": scenario.status,
+        "duration_sec": scenario.duration_sec,
+        "platform_count": scenario.platform_count,
+        "mission_ok": scenario.mission_ok,
+        "is_favorite": scenario.is_favorite,
+        "tags": [item for item in scenario.tags.split(",") if item],
+        "created_at": _iso(scenario.created_at),
+        "updated_at": _iso(scenario.updated_at),
+    }
+
+
+def scenario_detail(
+    scenario: Scenario,
+    platforms: Iterable[ScenarioPlatform] = (),
+    checks: Iterable[ScenarioCheck] = (),
+    event_counts: dict[str, int] | None = None,
+) -> dict:
+    """详情：摘要 + 平台 + 检查项 + 完整 manifest 快照（供右侧面板复用 GUI 口径）。"""
+    data = scenario_summary(scenario)
+    data.update(
+        {
+            "requirement_text": scenario.requirement_text,
+            "run_dir": scenario.run_dir,
+            "attempts": scenario.attempts,
+            "laydown": scenario.laydown_json,
+            "manifest": scenario.manifest_json,
+            "platforms": [platform_row(item) for item in platforms],
+            "checks": [check_row(item) for item in checks],
+            "event_counts": event_counts or {},
+        }
+    )
+    return data
+
+
+def platform_row(item: ScenarioPlatform) -> dict:
+    return {
+        "name": item.name,
+        "side": item.side,
+        "domain": item.domain,
+        "role": item.role,
+        "model": item.model,
+        "asset_key": item.asset_key,
+        "icon_key": item.icon_key,
+        "count": item.count,
+        "lat": item.lat,
+        "lon": item.lon,
+        "alt_m": item.alt_m,
+        "heading_deg": item.heading_deg,
+        "equipment": item.equipment_json or [],
+        "route": item.route_json or {},
+        "orbit": item.orbit_json,
+    }
+
+
+def check_row(item: ScenarioCheck) -> dict:
+    return {
+        "name": item.name,
+        "ok": item.ok,
+        "severity": item.severity,
+        "detail": item.detail or "",
+    }
+
+
+def event_row(item: ScenarioEvent) -> dict:
+    return {
+        "id": item.id,
+        "sim_time_sec": item.sim_time_sec,
+        "event_type": item.event_type,
+        "actor": item.actor,
+        "target": item.target,
+        "side": item.side,
+        "lat": item.lat,
+        "lon": item.lon,
+        "alt_m": item.alt_m,
+        "payload": item.payload_json or {},
+    }

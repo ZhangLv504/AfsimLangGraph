@@ -33,6 +33,16 @@
 
 其它子命令（共 11 个）：`laydown` / `blueprint` / `regress` / `validate` / `index` / `search` / `probe-missile` / `asset` / `asset-batch`。`index` / `search` 支持 `--backend fts|chroma`（默认 FTS5 + NumPy，Chroma 为显式回退）。
 
+B/S 工作台（可选扩展层，需 `pip install -e .[web]`）：
+
+```bash
+.venv/Scripts/python.exe -m afsim_lg.web.server --port 8000   # 已装包时为 afsim-lg-web
+```
+
+数据库未配置时服务仍可启动：方案检索类接口返回 503，`/api/health` 如实标注；
+DSN 走 `AFSIM_DB_URL` 或本地 `code/db-config.json`（不入库），前端产物由
+`web/dist/` 静态托管。规划与接口清单见 `Doc/BS架构与Cesium三维可视化规划.md`。
+
 ## 2. 文档三档
 
 ### 2.1 权威（动手前必须看，冲突时以它为准）
@@ -88,6 +98,7 @@
 | 改验收口径 | `afsim_lg/acceptance/` 与 `laydown/build.py` 的检查函数 |
 | 改行为编译 | `afsim_lg/laydown/behavior_compiler.py` |
 | 新增机型 | `afsim_lg/assets/curated_overlay.json` 的 `models[]`，再跑 `scripts/compile_catalog.py --check` |
+| 改 B/S 接口 / CZML | `afsim_lg/web/`（路由与任务）、`afsim_lg/db/`（持久层）、`afsim_lg/viz/`（CZML 与军标） |
 | 起新 slice | `Doc/阶段47-架构演进路线（交接版）.md` §3 路线 + §6 进度登记 |
 | 查「某能力为什么这样实现」 | 先查 `遗留问题.md`，再按阶段号查 `Doc/历史/阶段N-*.md` |
 

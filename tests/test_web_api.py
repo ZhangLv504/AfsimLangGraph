@@ -1,0 +1,286 @@
+"""B/S 后端接口测试：FastAPI TestClient + SQLite 替身，不触发真实生成链路。
+
+覆盖三块契约：
+1. 元数据与健康检查（不依赖数据库也能响应）；
+2. 方案检索、详情、CZML、事件、产物白名单与编辑/删除；
+3. 任务流：提交 → 阶段事件 → 入库 → 可加载三维（用假 `_deploy` 替换 LLM）。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi", reason="未安装 web 依赖（可选组 web）")
+pytest.importorskip("sqlalchemy", reason="未安装 sqlalchemy（可选组 web）")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from afsim_lg.db import dispose_all  # noqa: E402
+from afsim_lg.web.app import create_app  # noqa: E402
+from afsim_lg.web.task_runner import TaskRegistry  # noqa: E402
+
+LAYDOWN = {
+    "schema_version": 2,
+    "scenario": "红方两架战斗机巡逻，蓝方一架预警机警戒",
+    "duration_sec": 120.0,
+    "platforms": [
+        {
+            "name": "red_fighter",
+            "side": "red",
+            "role": "fighter",
+            "model": "j10c",
+            "domain": "air",
+            "count": 2,
+            "equipment": ["radar", "aam"],
+            "weapon_range_km": 80.0,
+            "route": [
+                {"lat": 30.0, "lon": 120.0, "alt_m": 8000.0, "speed_kts": 420.0},
+                {"lat": 30.2, "lon": 120.0, "alt_m": 8000.0},
+            ],
+        },
+        {
+            "name": "blue_awacs",
+            "side": "blue",
+            "role": "awacs",
+            "domain": "air",
+            "route": [{"lat": 31.0, "lon": 123.0, "alt_m": 10000.0, "speed_kts": 350.0}],
+            "equipment": ["radar"],
+        },
+    ],
+}
+
+EVT = (
+    "0.0 PLATFORM_ADDED red_fighter_1 Type: FIGHTER Side: red\n"
+    "1.0 SENSOR_TRACK_INITIATED red_fighter_1 blue_awacs Sensor: radar\n"
+    "2.0 WEAPON_FIRED red_fighter_1 blue_awacs AAM Engagement: 1\n"
+    "3.0 WEAPON_HIT red_fighter_1 blue_awacs Result: KILLED Engagement: 1\n"
+)
+
+
+def write_run(root: Path, run_id: str, requirement: str = "红方两架战斗机巡逻") -> Path:
+    """写一个可被导入的最小运行目录。"""
+    run_dir = root / run_id
+    (run_dir / "output").mkdir(parents=True)
+    manifest = {
+        "run_id": run_id,
+        "requirement": requirement,
+        "chain": "laydown",
+        "status": "passed",
+        "attempts": 1,
+        "mission": {"ok": True},
+        "laydown": LAYDOWN,
+        "checks": [{"name": "平台数量", "ok": True, "detail": "3"}],
+    }
+    (run_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+    )
+    (run_dir / "laydown.json").write_text(
+        json.dumps(LAYDOWN, ensure_ascii=False), encoding="utf-8"
+    )
+    (run_dir / "main.txt").write_text("platform x WSF_PLATFORM\nend_platform\n", encoding="utf-8")
+    (run_dir / "output" / "events.evt").write_text(EVT, encoding="utf-8")
+    return run_dir
+
+
+@pytest.fixture()
+def runs_dir(tmp_path: Path) -> Path:
+    root = tmp_path / "runs"
+    write_run(root, "laydown-api-1")
+    write_run(root, "laydown-api-2", requirement="蓝方预警机在东海警戒")
+    return root
+
+
+@pytest.fixture()
+def client(tmp_path: Path, runs_dir: Path):
+    app = create_app(
+        db_url=f"sqlite:///{(tmp_path / 'api.db').as_posix()}",
+        runs_dir=runs_dir,
+        max_workers=1,
+    )
+    with TestClient(app) as test_client:
+        yield test_client
+    dispose_all()
+
+
+def test_health_and_metadata(client: TestClient):
+    health = client.get("/api/health").json()
+    assert health["status"] in {"ok", "degraded"}
+    assert health["checks"]["database"]["ok"] is True
+    assert "mission" in health["checks"]
+
+    cesium = client.get("/api/config/cesium").json()
+    assert cesium["epoch"] == "2026-01-01T00:00:00Z"
+    assert cesium["camera"]["lon"] == 120.0
+    assert {item["key"] for item in cesium["layers"]} >= {"platforms", "events"}
+
+    meta = client.get("/api/catalog/meta").json()
+    assert {item["key"] for item in meta["chains"]} == {"auto", "laydown", "blueprint"}
+    assert meta["counts"]["roles"] > 0
+    assert "fighter" in meta["icon_categories"]
+    assert meta["side_colors"]["red"] == "#ef4444"
+
+
+def test_sync_list_detail_and_czml(client: TestClient):
+    synced = client.post("/api/scenarios/sync-workspace", json={"limit": 10}).json()
+    assert synced["imported"] == 2 and synced["failed"] == 0
+
+    listing = client.get("/api/scenarios", params={"limit": 10}).json()
+    assert listing["total"] == 2
+    scenario_id = listing["items"][0]["id"]
+
+    detail = client.get(f"/api/scenarios/{scenario_id}").json()
+    assert detail["run_id"].startswith("laydown-api-")
+    assert len(detail["platforms"]) == 2
+    assert detail["platforms"][0]["icon_key"] == "j10"
+    assert detail["event_counts"]["KILL"] == 1
+    assert detail["manifest"]["status"] == "passed"
+
+    czml = client.get(f"/api/scenarios/{scenario_id}/czml").json()
+    assert czml[0]["id"] == "document"
+    assert any(item["id"] == "plat-red_fighter_1" for item in czml)
+    assert any(item["id"].startswith("evt-") for item in czml)
+
+    plain = client.get(
+        f"/api/scenarios/{scenario_id}/czml", params={"include_events": "false"}
+    ).json()
+    assert not any(item["id"].startswith("evt-") for item in plain)
+
+
+def test_events_pagination_and_filters(client: TestClient):
+    client.post("/api/scenarios/sync-workspace", json={"limit": 10})
+    scenario_id = client.get("/api/scenarios").json()["items"][0]["id"]
+
+    # 事件：DETECTION / FIRE / HIT / KILL 四条
+    page = client.get(
+        f"/api/scenarios/{scenario_id}/events", params={"limit": 2}
+    ).json()
+    assert page["total"] == 4 and len(page["items"]) == 2
+    assert page["items"][0]["sim_time_sec"] <= page["items"][1]["sim_time_sec"]
+
+    kills = client.get(
+        f"/api/scenarios/{scenario_id}/events", params={"event_type": "KILL"}
+    ).json()
+    assert kills["total"] == 1
+    assert kills["items"][0]["target"] == "blue_awacs"
+
+
+def test_artifacts_whitelist(client: TestClient):
+    client.post("/api/scenarios/sync-workspace", json={"limit": 10})
+    scenario_id = client.get("/api/scenarios").json()["items"][0]["id"]
+
+    listing = client.get(f"/api/scenarios/{scenario_id}/artifacts").json()
+    names = {item["name"] for item in listing}
+    assert {"main.txt", "laydown.json", "manifest.json"} <= names
+
+    content = client.get(f"/api/scenarios/{scenario_id}/artifacts/main.txt")
+    assert content.status_code == 200
+    assert "WSF_PLATFORM" in content.text
+
+    blocked = client.get(f"/api/scenarios/{scenario_id}/artifacts/.env")
+    assert blocked.status_code == 403
+    traversal = client.get(f"/api/scenarios/{scenario_id}/artifacts/..%2Fsecret.txt")
+    assert traversal.status_code in {403, 404}
+
+
+def test_patch_and_delete(client: TestClient):
+    client.post("/api/scenarios/sync-workspace", json={"limit": 10})
+    scenario_id = client.get("/api/scenarios").json()["items"][0]["id"]
+
+    patched = client.patch(
+        f"/api/scenarios/{scenario_id}",
+        json={"title": "东海巡逻", "is_favorite": True, "tags": "空战,演示"},
+    ).json()
+    assert patched["title"] == "东海巡逻"
+    assert patched["is_favorite"] is True
+    assert patched["tags"] == ["空战", "演示"]
+
+    favorites = client.get("/api/scenarios", params={"favorite_only": True}).json()
+    assert favorites["total"] == 1
+
+    assert client.delete(f"/api/scenarios/{scenario_id}").json()["deleted"] is True
+    assert client.get(f"/api/scenarios/{scenario_id}").status_code == 404
+
+
+def test_generate_rejects_bad_payload(client: TestClient):
+    assert client.post("/api/scenarios/generate", json={"requirement": ""}).status_code == 422
+    assert (
+        client.post(
+            "/api/scenarios/generate",
+            json={"requirement": "红方一架战斗机", "chain": "asset"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/scenarios/generate",
+            json={"requirement": "红方一架战斗机", "unknown": 1},
+        ).status_code
+        == 422
+    )
+
+
+def test_task_pipeline_with_fake_deploy(client: TestClient, runs_dir: Path, monkeypatch):
+    """用假 `_deploy` 走通：提交 → 阶段事件 → 入库 → CZML 可加载。"""
+
+    def fake_deploy(self, request, run_id):  # noqa: ANN001 - 替换实例方法
+        run_dir = write_run(self.runs_dir, run_id, requirement=request.requirement)
+        report = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        report["run_dir"] = str(run_dir)
+        return report
+
+    monkeypatch.setattr(TaskRegistry, "_deploy", fake_deploy)
+
+    created = client.post(
+        "/api/scenarios/generate",
+        json={"requirement": "红方两架战斗机巡逻，蓝方一架预警机警戒", "chain": "auto"},
+    ).json()
+    assert created["stage"] == "queued"
+    task_id = created["task_id"]
+    assert created["run_id"].startswith("laydown-")
+
+    for _ in range(100):
+        snapshot = client.get(f"/api/tasks/{task_id}").json()
+        if snapshot["finished"]:
+            break
+    assert snapshot["stage"] == "done", snapshot
+    assert snapshot["progress"] == 100
+    assert snapshot["db_saved"] is True
+    assert snapshot["scenario_id"] is not None
+
+    czml = client.get(f"/api/scenarios/{snapshot['scenario_id']}/czml").json()
+    assert any(item["id"] == "plat-red_fighter_1" for item in czml)
+
+    # SSE：结束后仍可重放全部事件并关闭连接
+    with client.stream("GET", f"/api/tasks/{task_id}/stream") as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        payloads = [
+            line[len("data: "):]
+            for line in response.iter_lines()
+            if line.startswith("data: ")
+        ]
+    stages = [json.loads(item)["stage"] for item in payloads]
+    assert stages[0] == "queued"
+    assert stages[-1] == "done"
+    assert "parsing" in stages
+
+
+def test_unknown_task_and_missing_scenario(client: TestClient):
+    assert client.get("/api/tasks/not-exist").status_code == 404
+    assert client.get("/api/tasks/not-exist/stream").status_code == 404
+    assert client.get("/api/scenarios/9999").status_code == 404
+
+
+def test_database_unavailable_returns_503(tmp_path: Path, runs_dir: Path):
+    app = create_app(db_url="", runs_dir=runs_dir)
+    with TestClient(app) as test_client:
+        response = test_client.get("/api/scenarios")
+        assert response.status_code == 503
+        # 元数据与 Cesium 配置不依赖数据库
+        assert test_client.get("/api/catalog/meta").status_code == 200
+        health = test_client.get("/api/health").json()
+        assert health["checks"]["database"]["ok"] is False
+    dispose_all()

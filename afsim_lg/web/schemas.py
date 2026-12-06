@@ -1,0 +1,232 @@
+"""B/S 后端的请求/响应模型（Pydantic v2）。
+
+字段与前端 `web/src/types/` 一一对应；响应模型只描述**对外契约**，不复制
+数据库列：`manifest` / `laydown` 这类快照原样透传，保持与 GUI 同一口径。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Chain = Literal["auto", "laydown", "blueprint"]
+Mode = Literal["standard", "pure", "legacy"]
+
+
+class GenerateRequest(BaseModel):
+    """提交一条自然语言想定。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requirement: str = Field(min_length=1, max_length=4000, description="自然语言需求")
+    chain: Chain = Field(default="auto", description="生成链路")
+    mode: Mode = Field(default="standard", description="standard/pure/legacy")
+    customer_override: str | None = Field(
+        default=None, description="客户组件覆盖表（仅 blueprint 链路，相对工程根或绝对路径）"
+    )
+
+
+class TaskCreated(BaseModel):
+    """任务入队回执。"""
+
+    task_id: str
+    run_id: str
+    stage: str = "queued"
+
+
+class TaskEvent(BaseModel):
+    """SSE / 轮询共用的事件载荷。"""
+
+    task_id: str
+    stage: str
+    progress: int
+    message: str = ""
+    run_id: str | None = None
+    scenario_id: int | None = None
+    error: str | None = None
+    timestamp: str = ""
+
+
+class TaskSnapshot(BaseModel):
+    """任务当前状态的完整快照。"""
+
+    task_id: str
+    requirement: str
+    chain: str
+    mode: str
+    run_id: str
+    stage: str
+    progress: int
+    message: str = ""
+    error: str | None = None
+    scenario_id: int | None = None
+    db_saved: bool = False
+    finished: bool = False
+    created_at: str = ""
+
+
+class PlatformOut(BaseModel):
+    """平台明细行。"""
+
+    name: str
+    side: str
+    domain: str
+    role: str = ""
+    model: str = ""
+    asset_key: str = ""
+    icon_key: str = ""
+    count: int = 1
+    lat: float | None = None
+    lon: float | None = None
+    alt_m: float | None = None
+    heading_deg: float | None = None
+    equipment: list[Any] = Field(default_factory=list)
+    route: dict[str, Any] = Field(default_factory=dict)
+    orbit: dict[str, Any] | None = None
+
+
+class CheckOut(BaseModel):
+    """验收检查项。"""
+
+    name: str
+    ok: bool
+    severity: str = "error"
+    detail: str = ""
+
+
+class ScenarioSummaryOut(BaseModel):
+    """历史方案列表行。"""
+
+    id: int
+    run_id: str
+    title: str
+    chain: str
+    mode: str
+    status: str
+    duration_sec: float
+    platform_count: int
+    mission_ok: bool
+    is_favorite: bool
+    tags: list[str] = Field(default_factory=list)
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class ScenarioDetailOut(ScenarioSummaryOut):
+    """方案详情：摘要 + 平台 + 检查项 + 快照。"""
+
+    requirement_text: str = ""
+    run_dir: str = ""
+    attempts: int = 0
+    laydown: dict[str, Any] | None = None
+    manifest: dict[str, Any] | None = None
+    platforms: list[PlatformOut] = Field(default_factory=list)
+    checks: list[CheckOut] = Field(default_factory=list)
+    event_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class ScenarioListOut(BaseModel):
+    """分页结果。"""
+
+    items: list[ScenarioSummaryOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class ScenarioPatch(BaseModel):
+    """可编辑字段；未提供的字段不变。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, max_length=200)
+    is_favorite: bool | None = None
+    tags: str | None = Field(default=None, max_length=255)
+
+
+class EventOut(BaseModel):
+    """关键事件行。"""
+
+    id: int
+    sim_time_sec: float
+    event_type: str
+    actor: str = ""
+    target: str = ""
+    side: str = ""
+    lat: float | None = None
+    lon: float | None = None
+    alt_m: float | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class EventListOut(BaseModel):
+    items: list[EventOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class SyncRequest(BaseModel):
+    """存量目录同步参数。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=200, ge=0, le=2000)
+    force: bool = False
+
+
+class SyncResultOut(BaseModel):
+    scanned: int
+    imported: int
+    skipped: int
+    failed: int
+    errors: list[str] = Field(default_factory=list)
+
+
+class DeleteResultOut(BaseModel):
+    deleted: bool
+    files_deleted: bool = False
+
+
+class ArtifactOut(BaseModel):
+    name: str
+    size: int
+    mtime: str | None = None
+
+
+class HealthCheckOut(BaseModel):
+    ok: bool
+    detail: str = ""
+
+
+class HealthOut(BaseModel):
+    status: str
+    checks: dict[str, HealthCheckOut]
+    version: str = ""
+
+
+class CesiumConfigOut(BaseModel):
+    """Cesium 初始化配置：Token 由后端下发，前端构建产物不含凭据。"""
+
+    ion_token: str = ""
+    ion_enabled: bool = False
+    epoch: str
+    fallback: str = "offline"
+    camera: dict[str, float]
+    layers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CatalogMetaOut(BaseModel):
+    """前端静态字典：枚举、标签、门禁与资产统计。"""
+
+    chains: list[dict[str, str]]
+    statuses: list[dict[str, str]]
+    sides: list[dict[str, str]]
+    modes: dict[str, str]
+    counts: dict[str, int]
+    asset_summary: str = ""
+    tier3: list[dict[str, Any]] = Field(default_factory=list)
+    icon_categories: list[str] = Field(default_factory=list)
+    side_colors: dict[str, str] = Field(default_factory=dict)
+    event_colors: dict[str, str] = Field(default_factory=dict)

@@ -1,0 +1,313 @@
+"""方案路由：生成、检索、详情、CZML、事件、产物预览与存量同步。"""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
+from sqlalchemy.orm import Session
+
+from afsim_lg.db.engine import configured_url, session_scope
+from afsim_lg.db.repository import (
+    MAX_EVENTS,
+    delete_scenario,
+    event_row,
+    event_type_counts,
+    get_scenario,
+    list_checks,
+    list_events,
+    list_platforms,
+    list_scenarios,
+    patch_scenario,
+    scenario_detail,
+    scenario_summary,
+)
+from afsim_lg.db.sync import sync_runs
+from afsim_lg.viz.czml import build_czml
+from afsim_lg.web.schemas import (
+    ArtifactOut,
+    DeleteResultOut,
+    EventListOut,
+    EventOut,
+    GenerateRequest,
+    ScenarioDetailOut,
+    ScenarioListOut,
+    ScenarioPatch,
+    ScenarioSummaryOut,
+    SyncRequest,
+    SyncResultOut,
+    TaskCreated,
+)
+
+router = APIRouter(tags=["scenarios"])
+
+# 只读预览白名单：运行目录里可能有客户组件与二进制产物，一律不暴露
+ARTIFACT_WHITELIST = (
+    "main.txt",
+    "main.wizard.txt",
+    "laydown.json",
+    "manifest.json",
+    "capabilities.json",
+    "decisions.json",
+    "contract.json",
+    "wizard_view.json",
+    "mission_stdout.log",
+    "mission.log",
+    "laydown_error.txt",
+    "requirement_spec.json",
+)
+
+
+def get_session(request: Request) -> Iterator[Session]:
+    """请求级数据库会话；未配置数据库时统一 503，不让连接错误冒到前端。"""
+    url = configured_url(getattr(request.app.state, "db_url", None))
+    if not url:
+        raise HTTPException(
+            status_code=503,
+            detail="未配置数据库：请设置 AFSIM_DB_URL 或创建 code/db-config.json",
+        )
+    error = getattr(request.app.state, "db_error", "")
+    if error:
+        raise HTTPException(status_code=503, detail=error)
+    with session_scope(url) as session:
+        yield session
+
+
+def _load(session: Session, scenario_id: int):
+    scenario = get_scenario(session, scenario_id)
+    if scenario is None:
+        raise HTTPException(status_code=404, detail="方案不存在")
+    return scenario
+
+
+def _safe_run_dir(request: Request, run_dir: str) -> Path:
+    """只允许访问 `runs_dir` 之内的目录，防止路径穿越读任意文件。"""
+    root = Path(getattr(request.app.state, "runs_dir", "") or ".").resolve()
+    target = Path(run_dir).resolve()
+    if not run_dir or (root not in target.parents and target != root):
+        raise HTTPException(status_code=400, detail="运行目录不在受管范围内")
+    return target
+
+
+@router.post("/api/scenarios/generate", response_model=TaskCreated)
+def generate(request: Request, payload: GenerateRequest) -> TaskCreated:
+    """提交生成请求，返回任务号；进度通过 SSE 或轮询获取。"""
+    registry = request.app.state.registry
+    state = registry.submit(payload)
+    # 回执固定报「已入队」：工作线程可能已经开始推进，回调执阶段会造成误读
+    return TaskCreated(task_id=state.task_id, run_id=state.run_id, stage="queued")
+
+
+@router.get("/api/scenarios", response_model=ScenarioListOut)
+def list_scenarios_route(
+    session: Session = Depends(get_session),
+    status: str | None = Query(default=None, description="passed/approximated/failed/unsupported"),
+    chain: str | None = Query(default=None, description="auto/laydown/blueprint"),
+    side: str | None = Query(default=None, description="red/blue/green/white"),
+    keyword: str | None = Query(default=None, description="标题/需求/运行号/标签模糊匹配"),
+    favorite_only: bool = Query(default=False),
+    limit: int = Query(default=20, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+) -> ScenarioListOut:
+    """分页检索历史方案。"""
+    rows, total = list_scenarios(
+        session,
+        status=status,
+        chain=chain,
+        side=side,
+        keyword=keyword,
+        favorite_only=favorite_only,
+        limit=limit,
+        offset=offset,
+    )
+    return ScenarioListOut(
+        items=[ScenarioSummaryOut(**scenario_summary(item)) for item in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/api/scenarios/sync-workspace", response_model=SyncResultOut)
+def sync_workspace(
+    request: Request,
+    payload: SyncRequest | None = None,
+    session: Session = Depends(get_session),
+) -> SyncResultOut:
+    """扫描本地 `workspace/runs/` 并幂等导入数据库。"""
+    options = payload or SyncRequest()
+    runs_dir = Path(getattr(request.app.state, "runs_dir"))
+    stats = sync_runs(session, runs_dir, limit=options.limit, force=options.force)
+    return SyncResultOut(**stats)
+
+
+@router.get("/api/scenarios/{scenario_id}", response_model=ScenarioDetailOut)
+def scenario_detail_route(
+    scenario_id: int,
+    session: Session = Depends(get_session),
+) -> ScenarioDetailOut:
+    """方案完整元数据：摘要、平台、检查项、事件分布与两份快照。"""
+    scenario = _load(session, scenario_id)
+    data = scenario_detail(
+        scenario,
+        list_platforms(session, scenario.id),
+        list_checks(session, scenario.id),
+        event_type_counts(session, scenario.id),
+    )
+    return ScenarioDetailOut(**data)
+
+
+@router.patch("/api/scenarios/{scenario_id}", response_model=ScenarioSummaryOut)
+def patch_scenario_route(
+    scenario_id: int,
+    payload: ScenarioPatch,
+    session: Session = Depends(get_session),
+) -> ScenarioSummaryOut:
+    """更新标题、收藏与标签。"""
+    _load(session, scenario_id)
+    scenario = patch_scenario(
+        session,
+        scenario_id,
+        title=payload.title,
+        is_favorite=payload.is_favorite,
+        tags=payload.tags,
+    )
+    if scenario is None:
+        raise HTTPException(status_code=404, detail="方案不存在")
+    return ScenarioSummaryOut(**scenario_summary(scenario))
+
+
+@router.delete("/api/scenarios/{scenario_id}", response_model=DeleteResultOut)
+def delete_scenario_route(
+    request: Request,
+    scenario_id: int,
+    delete_files: bool = Query(default=False, description="是否同时删除运行目录"),
+    session: Session = Depends(get_session),
+) -> DeleteResultOut:
+    """删除方案记录；默认保留磁盘产物，避免误删仿真证据。"""
+    scenario = _load(session, scenario_id)
+    run_dir = scenario.run_dir
+    delete_scenario(session, scenario_id)
+    removed = False
+    if delete_files and run_dir:
+        try:
+            target = _safe_run_dir(request, run_dir)
+        except HTTPException:
+            target = None
+        if target is not None and target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+            removed = True
+    return DeleteResultOut(deleted=True, files_deleted=removed)
+
+
+@router.get("/api/scenarios/{scenario_id}/czml")
+def czml_route(
+    scenario_id: int,
+    include_events: bool = Query(default=True),
+    include_envelopes: bool = Query(default=True),
+    include_topology: bool = Query(default=True),
+    include_orbits: bool = Query(default=True),
+    session: Session = Depends(get_session),
+) -> list[dict]:
+    """返回该方案的三维场景（CZML 包数组）。"""
+    scenario = _load(session, scenario_id)
+    events: list[dict] = []
+    if include_events:
+        rows, _total = list_events(session, scenario.id, limit=MAX_EVENTS)
+        events = [event_row(item) for item in rows]
+    return build_czml(
+        scenario.laydown_json,
+        events=events,
+        scenario=scenario.title or scenario.run_id,
+        duration_sec=scenario.duration_sec or None,
+        include_events=include_events,
+        include_envelopes=include_envelopes,
+        include_topology=include_topology,
+        include_orbits=include_orbits,
+    )
+
+
+@router.get("/api/scenarios/{scenario_id}/events", response_model=EventListOut)
+def events_route(
+    scenario_id: int,
+    event_type: str | None = Query(default=None),
+    min_time: float | None = Query(default=None, ge=0),
+    max_time: float | None = Query(default=None, ge=0),
+    limit: int = Query(default=200, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+) -> EventListOut:
+    """按类型与时间窗分页取关键事件（时间轴列表与跳转用）。"""
+    _load(session, scenario_id)
+    rows, total = list_events(
+        session,
+        scenario_id,
+        event_type=event_type,
+        min_time=min_time,
+        max_time=max_time,
+        limit=limit,
+        offset=offset,
+    )
+    return EventListOut(
+        items=[EventOut(**event_row(item)) for item in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/api/scenarios/{scenario_id}/artifacts",
+    response_model=list[ArtifactOut],
+)
+def artifacts_route(
+    request: Request,
+    scenario_id: int,
+    session: Session = Depends(get_session),
+) -> list[ArtifactOut]:
+    """列出可预览的产物文件。"""
+    scenario = _load(session, scenario_id)
+    root = _safe_run_dir(request, scenario.run_dir)
+    rows: list[ArtifactOut] = []
+    for name in ARTIFACT_WHITELIST:
+        path = root / name
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        rows.append(
+            ArtifactOut(
+                name=name,
+                size=stat.st_size,
+                mtime=datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+            )
+        )
+    return rows
+
+
+@router.get(
+    "/api/scenarios/{scenario_id}/artifacts/{filename}",
+    response_class=PlainTextResponse,
+)
+def artifact_content_route(
+    request: Request,
+    scenario_id: int,
+    filename: str,
+    session: Session = Depends(get_session),
+) -> PlainTextResponse:
+    """只读预览产物原文；文件名必须在白名单内。"""
+    if filename not in ARTIFACT_WHITELIST:
+        raise HTTPException(status_code=403, detail="该文件不在只读白名单内")
+    scenario = _load(session, scenario_id)
+    root = _safe_run_dir(request, scenario.run_dir)
+    path = root / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="产物不存在")
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"读取失败：{exc}") from exc
+    return PlainTextResponse(text, media_type="text/plain; charset=utf-8")

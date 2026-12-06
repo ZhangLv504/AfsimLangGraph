@@ -1,0 +1,227 @@
+"""B/S 工作台的 MySQL 持久层 ORM 模型（SQLAlchemy 2.0）。
+
+设计口径见 `Doc/BS架构与Cesium三维可视化规划.md` 第 5 节：五张核心表，
+方案主表持有 `laydown_json` / `manifest_json` 两份轻量快照，明细表按平台、
+检查项与关键事件拆开，便于按阵营、域、状态与时间检索。
+
+**类型与方言**
+- 主键与相关外键在 MySQL 上建 `BIGINT UNSIGNED`，在 SQLite（单测替身）上降级为
+  `INTEGER`，否则 SQLite 不会把 `BIGINT PRIMARY KEY` 当成 rowid 自增。
+- 时间戳统一存**朴素 UTC**：MySQL 用 `DATETIME(3)`，SQLite 用 `DATETIME`；
+  由 ORM 侧写入，避免 `CURRENT_TIMESTAMP(3)` 在两种方言上语法不一致。
+- `JSON` 在 MySQL 8 为原生 JSON 列，SQLite 走 JSON1，结构一致。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Double,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects import mysql
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+# MySQL: BIGINT UNSIGNED；SQLite: INTEGER（rowid 自增要求）
+ID_TYPE = mysql.BIGINT(unsigned=True).with_variant(Integer, "sqlite")
+# MySQL: DATETIME(3)；SQLite: DATETIME
+TS_TYPE = DateTime().with_variant(mysql.DATETIME(fsp=3), "mysql")
+
+MYSQL_TABLE_ARGS = {
+    "mysql_charset": "utf8mb4",
+    "mysql_collate": "utf8mb4_0900_ai_ci",
+}
+
+
+def utcnow() -> datetime:
+    """朴素 UTC 时间戳；数据库里不带时区，读出来按 UTC 解释。"""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class Base(DeclarativeBase):
+    """所有 ORM 模型的公共基类。"""
+
+    metadata = MetaData(
+        naming_convention={
+            "ix": "idx_%(column_0_N_label)s",
+            "uq": "uk_%(column_0_N_name)s",
+            "fk": "fk_%(table_name)s_%(column_0_name)s",
+            "pk": "pk_%(table_name)s",
+        }
+    )
+
+
+class Scenario(Base):
+    """想定方案主表：一次运行的检索入口与轻量快照。"""
+
+    __tablename__ = "scenarios"
+    __table_args__ = (
+        UniqueConstraint("run_id", name="uk_run_id"),
+        Index("idx_status_created", "status", "created_at"),
+        Index("idx_favorite", "is_favorite", "created_at"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    # 运行目录唯一标识，如 laydown-20261206-160000
+    run_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 方案标题，默认取需求摘要
+    title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    requirement_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # auto/laydown/blueprint/asset
+    chain: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
+    # standard/pure/legacy
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="standard")
+    # running/passed/approximated/failed/unsupported
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="running")
+    duration_sec: Mapped[float] = mapped_column(Double, nullable=False, default=0.0)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    mission_ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    platform_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    run_dir: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    laydown_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    manifest_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    is_favorite: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 逗号分隔标签
+    tags: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(TS_TYPE, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        TS_TYPE, nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+    platforms: Mapped[list["ScenarioPlatform"]] = relationship(
+        back_populates="scenario", cascade="all, delete-orphan", passive_deletes=True
+    )
+    checks: Mapped[list["ScenarioCheck"]] = relationship(
+        back_populates="scenario", cascade="all, delete-orphan", passive_deletes=True
+    )
+    events: Mapped[list["ScenarioEvent"]] = relationship(
+        back_populates="scenario", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+
+class ScenarioPlatform(Base):
+    """平台实体明细：一行是一个声明平台（`count` 为实例数），坐标已按参照解算。"""
+
+    __tablename__ = "scenario_platforms"
+    __table_args__ = (
+        Index("idx_side_domain", "scenario_id", "side", "domain"),
+        Index("idx_role", "role"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    scenario_id: Mapped[int] = mapped_column(
+        ID_TYPE,
+        ForeignKey("scenarios.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    side: Mapped[str] = mapped_column(String(16), nullable=False)
+    domain: Mapped[str] = mapped_column(String(24), nullable=False)
+    role: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    model: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    asset_key: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    icon_key: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    lat: Mapped[float | None] = mapped_column(Double, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Double, nullable=True)
+    alt_m: Mapped[float | None] = mapped_column(Double, nullable=True)
+    heading_deg: Mapped[float | None] = mapped_column(Double, nullable=True)
+    equipment_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # 航路点与波次/间距字段：{"waypoints": [...], "wave_start_sec": ..., ...}
+    route_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    orbit_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    scenario: Mapped[Scenario] = relationship(back_populates="platforms")
+
+
+class ScenarioCheck(Base):
+    """验收检查项：与 manifest 的 `checks` 一一对应。"""
+
+    __tablename__ = "scenario_checks"
+    __table_args__ = (
+        Index("idx_check_ok", "scenario_id", "ok"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    scenario_id: Mapped[int] = mapped_column(
+        ID_TYPE,
+        ForeignKey("scenarios.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # error/warning/info
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, default="error")
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    scenario: Mapped[Scenario] = relationship(back_populates="checks")
+
+
+class ScenarioEvent(Base):
+    """仿真关键事件：供 Cesium 时间轴与态势回放。"""
+
+    __tablename__ = "scenario_events"
+    __table_args__ = (
+        Index("idx_sim_time", "scenario_id", "sim_time_sec"),
+        Index("idx_event_type", "scenario_id", "event_type"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    scenario_id: Mapped[int] = mapped_column(
+        ID_TYPE,
+        ForeignKey("scenarios.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    sim_time_sec: Mapped[float] = mapped_column(Double, nullable=False)
+    # DETECTION/FIRE/HIT/KILL/JAMMING/MESSAGE/BM_ASSIGNMENT
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    target: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    side: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    lat: Mapped[float | None] = mapped_column(Double, nullable=True)
+    lon: Mapped[float | None] = mapped_column(Double, nullable=True)
+    alt_m: Mapped[float | None] = mapped_column(Double, nullable=True)
+    payload_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    scenario: Mapped[Scenario] = relationship(back_populates="events")
+
+
+class ScenarioTask(Base):
+    """异步生成/仿真任务：与内存任务表同构，服务重启后仍可查历史。"""
+
+    __tablename__ = "scenario_tasks"
+    __table_args__ = (
+        UniqueConstraint("task_id", name="uk_task_id"),
+        Index("idx_task_stage", "stage", "created_at"),
+        MYSQL_TABLE_ARGS,
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    task_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    scenario_id: Mapped[int | None] = mapped_column(
+        ID_TYPE,
+        ForeignKey("scenarios.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # queued/parsing/normalizing/rendering/simulating/evaluating/done/error
+    stage: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    message: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(TS_TYPE, nullable=False, default=utcnow)

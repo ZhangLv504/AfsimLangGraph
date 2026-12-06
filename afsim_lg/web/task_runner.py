@@ -1,0 +1,358 @@
+"""生成任务调度：有界线程池 + 真实阶段进度 + 完成后入库。
+
+进度不是估算值：后台协作者线程轮询运行目录的产物落地顺序（`capabilities.json`
+→ `laydown.json` → `main.txt` → `output/*.evt`），据此推进
+`parsing → normalizing → rendering → simulating → evaluating`，因此页面看到的
+阶段与磁盘上的真实进展一致，不会出现「进度 80% 但实际没开始仿真」。
+
+并发口径：本地 Ollama 与 `mission.exe` 都吃 CPU/显存，默认 `max_workers=1`
+串行排队，可用 `AFSIM_WEB_MAX_WORKERS` 调整。
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from afsim_lg.blueprint import deploy_blueprint
+from afsim_lg.config import get_settings
+from afsim_lg.db.engine import configured_url, session_scope
+from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
+from afsim_lg.laydown.build import deploy, new_run_id
+from afsim_lg.web.schemas import GenerateRequest
+
+# 阶段顺序即进度单调的来源；done/error 是终态
+STAGE_PROGRESS: dict[str, int] = {
+    "queued": 0,
+    "parsing": 6,
+    "normalizing": 22,
+    "rendering": 42,
+    "simulating": 62,
+    "evaluating": 86,
+    "done": 100,
+    "error": 100,
+}
+STAGE_MESSAGES: dict[str, str] = {
+    "queued": "排队等待执行",
+    "parsing": "解析需求事实与能力边界",
+    "normalizing": "归一化部署态并做静态检查",
+    "rendering": "渲染 AFSIM 工程文件",
+    "simulating": "mission.exe 仿真执行中",
+    "evaluating": "汇总验收证据与仿真事件",
+    "done": "已入库，可加载三维态势",
+    "error": "任务失败",
+}
+# 轮询间隔：太密会拖慢仿真的磁盘 IO，太疏则进度迟滞
+WATCH_INTERVAL_SEC = 0.4
+
+
+def _now_text() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+@dataclass
+class TaskState:
+    """一个生成任务的全部可观测状态。"""
+
+    task_id: str
+    requirement: str
+    chain: str
+    mode: str
+    run_id: str
+    stage: str = "queued"
+    progress: int = 0
+    message: str = STAGE_MESSAGES["queued"]
+    error: str | None = None
+    scenario_id: int | None = None
+    db_saved: bool = False
+    finished: bool = False
+    created_at: str = field(default_factory=_now_text)
+    events: list[dict] = field(default_factory=list)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def push(
+        self,
+        stage: str,
+        message: str | None = None,
+        *,
+        error: str | None = None,
+        scenario_id: int | None = None,
+        force: bool = False,
+    ) -> dict:
+        """推进阶段并记录一条事件；进度只增不减（除非 force）。"""
+        target = STAGE_PROGRESS.get(stage, self.progress)
+        with self.lock:
+            if not force:
+                # 观察线程可能比主线程晚一拍，回退阶段只会让用户困惑
+                if target < self.progress and stage not in {"error", "done"}:
+                    return {}
+            self.stage = stage
+            self.progress = target if not force else max(target, self.progress)
+            if message is not None:
+                self.message = message
+            if error is not None:
+                self.error = error
+                self.finished = True
+            if scenario_id is not None:
+                self.scenario_id = scenario_id
+            if stage in {"done", "error"}:
+                self.finished = True
+            event = {
+                "task_id": self.task_id,
+                "stage": self.stage,
+                "progress": self.progress,
+                "message": self.message,
+                "run_id": self.run_id,
+                "scenario_id": self.scenario_id,
+                "error": self.error,
+                "timestamp": _now_text(),
+            }
+            self.events.append(event)
+            return event
+
+    def finish(self, scenario_id: int | None, db_saved: bool) -> None:
+        """任务成功收尾。"""
+        with self.lock:
+            self.scenario_id = scenario_id
+            self.db_saved = db_saved
+        self.push("done", STAGE_MESSAGES["done"], scenario_id=scenario_id, force=True)
+
+    def snapshot(self, since: int = 0) -> tuple[list[dict], bool]:
+        """取 `since` 之后的事件与是否已结束。"""
+        with self.lock:
+            return list(self.events[since:]), self.finished
+
+    def as_dict(self) -> dict:
+        with self.lock:
+            return {
+                "task_id": self.task_id,
+                "requirement": self.requirement,
+                "chain": self.chain,
+                "mode": self.mode,
+                "run_id": self.run_id,
+                "stage": self.stage,
+                "progress": self.progress,
+                "message": self.message,
+                "error": self.error,
+                "scenario_id": self.scenario_id,
+                "db_saved": self.db_saved,
+                "finished": self.finished,
+                "created_at": self.created_at,
+            }
+
+
+class _RunWatcher:
+    """按产物落地顺序推进阶段的后台观察者。"""
+
+    def __init__(self, state: TaskState, run_dir: Path) -> None:
+        self.state = state
+        self.run_dir = run_dir
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._loop, name=f"watch-{state.task_id}", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+
+    def _loop(self) -> None:
+        while not self._stop.wait(WATCH_INTERVAL_SEC):
+            if self.state.finished:
+                return
+            try:
+                self._tick()
+            except OSError:
+                continue
+
+    def _tick(self) -> None:
+        root = self.run_dir
+        if (root / "laydown.json").is_file():
+            self.state.push("rendering", STAGE_MESSAGES["rendering"])
+        if (root / "main.txt").is_file():
+            self.state.push("simulating", STAGE_MESSAGES["simulating"])
+        output = root / "output"
+        if output.is_dir() and any(
+            path.is_file() and path.stat().st_size > 0 for path in output.glob("*.evt")
+        ):
+            self.state.push("evaluating", STAGE_MESSAGES["evaluating"])
+
+
+class TaskRegistry:
+    """进程内任务表：提交、观测与优雅关闭。"""
+
+    def __init__(
+        self,
+        *,
+        max_workers: int = 1,
+        db_url: str | None = None,
+        runs_dir: Path | None = None,
+    ) -> None:
+        self.max_workers = max(1, int(max_workers))
+        self.db_url = configured_url(db_url)
+        self.runs_dir = Path(runs_dir) if runs_dir else get_settings().runs_dir
+        self._executor = ThreadPoolExecutor(
+            max_workers=self.max_workers, thread_name_prefix="afsim-web"
+        )
+        self._tasks: dict[str, TaskState] = {}
+        self._lock = threading.Lock()
+
+    # -- 查询 ------------------------------------------------------------- #
+    def get(self, task_id: str) -> TaskState | None:
+        with self._lock:
+            return self._tasks.get(task_id)
+
+    def list_tasks(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            states = list(self._tasks.values())
+        states.sort(key=lambda item: item.created_at, reverse=True)
+        return [item.as_dict() for item in states[:limit]]
+
+    # -- 提交 ------------------------------------------------------------- #
+    def submit(self, request: GenerateRequest) -> TaskState:
+        """登记任务并交给线程池；`run_id` 在此确定，便于前端提前展示目录名。"""
+        task_id = uuid.uuid4().hex[:12]
+        run_id = self._unique_run_id(request.chain)
+        state = TaskState(
+            task_id=task_id,
+            requirement=request.requirement,
+            chain=request.chain,
+            mode=request.mode,
+            run_id=run_id,
+        )
+        with self._lock:
+            self._tasks[task_id] = state
+        self._persist_task(state)
+        state.push("queued", STAGE_MESSAGES["queued"])
+        self._executor.submit(self._execute, state, request)
+        return state
+
+    def _unique_run_id(self, chain: str) -> str:
+        """`new_run_id` 精确到秒，同秒并发时补序号，避免两个任务写同一个目录。"""
+        prefix = "laydown" if chain == "auto" else chain
+        base = new_run_id(prefix)
+        candidate = base
+        index = 2
+        while (self.runs_dir / candidate).exists():
+            candidate = f"{base}-{index}"
+            index += 1
+        return candidate
+
+    # -- 执行 ------------------------------------------------------------- #
+    def _execute(self, state: TaskState, request: GenerateRequest) -> None:
+        run_dir = self.runs_dir / state.run_id
+        watcher = _RunWatcher(state, run_dir)
+        try:
+            state.push("parsing", STAGE_MESSAGES["parsing"])
+            watcher.start()
+            report = self._deploy(request, state.run_id)
+        except Exception as exc:  # noqa: BLE001 - 任意异常都要转成任务错误事件
+            watcher.stop()
+            message = f"{type(exc).__name__}: {exc}"
+            state.push("error", message, error=message, force=True)
+            self._persist_task(state)
+            return
+        watcher.stop()
+        state.push("evaluating", STAGE_MESSAGES["evaluating"])
+        scenario_id, saved = self._persist_scenario(state)
+        state.finish(scenario_id, saved)
+        self._persist_task(state, scenario_id=scenario_id)
+
+    def _deploy(self, request: GenerateRequest, run_id: str) -> dict:
+        """按链路分派生成；与 GUI 的 `DeployWorker` 保持同一调用口径。"""
+        pure = request.mode == "pure"
+        if request.chain == "blueprint":
+            return deploy_blueprint(
+                request.requirement, run_id, request.customer_override
+            )
+        with_behavior = request.mode == "legacy"
+        if request.chain == "auto" and not with_behavior:
+            with_behavior = self._wants_behavior(request.requirement)
+        return deploy(
+            request.requirement,
+            run_id,
+            with_behavior=with_behavior,
+            pure=pure,
+            chain="laydown",
+        )
+
+    @staticmethod
+    def _wants_behavior(requirement: str) -> bool:
+        """自动路由：命中受控/自由行为才追加行为层，抽取失败按纯部署继续。"""
+        from afsim_lg.domain.requirement import extract_requirement_spec
+        from afsim_lg.router import detect_mode
+
+        try:
+            spec, error = extract_requirement_spec(requirement)
+            if error:
+                return False
+            mode, _reason = detect_mode(spec)
+        except Exception:  # noqa: BLE001 - 路由失败不阻断部署，deploy 会给出报告
+            return False
+        return mode in {"controlled", "legacy"}
+
+    # -- 入库 ------------------------------------------------------------- #
+    def _persist_scenario(self, state: TaskState) -> tuple[int | None, bool]:
+        """把运行目录写入数据库；数据库不可用不影响任务成功。"""
+        if not self.db_url:
+            return None, False
+        run_dir = self.runs_dir / state.run_id
+        try:
+            with session_scope(self.db_url) as session:
+                payload = payload_from_run(run_dir, mode=state.mode)
+                if payload is None:
+                    return None, False
+                scenario = upsert_scenario(session, payload)
+                return int(scenario.id), True
+        except Exception as exc:  # noqa: BLE001 - 入库失败只提示，不回滚任务
+            state.push(
+                "evaluating",
+                f"数据库写入失败（三维态势仍可从目录加载）：{type(exc).__name__}: {exc}",
+            )
+            return None, False
+
+    def _persist_task(
+        self,
+        state: TaskState,
+        *,
+        scenario_id: int | None = None,
+    ) -> None:
+        """任务行落库；失败静默，内存任务表始终可用。"""
+        if not self.db_url:
+            return
+        try:
+            with session_scope(self.db_url) as session:
+                save_task(
+                    session,
+                    state.task_id,
+                    stage=state.stage,
+                    progress=state.progress,
+                    message=state.message,
+                    scenario_id=scenario_id if scenario_id is not None else state.scenario_id,
+                    error_message=state.error,
+                )
+        except Exception:  # noqa: BLE001 - 任务表只是审计副本
+            return
+
+    # -- 生命周期 --------------------------------------------------------- #
+    def shutdown(self, wait: bool = False) -> None:
+        """关闭线程池；默认不等待正在跑的仿真，交给进程退出处理。"""
+        self._executor.shutdown(wait=wait, cancel_futures=False)
+
+
+def wait_for(state: TaskState, timeout: float = 0.0) -> bool:
+    """测试辅助：等待任务结束（timeout<=0 表示一直等到结束）。"""
+    deadline = time.monotonic() + timeout if timeout > 0 else None
+    while not state.finished:
+        if deadline is not None and time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
