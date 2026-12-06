@@ -95,6 +95,33 @@ def test_alias_synonym_resolves_to_canonical_model():
     assert wizard_view.resolve_model_icon("j16", models, aliases) is None
 
 
+def test_role_icon_table_only_uses_existing_models():
+    models, _ = wizard_view.load_model_tokens(str(_models_txt()))
+
+    missing = {
+        role: icon
+        for role, icon in wizard_view.ROLE_ICONS.items()
+        if icon not in models
+    }
+
+    assert not missing, f"角色默认模型不存在：{missing}"
+
+
+def test_every_curated_model_has_a_display_icon():
+    from afsim_lg.laydown.platforms import MODELS
+
+    models, aliases = wizard_view.load_model_tokens(str(_models_txt()))
+    missing = []
+    for model in MODELS:
+        icon = wizard_view.resolve_model_icon(model.key, models, aliases)
+        if icon is None:
+            icon = wizard_view.ROLE_ICONS.get(model.role)
+        if icon not in models:
+            missing.append((model.key, model.role, icon))
+
+    assert not missing, f"以下机型没有可显示的 3D 模型：{missing}"
+
+
 def test_write_view_creates_copy_and_sidecar(tmp_path):
     (tmp_path / "main.txt").write_text(MAIN, encoding="utf-8")
     (tmp_path / "laydown.json").write_text(
