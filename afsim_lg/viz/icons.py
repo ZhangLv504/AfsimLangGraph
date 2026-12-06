@@ -277,8 +277,8 @@ def event_rgba(event_type: str, alpha: int = 255) -> list[int]:
     return rgba(EVENT_COLORS.get(event_type, "#94a3b8"), alpha)
 
 
-# 近景 3D 模型清单：由 scripts/import_res_models.py 按类别生成
-# （分类 → {file, scale, source}）。清单缺失或损坏时全部回退军标，
+# 近景 3D 模型清单（分类 → {file, scale, source}，当前无资产文件）：
+# 清单缺失或损坏时全部回退军标，
 # 不让可选资产缺失拖垮三维链路。
 _MODEL_MANIFEST_PATH = Path(__file__).with_name("model_manifest.json")
 
