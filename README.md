@@ -33,15 +33,19 @@
 
 其它子命令（共 11 个）：`laydown` / `blueprint` / `regress` / `validate` / `index` / `search` / `probe-missile` / `asset` / `asset-batch`。`index` / `search` 支持 `--backend fts|chroma`（默认 FTS5 + NumPy，Chroma 为显式回退）。
 
-B/S 工作台（可选扩展层，需 `pip install -e .[web]`）：
+B/S 工作台（可选扩展层，需 `pip install -e .[web]`；前端需 Node 18+）：
 
 ```bash
+cd web && npm install && npm run build && cd ..          # 构建前端到 web/dist
 .venv/Scripts/python.exe -m afsim_lg.web.server --port 8000   # 已装包时为 afsim-lg-web
+# 前后端分离开发：一个终端起上面的服务，另一个 cd web && npm run dev（:5173 代理 /api）
 ```
 
 数据库未配置时服务仍可启动：方案检索类接口返回 503，`/api/health` 如实标注；
 DSN 走 `AFSIM_DB_URL` 或本地 `code/db-config.json`（不入库），前端产物由
-`web/dist/` 静态托管。规划与接口清单见 `Doc/BS架构与Cesium三维可视化规划.md`。
+`web/dist/` 静态托管（`dist/`、`node_modules/` 均不入库）。无 Cesium Ion Token
+或断网时自动降级为内置经纬网格底图，兵力/航路/包线不依赖外网。
+规划与接口清单见 `Doc/BS架构与Cesium三维可视化规划.md`。
 
 ## 2. 文档三档
 

@@ -184,11 +184,15 @@ def test_platform_packets_have_ordered_samples_and_routes():
     assert not any(item["id"] == "drop-red_destroyer" for item in packets)
 
 
-def test_availability_respects_wave_start():
-    laydown = czml_laydown()
-    packets = build_czml(laydown, include_events=False)
+def test_availability_is_iso_interval_string():
+    """availability 必须是 "起/止" 字符串；写成 {"interval": …} 会被 Cesium 拒绝。"""
+    packets = build_czml(LAYDOWN, include_events=False)
     satellite = next(item for item in packets if item["id"] == "plat-blue_sat")
-    assert satellite["availability"]["interval"].startswith("2026-01-01T00:00:00")
+    assert isinstance(satellite["availability"], str)
+    assert satellite["availability"].startswith("2026-01-01T00:00:00")
+    assert satellite["availability"].count("/") == 1
+    for packet in packets[1:]:
+        assert isinstance(packet["availability"], str), packet["id"]
 
 
 def test_envelopes_follow_platform_domain():
@@ -301,7 +305,7 @@ def test_events_render_only_spatial_ones_and_respect_cap():
     assert len(event_packets) == 3
 
     detection = next(item for item in event_packets if item["properties"]["event_type"] == "DETECTION")
-    assert detection["availability"]["interval"].endswith("/2026-01-01T00:00:04.000Z")
+    assert detection["availability"].endswith("/2026-01-01T00:00:04.000Z")
     assert len(detection["polyline"]["positions"]["cartographicDegrees"]) == 6
 
     kill = next(item for item in event_packets if item["properties"]["event_type"] == "KILL")

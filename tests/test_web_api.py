@@ -106,6 +106,19 @@ def client(tmp_path: Path, runs_dir: Path):
     dispose_all()
 
 
+def test_static_asset_mimetypes():
+    """Windows 注册表把 .js 记成 text/plain，会导致模块脚本被浏览器拒绝执行。"""
+    import mimetypes
+
+    from afsim_lg.web.app import _register_mimetypes
+
+    _register_mimetypes()
+    assert mimetypes.guess_type("index.js")[0] == "text/javascript"
+    assert mimetypes.guess_type("index.mjs")[0] == "text/javascript"
+    assert mimetypes.guess_type("widgets.css")[0] == "text/css"
+    assert mimetypes.guess_type("fighter.svg")[0] == "image/svg+xml"
+
+
 def test_health_and_metadata(client: TestClient):
     health = client.get("/api/health").json()
     assert health["status"] in {"ok", "degraded"}

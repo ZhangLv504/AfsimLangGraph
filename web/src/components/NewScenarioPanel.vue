@@ -1,0 +1,235 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { Chain, Mode } from '@/api/types'
+import { useCatalogStore } from '@/stores/catalog'
+import { useScenarioStore } from '@/stores/scenario'
+import { STAGE_LABELS, STAGE_ORDER, useTaskStore } from '@/stores/task'
+import { useUiStore } from '@/stores/ui'
+
+const task = useTaskStore()
+const catalog = useCatalogStore()
+const scenario = useScenarioStore()
+const ui = useUiStore()
+
+const requirement = ref(
+  '红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在 31 度北 123 度东空域警戒；仿真 300 秒',
+)
+const chain = ref<Chain>('auto')
+const mode = ref<Mode>('standard')
+
+const samples = [
+  '红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在 31 度北 123 度东空域警戒；仿真 300 秒',
+  '红方防空营在 32 度北 118 度东部署，配 1 部预警雷达、1 部火控雷达与 1 个导弹连；蓝方 4 架战斗机从 30 度北 124 度东来袭；仿真 600 秒',
+  '蓝方 1 颗侦察卫星在 550 公里高度 60 度倾角轨道过顶，红方 1 艘驱逐舰在 29 度北 122 度东海域巡逻；仿真 900 秒',
+]
+
+const canSubmit = computed(() => requirement.value.trim().length > 0 && !task.running)
+const stageIndex = computed(() => STAGE_ORDER.indexOf(task.stage))
+const modes = computed(() => catalog.meta?.modes ?? {})
+
+async function submit(): Promise<void> {
+  if (!canSubmit.value) return
+  await task.submit({
+    requirement: requirement.value.trim(),
+    chain: chain.value,
+    mode: mode.value,
+  })
+}
+
+async function openResult(): Promise<void> {
+  if (!task.scenarioId) return
+  ui.leftTab = 'force'
+  ui.rightTab = 'detail'
+  await scenario.select(task.scenarioId)
+}
+</script>
+
+<template>
+  <div class="panel">
+    <div class="field">
+      <label>自然语言需求</label>
+      <textarea v-model="requirement" class="textarea" rows="5" spellcheck="false"></textarea>
+    </div>
+
+    <div class="samples">
+      <button
+        v-for="(sample, index) in samples"
+        :key="index"
+        class="chip sample"
+        :title="sample"
+        @click="requirement = sample"
+      >
+        示例 {{ index + 1 }}
+      </button>
+    </div>
+
+    <div class="row">
+      <div class="field">
+        <label>生成链路</label>
+        <select v-model="chain" class="select">
+          <option v-for="item in catalog.chainOptions" :key="item.key" :value="item.key">
+            {{ item.label }}
+          </option>
+        </select>
+      </div>
+      <div class="field">
+        <label>模式</label>
+        <select v-model="mode" class="select">
+          <option v-for="(label, key) in modes" :key="key" :value="key">{{ label }}</option>
+        </select>
+      </div>
+    </div>
+
+    <button class="btn btn-primary submit" :disabled="!canSubmit" @click="submit">
+      {{ task.running ? '生成中…' : '提交生成' }}
+    </button>
+
+    <div v-if="task.taskId" class="progress-card">
+      <div class="progress-head">
+        <span class="mono">{{ task.runId || task.taskId }}</span>
+        <span class="muted">{{ task.progress }}%</span>
+      </div>
+
+      <div class="bar">
+        <div class="bar-fill" :style="{ width: `${task.progress}%` }"></div>
+      </div>
+
+      <div class="stages">
+        <span
+          v-for="(stage, index) in STAGE_ORDER"
+          :key="stage"
+          class="stage"
+          :class="{
+            done: stage !== 'done' ? index < stageIndex : task.stage === 'done',
+            current: stage === task.stage,
+            failed: task.stage === 'error',
+          }"
+        >
+          {{ STAGE_LABELS[stage] }}
+        </span>
+      </div>
+
+      <p class="message" :class="{ error: task.stage === 'error' }">
+        {{ task.error || task.message || '等待服务端事件' }}
+      </p>
+
+      <button
+        v-if="task.scenarioId"
+        class="btn btn-primary"
+        style="width: 100%"
+        @click="openResult"
+      >
+        查看方案与三维态势
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.samples {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sample {
+  cursor: pointer;
+  border-style: dashed;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.submit {
+  width: 100%;
+  justify-content: center;
+  padding: 8px;
+}
+
+.progress-card {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(8, 15, 26, 0.72);
+}
+
+.progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+
+.progress-head .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bar {
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(120, 155, 195, 0.18);
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #0ea5e9, #38bdf8);
+  transition: width 0.35s ease;
+}
+
+.stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 9px 0 6px;
+}
+
+.stage {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.stage.done {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.4);
+}
+
+.stage.current {
+  color: #04121f;
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.stage.failed.current {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.message {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.message.error {
+  color: #fca5a5;
+}
+</style>

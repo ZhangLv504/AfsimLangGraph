@@ -549,11 +549,16 @@ def build_czml(
     return packets
 
 
-def _availability(start: float, end: float) -> dict:
-    """可用时间窗：起点晚于终点时顺延 0.1 秒，保证区间合法。"""
+def _availability(start: float, end: float) -> str:
+    """可用时间窗，`"起始/结束"` ISO 串（CZML 的 availability 只接受字符串）。
+
+    起止两条 CZML 采样规则不能混用：`availability` 用斜杠字符串，而
+    `position.cartographicDegrees` 的时序采样用 `[t, lon, lat, height]` 四元组。
+    写成 `{"interval": ...}` 会被 Cesium 当成 TimeInterval 对象解析并直接抛错。
+    """
     begin = max(0.0, float(start))
     finish = max(begin + 0.1, float(end))
-    return {"interval": f"{_iso(begin)}/{_iso(finish)}"}
+    return f"{_iso(begin)}/{_iso(finish)}"
 
 
 def _thin(samples: list[tuple[float, Waypoint]]) -> list[tuple[float, Waypoint]]:

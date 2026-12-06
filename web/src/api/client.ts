@@ -1,0 +1,163 @@
+// REST + SSE 客户端。开发期走 Vite 代理，生产期同源，因此 BASE 默认为空。
+
+import type {
+  Artifact,
+  CatalogMeta,
+  CesiumConfig,
+  EventList,
+  GeneratePayload,
+  Health,
+  ScenarioDetail,
+  ScenarioList,
+  ScenarioSummary,
+  SyncResult,
+  TaskCreated,
+  TaskEvent,
+  TaskSnapshot,
+} from './types'
+
+const BASE = import.meta.env.VITE_API_BASE ?? ''
+
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+type Query = Record<string, string | number | boolean | null | undefined>
+
+function withQuery(path: string, query?: Query): string {
+  if (!query) return `${BASE}${path}`
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === '') continue
+    params.set(key, String(value))
+  }
+  const text = params.toString()
+  return text ? `${BASE}${path}?${text}` : `${BASE}${path}`
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit & { query?: Query } = {},
+): Promise<T> {
+  const { query, ...init } = options
+  const response = await fetch(withQuery(path, query), {
+    ...init,
+    headers: {
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.headers ?? {}),
+    },
+  })
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`
+    try {
+      const data = await response.json()
+      if (typeof data?.detail === 'string') detail = data.detail
+      else if (data?.detail) detail = JSON.stringify(data.detail)
+    } catch {
+      /* 非 JSON 错误体保持状态码文案 */
+    }
+    throw new ApiError(response.status, detail)
+  }
+  if (response.status === 204) return undefined as T
+  return (await response.json()) as T
+}
+
+export const api = {
+  health: () => request<Health>('/api/health'),
+  cesiumConfig: () => request<CesiumConfig>('/api/config/cesium'),
+  catalog: () => request<CatalogMeta>('/api/catalog/meta'),
+
+  listScenarios: (query: Query) => request<ScenarioList>('/api/scenarios', { query }),
+  getScenario: (id: number) => request<ScenarioDetail>(`/api/scenarios/${id}`),
+  patchScenario: (
+    id: number,
+    body: { title?: string; is_favorite?: boolean; tags?: string },
+  ) =>
+    request<ScenarioSummary>(`/api/scenarios/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteScenario: (id: number, deleteFiles = false) =>
+    request<{ deleted: boolean; files_deleted: boolean }>(`/api/scenarios/${id}`, {
+      method: 'DELETE',
+      query: { delete_files: deleteFiles },
+    }),
+  syncWorkspace: (body: { limit?: number; force?: boolean } = {}) =>
+    request<SyncResult>('/api/scenarios/sync-workspace', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  czml: (
+    id: number,
+    options: {
+      include_events?: boolean
+      include_envelopes?: boolean
+      include_topology?: boolean
+      include_orbits?: boolean
+    } = {},
+  ) => request<unknown[]>(`/api/scenarios/${id}/czml`, { query: options }),
+  events: (id: number, query: Query = {}) =>
+    request<EventList>(`/api/scenarios/${id}/events`, { query }),
+  artifacts: (id: number) => request<Artifact[]>(`/api/scenarios/${id}/artifacts`),
+  artifactText: async (id: number, name: string): Promise<string> => {
+    const response = await fetch(
+      `${BASE}/api/scenarios/${id}/artifacts/${encodeURIComponent(name)}`,
+    )
+    if (!response.ok) throw new ApiError(response.status, await response.text())
+    return response.text()
+  },
+
+  generate: (body: GeneratePayload) =>
+    request<TaskCreated>('/api/scenarios/generate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  task: (taskId: string) => request<TaskSnapshot>(`/api/tasks/${taskId}`),
+}
+
+export interface TaskStreamHandlers {
+  onEvent: (event: TaskEvent) => void
+  onError?: (message: string) => void
+  onClose?: () => void
+}
+
+/** 订阅任务进度；返回取消函数。EventSource 断线会自动重连，终态后主动关闭。 */
+export function openTaskStream(
+  taskId: string,
+  handlers: TaskStreamHandlers,
+  since = 0,
+): () => void {
+  const source = new EventSource(`${BASE}/api/tasks/${taskId}/stream?since=${since}`)
+  let closed = false
+
+  const close = () => {
+    if (closed) return
+    closed = true
+    source.close()
+    handlers.onClose?.()
+  }
+
+  source.onmessage = (message) => {
+    try {
+      const event = JSON.parse(message.data) as TaskEvent
+      handlers.onEvent(event)
+      if (event.stage === 'done' || event.stage === 'error') close()
+    } catch (error) {
+      handlers.onError?.(String(error))
+    }
+  }
+  source.onerror = () => {
+    // 服务端在终态后主动结束连接，此时的 error 是正常关闭
+    if (closed) return
+    handlers.onError?.('SSE 连接中断，已回退为轮询')
+    close()
+  }
+  return close
+}

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import mimetypes
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -33,6 +34,26 @@ DEFAULT_ORIGINS = (
     "http://localhost:4173",
     "http://127.0.0.1:4173",
 )
+
+
+def _register_mimetypes() -> None:
+    """显式登记前端产物的 MIME 类型。
+
+    Windows 注册表常把 `.js` 记成 `text/plain`，Starlette 静态托管会照搬，
+    浏览器随即以「模块脚本 MIME 不对」为由拒绝执行。这里覆盖掉注册表口径。
+    """
+    for extension, content_type in (
+        (".js", "text/javascript"),
+        (".mjs", "text/javascript"),
+        (".css", "text/css"),
+        (".json", "application/json"),
+        (".svg", "image/svg+xml"),
+        (".wasm", "application/wasm"),
+        (".glb", "model/gltf-binary"),
+        (".gltf", "model/gltf+json"),
+        (".woff2", "font/woff2"),
+    ):
+        mimetypes.add_type(content_type, extension)
 
 
 def _origins() -> list[str]:
@@ -60,6 +81,7 @@ def create_app(
     Returns:
         可直接交给 uvicorn 的应用实例。
     """
+    _register_mimetypes()
     settings = get_settings()
     resolved_db = configured_url(db_url)
     resolved_runs = Path(runs_dir) if runs_dir is not None else settings.runs_dir

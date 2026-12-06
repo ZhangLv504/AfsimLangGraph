@@ -1,0 +1,192 @@
+// 与 afsim_lg/web/schemas.py 一一对应的前端契约类型。
+// 只描述对外字段，不复制后端内部结构。
+
+export type Chain = 'auto' | 'laydown' | 'blueprint'
+export type Mode = 'standard' | 'pure' | 'legacy'
+export type Side = 'red' | 'blue' | 'green' | 'white'
+
+export interface ScenarioSummary {
+  id: number
+  run_id: string
+  title: string
+  chain: string
+  mode: string
+  status: string
+  duration_sec: number
+  platform_count: number
+  mission_ok: boolean
+  is_favorite: boolean
+  tags: string[]
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface Waypoint {
+  lat: number
+  lon: number
+  alt_m: number
+  speed_kts?: number
+}
+
+export interface PlatformEquipment {
+  family: string
+  variant?: string | null
+  slot?: string | null
+  params?: Record<string, unknown>
+}
+
+export interface Platform {
+  name: string
+  side: string
+  domain: string
+  role: string
+  model: string
+  asset_key: string
+  icon_key: string
+  count: number
+  lat: number | null
+  lon: number | null
+  alt_m: number | null
+  heading_deg: number | null
+  equipment: Array<PlatformEquipment | string>
+  route: {
+    waypoints?: Waypoint[]
+    wave_count?: number
+    wave_start_sec?: number
+    wave_interval_sec?: number
+    spacing_km?: number
+  }
+  orbit: Record<string, unknown> | null
+}
+
+export interface CheckItem {
+  name: string
+  ok: boolean
+  severity: string
+  detail: string
+}
+
+export interface ScenarioDetail extends ScenarioSummary {
+  requirement_text: string
+  run_dir: string
+  attempts: number
+  laydown: Record<string, unknown> | null
+  manifest: Record<string, unknown> | null
+  platforms: Platform[]
+  checks: CheckItem[]
+  event_counts: Record<string, number>
+}
+
+export interface ScenarioList {
+  items: ScenarioSummary[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface EventItem {
+  id: number
+  sim_time_sec: number
+  event_type: string
+  actor: string
+  target: string
+  side: string
+  lat: number | null
+  lon: number | null
+  alt_m: number | null
+  payload: Record<string, unknown>
+}
+
+export interface EventList {
+  items: EventItem[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface Artifact {
+  name: string
+  size: number
+  mtime: string | null
+}
+
+export interface SyncResult {
+  scanned: number
+  imported: number
+  skipped: number
+  failed: number
+  errors: string[]
+}
+
+export interface TaskCreated {
+  task_id: string
+  run_id: string
+  stage: string
+}
+
+export interface TaskEvent {
+  task_id: string
+  stage: string
+  progress: number
+  message: string
+  run_id: string | null
+  scenario_id: number | null
+  error: string | null
+  timestamp: string
+}
+
+export interface TaskSnapshot {
+  task_id: string
+  requirement: string
+  chain: string
+  mode: string
+  run_id: string
+  stage: string
+  progress: number
+  message: string
+  error: string | null
+  scenario_id: number | null
+  db_saved: boolean
+  finished: boolean
+  created_at: string
+}
+
+export interface CesiumConfig {
+  ion_token: string
+  ion_enabled: boolean
+  epoch: string
+  fallback: string
+  camera: { lon: number; lat: number; height: number }
+  layers: Array<{ key: string; label: string; default: boolean }>
+}
+
+export interface CatalogMeta {
+  chains: Array<{ key: string; label: string }>
+  statuses: Array<{ key: string; label: string; color: string }>
+  sides: Array<{ key: string; label: string; color: string }>
+  modes: Record<string, string>
+  counts: Record<string, number>
+  asset_summary: string
+  tier3: Array<Record<string, unknown>>
+  icon_categories: string[]
+  side_colors: Record<string, string>
+  event_colors: Record<string, string>
+}
+
+export interface HealthCheck {
+  ok: boolean
+  detail: string
+}
+
+export interface Health {
+  status: string
+  checks: Record<string, HealthCheck>
+  version: string
+}
+
+export interface GeneratePayload {
+  requirement: string
+  chain: Chain
+  mode: Mode
+  customer_override?: string | null
+}

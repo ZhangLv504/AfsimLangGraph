@@ -1,0 +1,293 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { Platform, PlatformEquipment } from '@/api/types'
+import { useCatalogStore } from '@/stores/catalog'
+import { useScenarioStore } from '@/stores/scenario'
+import { useSceneStore } from '@/stores/scene'
+
+const catalog = useCatalogStore()
+const scenario = useScenarioStore()
+const scene = useSceneStore()
+
+const current = computed(() => scenario.current)
+const mission = computed(() => {
+  const value = current.value?.manifest?.['mission']
+  return (value ?? null) as { ok?: boolean; errors?: string[]; summary?: string } | null
+})
+const selected = computed<Platform | null>(
+  () => current.value?.platforms.find((item) => item.name === scene.selected) ?? null,
+)
+const waypoints = computed(() => selected.value?.route?.waypoints ?? [])
+
+function equipmentLabel(item: PlatformEquipment | string): string {
+  if (typeof item === 'string') return item
+  return item.variant ? `${item.family} · ${item.variant}` : item.family
+}
+
+function pick(platform: Platform): void {
+  scene.focus(platform.name)
+}
+
+function coord(value: number | null, digits = 3): string {
+  return value === null || value === undefined ? '—' : value.toFixed(digits)
+}
+</script>
+
+<template>
+  <div v-if="current" class="panel">
+    <div class="overview">
+      <div class="cell">
+        <span class="k">链路</span>
+        <span class="v">{{ current.chain }}</span>
+      </div>
+      <div class="cell">
+        <span class="k">模式</span>
+        <span class="v">{{ current.mode }}</span>
+      </div>
+      <div class="cell">
+        <span class="k">时长</span>
+        <span class="v">{{ Math.round(current.duration_sec) }} s</span>
+      </div>
+      <div class="cell">
+        <span class="k">平台</span>
+        <span class="v">{{ current.platform_count }}</span>
+      </div>
+      <div class="cell">
+        <span class="k">尝试</span>
+        <span class="v">{{ current.attempts }}</span>
+      </div>
+      <div class="cell">
+        <span class="k">任务</span>
+        <span class="v" :class="current.mission_ok ? 'ok' : 'bad'">
+          {{ current.mission_ok ? '成功' : '失败' }}
+        </span>
+      </div>
+    </div>
+
+    <div v-if="current.requirement_text" class="requirement">
+      <div class="section-title">需求原文</div>
+      <p>{{ current.requirement_text }}</p>
+    </div>
+
+    <div v-if="mission?.errors?.length" class="alert">
+      <div class="section-title">仿真异常</div>
+      <p v-for="(text, index) in mission.errors" :key="index">· {{ text }}</p>
+    </div>
+
+    <div class="section-title">平台明细（{{ current.platforms.length }}）</div>
+    <table class="table">
+      <thead>
+        <tr>
+          <th>名称</th>
+          <th>阵营</th>
+          <th>域</th>
+          <th>数量</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="platform in current.platforms"
+          :key="platform.name"
+          :class="{ active: scene.selected === platform.name }"
+          @click="pick(platform)"
+        >
+          <td class="mono">{{ platform.name }}</td>
+          <td>
+            <span class="dot" :style="{ background: catalog.sideColor(platform.side) }"></span>
+            {{ catalog.sideLabel(platform.side) }}
+          </td>
+          <td>{{ platform.domain }}</td>
+          <td>{{ platform.count }}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div v-if="selected" class="card">
+      <div class="section-title">
+        选中平台
+        <span class="muted mono">{{ selected.name }}</span>
+      </div>
+      <div class="kv"><span>阵营</span><b>{{ catalog.sideLabel(selected.side) }}</b></div>
+      <div class="kv"><span>角色</span><b>{{ selected.role || '—' }}</b></div>
+      <div class="kv"><span>机型</span><b>{{ selected.model || '—' }}</b></div>
+      <div class="kv"><span>军标</span><b>{{ selected.icon_key || selected.role || '—' }}</b></div>
+      <div class="kv">
+        <span>位置</span>
+        <b>{{ coord(selected.lon) }} / {{ coord(selected.lat) }} · {{ coord(selected.alt_m, 0) }} m</b>
+      </div>
+      <div class="kv"><span>实例</span><b>{{ selected.count }}</b></div>
+
+      <div v-if="selected.equipment.length" class="sub">
+        <div class="section-title">装备</div>
+        <div class="tags">
+          <span v-for="(item, index) in selected.equipment" :key="index" class="chip">
+            {{ equipmentLabel(item) }}
+          </span>
+        </div>
+      </div>
+
+      <div v-if="waypoints.length" class="sub">
+        <div class="section-title">航路（{{ waypoints.length }} 点）</div>
+        <div class="waypoints mono">
+          <span v-for="(point, index) in waypoints" :key="index">
+            {{ index + 1 }}. {{ coord(point.lon) }} / {{ coord(point.lat) }} ·
+            {{ Math.round(point.alt_m) }} m
+            <template v-if="point.speed_kts"> · {{ Math.round(point.speed_kts) }} kt</template>
+          </span>
+        </div>
+      </div>
+
+      <div v-if="selected.orbit" class="sub">
+        <div class="section-title">轨道</div>
+        <div class="kv">
+          <span>高度</span><b>{{ String(selected.orbit['orbit_alt_km'] ?? '—') }} km</b>
+        </div>
+        <div class="kv">
+          <span>倾角</span><b>{{ String(selected.orbit['orbit_incl_deg'] ?? '—') }}°</b>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.overview {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(9, 16, 27, 0.6);
+}
+
+.k {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.v {
+  font-weight: 600;
+}
+
+.v.ok {
+  color: #86efac;
+}
+
+.v.bad {
+  color: #fca5a5;
+}
+
+.requirement p {
+  margin: 0;
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.6;
+}
+
+.alert {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.alert p {
+  margin: 0;
+  font-size: 11.5px;
+  color: #fca5a5;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.table th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 10.5px;
+  color: var(--muted);
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(94, 132, 179, 0.1);
+}
+
+.table tbody tr {
+  cursor: pointer;
+}
+
+.table tbody tr:hover {
+  background: rgba(120, 155, 195, 0.08);
+}
+
+.table tbody tr.active {
+  background: var(--accent-soft);
+}
+
+.table .dot {
+  display: inline-block;
+  margin-right: 4px;
+  width: 6px;
+  height: 6px;
+}
+
+.card {
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(9, 16, 27, 0.6);
+}
+
+.kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.kv span {
+  color: var(--muted);
+}
+
+.kv b {
+  font-weight: 600;
+  text-align: right;
+  word-break: break-all;
+}
+
+.sub {
+  margin-top: 10px;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.waypoints {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #cbd5e1;
+}
+</style>
