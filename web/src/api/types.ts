@@ -41,6 +41,7 @@ export interface Platform {
   domain: string
   role: string
   model: string
+  model_label?: string | null
   asset_key: string
   icon_key: string
   count: number

@@ -189,6 +189,19 @@ def test_upsert_is_idempotent_and_filters_work(db_url: str, tmp_path: Path):
         assert event_type_counts(session, first_id)["KILL"] == 1
 
 
+def test_platform_row_exposes_model_label(db_url: str, tmp_path: Path):
+    """序列化行带机型中文标签（前端显示名用）；无机型的行该字段为 None。"""
+    from afsim_lg.db.repository import platform_row
+
+    run_dir = make_run(tmp_path)
+    with session_scope(db_url) as session:
+        scenario = upsert_scenario(session, payload_from_run(run_dir))
+        rows = {row.name: platform_row(row) for row in list_platforms(session, scenario.id)}
+    assert rows["red_fighter"]["model_label"] == "歼-10C"
+    assert rows["blue_awacs"]["model_label"] == "E-3G望楼预警机"
+    assert rows["blue_sat"]["model_label"] is None
+
+
 def test_query_filters(db_url: str, tmp_path: Path):
     blue_only = {
         "schema_version": 2,

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { EventItem } from '@/api/types'
 import { describeEvent, eventLabel } from '@/utils/eventFormat'
+import { displayNameResolver } from '@/utils/platform'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -11,6 +12,11 @@ const scenario = useScenarioStore()
 const scene = useSceneStore()
 
 const MULTIPLIERS = [0.5, 1, 2, 4, 8]
+
+// 平台显示名解析（机型有中文名时用中文，如歼-10C_1），悬停文案与图例共用
+const resolveName = computed(() =>
+  displayNameResolver(scenario.current?.platforms ?? []),
+)
 
 function clock(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds))
@@ -99,7 +105,7 @@ function scrub(value: string): void {
           :key="index"
           class="marker"
           :style="{ left: `${marker.left}%`, background: marker.color }"
-          :title="`${clock(marker.sim_time_sec)} · ${eventLabel(marker.event_type)} · ${describeEvent(marker)}`"
+          :title="`${clock(marker.sim_time_sec)} · ${eventLabel(marker.event_type)} · ${describeEvent(marker, resolveName)}`"
           @click="jump(marker)"
         ></button>
         <div class="playhead" :style="{ left: `${progress}%` }"></div>

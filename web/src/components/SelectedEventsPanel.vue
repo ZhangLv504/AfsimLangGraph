@@ -1,10 +1,16 @@
 <script setup lang="ts">
-// 选中平台的事件框：浮在地图角落（红方左下、蓝方右下），列出与选中
-// 平台（实例）相关的全部事件，带发生时间；点击任意一条跳到该时刻并聚焦。
-import { computed } from 'vue'
-import type { EventItem } from '@/api/types'
+// 选中装备事件框：红蓝双侧常驻浮框（蓝方右下角，其余阵营左下角）。
+// 每侧默认显示当前选中的该方装备事件（选中声明时聚合其全部实例）；
+// 点面板上的 × 收起为对应角落的可点击小标记，再点标记展开。
+// 选中变化只更新内容、不强制展开——用户手动收起后保持收起。
+import { computed, reactive, watch } from 'vue'
+import type { EventItem, Platform } from '@/api/types'
 import { describeEventForSelected, eventLabelForSelected } from '@/utils/eventFormat'
-import { declarationFor, matchesSelectedPlatform } from '@/utils/platform'
+import {
+  declarationFor,
+  displayNameResolver,
+  matchesSelectedPlatform,
+} from '@/utils/platform'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -13,22 +19,98 @@ const catalog = useCatalogStore()
 const scenario = useScenarioStore()
 const scene = useSceneStore()
 
-const declaration = computed(() =>
-  declarationFor(scenario.current?.platforms ?? [], scene.selected),
+type Bucket = 'left' | 'right'
+interface SideState {
+  /** 该侧当前选中的平台/实例内部名，空串表示该侧还没有选过 */
+  name: string
+  open: boolean
+}
+
+const sides = reactive<Record<Bucket, SideState>>({
+  left: { name: '', open: true },
+  right: { name: '', open: true },
+})
+
+const resolveName = computed(() =>
+  displayNameResolver(scenario.current?.platforms ?? []),
 )
 
-// 蓝方装备的事件框放右下角，其余阵营放左下角
-const panelSide = computed(() => (declaration.value?.side === 'blue' ? 'right' : 'left'))
+interface PanelRow {
+  event: EventItem
+  label: string
+  text: string
+}
 
-const events = computed<EventItem[]>(() => {
-  const decl = declaration.value
-  if (!decl || !scene.selected) return []
-  return scenario.events.filter(
-    (event) =>
-      matchesSelectedPlatform(event.actor, scene.selected, decl) ||
-      matchesSelectedPlatform(event.target, scene.selected, decl),
-  )
+interface Panel {
+  bucket: Bucket
+  name: string
+  displayName: string
+  declaration: Platform
+  open: boolean
+  rows: PanelRow[]
+}
+
+function rowsFor(declaration: Platform, selected: string): PanelRow[] {
+  const resolve = resolveName.value
+  return scenario.events
+    .filter(
+      (event) =>
+        matchesSelectedPlatform(event.actor, selected, declaration) ||
+        matchesSelectedPlatform(event.target, selected, declaration),
+    )
+    .map((event) => ({
+      event,
+      label: eventLabelForSelected(event, declaration, selected),
+      text: describeEventForSelected(event, declaration, selected, resolve),
+    }))
+}
+
+const panels = computed<Panel[]>(() => {
+  const platforms = scenario.current?.platforms ?? []
+  const result: Panel[] = []
+  for (const bucket of ['left', 'right'] as Bucket[]) {
+    const state = sides[bucket]
+    if (!state.name) continue
+    const declaration = declarationFor(platforms, state.name)
+    if (!declaration) continue
+    result.push({
+      bucket,
+      name: state.name,
+      displayName: resolveName.value(state.name),
+      declaration,
+      open: state.open,
+      rows: rowsFor(declaration, state.name),
+    })
+  }
+  return result
 })
+
+// 任意来源的选中（树/地图拾取/详情表）都只更新对应侧的内容，不强制展开
+watch(
+  () => scene.selected,
+  (selected) => {
+    if (!selected) return
+    const declaration = declarationFor(scenario.current?.platforms ?? [], selected)
+    if (!declaration) return
+    const bucket: Bucket = declaration.side === 'blue' ? 'right' : 'left'
+    sides[bucket].name = selected
+  },
+)
+
+// 切方案时两边回到「未选」状态，避免上一方案的装备串到新方案
+watch(
+  () => scenario.selectedId,
+  () => {
+    sides.left.name = ''
+    sides.left.open = true
+    sides.right.name = ''
+    sides.right.open = true
+  },
+)
+
+function setOpen(bucket: Bucket, open: boolean): void {
+  sides[bucket].open = open
+}
 
 function clock(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds))
@@ -41,15 +123,11 @@ function eventColor(type: string): string {
   return catalog.meta?.event_colors?.[type] ?? '#94a3b8'
 }
 
-// 每行预先算好中文标签与视角描述，模板只负责渲染与悬停全文
-const rows = computed(() => {
-  const decl = declaration.value
-  return events.value.map((event) => ({
-    event,
-    label: decl ? eventLabelForSelected(event, decl, scene.selected) : event.event_type,
-    text: decl ? describeEventForSelected(event, decl, scene.selected) : event.event_type,
-  }))
-})
+function sideTitle(panel: Panel): string {
+  return panel.displayName === panel.name
+    ? panel.displayName
+    : `${panel.displayName}（${panel.name}）`
+}
 
 function jump(event: EventItem): void {
   scene.setPlaying(false)
@@ -61,37 +139,58 @@ function jump(event: EventItem): void {
 </script>
 
 <template>
-  <div
-    v-if="declaration && scene.selected"
-    class="events-panel"
-    :class="panelSide"
-  >
-    <div class="ep-head">
-      <span
-        class="dot"
-        :style="{ background: catalog.sideColor(declaration.side) }"
-      ></span>
-      <b class="mono">{{ scene.selected }}</b>
-      <span class="muted">{{ events.length }} 条事件</span>
-    </div>
-    <div class="ep-list">
-      <button
-        v-for="(row, index) in rows"
-        :key="`${row.event.id}-${index}`"
-        class="ep-row"
-        :title="`${clock(row.event.sim_time_sec)} · ${row.label} · ${row.text}`"
-        @click="jump(row.event)"
-      >
-        <span class="time mono">{{ clock(row.event.sim_time_sec) }}</span>
-        <span class="dot" :style="{ background: eventColor(row.event.event_type) }"></span>
-        <span class="etype">{{ row.label }}</span>
-        <span class="etext">{{ row.text }}</span>
-      </button>
-      <div v-if="!rows.length" class="ep-empty muted">
-        该平台暂无事件（事件数据取最近 500 条）
+  <template v-for="panel in panels" :key="panel.bucket">
+    <div v-if="panel.open" class="events-panel" :class="panel.bucket">
+      <div class="ep-head">
+        <span
+          class="dot"
+          :style="{ background: catalog.sideColor(panel.declaration.side) }"
+        ></span>
+        <b class="mono" :title="sideTitle(panel)">{{ panel.displayName }}</b>
+        <span class="muted">{{ panel.rows.length }} 条事件</span>
+        <button
+          class="ep-close"
+          title="收起"
+          aria-label="收起事件框"
+          @click="setOpen(panel.bucket, false)"
+        >
+          ×
+        </button>
+      </div>
+      <div class="ep-list">
+        <button
+          v-for="(row, index) in panel.rows"
+          :key="`${row.event.id}-${index}`"
+          class="ep-row"
+          :title="`${clock(row.event.sim_time_sec)} · ${row.label} · ${row.text}`"
+          @click="jump(row.event)"
+        >
+          <span class="time mono">{{ clock(row.event.sim_time_sec) }}</span>
+          <span class="dot" :style="{ background: eventColor(row.event.event_type) }"></span>
+          <span class="etype">{{ row.label }}</span>
+          <span class="etext">{{ row.text }}</span>
+        </button>
+        <div v-if="!panel.rows.length" class="ep-empty muted">
+          该装备暂无事件（事件数据取最近 500 条）
+        </div>
       </div>
     </div>
-  </div>
+
+    <button
+      v-else
+      class="mini-marker"
+      :class="panel.bucket"
+      :title="sideTitle(panel)"
+      @click="setOpen(panel.bucket, true)"
+    >
+      <span
+        class="dot"
+        :style="{ background: catalog.sideColor(panel.declaration.side) }"
+      ></span>
+      <span>{{ catalog.sideLabel(panel.declaration.side) }}事件</span>
+      <span class="mini-count">{{ panel.rows.length }}</span>
+    </button>
+  </template>
 </template>
 
 <style scoped>
@@ -119,6 +218,46 @@ function jump(event: EventItem): void {
   right: 14px;
 }
 
+/* 收起后的角标：停在面板原来的角落，点击重新展开 */
+.mini-marker {
+  position: absolute;
+  bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(8, 15, 26, 0.62);
+  backdrop-filter: blur(6px);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  z-index: 6;
+}
+
+.mini-marker.left {
+  left: 14px;
+}
+
+.mini-marker.right {
+  right: 14px;
+}
+
+.mini-marker:hover {
+  background: rgba(30, 41, 59, 0.8);
+}
+
+.mini-count {
+  min-width: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+  font-size: 11px;
+  text-align: center;
+}
+
 .ep-head {
   display: flex;
   align-items: center;
@@ -127,6 +266,21 @@ function jump(event: EventItem): void {
   padding: 7px 10px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
   font-size: 12px;
+}
+
+.ep-close {
+  margin-left: auto;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ep-close:hover {
+  color: var(--text);
 }
 
 .ep-list {

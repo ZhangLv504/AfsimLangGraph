@@ -25,6 +25,42 @@ export function declarationFor(platforms: Platform[], selected: string): Platfor
   return best
 }
 
+const CJK_RE = /[\u4e00-\u9fff]/
+
+/**
+ * 显示名基名：机型有中文标签时用中文（如歼-10C），否则保留内部声明名。
+ * 标签来源是后端的 `model_label`（机型目录派生）；机型本身已是中文写法
+ * 时直接采用。内部名仍是匹配/地图实体 id 的唯一键，只影响展示。
+ */
+export function displayBaseName(platform: Platform): string {
+  const label = (platform.model_label ?? '').trim()
+  if (label && CJK_RE.test(label)) return label
+  const model = (platform.model ?? '').trim()
+  return CJK_RE.test(model) ? model : platform.name
+}
+
+/** 实例显示名：中文基名 + 原序号后缀（歼-10C_3）；无中文时原样返回。 */
+export function displayInstanceName(platform: Platform, instanceName: string): string {
+  const base = displayBaseName(platform)
+  if (base === platform.name || instanceName === platform.name) return base === platform.name ? instanceName : base
+  const suffix = instanceName.slice(platform.name.length)
+  return suffix.startsWith('_') ? `${base}${suffix}` : instanceName
+}
+
+/** 内部名 → 显示名解析器（声明与全部实例），给事件文案等纯格式化函数用。 */
+export function displayNameResolver(
+  platforms: Platform[],
+): (name: string) => string {
+  const map = new Map<string, string>()
+  for (const platform of platforms) {
+    map.set(platform.name, displayBaseName(platform))
+    for (const instance of instanceNames(platform)) {
+      map.set(instance, displayInstanceName(platform, instance))
+    }
+  }
+  return (name: string) => map.get(name) ?? name
+}
+
 /**
  * 事件端点名是否属于当前选中对象：
  * 选中声明行时聚合其全部实例的事件；选中某个实例时只认该实例。

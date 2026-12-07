@@ -40,6 +40,10 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/** 内部名 → 显示名（机型有中文名时用中文）；缺省原样。 */
+export type NameResolver = (name: string) => string
+const identityName: NameResolver = (name) => name
+
 function formatNumber(value: unknown): string | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null
   return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10)
@@ -59,10 +63,15 @@ function jammingSuffix(event: EventItem): string {
   return parts.length ? `（${parts.join('，')}）` : ''
 }
 
-/** 全局客观句式：不带视角，详情见各事件类型分支（平台/装备名原样）。 */
-export function describeEvent(event: EventItem): string {
-  const actor = text(event.actor) || '—'
-  const target = text(event.target)
+/** 全局客观句式：不带视角，详情见各事件类型分支（名称经显示名解析）。 */
+export function describeEvent(
+  event: EventItem,
+  resolveName: NameResolver = identityName,
+): string {
+  const actorRaw = text(event.actor)
+  const actor = actorRaw ? resolveName(actorRaw) : '—'
+  const targetRaw = text(event.target)
+  const target = targetRaw ? resolveName(targetRaw) : ''
   const payload = event.payload ?? {}
   switch (event.event_type) {
     case 'DETECTION': {
@@ -73,7 +82,7 @@ export function describeEvent(event: EventItem): string {
     case 'FIRE': {
       const weapon = text(payload['weapon'])
       const firing = weapon ? `发射 ${weapon}` : '发射'
-      return target && target !== '<NO-TARGET>'
+      return targetRaw && targetRaw !== '<NO-TARGET>'
         ? `${actor} 向 ${target} ${firing}`
         : `${actor} ${firing}`
     }
@@ -82,7 +91,7 @@ export function describeEvent(event: EventItem): string {
     case 'MISS':
       return `${actor} 未命中 ${target || '—'}${missSuffix(event)}`
     case 'KILL':
-      return text(event.actor)
+      return actorRaw
         ? `${actor} 击毁 ${target || '—'}`
         : `击毁 ${target || '—'}`
     case 'JAMMING':
@@ -95,7 +104,8 @@ export function describeEvent(event: EventItem): string {
         : `${actor} 发送${kind}`
     }
     case 'BM_ASSIGNMENT': {
-      const assigned = text(payload['assigned'])
+      const assignedRaw = text(payload['assigned'])
+      const assigned = assignedRaw ? resolveName(assignedRaw) : ''
       const who = target || '—'
       return assigned
         ? `${actor} 指配 ${assigned} 拦截 ${who}`
@@ -149,11 +159,13 @@ export function describeEventForSelected(
   event: EventItem,
   declaration: Platform | null,
   selected: string,
+  resolveName: NameResolver = identityName,
 ): string {
   if (!isPassiveForSelected(event, declaration, selected)) {
-    return describeEvent(event)
+    return describeEvent(event, resolveName)
   }
-  const actor = text(event.actor) || '—'
+  const actorRaw = text(event.actor)
+  const actor = actorRaw ? resolveName(actorRaw) : '—'
   const payload = event.payload ?? {}
   switch (event.event_type) {
     case 'DETECTION': {
@@ -169,16 +181,17 @@ export function describeEventForSelected(
     case 'MISS':
       return `躲过 ${actor} 的攻击${missSuffix(event)}`
     case 'KILL':
-      return text(event.actor) ? `被 ${actor} 击毁` : '被击毁'
+      return actorRaw ? `被 ${actor} 击毁` : '被击毁'
     case 'JAMMING':
       return `被 ${actor} 压制${jammingSuffix(event)}`
     case 'BM_ASSIGNMENT': {
-      const assigned = text(payload['assigned'])
+      const assignedRaw = text(payload['assigned'])
+      const assigned = assignedRaw ? resolveName(assignedRaw) : ''
       return assigned
         ? `被 ${actor} 指配 ${assigned} 拦截`
         : `被 ${actor} 指配拦截`
     }
     default:
-      return describeEvent(event)
+      return describeEvent(event, resolveName)
   }
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Platform } from '@/api/types'
-import { instanceNames } from '@/utils/platform'
+import { displayBaseName, displayInstanceName, instanceNames } from '@/utils/platform'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -101,7 +101,7 @@ function isDeclarationActive(platform: Platform): boolean {
               @click="select(platform)"
             >
               <span class="dot sm" :style="{ background: group.color }"></span>
-              <span class="name">{{ platform.name }}</span>
+              <span class="name" :title="platform.name">{{ displayBaseName(platform) }}</span>
               <span v-if="platform.count > 1" class="count">×{{ platform.count }}</span>
               <span class="model muted">{{ platform.model || platform.role }}</span>
             </div>
@@ -114,7 +114,7 @@ function isDeclarationActive(platform: Platform): boolean {
                 @click="selectInstance(instance)"
               >
                 <span class="dot sm" :style="{ background: group.color }"></span>
-                <span class="name mono">{{ instance }}</span>
+                <span class="name mono" :title="instance">{{ displayInstanceName(platform, instance) }}</span>
               </li>
             </ul>
           </li>

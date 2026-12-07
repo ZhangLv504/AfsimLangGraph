@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Platform, PlatformEquipment } from '@/api/types'
-import { declarationFor, instanceNames } from '@/utils/platform'
+import {
+  declarationFor,
+  displayBaseName,
+  displayInstanceName,
+  instanceNames,
+} from '@/utils/platform'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -22,6 +27,13 @@ const selected = computed<Platform | null>(
 const selectedInstance = computed(() =>
   selected.value && scene.selected !== selected.value.name ? scene.selected : '',
 )
+// 标题显示中文机型号实例名（如歼-10C_3），无中文标签时回退内部名
+const displaySelected = computed(() => {
+  if (!selected.value) return ''
+  return selectedInstance.value
+    ? displayInstanceName(selected.value, scene.selected)
+    : displayBaseName(selected.value)
+})
 const waypoints = computed(() => selected.value?.route?.waypoints ?? [])
 
 function equipmentLabel(item: PlatformEquipment | string): string {
@@ -147,7 +159,7 @@ async function saveTags(): Promise<void> {
     <div v-if="selected" class="card">
       <div class="section-title">
         选中平台
-        <span class="muted mono">{{ selectedInstance || selected.name }}</span>
+        <span class="muted mono" :title="selectedInstance || selected.name">{{ displaySelected }}</span>
       </div>
       <div class="kv"><span>阵营</span><b>{{ catalog.sideLabel(selected.side) }}</b></div>
       <div class="kv"><span>角色</span><b>{{ selected.role || '—' }}</b></div>

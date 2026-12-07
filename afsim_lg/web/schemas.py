@@ -74,6 +74,7 @@ class PlatformOut(BaseModel):
     domain: str
     role: str = ""
     model: str = ""
+    model_label: str | None = None
     asset_key: str = ""
     icon_key: str = ""
     count: int = 1

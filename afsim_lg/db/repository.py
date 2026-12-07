@@ -28,6 +28,7 @@ from afsim_lg.db.models import (
     ScenarioTask,
     utcnow,
 )
+from afsim_lg.laydown.platforms import MODEL_BY_KEY
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.viz.czml import InstancePlacement, instance_layout
 from afsim_lg.viz.icons import icon_key
@@ -699,12 +700,16 @@ def scenario_detail(
 
 
 def platform_row(item: ScenarioPlatform) -> dict:
+    # model_label 是序列化时按机型目录派生的显示名（中文优先在前端判断），
+    # 不落库：存量行无需迁移，机型目录更新后自动新口径
+    model_entry = MODEL_BY_KEY.get((item.model or "").strip().lower())
     return {
         "name": item.name,
         "side": item.side,
         "domain": item.domain,
         "role": item.role,
         "model": item.model,
+        "model_label": model_entry.label if model_entry else None,
         "asset_key": item.asset_key,
         "icon_key": item.icon_key,
         "count": item.count,
