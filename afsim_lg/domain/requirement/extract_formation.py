@@ -25,6 +25,29 @@ _SHAPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _BARE_GRID_WORDS = frozenset({"集结", "待机"})
+
+# 与能力边界 formation_holding 同口径（Slice 1.1 补齐插词写法）
+_HOLDING_RE = re.compile(
+    r"(队形保持|保持(?:楔形|横队|纵队|菱形|梯队|编队)?(?:队形|编队|阵型)|"
+    r"动态保持|全程保持|转弯保持|跟随长机|随长机(?:飞行|机动|转弯)|长机跟随)"
+)
+_SENTENCE_MARKS = "。；;！？!?\n"
+
+
+def _clause_hits_holding(raw: str, start: int, end: int, side: str | None) -> bool:
+    """形状词所在句内是否命中动态保持词（允许跨逗号分句，但阵营须一致）。
+
+    典型写法“楔形编队飞行，间距 5 公里，并在飞行中动态保持队形”中保持词位于
+    逗号后的分句，故窗口按句号/分号分句、并用 `side_at` 校验保持词归属阵营。
+    """
+    left = max(raw.rfind(mark, 0, start) for mark in _SENTENCE_MARKS) + 1
+    rights = [raw.find(mark, end) for mark in _SENTENCE_MARKS]
+    right = min((pos for pos in rights if pos >= 0), default=len(raw))
+    for match in _HOLDING_RE.finditer(raw[left:right]):
+        holding_side = side_at(raw, left + match.start())
+        if holding_side is None or side is None or holding_side == side:
+            return True
+    return False
 _SPACING_NEAR_RE = re.compile(
     r"(?:间距|间隔)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(公里|千米|km|米|m)"
 )
@@ -78,13 +101,15 @@ def extract_formation(raw: str) -> list[FormationFact]:
             continue
         seen_clause_shapes.add(key)
         claimed.append((start, end))
+        fact_side = side_at(raw, start)
         facts.append(
             FormationFact(
-                side=side_at(raw, start),
+                side=fact_side,
                 role_key=role_key,
                 shape=shape,  # type: ignore[arg-type]
                 spacing_m=_nearby_spacing_m(raw, start, end),
                 files=_nearby_files(raw, start, end),
+                holding=_clause_hits_holding(raw, start, end, fact_side),
                 word=word,
                 ref=source_ref(raw, start, end),
                 side_ref=side_ref(raw, start),

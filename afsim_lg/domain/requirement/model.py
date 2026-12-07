@@ -103,6 +103,7 @@ class FormationFact(SourcedFact):
     files: int | None = Field(default=None, gt=0)
     heading_deg: float | None = Field(default=None, ge=0, lt=360)
     center_on_anchor: bool | None = None
+    holding: bool = False
     word: str = ""
 
 

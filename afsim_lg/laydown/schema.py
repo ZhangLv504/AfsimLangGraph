@@ -262,6 +262,8 @@ class PlatformSpec(BaseModel):
     layout: LayoutSpec | None = None
     formation_slots: list[FormationSlot] = Field(default_factory=list)
     formation_leader_index: int = Field(default=0, ge=0)
+    # 动态编队保持（Slice 3）：归一化 Pass 置位；渲染长机不变、僚机改跟随 mover
+    formation_holding: bool = False
     member_roles: list[MemberSlot] = Field(default_factory=list)
     altitude_profile: Literal["low", "medium", "high"] | None = None
     _compat_values: dict[str, Any] = PrivateAttr(default_factory=dict)
@@ -822,7 +824,12 @@ class Laydown(BaseModel):
         for platform, dumped in zip(self.platforms, data["platforms"]):
             item = dict(dumped)
             # 布势字段是确定性归一化产物，不回流到 v1 子集导出
-            for name in ("layout", "formation_slots", "formation_leader_index"):
+            for name in (
+                "layout",
+                "formation_slots",
+                "formation_leader_index",
+                "formation_holding",
+            ):
                 item.pop(name, None)
             for name, default in _DOMAIN_DEFAULTS.items():
                 item.setdefault(name, copy.deepcopy(default))
@@ -856,7 +863,12 @@ class Laydown(BaseModel):
         # asset_key 只能由归一化确定性链接写入，不开放给模型输出
         merged["properties"].pop("asset_key", None)
         # layout/formation_slots 由确定性归一化 Pass 写入，不开放给模型输出
-        for name in ("layout", "formation_slots", "formation_leader_index"):
+        for name in (
+            "layout",
+            "formation_slots",
+            "formation_leader_index",
+            "formation_holding",
+        ):
             merged["properties"].pop(name, None)
         merged["properties"]["equipment"] = {
             "type": "array",

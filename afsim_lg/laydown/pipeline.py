@@ -276,7 +276,7 @@ PASSES: dict[str, Pass] = {
         "apply_formation_shape", "FIELD", _apply_formation_shape_spec,
         reads=("spec.formation", "spec.relations", "domain", "count", "side",
                "role", "heading", "route"),
-        writes=("layout", "formation_slots", "formation_leader_index"),
+        writes=("layout", "formation_slots", "formation_leader_index", "formation_holding"),
         after=("apply_formation_spacing",),
     ),
     "clean_routes": _pass(

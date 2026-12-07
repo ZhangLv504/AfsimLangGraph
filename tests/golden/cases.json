@@ -238,5 +238,21 @@
     "behavior_fixture": null,
     "source_report": "编队与多同型装备分布.md（Slice 1）",
     "run_id": "slice1-laydown-formation-tank-grid"
+  },
+  {
+    "name": "laydown-formation-holding-wedge",
+    "requirement": "红方 4 架战斗机以楔形编队飞行，间距 5 公里，并在飞行中动态保持队形，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（Slice 3）",
+    "run_id": "slice3-laydown-formation-holding-wedge"
+  },
+  {
+    "name": "laydown-formation-holding-line",
+    "requirement": "红方 4 架战斗机以横队队形飞行，间距 3 公里，并保持横队编队全程跟随长机，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（Slice 3）",
+    "run_id": "slice3-laydown-formation-holding-line"
   }
 ]

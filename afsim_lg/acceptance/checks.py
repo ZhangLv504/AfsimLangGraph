@@ -1,13 +1,15 @@
 """把契约与运行结果对照成可复现的检查项。"""
 
+import bisect
 import math
 import re
 from collections import Counter
 
 from afsim_lg.afsim.evt import EvtSummary
-from afsim_lg.acceptance.spec_utils import _fire_range_km
+from afsim_lg.acceptance.spec_utils import _angle_diff, _fire_range_km, _point_distance
 from afsim_lg.contract import Expectation, ScenarioContract
-from afsim_lg.laydown.render import instance_names
+from afsim_lg.laydown.layout import offset_point_local
+from afsim_lg.laydown.render import instance_names, instances_per_wave
 
 # 数值和单位分开捕获，单位换算在 parse_end_time 里按表处理
 END_TIME_RE = re.compile(r"(?mi)^\s*end_time\s+([\d.]+)\s*([A-Za-z]+)")
@@ -1128,6 +1130,150 @@ def _wingman_cover_checks(
     return [coordination, _check("行为机动", ok, detail)]
 
 
+def _circular_mean_deg(headings: list[float]) -> float:
+    """航向圆均值（避免 358°/2° 跨零点线性平均错误）。"""
+    if not headings:
+        return 0.0
+    north = sum(math.cos(math.radians(heading)) for heading in headings)
+    east = sum(math.sin(math.radians(heading)) for heading in headings)
+    return (math.degrees(math.atan2(east, north)) + 360.0) % 360.0
+
+
+def _formation_holding_check(
+    laydown,
+    air_samples: dict[str, list[dict]] | None,
+) -> dict | None:
+    """动态编队保持 AER 验收（Slice 3）：球面误差 + 直线/转弯后双窗口统计。
+
+    期望站位由长机样本（位置+航向）经 `offset_point_local` 球面正算，
+    误差用 `_point_distance` 大圆距离；窗口按长机航向偏离定义：
+    直线段为转弯前且偏离初始航向 ≤15°，转弯后稳定窗为航向稳定于最终
+    航向（10 s 后）再滞后 20 s。门槛：直线段达标率 ≥95%、转弯后 ≥80%，
+    达标线为 max(50 m, 10%·间距)。无合格平台时返回 None（白名单裁决在
+    `geometry_checks`，此处不重复报）。
+    """
+    platforms = [
+        platform
+        for platform in (getattr(laydown, "platforms", None) or [])
+        if getattr(platform, "formation_holding", False)
+        and getattr(platform, "formation_slots", None)
+    ]
+    if not platforms:
+        return None
+    if not air_samples:
+        return _check(
+            "动态编队保持", False, "动态编队保持证据不足：缺少 AER 空中状态样本"
+        )
+
+    all_ok = True
+    details: list[str] = []
+    for platform in platforms:
+        names = instance_names(platform)
+        per_wave = instances_per_wave(platform)
+        layout = getattr(platform, "layout", None)
+        spacing_m = (
+            layout.spacing_m
+            if layout is not None and layout.spacing_m
+            else platform.spacing_km * 1000.0
+        )
+        tol_m = max(50.0, 0.10 * spacing_m)
+        straight: list[float] = []
+        post: list[float] = []
+        has_turn = False
+        evidence_ok = True
+        for wave in range(platform.wave_count):
+            leader_global = wave * per_wave + platform.formation_leader_index
+            if leader_global >= len(names):
+                evidence_ok = False
+                continue
+            leader_rows = _air_samples_by_name(air_samples, names[leader_global])
+            if len(leader_rows) < 3:
+                evidence_ok = False
+                continue
+            times = [row["time"] for row in leader_rows]
+            initial_hdg = leader_rows[0]["heading"]
+            tail = leader_rows[-max(1, len(leader_rows) // 10) :]
+            final_hdg = _circular_mean_deg([row["heading"] for row in tail])
+            start_t = times[0]
+            first_turn_t = next(
+                (
+                    row["time"]
+                    for row in leader_rows
+                    if _angle_diff(row["heading"], initial_hdg) > 20.0
+                ),
+                math.inf,
+            )
+            has_turn = has_turn or math.isfinite(first_turn_t)
+            turn_end_t = (
+                max(
+                    (
+                        row["time"]
+                        for row in leader_rows
+                        if _angle_diff(row["heading"], final_hdg) > 15.0
+                    ),
+                    default=start_t,
+                )
+                if math.isfinite(first_turn_t)
+                else start_t
+            )
+            for index in range(wave * per_wave, min((wave + 1) * per_wave, len(names))):
+                if index == leader_global:
+                    continue
+                slot = platform.formation_slots[index]
+                for row in _air_samples_by_name(air_samples, names[index]):
+                    pos = bisect.bisect_left(times, row["time"])
+                    candidates = [
+                        leader_rows[pos + delta]
+                        for delta in (-1, 0)
+                        if 0 <= pos + delta < len(leader_rows)
+                    ]
+                    if not candidates:
+                        continue
+                    lead = min(candidates, key=lambda item: abs(item["time"] - row["time"]))
+                    if abs(lead["time"] - row["time"]) > 10.0:
+                        continue
+                    expected_lat, expected_lon = offset_point_local(
+                        lead["lat"],
+                        lead["lon"],
+                        lead["heading"],
+                        slot.forward_m,
+                        slot.right_m,
+                    )
+                    error_m = (
+                        _point_distance(row["lat"], row["lon"], expected_lat, expected_lon)
+                        * 1000.0
+                    )
+                    if (
+                        lead["time"] >= start_t + 10.0
+                        and lead["time"] < first_turn_t
+                        and _angle_diff(lead["heading"], initial_hdg) <= 15.0
+                    ):
+                        straight.append(error_m)
+                    if math.isfinite(first_turn_t) and lead["time"] >= turn_end_t + 20.0:
+                        post.append(error_m)
+
+        def _pct(values: list[float]) -> float:
+            return round(100.0 * sum(v <= tol_m for v in values) / len(values), 1) if values else 0.0
+
+        straight_ok = evidence_ok and len(straight) >= 3 and _pct(straight) >= 95.0
+        post_ok = True
+        post_text = "无转弯窗口"
+        if has_turn:
+            post_ok = evidence_ok and len(post) >= 3 and _pct(post) >= 80.0
+            post_text = (
+                f"转弯后稳定窗 n={len(post)} 最大={max(post, default=0):.0f} m "
+                f"达标 {_pct(post)}%"
+            )
+        platform_ok = straight_ok and post_ok
+        all_ok = all_ok and platform_ok
+        details.append(
+            f"{platform.name} 门槛 {tol_m:g} m；直线段 n={len(straight)} "
+            f"最大={max(straight, default=0):.0f} m 达标 {_pct(straight)}%（需≥95%）；{post_text}（需≥80%）"
+            + ("" if evidence_ok else "；证据不足：缺少长机/僚机 AER 样本")
+        )
+    return _check("动态编队保持", all_ok, "；".join(details))
+
+
 def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     if _behavior_field(rule, "macro_key") == "detect_jam_fire":
         return None
@@ -1683,6 +1829,9 @@ def evaluate_behaviors(
     terrain_check = _terrain_masking_check(laydown, evt, files_text)
     if terrain_check is not None:
         checks.append(terrain_check)
+    holding_check = _formation_holding_check(laydown, air_samples)
+    if holding_check is not None:
+        checks.append(holding_check)
     return checks
 
 

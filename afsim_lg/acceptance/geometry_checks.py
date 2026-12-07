@@ -267,13 +267,60 @@ def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> l
             }
             if len(wave_slots) != per_wave:
                 problems.append(f"{platform.name} 同波槽位重合")
+        holding_any = any(
+            getattr(platform, "formation_holding", False)
+            for platform in shaped_platforms
+        )
         checks.append(
             _check(
                 "初始队形",
                 not problems,
                 "；".join(problems)
                 if problems
-                else "静态初始队形槽位与实例数一致、同波无重合（动态保持未建模）",
+                else "静态初始队形槽位与实例数一致、同波无重合（"
+                + ("动态保持已启用" if holding_any else "动态保持未建模")
+                + "）",
+            )
+        )
+
+    # Slice 3 白名单 fail-closed：命中动态保持词但无合格跟随平台时明确失败，
+    # 不静默降级为静态初始队形冒充动态保持
+    if any(
+        flag.category == "formation_holding" for flag in spec.capability_flags
+    ):
+        problems = []
+        eligible = [
+            platform
+            for platform in laydown.platforms
+            if getattr(platform, "formation_holding", False)
+            and getattr(platform, "formation_slots", None)
+            and platform.domain == "air"
+        ]
+        if not eligible:
+            problems.append(
+                "命中动态保持词，但无合格动态编队平台"
+                "（仅 air 域同声明多实例战术队形支持；地面/海上/卫星/网格不支持）"
+            )
+        for platform in eligible:
+            per_wave = (
+                -(-platform.count // platform.wave_count)
+                if platform.wave_count > 1
+                else platform.count
+            )
+            if not (0 <= platform.formation_leader_index < per_wave):
+                problems.append(
+                    f"{platform.name} 长机下标 {platform.formation_leader_index} "
+                    f"不在首波范围 [0,{per_wave})，无法保证长机先行初始化"
+                )
+            if len(platform.formation_slots) != per_wave * platform.wave_count:
+                problems.append(f"{platform.name} 槽位数量与实例总数不一致")
+        checks.append(
+            _check(
+                "动态编队保持白名单",
+                not problems,
+                "；".join(problems)
+                if problems
+                else "动态保持白名单合格：air 域战术队形已启用跟随保持（精度由 AER 验收裁决）",
             )
         )
     return checks

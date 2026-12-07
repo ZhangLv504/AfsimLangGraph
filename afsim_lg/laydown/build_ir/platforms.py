@@ -31,12 +31,56 @@ from afsim_lg.laydown.build_ir.weapons import _artillery_block, _weapon_block
 from afsim_lg.laydown.build_ir.space import _space_instance_block, _space_type_block
 
 
+def _follower_mover_lines(spec: dict) -> list[str]:
+    """动态保持僚机 mover 块（P0-A 变体 E 参数口径）。
+
+    限值按长机巡航速度放宽（最大速保底 650 kts、轴向/径向 3 g），否则硬转弯后
+    外侧僚机纵向掉队数公里不收敛（默认轴向加速度为 0）。初始位置/高度/速度/航向
+    为长机首点回落值；`initialize_at_offset` 正常生效时被长机站位覆盖。
+    """
+    return [
+        "   mover WSF_FORMATION_FLYER",
+        "      update_interval 0.1 sec",
+        f"      lead_aircraft {spec['lead_name']}",
+        f"      offset_forward_from_lead {spec['forward_m']:g} m",
+        f"      offset_right_from_lead {spec['right_m']:g} m",
+        "      offset_down_from_lead 0 m",
+        "      initialize_at_offset",
+        "      maximum_axial_acceleration 3 g",
+        "      maximum_radial_acceleration 3 g",
+        f"      maximum_speed {spec['max_speed_kts']:g} kts",
+        f"      position {to_dms(spec['lat'], True)} {to_dms(spec['lon'], False)}",
+        f"      altitude {spec['alt_m']:g} m",
+        f"      speed {spec['cruise_kts']:g} kts",
+        f"      heading {spec['heading_deg']:g} deg",
+        "   end_mover",
+        "",
+    ]
+
+
+def _holding_telemetry_lines() -> list[str]:
+    """动态保持遥测处理器：每 2 秒输出 AIR_TELEM，供 AER 站位误差验收复算。"""
+    return [
+        "   processor holding_telem WSF_SCRIPT_PROCESSOR",
+        "      update_interval 2 sec",
+        "      on_update",
+        '         writeln("AIR_TELEM ", TIME_NOW, " name=", PLATFORM.Name(),'
+        ' " lat=", PLATFORM.Latitude(), " lon=", PLATFORM.Longitude(),'
+        ' " alt=", PLATFORM.Altitude(), " speed=", PLATFORM.Speed(),'
+        ' " heading=", PLATFORM.Heading());',
+        "      end_on_update",
+        "   end_processor",
+    ]
+
+
 def _platform_type_block(
     platform: PlatformSpec,
     frequency_mhz: float,
     range_km: float | None,
     controls=None,
     type_label: str | None = None,
+    follower_spec: dict | None = None,
+    telemetry: bool = False,
 ) -> list[str]:
     """渲染一个 platform_type：mover + 装备组件。"""
     model = model_by_key(platform.model)
@@ -51,9 +95,12 @@ def _platform_type_block(
         return lines
     if platform.domain == "air":
         lines.append("   spatial_domain air")
-    lines.append(f"   mover {mover_of(platform)}")
-    lines.append("   end_mover")
-    lines.append("")
+    if follower_spec is not None:
+        lines += _follower_mover_lines(follower_spec)
+    else:
+        lines.append(f"   mover {mover_of(platform)}")
+        lines.append("   end_mover")
+        lines.append("")
 
     for family in ("radar", "eoir", "esm", "jammer"):
         for build in build_sensor_builds(
@@ -173,6 +220,8 @@ def _platform_type_block(
             protected=("side", "commander"),
         ).lines
 
+    if telemetry:
+        lines += _holding_telemetry_lines()
     lines.append("end_platform_type")
     return lines
 

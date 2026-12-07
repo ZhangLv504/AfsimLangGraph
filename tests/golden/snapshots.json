@@ -3449,6 +3449,210 @@
           "detail": "red_tank 角色为坦克，补齐 gun；red_tank 按需求“集结地域”以集结网格静态布势展开（间距 100 m；仅初始站位，动态保持未建模）"
         }
       ]
+    },
+    "laydown-formation-holding-wedge": {
+      "files": {
+        "main.txt": "# 想定：laydown-formation-holding-wedge\n# 生成方式：部署态模板渲染（确定性），时长 180 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\nplatform_type RED_AIR_R WSF_PLATFORM\n   spatial_domain air\n   mover WSF_AIR_MOVER\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\n   processor holding_telem WSF_SCRIPT_PROCESSOR\n      update_interval 2 sec\n      on_update\n         writeln(\"AIR_TELEM \", TIME_NOW, \" name=\", PLATFORM.Name(), \" lat=\", PLATFORM.Latitude(), \" lon=\", PLATFORM.Longitude(), \" alt=\", PLATFORM.Altitude(), \" speed=\", PLATFORM.Speed(), \" heading=\", PLATFORM.Heading());\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform_type RED_AIR_R_FF1F624D WSF_PLATFORM\n   spatial_domain air\n   mover WSF_FORMATION_FLYER\n      update_interval 0.1 sec\n      lead_aircraft red_fighter_1\n      offset_forward_from_lead -3535.53 m\n      offset_right_from_lead 3535.53 m\n      offset_down_from_lead 0 m\n      initialize_at_offset\n      maximum_axial_acceleration 3 g\n      maximum_radial_acceleration 3 g\n      maximum_speed 675 kts\n      position 30:00:00.00n 120:00:00.00e\n      altitude 8000 m\n      speed 450 kts\n      heading 90 deg\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\n   processor holding_telem WSF_SCRIPT_PROCESSOR\n      update_interval 2 sec\n      on_update\n         writeln(\"AIR_TELEM \", TIME_NOW, \" name=\", PLATFORM.Name(), \" lat=\", PLATFORM.Latitude(), \" lon=\", PLATFORM.Longitude(), \" alt=\", PLATFORM.Altitude(), \" speed=\", PLATFORM.Speed(), \" heading=\", PLATFORM.Heading());\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform_type RED_AIR_R_FFF5A016 WSF_PLATFORM\n   spatial_domain air\n   mover WSF_FORMATION_FLYER\n      update_interval 0.1 sec\n      lead_aircraft red_fighter_1\n      offset_forward_from_lead -3535.53 m\n      offset_right_from_lead -3535.53 m\n      offset_down_from_lead 0 m\n      initialize_at_offset\n      maximum_axial_acceleration 3 g\n      maximum_radial_acceleration 3 g\n      maximum_speed 675 kts\n      position 30:00:00.00n 120:00:00.00e\n      altitude 8000 m\n      speed 450 kts\n      heading 90 deg\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\n   processor holding_telem WSF_SCRIPT_PROCESSOR\n      update_interval 2 sec\n      on_update\n         writeln(\"AIR_TELEM \", TIME_NOW, \" name=\", PLATFORM.Name(), \" lat=\", PLATFORM.Latitude(), \" lon=\", PLATFORM.Longitude(), \" alt=\", PLATFORM.Altitude(), \" speed=\", PLATFORM.Speed(), \" heading=\", PLATFORM.Heading());\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform_type RED_AIR_R_FF4B99D2 WSF_PLATFORM\n   spatial_domain air\n   mover WSF_FORMATION_FLYER\n      update_interval 0.1 sec\n      lead_aircraft red_fighter_1\n      offset_forward_from_lead -7071.07 m\n      offset_right_from_lead 7071.07 m\n      offset_down_from_lead 0 m\n      initialize_at_offset\n      maximum_axial_acceleration 3 g\n      maximum_radial_acceleration 3 g\n      maximum_speed 675 kts\n      position 30:00:00.00n 120:00:00.00e\n      altitude 8000 m\n      speed 450 kts\n      heading 90 deg\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\n   processor holding_telem WSF_SCRIPT_PROCESSOR\n      update_interval 2 sec\n      on_update\n         writeln(\"AIR_TELEM \", TIME_NOW, \" name=\", PLATFORM.Name(), \" lat=\", PLATFORM.Latitude(), \" lon=\", PLATFORM.Longitude(), \" alt=\", PLATFORM.Altitude(), \" speed=\", PLATFORM.Speed(), \" heading=\", PLATFORM.Heading());\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform red_fighter_1 RED_AIR_R\n   side red\n   route\n      position 30:00:00.00n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:59:56.33n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_2 RED_AIR_R_FF1F624D\n   side red\nend_platform\n\nplatform red_fighter_3 RED_AIR_R_FFF5A016\n   side red\nend_platform\n\nplatform red_fighter_4 RED_AIR_R_FF4B99D2\n   side red\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\nend_event_output\n\nend_time 180 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "laydown-formation-holding-wedge",
+        "duration_sec": 180.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "air",
+            "count": 4,
+            "main_entity": "red_fighter",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 180s，实际 180s（end_time 180 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 4 个 platform 实例，实际 4"
+        },
+        {
+          "name": "平台域",
+          "ok": true,
+          "detail": "平台域标记齐全"
+        },
+        {
+          "name": "装备:传感器",
+          "ok": true,
+          "detail": "已包含 雷达"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方 都有平台"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 4 个平台，部署 4 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 1 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": true,
+          "detail": "需求 180 秒，部署 180 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "编队间距",
+          "ok": true,
+          "detail": "静态队形已展开：red_fighter wedge@5000 m"
+        },
+        {
+          "name": "初始队形",
+          "ok": true,
+          "detail": "静态初始队形槽位与实例数一致、同波无重合（动态保持已启用）"
+        },
+        {
+          "name": "动态编队保持白名单",
+          "ok": true,
+          "detail": "动态保持白名单合格：air 域战术队形已启用跟随保持（精度由 AER 验收裁决）"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "red_fighter 角色为战斗机，补齐 radar；red_fighter 角色为战斗机，补齐 aam；red_fighter 挂了需求未提及的 aam，已移除；red_fighter 编队间距按需求从 1 km 改为 5 km；red_fighter 按需求“楔形”以楔形队形展开并启用动态保持（间距 5000 m；僚机跟随长机）；red_fighter 单点航路，沿 90° 补 50 km"
+        }
+      ]
+    },
+    "laydown-formation-holding-line": {
+      "files": {
+        "main.txt": "# 想定：laydown-formation-holding-line\n# 生成方式：部署态模板渲染（确定性），时长 180 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\nplatform_type RED_AIR_R WSF_PLATFORM\n   spatial_domain air\n   mover WSF_AIR_MOVER\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\n   processor holding_telem WSF_SCRIPT_PROCESSOR\n      update_interval 2 sec\n      on_update\n         writeln(\"AIR_TELEM \", TIME_NOW, \" name=\", PLATFORM.Name(), \" lat=\", PLATFORM.Latitude(), \" lon=\", PLATFORM.Longitude(), \" alt=\", PLATFORM.Altitude(), \" speed=\", PLATFORM.Speed(), \" heading=\", PLATFORM.Heading());\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform_type RED_AIR_R_FF898593 WSF_PLATFORM\n   spatial_domain air\n   mover WSF_FORMATION_FLYER\n      update_interval 0.1 sec\n      lead_aircraft red_fighter_2\n      offset_forward_from_lead 0 m\n      offset_right_from_lead -3000 m\n      offset_down_from_lead 0 m\n      initialize_at_offset\n      maximum_axial_acceleration 3 g\n      maximum_radial_acceleration 3 g\n      maximum_speed 675 kts\n      position 30:00:00.00n 120:00:00.00e\n      altitude 8000 m\n      speed 450 kts\n      heading 90 deg\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\n   processor holding_telem WSF_SCRIPT_PROCESSOR\n      update_interval 2 sec\n      on_update\n         writeln(\"AIR_TELEM \", TIME_NOW, \" name=\", PLATFORM.Name(), \" lat=\", PLATFORM.Latitude(), \" lon=\", PLATFORM.Longitude(), \" alt=\", PLATFORM.Altitude(), \" speed=\", PLATFORM.Speed(), \" heading=\", PLATFORM.Heading());\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform_type RED_AIR_R_FF9F4B8C WSF_PLATFORM\n   spatial_domain air\n   mover WSF_FORMATION_FLYER\n      update_interval 0.1 sec\n      lead_aircraft red_fighter_2\n      offset_forward_from_lead 0 m\n      offset_right_from_lead 3000 m\n      offset_down_from_lead 0 m\n      initialize_at_offset\n      maximum_axial_acceleration 3 g\n      maximum_radial_acceleration 3 g\n      maximum_speed 675 kts\n      position 30:00:00.00n 120:00:00.00e\n      altitude 8000 m\n      speed 450 kts\n      heading 90 deg\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\n   processor holding_telem WSF_SCRIPT_PROCESSOR\n      update_interval 2 sec\n      on_update\n         writeln(\"AIR_TELEM \", TIME_NOW, \" name=\", PLATFORM.Name(), \" lat=\", PLATFORM.Latitude(), \" lon=\", PLATFORM.Longitude(), \" alt=\", PLATFORM.Altitude(), \" speed=\", PLATFORM.Speed(), \" heading=\", PLATFORM.Heading());\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform_type RED_AIR_R_FF465353 WSF_PLATFORM\n   spatial_domain air\n   mover WSF_FORMATION_FLYER\n      update_interval 0.1 sec\n      lead_aircraft red_fighter_2\n      offset_forward_from_lead 0 m\n      offset_right_from_lead 6000 m\n      offset_down_from_lead 0 m\n      initialize_at_offset\n      maximum_axial_acceleration 3 g\n      maximum_radial_acceleration 3 g\n      maximum_speed 675 kts\n      position 30:00:00.00n 120:00:00.00e\n      altitude 8000 m\n      speed 450 kts\n      heading 90 deg\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\n   processor holding_telem WSF_SCRIPT_PROCESSOR\n      update_interval 2 sec\n      on_update\n         writeln(\"AIR_TELEM \", TIME_NOW, \" name=\", PLATFORM.Name(), \" lat=\", PLATFORM.Latitude(), \" lon=\", PLATFORM.Longitude(), \" alt=\", PLATFORM.Altitude(), \" speed=\", PLATFORM.Speed(), \" heading=\", PLATFORM.Heading());\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform red_fighter_2 RED_AIR_R\n   side red\n   route\n      position 30:00:00.00n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:59:56.33n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_1 RED_AIR_R_FF898593\n   side red\nend_platform\n\nplatform red_fighter_3 RED_AIR_R_FF9F4B8C\n   side red\nend_platform\n\nplatform red_fighter_4 RED_AIR_R_FF465353\n   side red\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\nend_event_output\n\nend_time 180 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "laydown-formation-holding-line",
+        "duration_sec": 180.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "air",
+            "count": 4,
+            "main_entity": "red_fighter",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 180s，实际 180s（end_time 180 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 4 个 platform 实例，实际 4"
+        },
+        {
+          "name": "平台域",
+          "ok": true,
+          "detail": "平台域标记齐全"
+        },
+        {
+          "name": "装备:传感器",
+          "ok": true,
+          "detail": "已包含 雷达"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方 都有平台"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 4 个平台，部署 4 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 1 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": true,
+          "detail": "需求 180 秒，部署 180 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "编队间距",
+          "ok": true,
+          "detail": "静态队形已展开：red_fighter line@3000 m"
+        },
+        {
+          "name": "初始队形",
+          "ok": true,
+          "detail": "静态初始队形槽位与实例数一致、同波无重合（动态保持已启用）"
+        },
+        {
+          "name": "动态编队保持白名单",
+          "ok": true,
+          "detail": "动态保持白名单合格：air 域战术队形已启用跟随保持（精度由 AER 验收裁决）"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "red_fighter 角色为战斗机，补齐 radar；red_fighter 角色为战斗机，补齐 aam；red_fighter 挂了需求未提及的 aam，已移除；red_fighter 编队间距按需求从 1 km 改为 3 km；red_fighter 按需求“横队”以横队队形展开并启用动态保持（间距 3000 m；僚机跟随长机）；red_fighter 单点航路，沿 90° 补 50 km"
+        }
+      ]
     }
   }
 }

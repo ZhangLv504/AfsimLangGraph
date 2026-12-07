@@ -1,0 +1,111 @@
+{
+  "schema_version": 2,
+  "scenario": "laydown-formation-holding-line",
+  "duration_sec": 180.0,
+  "radar_frequency_mhz": 9000.0,
+  "radar_range_km": null,
+  "platforms": [
+    {
+      "weapon_quantity": 2,
+      "weapon_range_km": null,
+      "magazine_depth": 2,
+      "reload_increment": null,
+      "weapon_seeker": null,
+      "wave_count": 1,
+      "wave_interval_sec": 0.0,
+      "wave_intervals": [],
+      "wave_start_sec": 0.0,
+      "name": "red_fighter",
+      "side": "red",
+      "role": "fighter",
+      "model": null,
+      "model_mention": null,
+      "asset_key": null,
+      "domain": "air",
+      "count": 4,
+      "heading_deg": null,
+      "route": [
+        {
+          "lat": 30.0,
+          "lon": 120.0,
+          "alt_m": 8000.0,
+          "speed_kts": 450.0
+        },
+        {
+          "lat": 29.99898128582376,
+          "lon": 120.51922001801336,
+          "alt_m": 8000.0,
+          "speed_kts": null
+        }
+      ],
+      "equipment": [
+        "radar"
+      ],
+      "commander": false,
+      "relative": null,
+      "spacing_km": 3.0,
+      "spacing_bearing_deg": 90.0,
+      "layout": {
+        "shape": "line",
+        "spacing_m": 3000.0,
+        "files": null,
+        "heading_deg": null,
+        "center_on_anchor": false,
+        "jitter_m": 0.0
+      },
+      "formation_slots": [
+        {
+          "forward_m": 0.0,
+          "right_m": -3000.0
+        },
+        {
+          "forward_m": 0.0,
+          "right_m": 0.0
+        },
+        {
+          "forward_m": 0.0,
+          "right_m": 3000.0
+        },
+        {
+          "forward_m": 0.0,
+          "right_m": 6000.0
+        }
+      ],
+      "formation_leader_index": 1,
+      "formation_holding": true,
+      "member_roles": [],
+      "altitude_profile": null
+    }
+  ],
+  "behaviors": [],
+  "unmapped_behaviors": [],
+  "groups": [
+    {
+      "name": "red_fighter_group",
+      "members": [
+        "red_fighter_1",
+        "red_fighter_2",
+        "red_fighter_3",
+        "red_fighter_4"
+      ],
+      "leader": "red_fighter_2",
+      "formation": "line",
+      "spacing_km": 3.0,
+      "spacing_bearing_deg": 90.0,
+      "source": "derived",
+      "behavior_ids": []
+    }
+  ],
+  "networks": [],
+  "areas": [],
+  "missions": [],
+  "auto_notes": [
+    "red_fighter 角色为战斗机，补齐 radar",
+    "red_fighter 角色为战斗机，补齐 aam",
+    "red_fighter 挂了需求未提及的 aam，已移除",
+    "red_fighter 编队间距按需求从 1 km 改为 3 km",
+    "red_fighter 按需求“横队”以横队队形展开并启用动态保持（间距 3000 m；僚机跟随长机）",
+    "red_fighter 单点航路，沿 90° 补 50 km"
+  ],
+  "default_fallbacks": []
+}

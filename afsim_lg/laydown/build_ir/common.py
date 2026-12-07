@@ -1003,6 +1003,61 @@ def render_type_name(platform: PlatformSpec, controls=None) -> str:
     )
     return f"{name}_B{flags}" if flags else name
 
+
+def follower_type_label(
+    platform: PlatformSpec, controls, lead_name: str, forward_m: float, right_m: float
+) -> str:
+    """动态保持僚机类型名：同型不同站位/不同长机的僚机不得共享 platform_type。
+
+    指纹由 WSF_FORMATION_FLYER + 长机实例名 + 本站位偏移决定（AFSIM 站位保持
+    偏移写进 mover 块）；无偏移摘要会让楔形左右僚机错误合并为同一类型。
+    """
+    base = render_type_name(platform, controls)
+    digest = hashlib.sha256(
+        f"FF|{lead_name}|{forward_m:.1f}|{right_m:.1f}".encode("utf-8")
+    ).hexdigest()[:6].upper()
+    return f"{base}_FF{digest}"
+
+
+def holding_leader_global_index(platform: PlatformSpec, index: int) -> int:
+    """实例 index 所在波次的长机全局下标。"""
+    per_wave = instances_per_wave(platform)
+    wave = index // per_wave if per_wave else 0
+    return wave * per_wave + platform.formation_leader_index
+
+
+def holding_instance_order(platform: PlatformSpec, total: int) -> list[int]:
+    """实例渲染顺序：每波长机在先，其余按槽位顺序（长机须先于僚机初始化）。"""
+    per_wave = instances_per_wave(platform)
+    if per_wave <= 0:
+        return list(range(total))
+    order: list[int] = []
+    for start in range(0, total, per_wave):
+        wave = list(range(start, min(start + per_wave, total)))
+        leader = start + platform.formation_leader_index
+        if leader in wave:
+            wave.remove(leader)
+            wave.insert(0, leader)
+        order.extend(wave)
+    return order
+
+
+def holding_cruise_kts(platform: PlatformSpec, route) -> float:
+    """长机巡航速度（节）：航路给速取最大值，缺失回落角色航速上限，再缺按 450。"""
+    speeds = [point.speed_kts for point in route or [] if point.speed_kts]
+    if speeds:
+        return float(max(speeds))
+    role = role_by_key(platform.role)
+    if role is not None and role.speed_kts:
+        return float(max(role.speed_kts))
+    return 450.0
+
+
+def holding_max_speed_kts(cruise_kts: float) -> float:
+    """僚机最大速度（节）：按长机巡航比例放宽，保底 650（P0-A 变体 E 口径）。"""
+    return max(cruise_kts * 1.5, 650.0)
+
+
 def _route_block(route: list[Waypoint], indent: str) -> list[str]:
     """渲染 route 块；首点必须以 speed 结尾，否则飞机会从静止起步。"""
     lines = [f"{indent}route"]

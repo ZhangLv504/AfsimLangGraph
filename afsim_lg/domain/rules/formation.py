@@ -84,6 +84,7 @@ def _apply_platform_layout(
     center_on_anchor: bool,
     word: str | None,
     defaulted: bool,
+    holding: bool = False,
 ) -> None:
     per_wave = _per_wave(platform)
     effective_shape = shape
@@ -116,12 +117,19 @@ def _apply_platform_layout(
         for forward, right in offsets
     ]
     platform.formation_leader_index = leader
+    platform.formation_holding = holding
     label = _SHAPE_LABELS.get(shape, shape)
     if defaulted:
         _note(
             laydown,
             f"{platform.name} 为地面同型装备 {platform.count} 台且未指定间距，"
             f"按集结地域网格以 {spacing_m:g} m 间距展开（锚点为中心）",
+        )
+    elif holding:
+        _note(
+            laydown,
+            f"{platform.name} 按需求“{word}”以{label}队形展开并启用动态保持"
+            f"（间距 {spacing_m:g} m；僚机跟随长机）",
         )
     else:
         _note(
@@ -134,6 +142,7 @@ def _apply_platform_layout(
 def _apply_formation_shape_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     """Spec 版静态队形/布势展开；只消费已抽取事实，不重读原文。"""
     for platform in laydown.platforms:
+        platform.formation_holding = False
         if platform.domain == "space":
             continue
         if platform.count <= 1:
@@ -156,6 +165,19 @@ def _apply_formation_shape_spec(laydown: Laydown, spec: RequirementSpec) -> None
                     f"{platform.name} 编队间距为 0，未展开静态队形",
                 )
                 continue
+            # Slice 3 白名单：仅 air 域战术形状（非 grid）可启用动态保持；
+            # 其余情形（地面/海上/grid）不置位，由验收层 fail-closed 报告
+            holding_ok = (
+                bool(fact.holding)
+                and platform.domain == "air"
+                and fact.shape != "grid"
+            )
+            if fact.holding and not holding_ok:
+                _note(
+                    laydown,
+                    f"{platform.name} 命中动态保持词，但仅 air 域战术队形支持动态保持，"
+                    "当前按静态初始站位展开（验收将明确报告不通过）",
+                )
             _apply_platform_layout(
                 laydown,
                 platform,
@@ -170,6 +192,7 @@ def _apply_formation_shape_spec(laydown: Laydown, spec: RequirementSpec) -> None
                 ),
                 word=fact.word or fact.shape,
                 defaulted=False,
+                holding=holding_ok,
             )
             continue
         # 无显式形状/布势词：仅地面大规模同型装备按集结网格展开（§10.8），
