@@ -47,9 +47,9 @@ CASES = [
     },
     {
         # S9 行为 A/B：多实例行为，检查片段能分别编辑两架已展开的战斗机
+        # per_unit_salvo 已 exact 闭环（阶段49起 expected_status 缺省 passed）
         "name": "laydown-behavior-pair-fire",
         "route": "laydown+behavior",
-        "expected_status": "approximated",
         "requirement": "红方 2 架战斗机携带导弹在 30 度北 120 度东空域巡逻，蓝方 1 架战斗机在附近空域接近；每架红方战斗机发现目标后各发射一枚导弹，仿真 120 秒",
         "metrics": {"fires_min": 1},
     },
@@ -195,10 +195,10 @@ CASES = [
         "metrics": {"detect_attempts_min": 1},
     },
     {
+        # wingman_cover 等战术均已 exact 闭环（阶段49起缺省 passed）
         "name": "laydown-wingman-cover",
         "route": "laydown+behavior",
         "requirement": "红方 2 架战斗机在 30 度北 120 度东空域执行双机巡逻并开启雷达搜索；蓝方 2 架战斗机从东南方向低空突防接近，进入射程后尝试锁定并攻击红方长机，红方发现目标后由僚机掩护并实施反击，仿真 240 秒",
-        "expected_status": "approximated",
         "metrics": {"messages_min": 1, "fires_min": 1},
     },
     {
@@ -210,10 +210,9 @@ CASES = [
     },
     {
         # IFF：官方 iff_mapping + hostiles-only；绿方中立 UCAV 只做负向验证，
-        # 需求没给友方/中立实弹或 unknown 目标，整体仍按 approximated 验收
+        # 阶段49 起中立目标已闭环验证，整体按 passed 验收（unknown/友方实弹仍不支持）
         "name": "laydown-iads-iff",
         "route": "laydown",
-        "expected_status": "approximated",
         "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34 度北 119 度东部署，具备敌我识别能力；蓝方 1 架无人机从东侧远距离接近；绿方 1 架无人机从东侧远距离接近；仿真 1800 秒",
         "metrics": {"bm_assignments_min": 1, "fires_min": 1},
     },

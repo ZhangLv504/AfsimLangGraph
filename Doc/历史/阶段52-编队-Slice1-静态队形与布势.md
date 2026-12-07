@@ -54,3 +54,21 @@
 5. **`GroupSpec` 元数据同步**：`GroupSpec.formation` 扩展至包含 `diamond`/`grid`，`_project_v2_entities_spec` 在存在 `platform.layout` 时同步写入实际 `shape` 与 `formation_leader_index` 对应的 `leader`。
 
 - **真模型实测补充**：`g115-diamond-formation` 经 `scripts/eval_nlu.py` 真模型 + 真引擎复跑 **1/1 `passed`**（`mission.ok=true`，项覆盖率 100%，报告见 `workspace/nlu/slice1-1-diamond/report.md`）。
+
+## 5. Slice 1 真模型封口（2026-12-07，Task A）
+
+- **受影响 gold 子集**（g17/g45/g115/g144/g145/g146/g147，真模型解析 + 引擎）：
+  报告 `workspace/nlu/20261207-233819/report.md`，**7/7 通过（pass@1 100%）**；
+  supported 6/6（g17 楔形、g45 梯队、g115 菱形、g144 坦克集结网格、g145 横队、g146 纵队），
+  g147 动态保持如实报 `approximated`（1/1，静态站位已摆、动态未建模）；7 案 `mission.ok` 全过，
+  分项覆盖 sides/entity/quantity/duration 7/7、position 1/1、spacing 2/2。
+- **L3 回归**（`python -m afsim_lg.cli regress`，固定 27 案）：首跑 24/27，3 个失败
+  （`laydown-behavior-pair-fire`、`laydown-wingman-cover`、`laydown-iads-iff`）经查均为
+  **过期期望**而非编队回归：三案冲突源于 `expected_status="approximated"`，但实际
+  `status=passed`、全部检查通过、指标达标。根因是阶段49 提交 `ecaf4183` 已将这些能力
+  全数转 passed（确定性扫描现为零近似标记：pair-fire=`per_unit_salvo` exact、
+  wingman=`wingman_cover` 等全 exact、iads-iff 中立目标已闭环），回归固定集期望未同步，
+  且 2026-12-01 后无全量 L3 复跑。最小修复：`afsim_lg/regression.py` 同步三案期望为缺省
+  passed（附注依据），未改任何能力判定逻辑。
+- **复跑结果**：`workspace/regressions/20261207-235041/report.json`，**27/27 通过（100%）**，
+  avg generations 1.0；其中编队相关 `laydown-formation` 通过。修复后 `tests/test_regression.py` 7 passed。
