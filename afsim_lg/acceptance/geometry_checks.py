@@ -1,5 +1,7 @@
 """部署几何与海陆位置检查。"""
 
+import math
+
 from afsim_lg.acceptance.checks import _check
 from afsim_lg.acceptance.spec_utils import (
     NAVAL_ROLES,
@@ -137,7 +139,40 @@ def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> l
         want = spacing.distance_km if spacing else None
         want_side = spacing.subject_side if spacing else None
         problems: list[str] = []
+        shaped: list[str] = []
         for platform in grouped:
+            slots = getattr(platform, "formation_slots", None) or []
+            if slots:
+                # 形状感知：校验一波内槽位无重合且最小相邻间距与布势间距一致
+                layout = getattr(platform, "layout", None)
+                expected_m = (
+                    layout.spacing_m
+                    if layout is not None and layout.spacing_m
+                    else platform.spacing_km * 1000.0
+                )
+                unique = {
+                    (slot.forward_m, slot.right_m) for slot in slots
+                }
+                if len(unique) < 2:
+                    problems.append(f"{platform.name} 静态队形槽位不足 2 个，不成形")
+                    continue
+                points = sorted(unique)
+                min_gap = min(
+                    math.hypot(a[0] - b[0], a[1] - b[1])
+                    for index, a in enumerate(points)
+                    for b in points[index + 1 :]
+                )
+                if expected_m > 0 and abs(min_gap - expected_m) > 0.4 * expected_m:
+                    problems.append(
+                        f"{platform.name} 静态队形最小间距 {min_gap:.0f} m "
+                        f"≠ 布势间距 {expected_m:g} m"
+                    )
+                else:
+                    shaped.append(
+                        f"{platform.name} {layout.shape if layout else '布势'}"
+                        f"@{expected_m:g} m"
+                    )
+                continue
             if platform.spacing_km <= 0:
                 problems.append(f"{platform.name} 未展开（间距 0）")
             elif (
@@ -148,13 +183,61 @@ def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> l
                 problems.append(
                     f"{platform.name} 间距 {platform.spacing_km:g} km ≠ 需求 {want:g} km"
                 )
+        detail_parts = []
+        if shaped:
+            detail_parts.append("静态队形已展开：" + "、".join(shaped))
+        plain = [
+            p
+            for p in grouped
+            if not (getattr(p, "formation_slots", None) or [])
+        ]
+        if plain:
+            # 无槽位旧路径保持原文案，L2 快照逐字节不变
+            detail_parts.append(
+                "同型平台已按 "
+                + ", ".join(f"{p.spacing_km:g} km" for p in plain)
+                + " 展开"
+            )
         checks.append(
             _check(
                 "编队间距",
                 not problems,
+                "；".join(problems) if problems else "；".join(detail_parts),
+            )
+        )
+
+    shaped_platforms = [
+        platform
+        for platform in laydown.platforms
+        if getattr(platform, "formation_slots", None)
+    ]
+    if shaped_platforms:
+        problems = []
+        for platform in shaped_platforms:
+            per_wave = (
+                -(-platform.count // platform.wave_count)
+                if platform.wave_count > 1
+                else platform.count
+            )
+            slots = platform.formation_slots
+            total = per_wave * platform.wave_count
+            if len(slots) != total:
+                problems.append(
+                    f"{platform.name} 槽位 {len(slots)} 个 ≠ 实例总数 {total}"
+                )
+                continue
+            wave_slots = {
+                (slot.forward_m, slot.right_m) for slot in slots[:per_wave]
+            }
+            if len(wave_slots) != per_wave:
+                problems.append(f"{platform.name} 同波槽位重合")
+        checks.append(
+            _check(
+                "初始队形",
+                not problems,
                 "；".join(problems)
                 if problems
-                else f"同型平台已按 {', '.join(f'{p.spacing_km:g} km' for p in grouped)} 展开",
+                else "静态初始队形槽位与实例数一致、同波无重合（动态保持未建模）",
             )
         )
     return checks
@@ -178,10 +261,26 @@ def _physical_checks(laydown: Laydown, routes: dict | None = None) -> list[dict]
             stranded.append(
                 f"{platform.name} 航路点 {index + 1} 在陆地（{point.lat:.2f}, {point.lon:.2f}）"
             )
-    return [
+    checks = [
         _check(
             "海陆位置",
             not stranded,
             "；".join(stranded) if stranded else "水面/水下平台的整条航路都在海上",
         )
     ]
+    # §10.10：近岸陆地数据精度有限，地面布势只标注未校验，不硬拦截
+    if any(
+        platform.domain == "ground"
+        and getattr(platform, "formation_slots", None)
+        for platform in laydown.platforms
+    ):
+        checks.append(
+            _check(
+                "地面地形",
+                True,
+                "地面布势地形未校验（陆地数据近岸精度有限，未做落点硬拦截）",
+                severity="warning",
+                code="ground_terrain_unverified",
+            )
+        )
+    return checks

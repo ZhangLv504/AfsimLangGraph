@@ -185,6 +185,34 @@ class GroundOrgFields(BaseModel):
     org_per_unit: int = Field(default=0, ge=0, le=MAX_PLATFORM_COUNT)
 
 
+class FormationSlot(BaseModel):
+    """单个实例相对长机/参考点的局部航向系槽位（米）。
+
+    只存参考航向无关的 ``(forward_m, right_m)``：渲染/取证时按最终参考
+    航向旋转为地理坐标（见 `laydown/layout.py`），不在归一化阶段提前
+    烘焙为经纬度，避免与后续航向归一化 Pass 的时序耦合。
+    """
+
+    forward_m: float
+    right_m: float
+
+
+class LayoutSpec(BaseModel):
+    """同型多实例的布势输入参数；归一化后展开为 `formation_slots`。
+
+    ``layout=None`` 且 ``formation_slots=[]`` 是默认值（旧直线展开）；一旦
+    给出 `layout`，Pass 会把它展开成等长的局部槽位并写入 `Laydown`。
+    """
+
+    shape: Literal["line", "column", "wedge", "diamond", "echelon", "grid"] = "line"
+    spacing_m: float | None = Field(default=None, gt=0)
+    files: int | None = Field(default=None, ge=1, le=MAX_PLATFORM_COUNT)
+    heading_deg: float | None = Field(default=None, ge=0, lt=360)
+    # grid/集结以锚点为中心；战术队形与旧 line 以长机/首车为锚点
+    center_on_anchor: bool = False
+    jitter_m: float = Field(default=0.0, ge=0)
+
+
 class SpaceFields(BaseModel):
     """卫星轨道与单次变轨字段。"""
 
@@ -231,6 +259,9 @@ class PlatformSpec(BaseModel):
     relative: RelativePlacement | None = None
     spacing_km: float = Field(default=1.0, ge=0, le=1000)
     spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
+    layout: LayoutSpec | None = None
+    formation_slots: list[FormationSlot] = Field(default_factory=list)
+    formation_leader_index: int = Field(default=0, ge=0)
     member_roles: list[MemberSlot] = Field(default_factory=list)
     altitude_profile: Literal["low", "medium", "high"] | None = None
     _compat_values: dict[str, Any] = PrivateAttr(default_factory=dict)
@@ -790,6 +821,9 @@ class Laydown(BaseModel):
         platforms = []
         for platform, dumped in zip(self.platforms, data["platforms"]):
             item = dict(dumped)
+            # 布势字段是确定性归一化产物，不回流到 v1 子集导出
+            for name in ("layout", "formation_slots", "formation_leader_index"):
+                item.pop(name, None)
             for name, default in _DOMAIN_DEFAULTS.items():
                 item.setdefault(name, copy.deepcopy(default))
             platforms.append(item)
@@ -821,6 +855,9 @@ class Laydown(BaseModel):
             merged["properties"].update(definition.get("properties", {}))
         # asset_key 只能由归一化确定性链接写入，不开放给模型输出
         merged["properties"].pop("asset_key", None)
+        # layout/formation_slots 由确定性归一化 Pass 写入，不开放给模型输出
+        for name in ("layout", "formation_slots", "formation_leader_index"):
+            merged["properties"].pop(name, None)
         merged["properties"]["equipment"] = {
             "type": "array",
             "items": {"type": "string", "enum": list(get_args(Equipment))},

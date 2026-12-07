@@ -89,6 +89,23 @@ class RelationFact(SourcedFact):
     value: dict = Field(default_factory=dict)
 
 
+class FormationFact(SourcedFact):
+    """同型多实例的静态队形/布势事实（Slice 1 F1）。
+
+    只描述需求原文写明的形状与布势参数；实际落位由归一化 Pass 消费。
+    动态队形保持不在此列，仍由能力边界的 `formation_holding` 报告近似。
+    """
+
+    side: Side | None = None
+    role_key: str | None = None
+    shape: Literal["line", "column", "wedge", "diamond", "echelon", "grid"]
+    spacing_m: float | None = Field(default=None, gt=0)
+    files: int | None = Field(default=None, gt=0)
+    heading_deg: float | None = Field(default=None, ge=0, lt=360)
+    center_on_anchor: bool | None = None
+    word: str = ""
+
+
 class EquipmentFact(SourcedFact):
     """装备肯定、否定或唯一限定。"""
 
@@ -247,9 +264,9 @@ class ResidualFact(SourcedFact):
 
 
 _FACT_FIELDS = (
-    "units", "sides", "positions", "relations", "equipment", "weapon_params",
-    "weapon_models", "motion", "timing", "organization", "orbit", "sensing",
-    "tactics", "iads", "capability_flags", "residual",
+    "units", "sides", "positions", "relations", "formation", "equipment",
+    "weapon_params", "weapon_models", "motion", "timing", "organization",
+    "orbit", "sensing", "tactics", "iads", "capability_flags", "residual",
 )
 
 
@@ -261,6 +278,7 @@ class RequirementSpec(BaseModel):
     sides: list[SideFact] = Field(default_factory=list)
     positions: list[PositionFact] = Field(default_factory=list)
     relations: list[RelationFact] = Field(default_factory=list)
+    formation: list[FormationFact] = Field(default_factory=list)
     equipment: list[EquipmentFact] = Field(default_factory=list)
     weapon_params: list[WeaponParamFact] = Field(default_factory=list)
     weapon_models: list[WeaponModelFact] = Field(default_factory=list)

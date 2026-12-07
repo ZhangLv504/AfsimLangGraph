@@ -92,6 +92,109 @@ def offset_point_local(
     return destination(lat, lon, bearing, distance_km)
 
 
+def route_bearing_deg(route: Sequence[Waypoint]) -> float | None:
+    """首段航路方位角（0 正北顺时针）；单点/同点航路返回 None。"""
+    for first, second in zip(route, route[1:]):
+        if first.lat == second.lat and first.lon == second.lon:
+            continue
+        y = math.sin(math.radians(second.lon - first.lon)) * math.cos(
+            math.radians(second.lat)
+        )
+        x = math.cos(math.radians(first.lat)) * math.sin(math.radians(second.lat)) - (
+            math.sin(math.radians(first.lat))
+            * math.cos(math.radians(second.lat))
+            * math.cos(math.radians(second.lon - first.lon))
+        )
+        return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+    return None
+
+
+def reference_heading_deg(
+    platform: PlatformSpec, route: Sequence[Waypoint] | None = None
+) -> float:
+    """局部航向系的参考前向方位：`layout.heading_deg` > 平台航向 > 首段航路 > 展开方位。"""
+    layout = getattr(platform, "layout", None)
+    if layout is not None and layout.heading_deg is not None:
+        return float(layout.heading_deg)
+    if platform.heading_deg is not None:
+        return float(platform.heading_deg)
+    bearing = route_bearing_deg(route or platform.route)
+    if bearing is not None:
+        return bearing
+    return float(platform.spacing_bearing_deg)
+
+
+def compute_layout_offsets(
+    shape: str,
+    count: int,
+    spacing_m: float,
+    *,
+    files: int | None = None,
+    center_on_anchor: bool = False,
+) -> tuple[list[tuple[float, float]], int]:
+    """按形状生成一波实例的局部槽位偏移 `(forward_m, right_m)` 与长机下标。
+
+    菱形只定义 N=4 标准站位；其它 N 退化为楔形（调用方负责写说明）。
+    ``line`` 长机取中间槽（下标 ``(N-1)//2``），其余战术形状长机为顶点/首车。
+    """
+    if count <= 1 or spacing_m <= 0:
+        return [(0.0, 0.0)] * max(count, 0), 0
+    d = float(spacing_m)
+    if shape == "grid":
+        cols = files or math.ceil(math.sqrt(count))
+        rows = math.ceil(count / cols)
+        offsets = []
+        for index in range(count):
+            row, col = divmod(index, cols)
+            if center_on_anchor:
+                forward = -(row - (rows - 1) / 2.0) * d
+                right = (col - (cols - 1) / 2.0) * d
+            else:
+                forward = -row * d
+                right = col * d
+            offsets.append((forward, right))
+        return offsets, 0
+    if shape == "diamond" and count == 4:
+        return [(0.0, 0.0), (-d, d), (-2.0 * d, 0.0), (-d, -d)], 0
+    if shape in ("wedge", "diamond"):
+        cos45 = math.cos(math.radians(45.0))
+        sin45 = math.sin(math.radians(45.0))
+        offsets = [(0.0, 0.0)]
+        for k in range(1, count):
+            ring = (k + 1) // 2
+            side = 1.0 if k % 2 == 1 else -1.0
+            offsets.append((-ring * d * cos45, side * ring * d * sin45))
+        return offsets, 0
+    if shape == "echelon":
+        cos45 = math.cos(math.radians(45.0))
+        sin45 = math.sin(math.radians(45.0))
+        return [(-k * d * cos45, k * d * sin45) for k in range(count)], 0
+    if shape == "column":
+        return [(-k * d, 0.0) for k in range(count)], 0
+    # line（横队）：居中站槽，长机槽位为中间，偏移相对长机槽归零
+    absolute = [(0.0, (k - (count - 1) / 2.0) * d) for k in range(count)]
+    leader = (count - 1) // 2
+    leader_forward, leader_right = absolute[leader]
+    return [
+        (forward - leader_forward, right - leader_right)
+        for forward, right in absolute
+    ], leader
+
+
+def instance_local_offsets(
+    platform: PlatformSpec,
+) -> list[tuple[float, float]] | None:
+    """返回全部实例的局部槽位 `(forward_m, right_m)`；无有效槽位时返回 None。
+
+    槽位长度必须等于波次展开后的实例总数，否则视为未归一化完成而回退到
+    旧极坐标展开，避免渲染层拿到半截数据时静默错位。
+    """
+    slots = getattr(platform, "formation_slots", None) or []
+    if not slots or len(slots) != _total_instances(platform):
+        return None
+    return [(float(slot.forward_m), float(slot.right_m)) for slot in slots]
+
+
 def _instances_per_wave(platform: PlatformSpec) -> int:
     """每批实例数；避免反导 `build_ir.common` 引起循环依赖。"""
     if platform.wave_count <= 1:
@@ -121,6 +224,18 @@ def instance_polar_offsets(platform: PlatformSpec) -> list[tuple[float, float]]:
     Returns:
         长度等于 `total_instances(platform)` 的 `(方位角, 距离公里)` 列表。
     """
+    local = instance_local_offsets(platform)
+    if local is not None:
+        ref = reference_heading_deg(platform)
+        polar = []
+        for forward_m, right_m in local:
+            distance_km = math.hypot(forward_m, right_m) / 1000.0
+            if distance_km == 0:
+                polar.append((ref, 0.0))
+                continue
+            angle = math.degrees(math.atan2(right_m, forward_m))
+            polar.append(((ref + angle) % 360.0, distance_km))
+        return polar
     per_wave = _instances_per_wave(platform)
     total = per_wave * platform.wave_count
     return [
@@ -151,12 +266,28 @@ def place_instance_route(
     Returns:
         偏移后的实例航路。
     """
+    local = instance_local_offsets(platform)
+    if local is not None and 0 <= index < len(local):
+        forward_m, right_m = local[index]
+        if forward_m == 0 and right_m == 0:
+            return list(route)
+        ref = reference_heading_deg(platform, route)
+        shifted = []
+        for point in route:
+            lat, lon = offset_point_local(point.lat, point.lon, ref, forward_m, right_m)
+            shifted.append(point.model_copy(update={"lat": lat, "lon": lon}))
+        return shifted
     bearing_deg, distance_km = _offset_for_index(platform, index)
     return offset_route(route, bearing_deg, distance_km)
 
 
 def place_instance_point(
-    platform: PlatformSpec, lat: float, lon: float, index: int
+    platform: PlatformSpec,
+    lat: float,
+    lon: float,
+    index: int,
+    *,
+    ref_bearing_deg: float | None = None,
 ) -> tuple[float, float]:
     """按实例下标计算单点偏移坐标。
 
@@ -165,10 +296,21 @@ def place_instance_point(
         lat: 基准点纬度（十进制度）。
         lon: 基准点经度（十进制度）。
         index: 实例下标（0 起）。
+        ref_bearing_deg: 局部航向系参考前向；缺省时由平台字段推导。
+            持有完整航路的调用方应传入首段航路方位，保证与整条航路平移一致。
 
     Returns:
         偏移后的 `(lat, lon)`。
     """
+    local = instance_local_offsets(platform)
+    if local is not None and 0 <= index < len(local):
+        forward_m, right_m = local[index]
+        if forward_m == 0 and right_m == 0:
+            return (lat, lon)
+        ref = ref_bearing_deg
+        if ref is None:
+            ref = reference_heading_deg(platform)
+        return offset_point_local(lat, lon, ref, forward_m, right_m)
     bearing_deg, distance_km = _offset_for_index(platform, index)
     if not distance_km:
         return (lat, lon)
@@ -197,7 +339,10 @@ def iter_instance_points(
         if not route:
             continue
         first = route[0]
+        ref_bearing = reference_heading_deg(platform, route)
         for index, name in enumerate(_instance_names(platform)):
-            lat, lon = place_instance_point(platform, first.lat, first.lon, index)
+            lat, lon = place_instance_point(
+                platform, first.lat, first.lon, index, ref_bearing_deg=ref_bearing
+            )
             points.append((platform.side, name, lat, lon))
     return points

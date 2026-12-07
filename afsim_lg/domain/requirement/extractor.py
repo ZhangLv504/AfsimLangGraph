@@ -16,6 +16,7 @@ from afsim_lg.domain.requirement.extract_organization_orbit import (
 )
 from afsim_lg.domain.requirement.extract_residual import extract_residual
 from afsim_lg.domain.requirement.extract_scene import extract_positions, extract_relations, extract_sides
+from afsim_lg.domain.requirement.extract_formation import extract_formation
 from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.extract_tactics import extract_tactics
 from afsim_lg.domain.requirement.extract_units import extract_model_units, extract_units
@@ -40,6 +41,7 @@ def extract_requirement_spec(
         sides=extract_sides(requirement),
         positions=extract_positions(requirement, units),
         relations=extract_relations(requirement),
+        formation=extract_formation(requirement),
         equipment=extract_equipment(requirement),
         weapon_params=extract_weapon_params(requirement),
         weapon_models=extract_weapon_models(requirement, units=units),

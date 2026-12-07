@@ -2865,6 +2865,590 @@
           "detail": "IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定 UCAV 靶路；IADS IFF：生成官方 iff_mapping，green 方 UCAV 仅作中立负向对照"
         }
       ]
+    },
+    "laydown-formation-wedge": {
+      "files": {
+        "main.txt": "# 想定：laydown-formation-wedge\n# 生成方式：部署态模板渲染（确定性），时长 300 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\nplatform_type RED_AIR_R WSF_PLATFORM\n   spatial_domain air\n   mover WSF_AIR_MOVER\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\nend_platform_type\n\nplatform red_fighter_1 RED_AIR_R\n   side red\n   route\n      position 30:00:00.00n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:59:56.33n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_2 RED_AIR_R\n   side red\n   route\n      position 29:58:05.52n 119:57:47.87e altitude 8000 m msl speed 450 kts\n      position 29:58:01.85n 120:28:57.06e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_3 RED_AIR_R\n   side red\n   route\n      position 30:01:54.45n 119:57:47.78e altitude 8000 m msl speed 450 kts\n      position 30:01:50.78n 120:28:56.98e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_4 RED_AIR_R\n   side red\n   route\n      position 29:56:11.00n 119:55:35.82e altitude 8000 m msl speed 450 kts\n      position 29:56:07.33n 120:26:45.02e altitude 8000 m msl\n   end_route\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\nend_event_output\n\nend_time 300 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "laydown-formation-wedge",
+        "duration_sec": 300.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "air",
+            "count": 4,
+            "main_entity": "red_fighter",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 300s，实际 300s（end_time 300 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 4 个 platform 实例，实际 4"
+        },
+        {
+          "name": "平台域",
+          "ok": true,
+          "detail": "平台域标记齐全"
+        },
+        {
+          "name": "装备:传感器",
+          "ok": true,
+          "detail": "已包含 雷达"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方 都有平台"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 4 个平台，部署 4 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 1 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": false,
+          "detail": "需求 180 秒，部署 300 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "编队间距",
+          "ok": true,
+          "detail": "静态队形已展开：red_fighter wedge@5000 m"
+        },
+        {
+          "name": "初始队形",
+          "ok": true,
+          "detail": "静态初始队形槽位与实例数一致、同波无重合（动态保持未建模）"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "red_fighter 角色为战斗机，补齐 radar；red_fighter 角色为战斗机，补齐 aam；red_fighter 挂了需求未提及的 aam，已移除；red_fighter 编队间距按需求从 1 km 改为 5 km；red_fighter 按需求“楔形”以楔形静态布势展开（间距 5000 m；仅初始站位，动态保持未建模）；red_fighter 单点航路，沿 90° 补 50 km"
+        }
+      ]
+    },
+    "laydown-formation-line": {
+      "files": {
+        "main.txt": "# 想定：laydown-formation-line\n# 生成方式：部署态模板渲染（确定性），时长 300 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\nplatform_type RED_AIR_R WSF_PLATFORM\n   spatial_domain air\n   mover WSF_AIR_MOVER\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\nend_platform_type\n\nplatform red_fighter_1 RED_AIR_R\n   side red\n   route\n      position 30:01:37.13n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 30:01:33.46n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_2 RED_AIR_R\n   side red\n   route\n      position 30:00:00.00n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:59:56.33n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_3 RED_AIR_R\n   side red\n   route\n      position 29:58:22.87n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:58:19.21n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_4 RED_AIR_R\n   side red\n   route\n      position 29:56:45.75n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:56:42.08n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\nend_event_output\n\nend_time 300 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "laydown-formation-line",
+        "duration_sec": 300.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "air",
+            "count": 4,
+            "main_entity": "red_fighter",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 300s，实际 300s（end_time 300 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 4 个 platform 实例，实际 4"
+        },
+        {
+          "name": "平台域",
+          "ok": true,
+          "detail": "平台域标记齐全"
+        },
+        {
+          "name": "装备:传感器",
+          "ok": true,
+          "detail": "已包含 雷达"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方 都有平台"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 4 个平台，部署 4 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 1 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": false,
+          "detail": "需求 180 秒，部署 300 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "编队间距",
+          "ok": true,
+          "detail": "静态队形已展开：red_fighter line@3000 m"
+        },
+        {
+          "name": "初始队形",
+          "ok": true,
+          "detail": "静态初始队形槽位与实例数一致、同波无重合（动态保持未建模）"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "red_fighter 角色为战斗机，补齐 radar；red_fighter 角色为战斗机，补齐 aam；red_fighter 挂了需求未提及的 aam，已移除；red_fighter 编队间距按需求从 1 km 改为 3 km；red_fighter 按需求“横队”以横队静态布势展开（间距 3000 m；仅初始站位，动态保持未建模）；red_fighter 单点航路，沿 90° 补 50 km"
+        }
+      ]
+    },
+    "laydown-formation-column": {
+      "files": {
+        "main.txt": "# 想定：laydown-formation-column\n# 生成方式：部署态模板渲染（确定性），时长 300 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\nplatform_type RED_AIR_R WSF_PLATFORM\n   spatial_domain air\n   mover WSF_AIR_MOVER\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\nend_platform_type\n\nplatform red_fighter_1 RED_AIR_R\n   side red\n   route\n      position 30:00:00.00n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:59:56.33n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_2 RED_AIR_R\n   side red\n   route\n      position 29:59:59.99n 119:58:45.23e altitude 8000 m msl speed 450 kts\n      position 29:59:56.33n 120:29:54.42e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_3 RED_AIR_R\n   side red\n   route\n      position 29:59:59.98n 119:57:30.46e altitude 8000 m msl speed 450 kts\n      position 29:59:56.31n 120:28:39.66e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_4 RED_AIR_R\n   side red\n   route\n      position 29:59:59.95n 119:56:15.70e altitude 8000 m msl speed 450 kts\n      position 29:59:56.28n 120:27:24.89e altitude 8000 m msl\n   end_route\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\nend_event_output\n\nend_time 300 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "laydown-formation-column",
+        "duration_sec": 300.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "air",
+            "count": 4,
+            "main_entity": "red_fighter",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 300s，实际 300s（end_time 300 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 4 个 platform 实例，实际 4"
+        },
+        {
+          "name": "平台域",
+          "ok": true,
+          "detail": "平台域标记齐全"
+        },
+        {
+          "name": "装备:传感器",
+          "ok": true,
+          "detail": "已包含 雷达"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方 都有平台"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 4 个平台，部署 4 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 1 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": false,
+          "detail": "需求 180 秒，部署 300 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "编队间距",
+          "ok": true,
+          "detail": "静态队形已展开：red_fighter column@2000 m"
+        },
+        {
+          "name": "初始队形",
+          "ok": true,
+          "detail": "静态初始队形槽位与实例数一致、同波无重合（动态保持未建模）"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "red_fighter 角色为战斗机，补齐 radar；red_fighter 角色为战斗机，补齐 aam；red_fighter 挂了需求未提及的 aam，已移除；red_fighter 编队间距按需求从 1 km 改为 2 km；red_fighter 按需求“纵队”以纵队静态布势展开（间距 2000 m；仅初始站位，动态保持未建模）；red_fighter 单点航路，沿 90° 补 50 km"
+        }
+      ]
+    },
+    "laydown-formation-diamond": {
+      "files": {
+        "main.txt": "# 想定：laydown-formation-diamond\n# 生成方式：部署态模板渲染（确定性），时长 300 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\nplatform_type RED_AIR_R WSF_PLATFORM\n   spatial_domain air\n   mover WSF_AIR_MOVER\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\nend_platform_type\n\nplatform red_fighter_1 RED_AIR_R\n   side red\n   route\n      position 30:00:00.00n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:59:56.33n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_2 RED_AIR_R\n   side red\n   route\n      position 29:58:22.86n 119:58:07.88e altitude 8000 m msl speed 450 kts\n      position 29:58:19.19n 120:29:17.07e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_3 RED_AIR_R\n   side red\n   route\n      position 29:59:59.95n 119:56:15.70e altitude 8000 m msl speed 450 kts\n      position 29:59:56.28n 120:27:24.89e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_4 RED_AIR_R\n   side red\n   route\n      position 30:01:37.11n 119:58:07.82e altitude 8000 m msl speed 450 kts\n      position 30:01:33.45n 120:29:17.01e altitude 8000 m msl\n   end_route\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\nend_event_output\n\nend_time 300 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "laydown-formation-diamond",
+        "duration_sec": 300.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "air",
+            "count": 4,
+            "main_entity": "red_fighter",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 300s，实际 300s（end_time 300 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 4 个 platform 实例，实际 4"
+        },
+        {
+          "name": "平台域",
+          "ok": true,
+          "detail": "平台域标记齐全"
+        },
+        {
+          "name": "装备:传感器",
+          "ok": true,
+          "detail": "已包含 雷达"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方 都有平台"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 4 个平台，部署 4 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 1 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": false,
+          "detail": "需求 180 秒，部署 300 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "编队间距",
+          "ok": false,
+          "detail": "red_fighter 静态队形最小间距 4243 m ≠ 布势间距 3000 m"
+        },
+        {
+          "name": "初始队形",
+          "ok": true,
+          "detail": "静态初始队形槽位与实例数一致、同波无重合（动态保持未建模）"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "red_fighter 角色为战斗机，补齐 radar；red_fighter 角色为战斗机，补齐 aam；red_fighter 挂了需求未提及的 aam，已移除；red_fighter 编队间距按需求从 1 km 改为 3 km；red_fighter 按需求“菱形”以菱形静态布势展开（间距 3000 m；仅初始站位，动态保持未建模）；red_fighter 单点航路，沿 90° 补 50 km"
+        }
+      ]
+    },
+    "laydown-formation-echelon": {
+      "files": {
+        "main.txt": "# 想定：laydown-formation-echelon\n# 生成方式：部署态模板渲染（确定性），时长 300 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\nplatform_type RED_AIR_R WSF_PLATFORM\n   spatial_domain air\n   mover WSF_AIR_MOVER\n   end_mover\n\n   sensor radar WSF_RADAR_SENSOR\n      frame_time 4 sec\n      one_m2_detect_range 80 nm\n      maximum_range 150 nm\n      ignore_same_side\n      reports_location\n      reports_velocity\n      reports_bearing\n      internal_link track_proc\n      on\n      transmitter\n         antenna_pattern SEARCH_ANTENNA\n         power 200 kw\n         frequency 9000 mhz\n         pulse_width 1.0 usec\n         pulse_repetition_interval 350 usec\n      end_transmitter\n      receiver\n         antenna_pattern SEARCH_ANTENNA\n         bandwidth 1.0 mhz\n      end_receiver\n   end_sensor\n   processor track_proc WSF_TRACK_PROCESSOR\n      report_interval 4 sec\n      update_interval 4 sec\n      circular_report_rejection on\n      purge_interval 60 sec\n      script bool is_track_reportable(WsfTrack aTrack)\n         return true;\n      end_script\n   end_processor\nend_platform_type\n\nplatform red_fighter_1 RED_AIR_R\n   side red\n   route\n      position 30:00:00.00n 120:00:00.00e altitude 8000 m msl speed 450 kts\n      position 29:59:56.33n 120:31:09.19e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_2 RED_AIR_R\n   side red\n   route\n      position 29:58:51.31n 119:58:40.71e altitude 8000 m msl speed 450 kts\n      position 29:58:47.65n 120:29:49.90e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_3 RED_AIR_R\n   side red\n   route\n      position 29:57:42.62n 119:57:21.45e altitude 8000 m msl speed 450 kts\n      position 29:57:38.95n 120:28:30.65e altitude 8000 m msl\n   end_route\nend_platform\n\nplatform red_fighter_4 RED_AIR_R\n   side red\n   route\n      position 29:56:33.90n 119:56:02.23e altitude 8000 m msl speed 450 kts\n      position 29:56:30.24n 120:27:11.42e altitude 8000 m msl\n   end_route\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\nend_event_output\n\nend_time 300 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "laydown-formation-echelon",
+        "duration_sec": 300.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "air",
+            "count": 4,
+            "main_entity": "red_fighter",
+            "sensors": [
+              "雷达"
+            ],
+            "weapons": []
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 300s，实际 300s（end_time 300 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 4 个 platform 实例，实际 4"
+        },
+        {
+          "name": "平台域",
+          "ok": true,
+          "detail": "平台域标记齐全"
+        },
+        {
+          "name": "装备:传感器",
+          "ok": true,
+          "detail": "已包含 雷达"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方 都有平台"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 4 个平台，部署 4 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 1 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": false,
+          "detail": "需求 180 秒，部署 300 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "编队间距",
+          "ok": true,
+          "detail": "静态队形已展开：red_fighter echelon@3000 m"
+        },
+        {
+          "name": "初始队形",
+          "ok": true,
+          "detail": "静态初始队形槽位与实例数一致、同波无重合（动态保持未建模）"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "red_fighter 角色为战斗机，补齐 radar；red_fighter 角色为战斗机，补齐 aam；red_fighter 挂了需求未提及的 aam，已移除；red_fighter 编队间距按需求从 1 km 改为 3 km；red_fighter 按需求“梯队”以梯队静态布势展开（间距 3000 m；仅初始站位，动态保持未建模）；red_fighter 单点航路，沿 90° 补 50 km"
+        }
+      ]
+    },
+    "laydown-formation-tank-grid": {
+      "files": {
+        "main.txt": "# 想定：laydown-formation-tank-grid\n# 生成方式：部署态模板渲染（确定性），时长 300 秒\n\nantenna_pattern SEARCH_ANTENNA\n   constant 0 db\nend_antenna_pattern\n\nantenna_pattern JAMMER_ANTENNA\n   circular_pattern\n      peak_gain 10 dB\n      beamwidth 10 deg\n   end_circular_pattern\nend_antenna_pattern\n\ncomm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n\nplatform_type GUN_SHELL WSF_PLATFORM\n   icon projectile\n   category WEAPON\n   mover WSF_STRAIGHT_LINE_MOVER\n      average_speed 1200 m/s\n      update_interval 0.01 sec\n   end_mover\n   processor fuse WSF_WEAPON_FUSE\n      update_interval 0.01 sec\n      fine_update_interval 0.005 sec\n      gross_proximity_range 100 m\n      hit_proximity_range 5 m\n      use_current_target\n   end_processor\nend_platform_type\n\nweapon_effects GUN_EFFECT WSF_GRADUATED_LETHALITY\n   radius_and_pk 10.0 m 0.9\nend_weapon_effects\n\nweapon GUN WSF_EXPLICIT_WEAPON\n   launched_platform_type GUN_SHELL\n   weapon_effects GUN_EFFECT\n   ignore_launch_platform_velocity true\nend_weapon\n\nplatform_type RED_GROUND_G WSF_PLATFORM\n   mover WSF_GROUND_MOVER\n   end_mover\n\n   weapon gun GUN\n      quantity 2\n   end_weapon\n   processor shooter WSF_SCRIPT_PROCESSOR\n      script_variables\n         double MAX_RANGE = 3000;\n         double FIRE_RANGE = 3000;\n         double OFF_BORESIGHT = 45;\n         bool OMNI = true;\n         bool EMITTER_ONLY = false;\n         double FIRE_GAP = 3;\n         double RELOAD_WAIT = 15;\n         double next_shot = 3;\n      end_script_variables\n      update_interval 1 sec\n      on_update\n         if (TIME_NOW >= next_shot)\n         {\n            WsfWeapon wpn = PLATFORM.Weapon(\"gun\");\n            if (wpn.IsValid())\n            {\n               int best = -1;\n               double best_range = FIRE_RANGE;\n               for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)\n               {\n                  WsfPlatform tgt = WsfSimulation.PlatformEntry(i);\n                  if (tgt.IsValid() && tgt.Side() != PLATFORM.Side() && !tgt.CategoryMemberOf(\"WEAPON\"))\n                  {\n                     bool usable = true;\n                     if (EMITTER_ONLY)\n                     {\n                        bool emits = false;\n                        for (int s = 0; s < tgt.SensorCount(); s = s + 1)\n                        {\n                           if (tgt.SensorEntry(s).IsTurnedOn()) emits = true;\n                        }\n                        usable = emits;\n                     }\n                     double r = PLATFORM.SlantRangeTo(tgt);\n                     double off = PLATFORM.RelativeBearingTo(tgt);\n                     if (off > 180.0) off = off - 360.0;\n                     if (off < -180.0) off = off + 360.0;\n                     double limit = OFF_BORESIGHT;\n                     if (OMNI || PLATFORM.Speed() < 1.0) limit = 180.0;\n                     if (usable && r <= best_range && off <= limit && off >= -limit)\n                     {\n                        best_range = r;\n                        best = i;\n                     }\n                  }\n               }\n               if (best >= 0)\n               {\n                  WsfPlatform tgt = WsfSimulation.PlatformEntry(best);\n                  WsfTrack trk = tgt.MakeTrack();\n                  wpn.CueToTarget(trk);\n                  if (wpn.Fire(trk))\n                  {\n                     next_shot = TIME_NOW + FIRE_GAP;\n                  }\n                  else\n                  {\n                     next_shot = TIME_NOW + RELOAD_WAIT;\n                  }\n               }\n            }\n         }\n      end_on_update\n   end_processor\nend_platform_type\n\nplatform red_tank_1 RED_GROUND_G\n   side red\n   position 34:00:08.09n 119:00:07.81e altitude 0 m msl\nend_platform\n\nplatform red_tank_2 RED_GROUND_G\n   side red\n   position 34:00:04.86n 119:00:07.81e altitude 0 m msl\nend_platform\n\nplatform red_tank_3 RED_GROUND_G\n   side red\n   position 34:00:01.62n 119:00:07.81e altitude 0 m msl\nend_platform\n\nplatform red_tank_4 RED_GROUND_G\n   side red\n   position 33:59:58.38n 119:00:07.81e altitude 0 m msl\nend_platform\n\nplatform red_tank_5 RED_GROUND_G\n   side red\n   position 33:59:55.14n 119:00:07.81e altitude 0 m msl\nend_platform\n\nplatform red_tank_6 RED_GROUND_G\n   side red\n   position 33:59:51.91n 119:00:07.81e altitude 0 m msl\nend_platform\n\nplatform red_tank_7 RED_GROUND_G\n   side red\n   position 34:00:08.09n 119:00:03.91e altitude 0 m msl\nend_platform\n\nplatform red_tank_8 RED_GROUND_G\n   side red\n   position 34:00:04.86n 119:00:03.91e altitude 0 m msl\nend_platform\n\nplatform red_tank_9 RED_GROUND_G\n   side red\n   position 34:00:01.62n 119:00:03.91e altitude 0 m msl\nend_platform\n\nplatform red_tank_10 RED_GROUND_G\n   side red\n   position 33:59:58.38n 119:00:03.91e altitude 0 m msl\nend_platform\n\nplatform red_tank_11 RED_GROUND_G\n   side red\n   position 33:59:55.14n 119:00:03.91e altitude 0 m msl\nend_platform\n\nplatform red_tank_12 RED_GROUND_G\n   side red\n   position 33:59:51.91n 119:00:03.91e altitude 0 m msl\nend_platform\n\nplatform red_tank_13 RED_GROUND_G\n   side red\n   position 34:00:08.09n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_tank_14 RED_GROUND_G\n   side red\n   position 34:00:04.86n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_tank_15 RED_GROUND_G\n   side red\n   position 34:00:01.62n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_tank_16 RED_GROUND_G\n   side red\n   position 33:59:58.38n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_tank_17 RED_GROUND_G\n   side red\n   position 33:59:55.14n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_tank_18 RED_GROUND_G\n   side red\n   position 33:59:51.91n 119:00:00.00e altitude 0 m msl\nend_platform\n\nplatform red_tank_19 RED_GROUND_G\n   side red\n   position 34:00:08.09n 118:59:56.09e altitude 0 m msl\nend_platform\n\nplatform red_tank_20 RED_GROUND_G\n   side red\n   position 34:00:04.86n 118:59:56.09e altitude 0 m msl\nend_platform\n\nplatform red_tank_21 RED_GROUND_G\n   side red\n   position 34:00:01.62n 118:59:56.09e altitude 0 m msl\nend_platform\n\nplatform red_tank_22 RED_GROUND_G\n   side red\n   position 33:59:58.38n 118:59:56.09e altitude 0 m msl\nend_platform\n\nplatform red_tank_23 RED_GROUND_G\n   side red\n   position 33:59:55.14n 118:59:56.09e altitude 0 m msl\nend_platform\n\nplatform red_tank_24 RED_GROUND_G\n   side red\n   position 33:59:51.91n 118:59:56.09e altitude 0 m msl\nend_platform\n\nplatform red_tank_25 RED_GROUND_G\n   side red\n   position 34:00:08.09n 118:59:52.19e altitude 0 m msl\nend_platform\n\nplatform red_tank_26 RED_GROUND_G\n   side red\n   position 34:00:04.86n 118:59:52.19e altitude 0 m msl\nend_platform\n\nplatform red_tank_27 RED_GROUND_G\n   side red\n   position 34:00:01.62n 118:59:52.19e altitude 0 m msl\nend_platform\n\nplatform red_tank_28 RED_GROUND_G\n   side red\n   position 33:59:58.38n 118:59:52.19e altitude 0 m msl\nend_platform\n\nplatform red_tank_29 RED_GROUND_G\n   side red\n   position 33:59:55.14n 118:59:52.19e altitude 0 m msl\nend_platform\n\nplatform red_tank_30 RED_GROUND_G\n   side red\n   position 33:59:51.91n 118:59:52.19e altitude 0 m msl\nend_platform\n\nevent_output\n   file output/events.evt\n   enable PLATFORM_ADDED\n   enable SENSOR_TRACK_INITIATED\n   enable SENSOR_DETECTION_ATTEMPT\n   enable JAMMING_ATTEMPT\n   enable MESSAGE_TRANSMITTED\n   enable MESSAGE_RECEIVED\n   enable WEAPON_FIRED\n   enable WEAPON_HIT\n   enable WEAPON_MISSED\n   enable PLATFORM_BROKEN\nend_event_output\n\nend_time 300 sec\n"
+      },
+      "statics": [],
+      "contract": {
+        "schema_version": 2,
+        "summary": "laydown-formation-tank-grid",
+        "duration_sec": 300.0,
+        "platforms": [
+          {
+            "side": "red",
+            "domain": "ground",
+            "count": 30,
+            "main_entity": "red_tank",
+            "sensors": [],
+            "weapons": [
+              "武器"
+            ]
+          }
+        ],
+        "expectations": [],
+        "notes": ""
+      },
+      "checks": [
+        {
+          "name": "仿真时长",
+          "ok": true,
+          "detail": "要求 300s，实际 300s（end_time 300 sec）"
+        },
+        {
+          "name": "阵营覆盖",
+          "ok": true,
+          "detail": "阵营齐全"
+        },
+        {
+          "name": "平台数量",
+          "ok": true,
+          "detail": "要求至少 30 个 platform 实例，实际 30"
+        },
+        {
+          "name": "装备:武器",
+          "ok": true,
+          "detail": "已包含 武器"
+        },
+        {
+          "name": "需求阵营",
+          "ok": true,
+          "detail": "需求点名的 红方 都有平台"
+        },
+        {
+          "name": "需求数量",
+          "ok": true,
+          "detail": "需求数到 30 个平台，部署 30 个"
+        },
+        {
+          "name": "需求数量（分方）",
+          "ok": true,
+          "detail": "比对 1 项，一致"
+        },
+        {
+          "name": "需求时长",
+          "ok": true,
+          "detail": "需求 300 秒，部署 300 秒"
+        },
+        {
+          "name": "装备适配",
+          "ok": true,
+          "detail": "装备与平台域相容"
+        },
+        {
+          "name": "海陆位置",
+          "ok": true,
+          "detail": "水面/水下平台的整条航路都在海上"
+        },
+        {
+          "name": "地面地形",
+          "ok": true,
+          "detail": "地面布势地形未校验（陆地数据近岸精度有限，未做落点硬拦截）",
+          "severity": "warning",
+          "code": "ground_terrain_unverified"
+        },
+        {
+          "name": "编队间距",
+          "ok": true,
+          "detail": "静态队形已展开：red_tank grid@100 m"
+        },
+        {
+          "name": "初始队形",
+          "ok": true,
+          "detail": "静态初始队形槽位与实例数一致、同波无重合（动态保持未建模）"
+        },
+        {
+          "name": "结构归一化",
+          "ok": true,
+          "detail": "red_tank 角色为坦克，补齐 gun；red_tank 按需求“集结地域”以集结网格静态布势展开（间距 100 m；仅初始站位，动态保持未建模）"
+        }
+      ]
     }
   }
 }

@@ -1,0 +1,42 @@
+# 阶段 52：编队 Slice 1 — 静态队形与大规模同型布势（F1）
+
+- 日期：2026-12-07
+- 前置：Slice 0（a229f179，统一偏移 helper，0 diff）
+- 设计与决议：根目录 `编队与多同型装备分布.md` §5–§6、§10（10 项已拍板决议）
+
+## 1. 本次交付
+
+1. **静态初始队形（supported）**：需求写横队/纵队/楔形/菱形/梯队时，t=0 按真实几何摆位。
+   形状在长机航向参考系中定义（横队居中、纵队向后、楔形左右交替 45°、梯队斜向后、
+   菱形仅 4 机标准站位其余退化楔形并留痕）。原 `formation_shape` 近似已拆分：
+   静态队形升 `supported`，动态保持单列 `formation_holding`（approximated）。
+2. **大规模同型布势（supported）**：显式集结地域等词按 100 m 网格以锚点为中心展开；
+   无关键词时仅地面 ≥8 台且未指定间距才套网格默认（`ceil(sqrt(N))` 列）并写 `auto_notes`，
+   空中/海上与地面小规模保持旧直线展开。地面地形按决议只加 `ground_terrain_unverified`
+   warning，不硬拦截。
+3. **数据模型**：`PlatformSpec.layout: LayoutSpec`（输入）+ `formation_slots`（局部
+   `(forward_m, right_m)`，长度 = 波次展开总数）+ `formation_leader_index`，
+   统一写进 `Laydown`；新字段不开放给模型输入 schema、不进 v1 子集导出。
+4. **唯一实现**：`afsim_lg/laydown/layout.py` 新增形状纯函数、参考航向推导与局部槽位
+   放置；渲染/蓝图/CZML/IADS/几何规则/验收全部经同一 helper。无槽位时旧极坐标
+   路径不变（L2 原 24 份 0 diff）。
+5. **归一化 Pass**：`domain/rules/formation.py` 的 `apply_formation_shape`
+   （管线第 21 位，`apply_formation_spacing` 之后）；需求抽取新增
+   `extract_formation.py` + `FormationFact`（形状词/附近间距含米/`每排 N`）。
+
+## 2. 验收证据
+
+| 门禁 | 结果 |
+|---|---|
+| 全量 pytest | **1119 passed**（含 `tests/test_formation.py` 新增 8 项：四形状站槽、菱形网格、抽取、楔形管线、坦克网格显式/默认、航路平移一致性、幂等、形状感知验收） |
+| L2 快照 | **30 份一致**；原 24 份逐字节不变（快照文件仅新增 584 行、0 删除），新增 6 份队形快照（横队/纵队/楔形/菱形/梯队/坦克网格） |
+| 幂等审计 | `scripts/audit_idempotent.py`：**1230/1230 通过**（失败 0） |
+| import-linter | **5 kept / 0 broken** |
+| 引擎实跑 | 本机 `mission.exe`：楔形夹具 `ok=True, PLATFORM_ADDED=4`；30 辆坦克网格夹具 `ok=True, PLATFORM_ADDED=30`（`workspace/probes/slice1-*`） |
+| gold | g17/g45/g115 由 approximated 升 supported；新增 g144（集结网格）/g145（横队）/g146（纵队）supported + g147（动态保持）approximated 负例；能力边界计数断言同步 33→31 |
+
+## 3. 边界（不变）
+
+- 动态队形保持（F2）：`WSF_FORMATION_FLYER` 探针仍待做（Slice 2 / P0-A），当前报 `formation_holding` 近似。
+- 六自由度/精确/密集队形（F3）：`formation_6dof` hard-block 保持。
+- 不做跨声明编组、道路寻路、地形通行性、随机抖动、卫星星座套布势（轨道逻辑独立）。

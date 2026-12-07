@@ -71,11 +71,17 @@ def test_capability_dict_reports_counts():
     assert data["items"][0]["span"][0] >= 0
 
 
-def test_scan_formation_shape_is_approximated():
-    """楔形队形只按直线展开，必须标近似而不是静默通过。"""
+def test_scan_formation_shape_is_supported():
+    """Slice 1：静态初始队形已按几何摆位，不再标近似。"""
     report = scan("红方 4 架战斗机以楔形编队飞行，间距 5 公里，仿真 180 秒")
-    assert len(report.approximated) == 1
-    assert report.approximated[0].category == "formation_shape"
+    assert report.approximated == ()
+    assert report.unsupported == ()
+
+
+def test_scan_formation_holding_is_approximated():
+    """飞行中动态保持/跟随长机仍未建模，必须显式标近似。"""
+    report = scan("红方 4 架战斗机以楔形编队飞行，间距 5 公里，并在飞行中动态保持队形，仿真 180 秒")
+    assert [item.category for item in report.approximated] == ["formation_holding"]
     assert report.unsupported == ()
 
 
@@ -388,7 +394,8 @@ def test_scan_spec_matches_gold_boundary_statuses():
         else:
             assert report.approximated, case["id"]
         checked += 1
-    assert checked == 33
+    # Slice 1：g17/g45/g115 静态队形升 supported（-3），新增动态保持负例（+1）
+    assert checked == 31
 
     upgraded_ids = {
         "g92-bomber-escort",

@@ -2893,7 +2893,7 @@ def test_pipeline_contract_and_decision_log():
     log = build._normalize(laydown, _spec("红方 2 架战斗机巡逻，仿真 180 秒"))
 
     assert validate_pipeline(PASSES, SEED_FIELDS) == []
-    assert len(PIPELINE) == 39
+    assert len(PIPELINE) == 40
     assert [entry.name for entry in log.entries[: len(PIPELINE)]] == list(PIPELINE)
     assert PASSES[PIPELINE[0]].kind == "IDENTITY"
     assert laydown._decision_log is log
@@ -2921,6 +2921,7 @@ EXPECTED_PIPELINE = (
     "apply_weapon_params",
     "apply_weapon_models",
     "apply_formation_spacing",
+    "apply_formation_shape",
     "clean_routes",
     "separate_coincident",
     "apply_requirement_geometry",
@@ -2957,6 +2958,10 @@ def test_pipeline_order_and_spec_reads_are_stable():
         "apply_declared_positions": {"spec.positions"},
         "prune_heading": {"spec.motion"},
         "apply_formation_spacing": {"spec.relations"},
+        "apply_formation_shape": {
+            "spec.formation", "spec.relations", "domain", "count", "side",
+            "role", "heading", "route",
+        },
         "separate_coincident": {"spec.relations", "route"},
         "apply_requirement_geometry": {"spec.relations", "route", "relative"},
         "avoid_formation_overlap": {"spec.relations", "route", "formation"},

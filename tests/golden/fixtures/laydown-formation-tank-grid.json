@@ -1,0 +1,234 @@
+{
+  "schema_version": 2,
+  "scenario": "laydown-formation-tank-grid",
+  "duration_sec": 300.0,
+  "radar_frequency_mhz": 9000.0,
+  "radar_range_km": null,
+  "platforms": [
+    {
+      "org_unit": null,
+      "org_companies": 0,
+      "org_battalions": 0,
+      "org_per_unit": 0,
+      "weapon_quantity": 2,
+      "weapon_range_km": null,
+      "magazine_depth": 2,
+      "reload_increment": null,
+      "weapon_seeker": null,
+      "wave_count": 1,
+      "wave_interval_sec": 0.0,
+      "wave_intervals": [],
+      "wave_start_sec": 0.0,
+      "name": "red_tank",
+      "side": "red",
+      "role": "tank",
+      "model": null,
+      "model_mention": null,
+      "asset_key": null,
+      "domain": "ground",
+      "count": 30,
+      "heading_deg": null,
+      "route": [
+        {
+          "lat": 34.0,
+          "lon": 119.0,
+          "alt_m": 0.0,
+          "speed_kts": null
+        }
+      ],
+      "equipment": [
+        "gun"
+      ],
+      "commander": false,
+      "relative": null,
+      "spacing_km": 1.0,
+      "spacing_bearing_deg": 90.0,
+      "layout": {
+        "shape": "grid",
+        "spacing_m": 100.0,
+        "files": null,
+        "heading_deg": null,
+        "center_on_anchor": true,
+        "jitter_m": 0.0
+      },
+      "formation_slots": [
+        {
+          "forward_m": 200.0,
+          "right_m": -250.0
+        },
+        {
+          "forward_m": 200.0,
+          "right_m": -150.0
+        },
+        {
+          "forward_m": 200.0,
+          "right_m": -50.0
+        },
+        {
+          "forward_m": 200.0,
+          "right_m": 50.0
+        },
+        {
+          "forward_m": 200.0,
+          "right_m": 150.0
+        },
+        {
+          "forward_m": 200.0,
+          "right_m": 250.0
+        },
+        {
+          "forward_m": 100.0,
+          "right_m": -250.0
+        },
+        {
+          "forward_m": 100.0,
+          "right_m": -150.0
+        },
+        {
+          "forward_m": 100.0,
+          "right_m": -50.0
+        },
+        {
+          "forward_m": 100.0,
+          "right_m": 50.0
+        },
+        {
+          "forward_m": 100.0,
+          "right_m": 150.0
+        },
+        {
+          "forward_m": 100.0,
+          "right_m": 250.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": -250.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": -150.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": -50.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": 50.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": 150.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": 250.0
+        },
+        {
+          "forward_m": -100.0,
+          "right_m": -250.0
+        },
+        {
+          "forward_m": -100.0,
+          "right_m": -150.0
+        },
+        {
+          "forward_m": -100.0,
+          "right_m": -50.0
+        },
+        {
+          "forward_m": -100.0,
+          "right_m": 50.0
+        },
+        {
+          "forward_m": -100.0,
+          "right_m": 150.0
+        },
+        {
+          "forward_m": -100.0,
+          "right_m": 250.0
+        },
+        {
+          "forward_m": -200.0,
+          "right_m": -250.0
+        },
+        {
+          "forward_m": -200.0,
+          "right_m": -150.0
+        },
+        {
+          "forward_m": -200.0,
+          "right_m": -50.0
+        },
+        {
+          "forward_m": -200.0,
+          "right_m": 50.0
+        },
+        {
+          "forward_m": -200.0,
+          "right_m": 150.0
+        },
+        {
+          "forward_m": -200.0,
+          "right_m": 250.0
+        }
+      ],
+      "formation_leader_index": 0,
+      "member_roles": [],
+      "altitude_profile": null
+    }
+  ],
+  "behaviors": [],
+  "unmapped_behaviors": [],
+  "groups": [
+    {
+      "name": "red_tank_group",
+      "members": [
+        "red_tank_1",
+        "red_tank_2",
+        "red_tank_3",
+        "red_tank_4",
+        "red_tank_5",
+        "red_tank_6",
+        "red_tank_7",
+        "red_tank_8",
+        "red_tank_9",
+        "red_tank_10",
+        "red_tank_11",
+        "red_tank_12",
+        "red_tank_13",
+        "red_tank_14",
+        "red_tank_15",
+        "red_tank_16",
+        "red_tank_17",
+        "red_tank_18",
+        "red_tank_19",
+        "red_tank_20",
+        "red_tank_21",
+        "red_tank_22",
+        "red_tank_23",
+        "red_tank_24",
+        "red_tank_25",
+        "red_tank_26",
+        "red_tank_27",
+        "red_tank_28",
+        "red_tank_29",
+        "red_tank_30"
+      ],
+      "leader": "red_tank_1",
+      "formation": "line",
+      "spacing_km": 1.0,
+      "spacing_bearing_deg": 90.0,
+      "source": "derived",
+      "behavior_ids": []
+    }
+  ],
+  "networks": [],
+  "areas": [],
+  "missions": [],
+  "auto_notes": [
+    "red_tank 角色为坦克，补齐 gun",
+    "red_tank 按需求“集结地域”以集结网格静态布势展开（间距 100 m；仅初始站位，动态保持未建模）"
+  ],
+  "default_fallbacks": []
+}

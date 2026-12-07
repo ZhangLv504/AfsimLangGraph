@@ -546,7 +546,7 @@
   {
    "id": "g17-formation-shape",
    "requirement": "红方 4 架战斗机以楔形编队飞行，间距 5 公里，仿真 180 秒",
-   "expected_status": "approximated",
+   "expected_status": "supported",
    "sides": [
     "red"
    ],
@@ -557,10 +557,8 @@
      "count": 4
     }
    ],
-   "unsupported_items": [
-    "楔形队形：当前只按固定方位等间距直线展开"
-   ],
-   "duration_sec": 180
+   "duration_sec": 180,
+   "note": "楔形静态初始队形已支持几何摆位；动态保持未建模"
   },
   {
    "id": "g18-sonar",
@@ -1276,7 +1274,7 @@
   {
    "id": "g45-echelon",
    "requirement": "红方 4 架战斗机以梯队编队飞行，间距 3 公里，仿真 180 秒",
-   "expected_status": "approximated",
+   "expected_status": "supported",
    "sides": [
     "red"
    ],
@@ -1287,10 +1285,8 @@
      "count": 4
     }
    ],
-   "unsupported_items": [
-    "梯队队形：只按固定方位等间距直线展开"
-   ],
-   "duration_sec": 180
+   "duration_sec": 180,
+   "note": "梯队静态初始队形已支持几何摆位；动态保持未建模"
   },
   {
    "id": "g46-no-jammer",
@@ -3329,7 +3325,7 @@
   {
    "id": "g115-diamond-formation",
    "requirement": "红方 4 架战斗机以菱形编队飞行，间距 3 公里，仿真 180 秒",
-   "expected_status": "approximated",
+   "expected_status": "supported",
    "sides": [
     "red"
    ],
@@ -3340,11 +3336,8 @@
      "count": 4
     }
    ],
-   "unsupported_items": [
-    "菱形队形：当前只按固定方位等间距直线展开"
-   ],
    "duration_sec": 180,
-   "note": "守门：队形形状仍是近似"
+   "note": "菱形仅定义 4 机标准站位；静态初始队形已支持，动态保持未建模"
   },
   {
    "id": "g116-area-small",
@@ -4232,6 +4225,99 @@
    ],
    "duration_sec": 300,
    "note": "SEEK-01：需求点名 PL-15 时绑定主动雷达导引头；真模型门禁 3/3，导引头建迹约 113s 且早于命中"
+  },
+  {
+   "id": "g144-tank-assembly-grid",
+   "requirement": "红方 30 辆坦克在 34 度北 119 度东集结地域待命，仿真 300 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "tank",
+     "count": 30
+    }
+   ],
+   "positions": [
+    {
+     "side": "red",
+     "role": "tank",
+     "lat": 34.0,
+     "lon": 119.0,
+     "tol_deg": 0.25
+    }
+   ],
+   "duration_sec": 300,
+   "note": "集结地域按 100 m 网格以锚点为中心展开（6×5）；地面地形未校验"
+  },
+  {
+   "id": "g145-fighter-line-formation",
+   "requirement": "红方 4 架战斗机以横队队形飞行，间距 3 公里，仿真 180 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 4
+    }
+   ],
+   "spacing": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "km": 3.0
+    }
+   ],
+   "duration_sec": 180,
+   "note": "横队静态初始队形按 3 km 间距居中展开；动态保持未建模"
+  },
+  {
+   "id": "g146-fighter-column-formation",
+   "requirement": "红方 4 架战斗机以纵队队形飞行，间距 2 公里，仿真 180 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 4
+    }
+   ],
+   "spacing": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "km": 2.0
+    }
+   ],
+   "duration_sec": 180,
+   "note": "纵队静态初始队形按 2 km 间距从长机向后展开；动态保持未建模"
+  },
+  {
+   "id": "g147-formation-holding",
+   "requirement": "红方 4 架战斗机以楔形编队飞行，间距 3 公里，并在飞行中动态保持队形，仿真 180 秒",
+   "expected_status": "approximated",
+   "sides": [
+    "red"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 4
+    }
+   ],
+   "unsupported_items": [
+    "动态队形保持未建模，仅静态初始站位"
+   ],
+   "duration_sec": 180
   }
  ]
 }

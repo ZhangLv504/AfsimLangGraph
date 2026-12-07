@@ -39,6 +39,7 @@ from afsim_lg.domain.rules.geometry import (
     _separate_coincident_spec,
     _shift_scenario_to_water,
 )
+from afsim_lg.domain.rules.formation import _apply_formation_shape_spec
 from afsim_lg.domain.rules.organization import _apply_organization_spec
 from afsim_lg.domain.rules.orbit import _apply_orbits_spec
 from afsim_lg.domain.rules.quantities import (
@@ -271,9 +272,17 @@ PASSES: dict[str, Pass] = {
         reads=("spec.relations",),
         writes=("formation",), after=("apply_waves",),
     ),
+    "apply_formation_shape": _pass(
+        "apply_formation_shape", "FIELD", _apply_formation_shape_spec,
+        reads=("spec.formation", "spec.relations", "domain", "count", "side",
+               "role", "heading", "route"),
+        writes=("layout", "formation_slots", "formation_leader_index"),
+        after=("apply_formation_spacing",),
+    ),
     "clean_routes": _pass(
         "clean_routes", "FIELD", _layout_only(_clean_routes),
-        reads=("route",), writes=("route",), after=("apply_formation_spacing",),
+        reads=("route",), writes=("route",),
+        after=("apply_formation_spacing", "apply_formation_shape"),
     ),
     "separate_coincident": _pass(
         "separate_coincident", "FIELD", _separate_coincident_spec,
@@ -375,7 +384,8 @@ SEED_FIELDS = frozenset(
         "spec.units", "spec.sides", "spec.organization",
         "spec.equipment", "spec.weapon_params", "spec.weapon_models",
         "spec.orbit", "spec.timing", "spec.motion",
-        "spec.tactics", "spec.positions", "spec.relations", "spec.iads",
+        "spec.tactics", "spec.positions", "spec.relations", "spec.formation",
+        "spec.iads",
         "platforms", "role", "model", "domain", "equipment",
         "count", "organization", "side", "commander", "route", "orbit",
         "heading", "relative", "formation", "weapon", "waves", "speed",

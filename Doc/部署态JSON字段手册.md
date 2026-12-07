@@ -88,6 +88,9 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 | `relative` | `RelativePlacement \| None` | `anchor` 必须在它之前声明 | `None` | 相对参照平台部署（见下）。给了它就用算出的首点覆盖 `route[0]` 的位置，`route` 里的高度与速度仍然生效 |
 | `spacing_km` | `float` | `0 ≤ 值 ≤ 200` | `1.0` | 同型多平台的展开间隔。0 表示完全重合，会被「编队间距」判失败 |
 | `spacing_bearing_deg` | `float` | `0 ≤ 值 < 360` | `90.0` | 展开方向；0 为正北，90 为正东 |
+| `layout` | `LayoutSpec \| None` | 见 1.2.2 | `None` | 同型多实例的静态布势输入（形状/间距/朝向）。**只由归一化 Pass `apply_formation_shape` 按需求事实写入，不开放给模型**；`None` 表示走旧等间距直线展开 |
+| `formation_slots` | `list[FormationSlot]` | 长度 = 波次展开后实例总数 | `[]` | 每实例局部航向系槽位 `(forward_m, right_m)`；空 = 走旧直线展开。渲染/取证时由 `laydown/layout.py` 按参考航向旋转为地理坐标 |
+| `formation_leader_index` | `int` | `≥ 0` | `0` | 长机在每波中的下标（横队为中间槽，楔形/纵队/梯队/网格为 0） |
 | `orbit_alt_km` | `float` | `150 ≤ 值 ≤ 40000` | `550` | 卫星轨道高度（公里），只对 `space` 域生效。圆轨道是轨道高度，**椭圆轨道下是近地点高度**。需求写“高度 500 公里”时落在它上面；越界值会被 `_sanitize_payload` 删键退回默认 |
 | `orbit_incl_deg` | `float` | `0 ≤ 值 ≤ 180` | `90` | 卫星轨道倾角（度，>90 为逆行）。与星下点纬度一起换算初速方位角：`sin A = cos i / cos φ`。TLE 卫星由根数第二行第 9–16 列覆盖 |
 | `orbit_ecc` | `float` | `0 ≤ 值 ≤ 0.9` | `0` | 偏心率。需求写“偏心率 0.2”时落在这里；给了 `orbit_apo_alt_km` 时按近远地点反算，优先级更高 |
@@ -111,7 +114,13 @@ v2 使用 `domain` 判别的五域 union：`AirPlatformSpec`、`GroundPlatformSp
 
 `source=explicit` 由调用方显式提供；`source=derived` 由末尾的 `project_v2_entities` Pass 重建。该 Pass 只把既有 `member_roles`/多实例编队投影为 group，把 `comm/commander` 投影为 network，把有明确巡逻事实的闭环航路投影为 patrol area；不凭空生成 mission。R8 起，根 `behaviors` 仍是规则唯一事实源，`GroupSpec/MissionSpec.behavior_ids` 按执行者与成员/任务执行者交集重建反向索引，不复制规则，也不把索引编译成新 AFSIM 行为。
 
-#### 1.2.2 `IadsChainSpec`（`MissionSpec.iads`）
+#### 1.2.2 `LayoutSpec` 与静态队形布势（Slice 1）
+
+`LayoutSpec` 字段：`shape`（`line` 横队 / `column` 纵队 / `wedge` 楔形 / `diamond` 菱形 / `echelon` 梯队 / `grid` 网格）、`spacing_m`（米，`None` 回落需求间距或 `spacing_km`；地面网格无显式间距时默认 100 m）、`files`（网格每排数量，缺省 `ceil(sqrt(N))`）、`heading_deg`（缺省依次取平台航向、首段航路、`spacing_bearing_deg`）、`center_on_anchor`（网格/集结为 `true` 即锚点为中心；战术队形为 `false` 即长机为锚点）、`jitter_m`（v1 固定 0）。
+
+触发规则：需求显式写形状词（楔形/横队/纵队/菱形/梯队）或布势词（集结地域等）时按词展开；无关键词时仅 `ground` 且数量 ≥ 8 且未显式指定间距才按紧凑网格展开并记 `auto_notes`，其余保持旧直线展开。菱形只定义 4 机标准站位，其余数量退化楔形并留痕。槽位不预写经纬度：Pass 只存局部 `(forward_m, right_m)`，由 `laydown/layout.py` 在渲染、CZML 与验收阶段统一旋转（无槽位时旧极坐标路径逐字节不变）。动态队形保持不在此列，仍报 `formation_holding` 近似。
+
+#### 1.2.3 `IadsChainSpec`（`MissionSpec.iads`）
 
 IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、搜索雷达、跟踪雷达、防空导弹发射器和敌方无人机目标时，由 `apply_iads_chain` Pass 生成；模型输入 schema 不暴露该字段。
 

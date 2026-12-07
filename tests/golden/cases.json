@@ -190,5 +190,53 @@
     "behavior_fixture": null,
     "source_report": "workspace/regressions/20261201-131115/report.json",
     "run_id": "regress-20261201-131115-laydown-iads-iff"
+  },
+  {
+    "name": "laydown-formation-wedge",
+    "requirement": "红方 4 架战斗机以楔形编队飞行，间距 5 公里，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（Slice 1）",
+    "run_id": "slice1-laydown-formation-wedge"
+  },
+  {
+    "name": "laydown-formation-line",
+    "requirement": "红方 4 架战斗机以横队队形飞行，间距 3 公里，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（Slice 1）",
+    "run_id": "slice1-laydown-formation-line"
+  },
+  {
+    "name": "laydown-formation-column",
+    "requirement": "红方 4 架战斗机以纵队队形飞行，间距 2 公里，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（Slice 1）",
+    "run_id": "slice1-laydown-formation-column"
+  },
+  {
+    "name": "laydown-formation-diamond",
+    "requirement": "红方 4 架战斗机以菱形编队飞行，间距 3 公里，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（Slice 1）",
+    "run_id": "slice1-laydown-formation-diamond"
+  },
+  {
+    "name": "laydown-formation-echelon",
+    "requirement": "红方 4 架战斗机以梯队编队飞行，间距 3 公里，仿真 180 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（Slice 1）",
+    "run_id": "slice1-laydown-formation-echelon"
+  },
+  {
+    "name": "laydown-formation-tank-grid",
+    "requirement": "红方 30 辆坦克在 34 度北 119 度东集结地域待命，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（Slice 1）",
+    "run_id": "slice1-laydown-formation-tank-grid"
   }
 ]
