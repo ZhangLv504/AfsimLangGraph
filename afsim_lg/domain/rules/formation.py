@@ -108,6 +108,8 @@ def _apply_platform_layout(
         heading_deg=heading_deg,
         center_on_anchor=center_on_anchor,
     )
+    if spacing_m > 0:
+        platform.spacing_km = round(spacing_m / 1000.0, 6)
     platform.formation_slots = [
         FormationSlot(forward_m=forward, right_m=right)
         for _ in range(platform.wave_count)

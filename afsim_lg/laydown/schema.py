@@ -431,7 +431,7 @@ class GroupSpec(BaseModel):
     name: str
     members: list[str] = Field(min_length=1)
     leader: str | None = None
-    formation: Literal["line", "column", "wedge", "echelon", "free"] = "free"
+    formation: Literal["line", "column", "wedge", "diamond", "echelon", "grid", "free"] = "free"
     spacing_km: float = Field(default=1.0, ge=0, le=1000)
     spacing_bearing_deg: float = Field(default=90.0, ge=0, lt=360)
     source: Literal["explicit", "derived"] = "explicit"

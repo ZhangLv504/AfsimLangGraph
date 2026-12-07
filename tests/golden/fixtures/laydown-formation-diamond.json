@@ -59,16 +59,16 @@
           "right_m": 0.0
         },
         {
-          "forward_m": -3000.0,
-          "right_m": 3000.0
+          "forward_m": -2121.320343559643,
+          "right_m": 2121.320343559643
         },
         {
-          "forward_m": -6000.0,
+          "forward_m": -4242.640687119286,
           "right_m": 0.0
         },
         {
-          "forward_m": -3000.0,
-          "right_m": -3000.0
+          "forward_m": -2121.320343559643,
+          "right_m": -2121.320343559643
         }
       ],
       "formation_leader_index": 0,
@@ -88,7 +88,7 @@
         "red_fighter_4"
       ],
       "leader": "red_fighter_1",
-      "formation": "line",
+      "formation": "diamond",
       "spacing_km": 3.0,
       "spacing_bearing_deg": 90.0,
       "source": "derived",

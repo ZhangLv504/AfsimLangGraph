@@ -88,7 +88,7 @@
         "red_fighter_4"
       ],
       "leader": "red_fighter_1",
-      "formation": "line",
+      "formation": "wedge",
       "spacing_km": 5.0,
       "spacing_bearing_deg": 90.0,
       "source": "derived",

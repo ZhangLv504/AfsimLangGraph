@@ -99,7 +99,7 @@ class FormationFact(SourcedFact):
     side: Side | None = None
     role_key: str | None = None
     shape: Literal["line", "column", "wedge", "diamond", "echelon", "grid"]
-    spacing_m: float | None = Field(default=None, gt=0)
+    spacing_m: float | None = Field(default=None, ge=0)
     files: int | None = Field(default=None, gt=0)
     heading_deg: float | None = Field(default=None, ge=0, lt=360)
     center_on_anchor: bool | None = None

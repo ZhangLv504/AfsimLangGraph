@@ -155,7 +155,8 @@ def compute_layout_offsets(
             offsets.append((forward, right))
         return offsets, 0
     if shape == "diamond" and count == 4:
-        return [(0.0, 0.0), (-d, d), (-2.0 * d, 0.0), (-d, -d)], 0
+        half = d * math.cos(math.radians(45.0))
+        return [(0.0, 0.0), (-half, half), (-2.0 * half, 0.0), (-half, -half)], 0
     if shape in ("wedge", "diamond"):
         cos45 = math.cos(math.radians(45.0))
         sin45 = math.sin(math.radians(45.0))

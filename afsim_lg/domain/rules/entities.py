@@ -69,13 +69,21 @@ def _project_v2_entities_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         name = f"{platform.name}_group"
         if name in group_names:
             continue
-        leader = instances[0] if platform.member_roles or len(instances) > 1 else None
+        layout = getattr(platform, "layout", None)
+        leader_index = getattr(platform, "formation_leader_index", 0) if layout is not None else 0
+        leader = (
+            instances[leader_index]
+            if 0 <= leader_index < len(instances) and (platform.member_roles or len(instances) > 1)
+            else instances[0]
+            if platform.member_roles or len(instances) > 1
+            else None
+        )
         laydown.groups.append(
             GroupSpec(
                 name=name,
                 members=instances,
                 leader=leader,
-                formation="line",
+                formation=layout.shape if layout is not None else "line",
                 spacing_km=platform.spacing_km,
                 spacing_bearing_deg=platform.spacing_bearing_deg,
                 source="derived",

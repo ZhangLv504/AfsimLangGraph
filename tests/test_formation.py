@@ -7,6 +7,7 @@ import pytest
 from afsim_lg.acceptance.geometry_checks import _geometry_checks, _physical_checks
 from afsim_lg.acceptance.spec_utils import _point_distance
 from afsim_lg.domain.requirement import extract_requirement_spec
+from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
 from afsim_lg.domain.requirement.extract_formation import extract_formation
 from afsim_lg.laydown.build_ir.common import resolve_routes
 from afsim_lg.laydown.layout import (
@@ -85,7 +86,17 @@ def test_compute_layout_offsets_diamond_and_grid():
     """菱形仅 N=4 标准站位（其余退化楔形）；网格居中/首车两种锚点。"""
     diamond, leader = compute_layout_offsets("diamond", 4, 1000.0)
     assert leader == 0
-    assert diamond == [(0.0, 0.0), (-1000.0, 1000.0), (-2000.0, 0.0), (-1000.0, -1000.0)]
+    step = 1000.0 / 2**0.5
+    assert diamond[0] == (0.0, 0.0)
+    assert diamond[1] == pytest.approx((-step, step), abs=1e-6)
+    assert diamond[2] == pytest.approx((-2.0 * step, 0.0), abs=1e-6)
+    assert diamond[3] == pytest.approx((-step, -step), abs=1e-6)
+    gaps = [
+        ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+        for index, a in enumerate(diamond)
+        for b in diamond[index + 1 :]
+    ]
+    assert min(gaps) == pytest.approx(1000.0, rel=1e-9)
 
     degraded, _ = compute_layout_offsets("diamond", 6, 1000.0)
     wedge, _ = compute_layout_offsets("wedge", 6, 1000.0)
@@ -231,3 +242,67 @@ def test_acceptance_checks_shape_aware_and_terrain_warning():
     assert physical["地面地形"]["ok"] is True
     assert physical["地面地形"].get("severity") == "warning"
     assert "未校验" in physical["地面地形"]["detail"]
+
+
+def test_slice1_1_diamond_checks_and_group_sync():
+    """4 机菱形最小间距等于 3 km 验收通过，且 GroupSpec 同步形状与居中长机。"""
+    laydown, spec = _run(
+        "红方 4 架战斗机以菱形编队飞行，间距 3 公里，仿真 180 秒", _fighter()
+    )
+    routes = resolve_routes(laydown)
+    checks = {item["name"]: item for item in _geometry_checks(spec, laydown, routes)}
+    assert checks["编队间距"]["ok"] is True
+    assert checks["初始队形"]["ok"] is True
+    assert laydown.groups[0].formation == "diamond"
+    assert laydown.groups[0].leader == "red_fighter_1"
+
+    line_ld, _ = _run(
+        "红方 4 架战斗机以横队队形飞行，间距 3 公里，仿真 180 秒", _fighter()
+    )
+    assert line_ld.platforms[0].formation_leader_index == 1
+    assert line_ld.groups[0].formation == "line"
+    assert line_ld.groups[0].leader == "red_fighter_2"
+
+
+def test_slice1_1_zero_spacing_no_crash_and_meter_sync():
+    """间距 0 / 每排 0 辆不抛异常；米单位间距同步写入 spacing_km。"""
+    laydown, _ = _run(
+        "红方 4 架战斗机以楔形编队飞行，间距 0 米，仿真 180 秒", _fighter()
+    )
+    assert laydown.platforms[0].formation_slots == []
+    assert any("编队间距为 0" in note for note in laydown.auto_notes)
+
+    tank_ld, _ = _run(
+        "红方 30 辆坦克集结地域每排 0 辆，仿真 300 秒", _tank(30)
+    )
+    assert tank_ld.platforms[0].layout is not None
+    assert tank_ld.platforms[0].layout.files is None
+    assert tank_ld.platforms[0].spacing_km == pytest.approx(0.1)
+
+    meter_ld, _ = _run(
+        "红方 4 架战斗机以楔形编队飞行，间距 500 米，仿真 180 秒", _fighter()
+    )
+    assert meter_ld.platforms[0].spacing_km == pytest.approx(0.5)
+
+
+def test_slice1_1_acceptance_against_requirement_and_holding_regex():
+    """篡改布势间距时验收必须对照需求判失败；“保持<形状>队形”命中近似拦截。"""
+    laydown, spec = _run(
+        "红方 4 架战斗机以楔形编队飞行，间距 5 公里，仿真 180 秒", _fighter()
+    )
+    platform = laydown.platforms[0]
+    assert platform.layout is not None
+    platform.layout.spacing_m = 1000.0
+    offsets, _ = compute_layout_offsets("wedge", 4, 1000.0)
+    for slot, (forward, right) in zip(platform.formation_slots, offsets):
+        slot.forward_m = forward
+        slot.right_m = right
+    checks = {
+        item["name"]: item
+        for item in _geometry_checks(spec, laydown, resolve_routes(laydown))
+    }
+    assert checks["编队间距"]["ok"] is False
+    assert "≠ 需求 5000 m" in checks["编队间距"]["detail"]
+
+    flags = extract_capability_flags("红方 4 架战斗机保持楔形队形飞行，间距 3 公里，仿真 180 秒")
+    assert any(flag.category == "formation_holding" for flag in flags)

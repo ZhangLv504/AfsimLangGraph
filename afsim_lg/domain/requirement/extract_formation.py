@@ -42,10 +42,13 @@ def _nearby_spacing_m(raw: str, start: int, end: int) -> float | None:
 
 
 def _nearby_files(raw: str, start: int, end: int) -> int | None:
-    """形状词附近的“每排 N”类列数表述。"""
+    """形状词附近的“每排 N”类列数表述；0 视为无效忽略。"""
     window = raw[max(0, start - 20) : end + 40]
     match = _FILES_NEAR_RE.search(window)
-    return int(match.group(1)) if match else None
+    if not match:
+        return None
+    value = int(match.group(1))
+    return value if value > 0 else None
 
 
 def extract_formation(raw: str) -> list[FormationFact]:

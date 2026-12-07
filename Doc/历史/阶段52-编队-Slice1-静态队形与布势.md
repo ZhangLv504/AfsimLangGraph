@@ -40,3 +40,17 @@
 - 动态队形保持（F2）：`WSF_FORMATION_FLYER` 探针仍待做（Slice 2 / P0-A），当前报 `formation_holding` 近似。
 - 六自由度/精确/密集队形（F3）：`formation_6dof` hard-block 保持。
 - 不做跨声明编组、道路寻路、地形通行性、随机抖动、卫星星座套布势（轨道逻辑独立）。
+
+---
+
+## 4. Slice 1.1 审查修复（2026-12-07）
+
+针对 Slice 1 审查中发现的 5 处问题完成集中修复并同步刷新 6 份队形夹具与快照（原 24 份旧快照保持 0 diff）：
+
+1. **4 机菱形边长修正**：`compute_layout_offsets("diamond", 4, d)` 改为半轴 `d * cos(45°)`，使相邻站位距离精确等于 `d`（修正原 $\sqrt{2}\,d$ 导致 `laydown-formation-diamond` 验收 `ok=False` 的假绿快照）。
+2. **0 间距 / 每排 0 辆防崩溃**：`FormationFact.spacing_m` 放宽为 `ge=0`、`_nearby_files` 忽略 `<=0`，让 Pass 层 0 间距告警分支可达而不抛 `ValidationError`。
+3. **防自验自与 `spacing_km` 同步**：`_apply_platform_layout` 同步回写 `platform.spacing_km`（米转公里）；`_geometry_checks` 在校验 `formation_slots` 最小间距时同时对照 `spec.formation` / `spec.relations` 需求间距，并消除外层 `points` 变量遮蔽。
+4. **`formation_holding` 插词正则补齐**：拦截“保持楔形队形/保持横队编队/全程保持/转弯保持”等写法，防止动态保持漏判为 `supported`。
+5. **`GroupSpec` 元数据同步**：`GroupSpec.formation` 扩展至包含 `diamond`/`grid`，`_project_v2_entities_spec` 在存在 `platform.layout` 时同步写入实际 `shape` 与 `formation_leader_index` 对应的 `leader`。
+
+- **真模型实测补充**：`g115-diamond-formation` 经 `scripts/eval_nlu.py` 真模型 + 真引擎复跑 **1/1 `passed`**（`mission.ok=true`，项覆盖率 100%，报告见 `workspace/nlu/slice1-1-diamond/report.md`）。

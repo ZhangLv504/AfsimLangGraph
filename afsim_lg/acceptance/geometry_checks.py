@@ -14,7 +14,33 @@ from afsim_lg.acceptance.spec_utils import (
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.laydown.geo import is_land
 from afsim_lg.laydown.render import instance_names
-from afsim_lg.laydown.schema import Laydown
+from afsim_lg.laydown.schema import Laydown, PlatformSpec
+
+
+def _required_spacing_m(
+    spec: RequirementSpec,
+    platform: PlatformSpec,
+    want_km: float | None,
+    want_side: str | None,
+) -> float | None:
+    """从需求事实取与平台最匹配的期望间距（米），避免验收自验自。"""
+    best: float | None = None
+    best_score = -1
+    for fact in spec.formation:
+        if fact.side is not None and fact.side != platform.side:
+            continue
+        if fact.role_key is not None and fact.role_key != platform.role:
+            continue
+        if fact.spacing_m is None:
+            continue
+        score = (2 if fact.role_key else 0) + (1 if fact.side else 0)
+        if score > best_score:
+            best, best_score = fact.spacing_m, score
+    if best is not None:
+        return best
+    if want_km and (want_side is None or platform.side == want_side):
+        return want_km * 1000.0
+    return None
 
 
 def _same_side_pairs(laydown: Laydown, routes: dict) -> list[tuple[float, float, str]]:
@@ -143,29 +169,39 @@ def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> l
         for platform in grouped:
             slots = getattr(platform, "formation_slots", None) or []
             if slots:
-                # 形状感知：校验一波内槽位无重合且最小相邻间距与布势间距一致
+                # 形状感知：校验一波内槽位无重合，且最小间距同时满足布势与需求间距
                 layout = getattr(platform, "layout", None)
                 expected_m = (
                     layout.spacing_m
                     if layout is not None and layout.spacing_m
                     else platform.spacing_km * 1000.0
                 )
+                req_spacing_m = _required_spacing_m(spec, platform, want, want_side)
                 unique = {
                     (slot.forward_m, slot.right_m) for slot in slots
                 }
                 if len(unique) < 2:
                     problems.append(f"{platform.name} 静态队形槽位不足 2 个，不成形")
                     continue
-                points = sorted(unique)
+                slot_points = sorted(unique)
                 min_gap = min(
                     math.hypot(a[0] - b[0], a[1] - b[1])
-                    for index, a in enumerate(points)
-                    for b in points[index + 1 :]
+                    for index, a in enumerate(slot_points)
+                    for b in slot_points[index + 1 :]
                 )
                 if expected_m > 0 and abs(min_gap - expected_m) > 0.4 * expected_m:
                     problems.append(
                         f"{platform.name} 静态队形最小间距 {min_gap:.0f} m "
                         f"≠ 布势间距 {expected_m:g} m"
+                    )
+                elif (
+                    req_spacing_m is not None
+                    and req_spacing_m > 0
+                    and abs(min_gap - req_spacing_m) > 0.4 * req_spacing_m
+                ):
+                    problems.append(
+                        f"{platform.name} 静态队形最小间距 {min_gap:.0f} m "
+                        f"≠ 需求 {req_spacing_m:g} m"
                     )
                 else:
                     shaped.append(

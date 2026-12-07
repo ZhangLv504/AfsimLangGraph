@@ -41,7 +41,7 @@
       ],
       "commander": false,
       "relative": null,
-      "spacing_km": 1.0,
+      "spacing_km": 0.1,
       "spacing_bearing_deg": 90.0,
       "layout": {
         "shape": "grid",
@@ -216,8 +216,8 @@
         "red_tank_30"
       ],
       "leader": "red_tank_1",
-      "formation": "line",
-      "spacing_km": 1.0,
+      "formation": "grid",
+      "spacing_km": 0.1,
       "spacing_bearing_deg": 90.0,
       "source": "derived",
       "behavior_ids": []
