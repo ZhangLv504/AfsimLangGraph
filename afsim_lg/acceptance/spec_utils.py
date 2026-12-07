@@ -3,6 +3,7 @@
 import math
 import re
 
+from afsim_lg.laydown.layout import iter_instance_points
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
     DEFAULT_ATGM_RANGE_KM,
@@ -12,8 +13,6 @@ from afsim_lg.laydown.render import (
     EARTH_RADIUS_KM,
     artillery_table,
     default_fire_range_km,
-    destination,
-    instance_names,
     mortar_table,
     rocket_table,
 )
@@ -64,21 +63,7 @@ def _angle_diff(a: float, b: float) -> float:
 def _instance_points(
     laydown: Laydown, routes: dict[str, list]
 ) -> list[tuple[str, str, float, float]]:
-    points: list[tuple[str, str, float, float]] = []
-    for platform in laydown.platforms:
-        if platform.domain == "space":
-            continue
-        route = routes.get(platform.name) or platform.route
-        if not route:
-            continue
-        for index, name in enumerate(instance_names(platform)):
-            lat, lon = route[0].lat, route[0].lon
-            if index and platform.spacing_km:
-                lat, lon = destination(
-                    lat, lon, platform.spacing_bearing_deg, index * platform.spacing_km
-                )
-            points.append((platform.side, name, lat, lon))
-    return points
+    return iter_instance_points(laydown, routes)
 
 
 def _cross_pairs(points: list[tuple[str, str, float, float]]) -> list[tuple[float, float]]:

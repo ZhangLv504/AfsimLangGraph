@@ -28,10 +28,9 @@ from afsim_lg.laydown.build_ir.common import (
     default_fire_range_km,
     instance_creation_sec,
     instance_names,
-    instances_per_wave,
-    offset_route,
     resolve_routes,
 )
+from afsim_lg.laydown.layout import place_instance_route
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 from afsim_lg.viz.icons import (
@@ -122,14 +121,9 @@ def instance_layout(laydown: Laydown) -> dict[str, InstancePlacement]:
     layout: dict[str, InstancePlacement] = {}
     for platform in laydown.platforms:
         route = routes.get(platform.name) or list(platform.route)
-        per_wave = instances_per_wave(platform)
         names = instance_names(platform)
         for index, name in enumerate(names):
-            placed = offset_route(
-                route,
-                platform.spacing_bearing_deg,
-                (index % per_wave) * platform.spacing_km,
-            )
+            placed = place_instance_route(platform, route, index)
             first = placed[0] if placed else None
             layout[name] = InstancePlacement(
                 name=name,

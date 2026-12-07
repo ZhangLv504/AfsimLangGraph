@@ -34,6 +34,7 @@ from afsim_lg.catalog import get as get_component
 from afsim_lg.blueprint import catalog
 from afsim_lg.blueprint.customer import CustomerComponent
 from afsim_lg.config import get_settings, render_mode
+from afsim_lg.laydown.layout import place_instance_route
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
     DEFAULT_MORTAR_RANGE_KM,
@@ -55,9 +56,7 @@ from afsim_lg.laydown.render import (
     render_type_name,
     instance_creation_sec,
     instance_names,
-    instances_per_wave,
     mover_of,
-    offset_route,
     resolve_routes,
     sensor_spec_params,
     type_name,
@@ -375,11 +374,7 @@ def _compose_legacy(
     for platform in laydown.platforms:
         route = routes[platform.name]
         for index, name in enumerate(instance_names(platform)):
-            placed = offset_route(
-                route,
-                platform.spacing_bearing_deg,
-                (index % instances_per_wave(platform)) * platform.spacing_km,
-            )
+            placed = place_instance_route(platform, route, index)
             main += _platform_instance(
                 platform,
                 name,

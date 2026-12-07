@@ -16,6 +16,7 @@ from afsim_lg.domain.rules.quantities import (
     _side_before,
 )
 from afsim_lg.laydown.geo import is_land, nearest_water
+from afsim_lg.laydown.layout import iter_instance_points
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
     DEFAULT_WEAPON_RANGE_KM,
@@ -195,21 +196,7 @@ def _instance_points(
     卫星只登记星下点，不登记“平台位置”：它的真实位置在 500 km 以上，
     把星下点当成平台位置会让“跨阵营最近距离”算出 0 km 的假重叠。
     """
-    points: list[tuple[str, str, float, float]] = []
-    for platform in laydown.platforms:
-        if platform.domain == "space":
-            continue
-        route = routes.get(platform.name) or platform.route
-        if not route:
-            continue
-        for index, name in enumerate(instance_names(platform)):
-            lat, lon = route[0].lat, route[0].lon
-            if index and platform.spacing_km:
-                lat, lon = destination(
-                    lat, lon, platform.spacing_bearing_deg, index * platform.spacing_km
-                )
-            points.append((platform.side, name, lat, lon))
-    return points
+    return iter_instance_points(laydown, routes)
 
 
 def _cross_pairs(

@@ -7,11 +7,9 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+from afsim_lg.laydown.layout import EARTH_RADIUS_KM, destination, offset_route
 from afsim_lg.laydown.platforms import PlatformModel, model_by_key
 from afsim_lg.laydown.roles import role_by_key
-
-
-EARTH_RADIUS_KM = 6371.0
 
 DEFAULT_WEAPON_RANGE_KM = 12.0
 
@@ -557,54 +555,6 @@ def to_dms(value: float, is_lat: bool) -> str:
     minute, rest = divmod(rest, 6000)
     second = rest / 100
     return f"{degree:02d}:{minute:02d}:{second:05.2f}{hemi}"
-
-def destination(
-    lat: float, lon: float, bearing_deg: float, distance_km: float
-) -> tuple[float, float]:
-    """由起点、方位角、距离算出终点（球面正算）。
-
-    Args:
-        lat: 起点纬度（十进制度）。
-        lon: 起点经度（十进制度）。
-        bearing_deg: 方位角，0 为正北，顺时针。
-        distance_km: 距离（公里）。
-
-    Returns:
-        (lat, lon) 十进制度；经度已回绕到 [-180, 180]。
-    """
-    phi1, lam1 = math.radians(lat), math.radians(lon)
-    theta = math.radians(bearing_deg)
-    delta = distance_km / EARTH_RADIUS_KM
-    phi2 = math.asin(
-        math.sin(phi1) * math.cos(delta)
-        + math.cos(phi1) * math.sin(delta) * math.cos(theta)
-    )
-    lam2 = lam1 + math.atan2(
-        math.sin(theta) * math.sin(delta) * math.cos(phi1),
-        math.cos(delta) - math.sin(phi1) * math.sin(phi2),
-    )
-    return math.degrees(phi2), (math.degrees(lam2) + 540) % 360 - 180
-
-def offset_route(
-    route: list[Waypoint], bearing_deg: float, distance_km: float
-) -> list[Waypoint]:
-    """把整条航路沿指定方位平移，用于编队展开。
-
-    Args:
-        route: 原始航路。
-        bearing_deg: 平移方位角。
-        distance_km: 平移距离；0 时原样返回。
-
-    Returns:
-        平移后的航路（逐点大圆正算，保持航路形状）。
-    """
-    if not route or not distance_km:
-        return list(route)
-    shifted = []
-    for point in route:
-        lat, lon = destination(point.lat, point.lon, bearing_deg, distance_km)
-        shifted.append(point.model_copy(update={"lat": lat, "lon": lon}))
-    return shifted
 
 def resolve_routes(laydown: Laydown) -> dict[str, list[Waypoint]]:
     """把相对部署换算成绝对航路。

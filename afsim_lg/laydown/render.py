@@ -11,6 +11,7 @@ from afsim_lg.afsim_ir import (
     serialize_single,
 )
 from afsim_lg.config import render_mode
+from afsim_lg.laydown.layout import place_instance_route
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 from afsim_lg.laydown.build_ir import *  # noqa: F401,F403
 
@@ -68,11 +69,7 @@ def build_ir(laydown: Laydown) -> Scenario:
             continue
         route = routes[platform.name]
         for index, name in enumerate(instance_names(platform)):
-            placed = offset_route(
-                route,
-                platform.spacing_bearing_deg,
-                (index % instances_per_wave(platform)) * platform.spacing_km,
-            )
+            placed = place_instance_route(platform, route, index)
             instance_lines = _platform_instance(
                 platform,
                 name,

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from afsim_lg.afsim_ir import PlatformInstance, PlatformType, parse_type_components
 from afsim_lg.laydown.schema import IadsChainSpec, Laydown, MissionSpec
+from afsim_lg.laydown.layout import place_instance_route
 from afsim_lg.laydown.build_ir.common import (
     _route_block,
     instance_creation_sec,
     instance_names,
-    instances_per_wave,
-    offset_route,
     to_dms,
 )
 
@@ -345,13 +344,8 @@ def iads_instances(laydown: Laydown) -> list[PlatformInstance]:
             target_names.append(chain.neutral_target)
         for target_name in target_names:
             target = next(item for item in laydown.platforms if item.name == target_name)
-            per_wave = instances_per_wave(target)
             for idx, inst_name in enumerate(instance_names(target)):
-                placed_route = offset_route(
-                    target.route,
-                    target.spacing_bearing_deg,
-                    (idx % per_wave) * target.spacing_km,
-                )
+                placed_route = place_instance_route(target, target.route, idx)
                 creation_sec = instance_creation_sec(target, idx)
                 lines = [
                     f"platform {inst_name} UCAV",
