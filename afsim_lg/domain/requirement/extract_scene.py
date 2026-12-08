@@ -321,13 +321,22 @@ def extract_relations(raw: str) -> list[RelationFact]:
         subj_end = start + prep_idx if prep_idx > 0 else end
         subj_side = side_at(raw, subj_end) or side_at(raw, end)
         role_before_prep = role_at(raw, subj_end) if prep_idx > 0 else None
-        if role_before_prep is None and prep_idx > 0:
-            # “从正东 170 公里外飞来的蓝方轰炸机”：主语在距离短语之后，
-            # 介词前无角色时改向后取主语阵营/角色，避免回溯误取链上阵营
-            subj_side = side_at(raw, end) or subj_side
-            subj_role = role_at(raw, end)
-        else:
-            subj_role = role_before_prep or role_at(raw, end)
+        subj_role = role_before_prep or role_at(raw, end)
+        if prep_idx > 0:
+            # “从正东 170 公里外飞来的蓝方轰炸机”：主语在距离短语之后。
+            # 仅当介词前片段既无阵营也无角色、且距离短语后片段显式出现
+            # 主语阵营或角色时才向前覆盖；介词前已有主语线索时保持原口径，
+            # 防止“蓝方在红方正西处”类句式被锚点阵营污染（B-4 收口）
+            prefix = clause[:prep_idx]
+            if side_at(prefix, prep_idx) is None and role_at(prefix, prep_idx) is None:
+                after_dist = raw[match.end() : end]
+                after_side = side_at(after_dist, len(after_dist))
+                after_role = role_at(after_dist, len(after_dist))
+                if after_side is not None or after_role is not None:
+                    if after_side is not None:
+                        subj_side = after_side
+                    if after_role is not None:
+                        subj_role = after_role
         anchor_side = side_at(raw, match.start()) if prep_idx > 0 else None
         anchor_role = role_at(raw, match.start()) if prep_idx > 0 else None
         if anchor_side == subj_side and prep_idx <= 0:

@@ -28,7 +28,7 @@ _TARGET_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"轰炸机"), "bomber"),
     (re.compile(r"预警机"), "awacs"),
     (re.compile(r"侦察机"), "recon_aircraft"),
-    (re.compile(r"战斗机"), "fighter"),
+    (re.compile(r"战斗机|歼击机"), "fighter"),
 )
 
 
