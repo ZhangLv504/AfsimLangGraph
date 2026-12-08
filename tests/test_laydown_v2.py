@@ -310,8 +310,8 @@ def test_behavior_ids_link_groups_and_missions_without_copying_rules():
 
 def test_all_v1_golden_fixtures_migrate_and_export_idempotently():
     fixtures = sorted((ROOT / "tests" / "golden" / "fixtures").glob("*.json"))
-    # Slice 1 新增 6 份队形夹具 + Slice 3 新增 2 份动态保持夹具 + B-3 混编营夹具：共 33 份
-    assert len(fixtures) == 33
+    # Slice 1 新增 6 份队形夹具 + Slice 3 新增 2 份动态保持夹具 + B-3 混编营夹具 + B-4 轰炸机夹具：共 34 份
+    assert len(fixtures) == 34
     for path in fixtures:
         payload = json.loads(path.read_text(encoding="utf-8"))
         first = Laydown.model_validate(payload).export_v1_subset()

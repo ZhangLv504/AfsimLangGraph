@@ -2980,7 +2980,7 @@ def test_pipeline_order_and_spec_reads_are_stable():
         "project_v2_entities": {
             "spec.motion", "platforms", "equipment", "commander", "route", "formation"
         },
-        "apply_iads_chain": {"spec.iads", "spec.positions", "platforms", "side", "route"},
+        "apply_iads_chain": {"spec.iads", "spec.positions", "spec.units", "platforms", "side", "route"},
         "prune_equipment": {"spec.equipment", "role", "equipment"},
         "apply_fire_equipment": {
             "spec.equipment", "equipment", "role", "domain"

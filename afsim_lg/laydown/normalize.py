@@ -36,8 +36,10 @@ def _normalize(laydown: Laydown, spec: RequirementSpec) -> DecisionLog:
                 f"需求数到 {hint} 个平台，部署 {actual} 个；"
                 "多出的可能是隐含部署，也可能是模型多给"
             )
-            laydown.auto_notes.append(note)
-            decision_log.record_note("count_hint", note)
+            # 归一化重跑不得重复留痕（幂等审计口径），已存在则跳过
+            if note not in laydown.auto_notes:
+                laydown.auto_notes.append(note)
+                decision_log.record_note("count_hint", note)
     return decision_log
 
 

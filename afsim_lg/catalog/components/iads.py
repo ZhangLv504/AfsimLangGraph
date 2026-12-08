@@ -1,8 +1,11 @@
 """IADS C2 处理器组件；文本来自官方 basic_iads demo。"""
 
-from afsim_lg.catalog.registry import ComponentBuild, ComponentDef, register
+from afsim_lg.catalog.registry import ComponentBuild, ComponentDef, Parameter, register
 
-_EVIDENCE = ("Doc/历史/阶段47-R9-IADS-P0-探针.md",)
+_EVIDENCE = (
+    "Doc/历史/阶段47-R9-IADS-P0-探针.md",
+    "Doc/历史/阶段58-IADS非无人机目标扩容.md",
+)
 
 
 def _build(lines: list[str]) -> ComponentBuild:
@@ -28,6 +31,36 @@ def _asset_manager(values: dict) -> ComponentBuild:
 
 
 def _battle_manager(values: dict) -> ComponentBuild:
+    # target_kind=ucav 保持官方 demo 文本逐字节不变（既有快照）；any 走
+    # "Any"/"Any" + 单条全覆盖宽带（探针证实类型串与速度/高度带都是硬门控）
+    if values.get("target_kind") == "any":
+        speed_lines = [
+            "         speed_attributes",
+            "            attrib all 0 kts < 2000 kts",
+            "         end_speed_attributes",
+        ]
+        altitude_lines = [
+            "         altitude_attributes",
+            "            attrib all_alt 0 ft < 100000 ft",
+            "         end_altitude_attributes",
+        ]
+        target_line = '            target_pref priority 1 "Any" "Any" all all_alt 0.7 1 1 0'
+    else:
+        speed_lines = [
+            "         speed_attributes",
+            "            attrib slow 0 kts < 250 kts",
+            "            attrib med 250 kts < 600 kts",
+            "            attrib fast 600 kts < 2000 kts",
+            "         end_speed_attributes",
+        ]
+        altitude_lines = [
+            "         altitude_attributes",
+            "            attrib low 0 ft < 1000 ft",
+            "            attrib med 1000 ft < 30000 ft",
+            "            attrib high 30000 ft < 100000 ft",
+            "         end_altitude_attributes",
+        ]
+        target_line = '            target_pref priority 1 "UCAV" "Any" med high 0.7 1 1 0'
     return _build(
         [
             "   processor battle_manager WSF_UNCLASS_BM",
@@ -38,18 +71,10 @@ def _battle_manager(values: dict) -> ComponentBuild:
             "      shot_doctrine Shoot-2",
             "      max_firing_time 360 secs",
             "      weapon_table",
-            "         speed_attributes",
-            "            attrib slow 0 kts < 250 kts",
-            "            attrib med 250 kts < 600 kts",
-            "            attrib fast 600 kts < 2000 kts",
-            "         end_speed_attributes",
-            "         altitude_attributes",
-            "            attrib low 0 ft < 1000 ft",
-            "            attrib med 1000 ft < 30000 ft",
-            "            attrib high 30000 ft < 100000 ft",
-            "         end_altitude_attributes",
+            *speed_lines,
+            *altitude_lines,
             "         weapon_rows",
-            '            target_pref priority 1 "UCAV" "Any" med high 0.7 1 1 0',
+            target_line,
             "         end_weapon_rows",
             "      end_weapon_table",
             "      scoring_factors",
@@ -139,7 +164,9 @@ for _definition in (
         key="iads_battle_manager",
         family="iads",
         domains=("ground",),
-        parameters=(),
+        parameters=(
+            Parameter("target_kind", "ucav", kind="enum", choices=("ucav", "any")),
+        ),
         builder=_battle_manager,
         evidence=_EVIDENCE,
         support_level="supported",

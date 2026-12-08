@@ -8,7 +8,7 @@ from afsim_lg.domain.rules.quantities import (
     _side_quantities_from_spec,
 )
 from afsim_lg.domain.rules.timing import DEFAULT_WAVE_INTERVAL_SEC, _pad_gaps
-from afsim_lg.laydown.roles import IADS_ROLES, role_by_key
+from afsim_lg.laydown.roles import IADS_ROLES, role_by_key, role_by_name
 from afsim_lg.laydown.schema import (
     GroupSpec,
     IadsChainSpec,
@@ -132,29 +132,45 @@ def _ensure_ucav(
     wave_interval_sec: float = 0.0,
     wave_intervals: list[float] | None = None,
     wave_start_sec: float = 0.0,
+    role_key: str = "uav",
+    model_key: str | None = None,
 ) -> PlatformSpec:
-    """复用或创建固定靶路 UCAV；敌方目标与中立对照共用同一模板。"""
+    """复用或创建固定靶路目标；敌方目标与中立对照共用同一模板。
+
+    `role_key="uav"` 时命名({side}_ucav)与原 UCAV 路径逐字节一致；非 UCAV
+    角色用 `{side}_{role}` 命名。靶标一律清空装备（仅保留型号签名），
+    避免 fighter 挂 aam、awacs 挂 comm 等声明装备干扰单链验收（B-4）。
+    """
+    def _role_of(platform) -> str | None:
+        role_obj = role_by_key(platform.role) or role_by_name(platform.name)
+        return role_obj.key if role_obj is not None else platform.role
+
     target = next(
         (
             platform
             for platform in laydown.platforms
-            if platform.side == side and platform.role == "uav"
+            if platform.side == side and _role_of(platform) == role_key
         ),
         None,
     )
     if target is None:
         target = PlatformSpec(
-            name=_unique_name(laydown, f"{side}_ucav"),
+            name=_unique_name(
+                laydown, f"{side}_ucav" if role_key == "uav" else f"{side}_{role_key}"
+            ),
             side=side,
-            role="uav",
+            role=role_key,
             domain="air",
             count=count,
+            model=model_key,
             equipment=[],
         )
         laydown.platforms.append(target)
     else:
         target.domain = "air"
-        target.role = "uav"
+        target.role = role_key
+        if model_key:
+            target.model = model_key
         target.count = count
         target.equipment = []
     target.spacing_km = 3.0 if count > 1 else 0.0
@@ -195,6 +211,8 @@ def _ensure_target(
     wave_interval_sec: float = 0.0,
     wave_intervals: list[float] | None = None,
     wave_start_sec: float = 0.0,
+    role_key: str = "uav",
+    model_key: str | None = None,
 ) -> PlatformSpec:
     return _ensure_ucav(
         laydown,
@@ -208,7 +226,17 @@ def _ensure_target(
         wave_interval_sec=wave_interval_sec,
         wave_intervals=wave_intervals,
         wave_start_sec=wave_start_sec,
+        role_key=role_key,
+        model_key=model_key,
     )
+
+
+def _target_model_key(spec: RequirementSpec, side: str, role_key: str) -> str | None:
+    """同侧同角色单位事实的型号 key（靶标型号回填，如 B-1B）。"""
+    for unit in spec.units:
+        if unit.side == side and unit.role_key == role_key and unit.model_key:
+            return unit.model_key
+    return None
 
 
 def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
@@ -232,12 +260,17 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             for platform in laydown.platforms
             if not (platform.side == side and platform.role == "uav")
         ]
+    target_role = fact.target_role or "uav"
     target_count = 1
-    declared_uavs = [
-        unit.count or 1
+    _declared = [
+        unit
         for unit in spec.units
-        if unit.side == target_side and unit.role_key == "uav"
+        if unit.side == target_side and unit.role_key == target_role
     ]
+    # 同一提及可能拆成“型号单位(有计数)+角色回声单位(无计数)”两条（如 B-1B 战略轰炸机）：
+    # 组内有显式计数时忽略无计数回声，避免靶标翻倍
+    _pool = [unit for unit in _declared if unit.count] or _declared
+    declared_uavs = [unit.count or 1 for unit in _pool]
     if declared_uavs and 1 <= sum(declared_uavs) <= 8:
         target_count = sum(declared_uavs)
     wave_fact = next((timing.value for timing in spec.timing if timing.kind == "wave"), None)
@@ -289,6 +322,8 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         wave_interval_sec=wave_interval_sec,
         wave_intervals=wave_intervals,
         wave_start_sec=wave_start_sec,
+        role_key=target_role,
+        model_key=_target_model_key(spec, target_side, target_role),
     )
     total_targets = len(platform_instance_names(target))
     explicit_qty = (
@@ -299,6 +334,7 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         launcher.weapon_quantity = max(1, int(explicit_qty))
     else:
         launcher.weapon_quantity = max(4, total_targets * 2)
+    neutral_role = fact.neutral_role or target_role
     neutral = (
         _ensure_ucav(
             laydown,
@@ -306,6 +342,8 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             point,
             _NEUTRAL_ALT_M,
             _NEUTRAL_LAT_OFFSET_DEG,
+            role_key=neutral_role,
+            model_key=_target_model_key(spec, fact.neutral_side, neutral_role),
         )
         if fact.neutral_side is not None
         else None
@@ -403,6 +441,8 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     )
     laydown.auto_notes.append(
         "IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定 UCAV 靶路"
+        if target_role == "uav"
+        else f"IADS P1：按官方单链模板生成两个 C2 节点、预警雷达、TAR/TTR/发射器与固定{target_role}靶路"
     )
     if target.wave_count > 1:
         laydown.auto_notes.append(
@@ -410,6 +450,8 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         )
     if neutral is not None:
         laydown.auto_notes.append(
-            f"IADS IFF：生成官方 iff_mapping，{fact.neutral_side} 方 UCAV 仅作中立负向对照"
+            f"IADS IFF：生成官方 iff_mapping，{fact.neutral_side} 方目标仅作中立负向对照"
+            if neutral_role != "uav"
+            else f"IADS IFF：生成官方 iff_mapping，{fact.neutral_side} 方 UCAV 仅作中立负向对照"
         )
     laydown.link_behaviors_to_entities()

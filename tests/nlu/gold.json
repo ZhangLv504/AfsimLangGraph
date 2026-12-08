@@ -4336,6 +4336,63 @@
     "动态队形保持未建模，仅静态初始站位"
    ],
    "duration_sec": 180
+  },
+  {
+   "id": "g148-iads-bomber",
+   "requirement": "红方 1 个防空指挥所、1 个防空营、1 部早期预警雷达、1 部目标捕获雷达、1 部火控雷达和 1 个地空导弹发射器在 33.7 度北 119.8 度东部署成网，拦截从正东 170 公里外飞来的蓝方 1 架 B-1B 战略轰炸机，仿真 1800 秒。",
+   "expected_status": "supported",
+   "sides": [
+    "red",
+    "blue"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "iads_cmdr",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "sam_battalion",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "ew_radar",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "acq_radar",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "ttr",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "sam_launcher",
+     "count": 1
+    },
+    {
+     "side": "blue",
+     "role": "bomber",
+     "count": 1
+    }
+   ],
+   "positions": [
+    {
+     "side": "red",
+     "role": "sam_launcher",
+     "lat": 33.7,
+     "lon": 119.8,
+     "tol_deg": 0.25
+    }
+   ],
+   "duration_sec": 1800,
+   "note": "B-4：IADS 非 UCAV 目标（轰炸机）经 BM Any 宽带行完整链；UCAV 路径不变"
   }
  ]
 }

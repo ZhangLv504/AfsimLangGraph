@@ -418,7 +418,7 @@ def _iads_flags(raw: str) -> list[CapabilityFlagFact]:
                 "unsupported",
                 "iads_chain_incomplete",
                 "IADS 单链需要同时显式给出防空指挥所、防空营、预警雷达、搜索雷达、"
-                "跟踪雷达、防空导弹发射器和敌方无人机目标",
+                "跟踪雷达、防空导弹发射器和敌方空中目标",
                 span,
                 blocking="soft",
             )
@@ -442,11 +442,13 @@ def _iads_flags(raw: str) -> list[CapabilityFlagFact]:
                 )
             )
     units, _ = extract_units(raw)
-    total_target_uavs = sum(
-        unit.count or 1
+    _declared_targets = [
+        unit
         for unit in units
-        if unit.side == fact.target_side and unit.role_key == "uav"
-    )
+        if unit.side == fact.target_side and unit.role_key == fact.target_role
+    ]
+    _target_pool = [u for u in _declared_targets if u.count] or _declared_targets
+    total_target_uavs = sum(unit.count or 1 for unit in _target_pool)
     multi_reason: str | None = None
     if _IADS_SIMULTANEOUS_INTERCEPT_RE.search(raw):
         multi_reason = "IADS 单发射器按序接战，不支持单发射器同时并发拦截多目标"

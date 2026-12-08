@@ -32,7 +32,17 @@ def iads_chains(laydown: Laydown) -> list[tuple[MissionSpec, IadsChainSpec]]:
     ]
 
 
+def _platform_by_name(laydown: Laydown, name: str):
+    return next((p for p in laydown.platforms if p.name == name), None)
+
+
+def _is_ucav_target(laydown: Laydown, name: str) -> bool:
+    platform = _platform_by_name(laydown, name)
+    return platform is not None and platform.role == "uav"
+
+
 def iads_platform_names(laydown: Laydown) -> set[str]:
+    """跳过集只含地面节点与 UCAV 目标；非 UCAV 目标走常规渲染路径（B-4）。"""
     names: set[str] = set()
     for _, chain in iads_chains(laydown):
         names.update(
@@ -43,10 +53,11 @@ def iads_platform_names(laydown: Laydown) -> set[str]:
                 chain.acquisition_radar,
                 chain.tracking_radar,
                 chain.launcher,
-                chain.target,
             }
         )
-        if chain.neutral_target is not None:
+        if _is_ucav_target(laydown, chain.target):
+            names.add(chain.target)
+        if chain.neutral_target is not None and _is_ucav_target(laydown, chain.neutral_target):
             names.add(chain.neutral_target)
     return names
 
@@ -99,13 +110,13 @@ def _comm_slave(network: str, links: tuple[str, ...]) -> list[str]:
     return lines
 
 
-def _processor(key: str) -> list[str]:
+def _processor(key: str, values: dict | None = None) -> list[str]:
     from afsim_lg.catalog import build as build_component
 
-    return list(build_component(key).lines)
+    return list(build_component(key, values).lines) if values else list(build_component(key).lines)
 
 
-def _iads_cmdr_block(label: str) -> list[str]:
+def _iads_cmdr_block(label: str, target_kind: str = "ucav") -> list[str]:
     return [
         f"platform_type {label} WSF_PLATFORM",
         "   icon TWIN_BOX",
@@ -116,7 +127,7 @@ def _iads_cmdr_block(label: str) -> list[str]:
         "      purge_interval 60 seconds",
         "      circular_report_rejection on",
         "   end_processor",
-        *_processor("iads_battle_manager"),
+        *_processor("iads_battle_manager", {"target_kind": target_kind}),
         *_processor("iads_disseminate_c2"),
         *_processor("iads_asset_manager"),
         "end_platform_type",
@@ -248,11 +259,14 @@ def _ucav_block() -> list[str]:
     ]
 
 
-def _type_block(role: str, label: str, *, weapon_quantity: int = 4) -> list[str]:
+def _type_block(
+    role: str, label: str, *, weapon_quantity: int = 4, target_kind: str = "ucav"
+) -> list[str]:
     if role == "sam_launcher":
         return _sam_launcher_block(label, quantity=weapon_quantity)
+    if role == "iads_cmdr":
+        return _iads_cmdr_block(label, target_kind)
     builders = {
-        "iads_cmdr": _iads_cmdr_block,
         "sam_battalion": _sam_battalion_block,
         "ew_radar": _ew_radar_block,
         "acq_radar": _acq_radar_block,
@@ -264,6 +278,7 @@ def _type_block(role: str, label: str, *, weapon_quantity: int = 4) -> list[str]
 def iads_platform_types(laydown: Laydown) -> list[PlatformType]:
     types: list[PlatformType] = []
     for _, chain in iads_chains(laydown):
+        target_kind = "ucav" if _is_ucav_target(laydown, chain.target) else "any"
         for name, role in (
             (chain.commander, "iads_cmdr"),
             (chain.battalion, "sam_battalion"),
@@ -278,6 +293,7 @@ def iads_platform_types(laydown: Laydown) -> list[PlatformType]:
                 role,
                 label,
                 weapon_quantity=max(4, int(platform.weapon_quantity or 4)),
+                target_kind=target_kind,
             )
             types.append(
                 PlatformType(
@@ -287,15 +303,20 @@ def iads_platform_types(laydown: Laydown) -> list[PlatformType]:
                     components=parse_type_components(tuple(lines)),
                 )
             )
-        lines = _ucav_block()
-        types.append(
-            PlatformType(
-                name="UCAV",
-                base_type="WSF_PLATFORM",
-                lines=tuple(lines),
-                components=parse_type_components(tuple(lines)),
+        # UCAV 类型块仅在链上存在 UCAV 目标/中立目标时产出，避免死定义
+        if _is_ucav_target(laydown, chain.target) or (
+            chain.neutral_target is not None
+            and _is_ucav_target(laydown, chain.neutral_target)
+        ):
+            lines = _ucav_block()
+            types.append(
+                PlatformType(
+                    name="UCAV",
+                    base_type="WSF_PLATFORM",
+                    lines=tuple(lines),
+                    components=parse_type_components(tuple(lines)),
+                )
             )
-        )
     return types
 
 
@@ -344,6 +365,9 @@ def iads_instances(laydown: Laydown) -> list[PlatformInstance]:
             target_names.append(chain.neutral_target)
         for target_name in target_names:
             target = next(item for item in laydown.platforms if item.name == target_name)
+            if target.role != "uav":
+                # 非 UCAV 目标由常规平台循环渲染（含计数/分批），此处不重复产出
+                continue
             for idx, inst_name in enumerate(instance_names(target)):
                 placed_route = place_instance_route(target, target.route, idx)
                 creation_sec = instance_creation_sec(target, idx)

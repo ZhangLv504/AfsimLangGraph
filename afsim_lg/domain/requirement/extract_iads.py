@@ -20,7 +20,34 @@ _NODES = {
         re.IGNORECASE,
     ),
 }
-_TARGET = re.compile(r"无人机|UCAV|无人作战飞机", re.IGNORECASE)
+# 空中目标白名单（B-4）：词→角色。最长匹配优先在 _target_matches 内裁决，
+# “无人侦察机”整体归 uav 而非 recon_aircraft；裸“飞机/运输机/电子战机/
+# 预警雷达”均不在表内，保持不完整软拦。
+_TARGET_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"无人侦察机|无人作战飞机|无人机|UCAV", re.IGNORECASE), "uav"),
+    (re.compile(r"轰炸机"), "bomber"),
+    (re.compile(r"预警机"), "awacs"),
+    (re.compile(r"侦察机"), "recon_aircraft"),
+    (re.compile(r"战斗机"), "fighter"),
+)
+
+
+def _target_matches(raw: str) -> list[tuple[re.Match, str]]:
+    """全部白名单目标命中，按起点升序、长度降序贪心认领（去重叠）。"""
+    found: list[tuple[int, int, str, re.Match]] = []
+    for pattern, role_key in _TARGET_WORDS:
+        for match in pattern.finditer(raw):
+            found.append((match.start(), -(match.end() - match.start()), role_key, match))
+    found.sort(key=lambda item: (item[0], item[1]))
+    claimed: list[tuple[int, int]] = []
+    accepted: list[tuple[re.Match, str]] = []
+    for _start, _neg_length, role_key, match in found:
+        if any(match.start() < end and start < match.end() for start, end in claimed):
+            continue
+        claimed.append((match.start(), match.end()))
+        accepted.append((match, role_key))
+    accepted.sort(key=lambda item: item[0].start())
+    return accepted
 # 只有需求显式写 IFF/敌我识别/中立时才区分中立目标；否则维持首个无人机口径
 _IFF_NEUTRAL_RE = re.compile(r"敌我识别|\bIFF\b|中立", re.IGNORECASE)
 _CLAUSE_SPLIT_RE = re.compile(r"[；;。]")
@@ -33,46 +60,58 @@ def _clause_prefix(raw: str, position: int) -> str:
 
 def _select_targets(
     raw: str, chain_side: str | None
-) -> tuple[re.Match | None, str | None, re.Match | None, str | None]:
-    """区分敌方目标与中立目标；无 IFF 写法时保持既有“首个无人机”口径。
+) -> tuple[re.Match | None, str | None, str | None, re.Match | None, str | None, str | None]:
+    """区分敌方目标与中立目标及其角色；无 IFF 写法时优先异侧目标。
 
-    中立目标只认绿方或未标阵营但同句写“中立”的无人机；白方属于 unknown，
+    中立目标只认绿方或未标阵营但同句写“中立”的空中目标；白方属于 unknown，
     探针未证实，不能按中立处理。中立目标存在时，敌方目标取第一个非中立、
-    非本链阵营的无人机，避免把绿方对照误当交战目标。
+    非本链阵营的目标，避免把绿方对照误当交战目标。无 IFF 时优先首个显式
+    异侧匹配（防己方预警机/战斗机出现在前文被误选），无异侧才回退首个。
     """
-    matches = list(_TARGET.finditer(raw))
+    matches = _target_matches(raw)
     if not matches:
-        return None, None, None, None
+        return None, None, None, None, None, None
     if not _IFF_NEUTRAL_RE.search(raw):
-        return matches[0], side_at(raw, matches[0].start()), None, None
+        for match, role_key in matches:
+            side = side_at(raw, match.start())
+            if side is not None and side != chain_side:
+                return match, side, role_key, None, None, None
+        first, first_role = matches[0]
+        return first, side_at(raw, first.start()), first_role, None, None, None
     neutral = None
+    neutral_role = None
     neutral_side = None
-    for match in matches:
+    for match, role_key in matches:
         side = side_at(raw, match.start())
         is_neutral = side == "green" or (
             side is None and "中立" in _clause_prefix(raw, match.start())
         )
-        # 链本身在绿方时，同阵营无人机不能当“中立对照”，按普通目标忽略
+        # 链本身在绿方时，同阵营目标不能当“中立对照”，按普通目标忽略
         if not is_neutral or side == chain_side:
             continue
         neutral = match
+        neutral_role = role_key
         neutral_side = "green"
         break
     hostile = None
-    for match in matches:
+    hostile_role = None
+    for match, role_key in matches:
         if match is neutral:
             continue
         side = side_at(raw, match.start())
         if side is not None and side != chain_side:
             hostile = match
+            hostile_role = role_key
             break
     if hostile is None and neutral is None:
-        hostile = matches[0]
+        hostile, hostile_role = matches[0]
     return (
         hostile,
         side_at(raw, hostile.start()) if hostile else None,
+        hostile_role,
         neutral,
         neutral_side,
+        neutral_role,
     )
 
 
@@ -124,7 +163,7 @@ def extract_iads(raw: str) -> list[IadsFact]:
         return []
     first, last = min(starts), max(ends)
     side = side_at(raw, first)
-    target, target_side, _neutral, neutral_side = _select_targets(raw, side)
+    target, target_side, target_role, _neutral, neutral_side, neutral_role = _select_targets(raw, side)
     fact = IadsFact(
         side=side,
         side_ref=side_ref(raw, first) if side else None,
@@ -135,8 +174,9 @@ def extract_iads(raw: str) -> list[IadsFact]:
         tracking_radars=counts["tracking_radars"],
         launchers=counts["launchers"],
         target_side=target_side,
-        target_role="uav" if target else None,
+        target_role=target_role if target else None,
         neutral_side=neutral_side,
+        neutral_role=neutral_role,
         target_bearing_deg=90.0,
         target_distance_km=400.0,
         ref=source_ref(raw, first, last),

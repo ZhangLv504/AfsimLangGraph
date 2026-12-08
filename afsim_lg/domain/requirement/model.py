@@ -220,6 +220,7 @@ class IadsFact(SourcedFact):
     target_role: str | None = None
     # IFF 写法和显式中立目标同时出现时才填充；中立目标只做负向验证
     neutral_side: Side | None = None
+    neutral_role: str | None = None
     target_bearing_deg: float = Field(default=90.0, ge=0.0, lt=360.0)
     target_distance_km: float = Field(default=400.0, gt=0.0)
 

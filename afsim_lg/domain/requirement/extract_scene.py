@@ -320,9 +320,14 @@ def extract_relations(raw: str) -> list[RelationFact]:
         )
         subj_end = start + prep_idx if prep_idx > 0 else end
         subj_side = side_at(raw, subj_end) or side_at(raw, end)
-        subj_role = (
-            role_at(raw, subj_end) if prep_idx > 0 and role_at(raw, subj_end) else role_at(raw, end)
-        )
+        role_before_prep = role_at(raw, subj_end) if prep_idx > 0 else None
+        if role_before_prep is None and prep_idx > 0:
+            # “从正东 170 公里外飞来的蓝方轰炸机”：主语在距离短语之后，
+            # 介词前无角色时改向后取主语阵营/角色，避免回溯误取链上阵营
+            subj_side = side_at(raw, end) or subj_side
+            subj_role = role_at(raw, end)
+        else:
+            subj_role = role_before_prep or role_at(raw, end)
         anchor_side = side_at(raw, match.start()) if prep_idx > 0 else None
         anchor_role = role_at(raw, match.start()) if prep_idx > 0 else None
         if anchor_side == subj_side and prep_idx <= 0:
