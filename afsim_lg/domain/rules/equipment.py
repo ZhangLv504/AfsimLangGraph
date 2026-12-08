@@ -981,6 +981,18 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                 catalog = default_catalog()
             resolution = catalog.resolve(platform.model_mention)
             profile = resolution.profile
+            if profile is None and resolution.kind == "miss":
+                # 裸数字提及兜底（B-5）：仅当 Spec 事实背书（declared 型号或
+                # 同侧单位资产）且补“型”后唯一命中时才采纳，零原文访问
+                mention_text = platform.model_mention.strip()
+                if mention_text.isdigit():
+                    retry = catalog.resolve(f"{mention_text}型")
+                    if retry.profile is not None and (
+                        retry.profile.key in declared_models
+                        or retry.profile.key
+                        in unit_assets_by_side.get(platform.side, ())
+                    ):
+                        resolution, profile = retry, retry.profile
             if profile is not None:
                 role_obj = role_by_key(platform.role)
                 effective_domain = role_obj.domain if role_obj is not None else platform.domain

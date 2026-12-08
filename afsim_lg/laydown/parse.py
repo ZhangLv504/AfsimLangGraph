@@ -229,6 +229,26 @@ def _model_as_facility(model, requirement: str) -> str | None:
     return None
 
 
+def _complete_digit_mention(mention: str, requirement: str | None) -> str:
+    """纯数字提及补全：原文该数字后紧跟（可带空格）“型”时才补，不猜测（B-5）。
+
+    模型常把“093 型”写成 `model_mention="093"`，裸数字解析被拒；
+    仅当原文确为“数字[空格]型”语序时补回“型”，否则原样保留。
+    """
+    cleaned = mention.strip()
+    if requirement is None or not cleaned.isdigit():
+        return cleaned
+    start = 0
+    while True:
+        index = requirement.find(cleaned, start)
+        if index < 0:
+            return cleaned
+        tail = requirement[index + len(cleaned) :].lstrip()
+        if tail.startswith("型"):
+            return f"{cleaned}型"
+        start = index + len(cleaned)
+
+
 def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
     """清掉模型写在火力参数上的 0，并锚定/清洗 `model_mention`。
 
@@ -365,7 +385,7 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
             if not isinstance(mention, str) or not mention.strip():
                 platform.pop("model_mention", None)
             else:
-                cleaned_mention = mention.strip()
+                cleaned_mention = _complete_digit_mention(mention, requirement)
                 norm_mention = normalize_asset_text(cleaned_mention)
                 if norm_req is not None and (not norm_mention or norm_mention not in norm_req):
                     platform.pop("model_mention", None)
@@ -384,7 +404,9 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
                 if not platform.get("model_mention") and (
                     norm_req is None or (norm_model and norm_model in norm_req)
                 ):
-                    platform["model_mention"] = stripped_model
+                    platform["model_mention"] = _complete_digit_mention(
+                        stripped_model, requirement
+                    )
                 platform.pop("model", None)
         # 7B 对“侦察车/卡车运输车”易混写成 recon 或空中 transport，先按域/原文纠偏
         role_val = platform.get("role")

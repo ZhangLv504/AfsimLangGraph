@@ -133,8 +133,8 @@ NON_MODEL_WORDS = frozenset(
 )
 
 _SIDE_PREFIX = re.compile(r"^(red|blue|green|white)_", re.IGNORECASE)
-_PUNCTUATION = re.compile(r"[\s\-_/.,()（）\[\]{}·]+")
-_SEPARATORS = r"[\s\-_/.,()\[\]{}·（）]*"
+_PUNCTUATION = re.compile(r"[\u2010-\u2015\u2212\s\-_/.,()（）\[\]{}·]+")
+_SEPARATORS = r"[\u2010-\u2015\u2212\s\-_/.,()\[\]{}·（）]*"
 _DIGITS_ONLY = re.compile(r"^[0-9]+$")
 _HAS_ALPHA = re.compile(r"[a-zA-Z]")
 _HAS_DIGIT = re.compile(r"[0-9]")
