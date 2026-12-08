@@ -154,6 +154,14 @@ class TimingFact(SourcedFact):
     value: dict
 
 
+class CompanyGroupFact(BaseModel):
+    """混编营内一个兵种的连数组成（显式分连时才有）。"""
+
+    branch: str
+    role_key: str
+    companies: int = Field(gt=0)
+
+
 class OrganizationFact(SourcedFact):
     """旅/营/连编成与混编标记。"""
 
@@ -165,6 +173,7 @@ class OrganizationFact(SourcedFact):
     companies: int = Field(gt=0)
     per_company: int = Field(gt=0)
     mixed: bool = False
+    company_groups: list[CompanyGroupFact] = Field(default_factory=list)
 
 
 class OrbitFact(SourcedFact):

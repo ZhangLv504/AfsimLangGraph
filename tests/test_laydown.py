@@ -5236,14 +5236,15 @@ def test_apply_organization_spec_ignores_raw(
     assert actual.auto_notes == expected_notes
 
 
-def test_apply_organization_spec_does_not_expand_mixed_fact():
-    """混编事实只用于能力边界拦截，不能单独展开成平台或覆盖数量。"""
+def test_apply_organization_spec_expands_explicit_mixed_fact_only():
+    """B-3：显式分连混编事实可单独展开（数量+父子链接）；裸混编占位事实不展开。"""
     requirement = (
         "红方 1 个合成营下辖 2 个坦克连和 1 个机步连，每连 3 辆，仿真 300 秒"
     )
     spec = _spec(requirement)
     mixed = [fact for fact in spec.organization if fact.mixed]
     assert len(mixed) == 1
+    assert mixed[0].company_groups  # 显式分连形态（B-3）
     mixed_only = spec.model_copy(
         update={"raw": "红方 99 辆坦克", "organization": mixed}
     )
@@ -5253,11 +5254,26 @@ def test_apply_organization_spec_does_not_expand_mixed_fact():
             P(name="red_ifv", side="red", role="ifv", count=1),
         ]
     )
-    before = laydown.model_dump()
 
     _apply_organization_spec(laydown, mixed_only)
 
-    assert laydown.model_dump() == before
+    by_name = {platform.name: platform for platform in laydown.platforms}
+    assert by_name["red_tank"].count == 6
+    assert by_name["red_ifv"].count == 3
+    assert by_name["red_ifv"].org_parent_platform == "red_tank"
+
+    # 裸混编占位事实（无连组）仍不展开、也不改数量
+    bare = mixed[0].model_copy(update={"company_groups": []})
+    bare_only = spec.model_copy(update={"organization": [bare]})
+    bare_laydown = Laydown(
+        platforms=[
+            P(name="red_tank", side="red", role="tank", count=2),
+            P(name="red_ifv", side="red", role="ifv", count=1),
+        ]
+    )
+    before = bare_laydown.model_dump()
+    _apply_organization_spec(bare_laydown, bare_only)
+    assert bare_laydown.model_dump() == before
 
 
 def test_command_chain_company_only_has_one_root_per_company():

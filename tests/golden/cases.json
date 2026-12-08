@@ -254,5 +254,13 @@
     "behavior_fixture": null,
     "source_report": "编队与多同型装备分布.md（Slice 3）",
     "run_id": "slice3-laydown-formation-holding-line"
+  },
+  {
+    "name": "laydown-mixed-battalion",
+    "requirement": "红方 1 个合成营下辖 2 个坦克连和 1 个机步连，每连 3 辆，在 34 度北 119 度东，仿真 300 秒",
+    "route": "laydown",
+    "behavior_fixture": null,
+    "source_report": "编队与多同型装备分布.md（B-3）",
+    "run_id": "b3-laydown-mixed-battalion"
   }
 ]

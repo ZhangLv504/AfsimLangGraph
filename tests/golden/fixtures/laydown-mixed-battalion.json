@@ -1,0 +1,189 @@
+{
+  "schema_version": 2,
+  "scenario": "laydown-mixed-battalion",
+  "duration_sec": 300.0,
+  "radar_frequency_mhz": 9000.0,
+  "radar_range_km": null,
+  "platforms": [
+    {
+      "org_unit": "合成",
+      "org_companies": 2,
+      "org_battalions": 0,
+      "org_per_unit": 3,
+      "org_parent_platform": null,
+      "weapon_quantity": 2,
+      "weapon_range_km": null,
+      "magazine_depth": 2,
+      "reload_increment": null,
+      "weapon_seeker": null,
+      "wave_count": 1,
+      "wave_interval_sec": 0.0,
+      "wave_intervals": [],
+      "wave_start_sec": 0.0,
+      "name": "red_tank",
+      "side": "red",
+      "role": "tank",
+      "model": null,
+      "model_mention": null,
+      "asset_key": null,
+      "domain": "ground",
+      "count": 6,
+      "heading_deg": null,
+      "route": [
+        {
+          "lat": 34.0,
+          "lon": 119.0,
+          "alt_m": 0.0,
+          "speed_kts": null
+        }
+      ],
+      "equipment": [
+        "gun"
+      ],
+      "commander": false,
+      "relative": null,
+      "spacing_km": 0.1,
+      "spacing_bearing_deg": 90.0,
+      "layout": {
+        "shape": "grid",
+        "spacing_m": 100.0,
+        "files": 3,
+        "heading_deg": 90.0,
+        "center_on_anchor": true,
+        "jitter_m": 0.0
+      },
+      "formation_slots": [
+        {
+          "forward_m": 100.0,
+          "right_m": -100.0
+        },
+        {
+          "forward_m": 100.0,
+          "right_m": 0.0
+        },
+        {
+          "forward_m": 100.0,
+          "right_m": 100.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": -100.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": 0.0
+        },
+        {
+          "forward_m": -0.0,
+          "right_m": 100.0
+        }
+      ],
+      "formation_leader_index": 0,
+      "formation_holding": false,
+      "member_roles": [],
+      "altitude_profile": null
+    },
+    {
+      "org_unit": "机步",
+      "org_companies": 1,
+      "org_battalions": 0,
+      "org_per_unit": 3,
+      "org_parent_platform": "red_tank",
+      "weapon_quantity": 2,
+      "weapon_range_km": null,
+      "magazine_depth": 2,
+      "reload_increment": null,
+      "weapon_seeker": null,
+      "wave_count": 1,
+      "wave_interval_sec": 0.0,
+      "wave_intervals": [],
+      "wave_start_sec": 0.0,
+      "name": "red_ifv",
+      "side": "red",
+      "role": "ifv",
+      "model": null,
+      "model_mention": null,
+      "asset_key": null,
+      "domain": "ground",
+      "count": 3,
+      "heading_deg": null,
+      "route": [
+        {
+          "lat": 34.0,
+          "lon": 119.0,
+          "alt_m": 0.0,
+          "speed_kts": null
+        }
+      ],
+      "equipment": [
+        "gun"
+      ],
+      "commander": false,
+      "relative": null,
+      "spacing_km": 0.1,
+      "spacing_bearing_deg": 90.0,
+      "layout": {
+        "shape": "grid",
+        "spacing_m": 100.0,
+        "files": 3,
+        "heading_deg": 90.0,
+        "center_on_anchor": true,
+        "jitter_m": 0.0
+      },
+      "formation_slots": [
+        {
+          "forward_m": -100.0,
+          "right_m": -100.0
+        },
+        {
+          "forward_m": -100.0,
+          "right_m": 0.0
+        },
+        {
+          "forward_m": -100.0,
+          "right_m": 100.0
+        }
+      ],
+      "formation_leader_index": 0,
+      "formation_holding": false,
+      "member_roles": [],
+      "altitude_profile": null
+    }
+  ],
+  "behaviors": [],
+  "unmapped_behaviors": [],
+  "groups": [
+    {
+      "name": "red_tank_group",
+      "members": [
+        "red_tank_1",
+        "red_tank_2",
+        "red_tank_3",
+        "red_tank_4",
+        "red_tank_5",
+        "red_tank_6",
+        "red_ifv_1",
+        "red_ifv_2",
+        "red_ifv_3"
+      ],
+      "leader": "red_tank_1",
+      "formation": "grid",
+      "spacing_km": 0.1,
+      "spacing_bearing_deg": 90.0,
+      "source": "derived",
+      "behavior_ids": []
+    }
+  ],
+  "networks": [],
+  "areas": [],
+  "missions": [],
+  "auto_notes": [
+    "red_tank 按编制取 6 辆（坦克连 2 个 × 每连 3 辆 = 6 辆，模型给 2）",
+    "red_ifv 按编制取 3 辆（机步连 1 个 × 每连 3 辆 = 3 辆，模型给 1）",
+    "red_tank 为合成营营长车声明（合成营下辖 2 个坦克连、1 个机步连，每连 3 辆 = 9 辆），各连长车经 command_chain 归入同一营级链",
+    "red_tank 角色为坦克，补齐 gun",
+    "red_ifv 角色为步战车，补齐 gun",
+    "red_tank 混编营 9 台统一按 100 m 网格块布势（锚点为中心、统一航向 90 度，互不压叠）"
+  ],
+  "default_fallbacks": []
+}

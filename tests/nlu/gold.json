@@ -3312,15 +3312,33 @@
   {
    "id": "g114-composite-battalion-soft",
    "requirement": "红方 1 个合成营下辖 2 个坦克连和 1 个机步连，每连 3 辆，在 34 度北 119 度东，仿真 300 秒",
-   "expected_status": "unsupported",
+   "expected_status": "supported",
    "sides": [
     "red"
    ],
-   "unsupported_items": [
-    "混编营：一个营下辖两种兵种连，需要跨平台指挥链"
-   ],
    "duration_sec": 300,
-   "note": "守门：混编营仍软拦，不能因为旅/团已放行就顺带放行"
+   "note": "显式分连混编营已支持（B-3）：跨平台营级指挥链 + 按兵种块布势；裸合成营/合成旅仍软拦",
+   "entities": [
+    {
+     "side": "red",
+     "role": "tank",
+     "count": 6
+    },
+    {
+     "side": "red",
+     "role": "ifv",
+     "count": 3
+    }
+   ],
+   "positions": [
+    {
+     "side": "red",
+     "role": "tank",
+     "lat": 34.0,
+     "lon": 119.0,
+     "tol_deg": 0.25
+    }
+   ]
   },
   {
    "id": "g115-diamond-formation",

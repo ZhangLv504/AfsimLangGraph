@@ -8,6 +8,7 @@ from afsim_lg.laydown.schema import (
     GroupSpec,
     Laydown,
     NetworkSpec,
+    PlatformSpec,
     PolygonArea,
     platform_instance_names,
 )
@@ -62,7 +63,13 @@ def _project_v2_entities_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     laydown.missions = [item for item in laydown.missions if item.source != "derived"]
 
     group_names = {item.name for item in laydown.groups}
+    derived_by_platform: dict[str, GroupSpec] = {}
+    deferred_children: list[PlatformSpec] = []
     for platform in laydown.platforms:
+        # 混编营子声明不单独成组：其实例归入营级首组声明的组（B-3）
+        if getattr(platform, "org_parent_platform", None):
+            deferred_children.append(platform)
+            continue
         instances = platform_instance_names(platform)
         if len(instances) < 2 and not platform.member_roles:
             continue
@@ -78,18 +85,42 @@ def _project_v2_entities_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             if platform.member_roles or len(instances) > 1
             else None
         )
-        laydown.groups.append(
-            GroupSpec(
-                name=name,
-                members=instances,
-                leader=leader,
-                formation=layout.shape if layout is not None else "line",
-                spacing_km=platform.spacing_km,
-                spacing_bearing_deg=platform.spacing_bearing_deg,
+        group = GroupSpec(
+            name=name,
+            members=list(instances),
+            leader=leader,
+            formation=layout.shape if layout is not None else "line",
+            spacing_km=platform.spacing_km,
+            spacing_bearing_deg=platform.spacing_bearing_deg,
+            source="derived",
+        )
+        laydown.groups.append(group)
+        derived_by_platform[platform.name] = group
+        group_names.add(name)
+    for platform in deferred_children:
+        parent_name = platform.org_parent_platform
+        group = derived_by_platform.get(parent_name)
+        if group is None:
+            parent = next((p for p in laydown.platforms if p.name == parent_name), None)
+            if parent is None:
+                continue
+            parent_instances = platform_instance_names(parent)
+            parent_layout = getattr(parent, "layout", None)
+            group = GroupSpec(
+                name=f"{parent.name}_group",
+                members=list(parent_instances),
+                leader=parent_instances[0] if parent_instances else None,
+                formation=parent_layout.shape if parent_layout is not None else "line",
+                spacing_km=parent.spacing_km,
+                spacing_bearing_deg=parent.spacing_bearing_deg,
                 source="derived",
             )
-        )
-        group_names.add(name)
+            laydown.groups.append(group)
+            derived_by_platform[parent_name] = group
+            group_names.add(group.name)
+        for instance in platform_instance_names(platform):
+            if instance not in group.members:
+                group.members.append(instance)
 
     network_names = {item.name for item in laydown.networks}
     for side in laydown.sides:

@@ -6,7 +6,11 @@ from afsim_lg.domain.requirement.common import source_ref
 from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.extract_units import extract_units
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
-from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
+from afsim_lg.laydown.organization import (
+    mixed_battalion_span,
+    plan_mixed_battalion,
+    plan_organizations,
+)
 from afsim_lg.laydown.render import ARTILLERY_TABLES, MORTAR_TABLES, ROCKET_TABLES
 
 
@@ -326,24 +330,30 @@ def _organization_flags(raw: str) -> list[CapabilityFlagFact]:
     flags: list[CapabilityFlagFact] = []
     iads_spans = [(fact.ref.start, fact.ref.end) for fact in extract_iads(raw)]
     covered: list[tuple[int, int]] = []
-    mixed = mixed_battalion_span(raw)
-    if mixed:
-        start, end, text = mixed
-        covered.append((start, end))
-        flags.append(
-            _flag(
-                raw,
-                "unsupported",
-                "organization",
-                "混编营/合成单位不在当前 Laydown 模型"
-                "（一个营下辖两种兵种连需要跨平台指挥链）",
-                (start, end),
-                blocking="soft",
-                text=text.strip(),
+    # 显式分连混编营（B-3 MVP）已可展开：整段跨度记为已覆盖，不产软拦；
+    # 其余混编跨度（裸合成营/合成旅/构成不明的总数式）继续软拦
+    mixed_plan = plan_mixed_battalion(raw, lambda _text, _pos: "any")
+    if mixed_plan is not None:
+        covered.append(mixed_plan.span)
+    else:
+        mixed = mixed_battalion_span(raw)
+        if mixed:
+            start, end, text = mixed
+            covered.append((start, end))
+            flags.append(
+                _flag(
+                    raw,
+                    "unsupported",
+                    "organization",
+                    "混编营/合成单位不在当前 Laydown 模型"
+                    "（一个营下辖两种兵种连需要跨平台指挥链）",
+                    (start, end),
+                    blocking="soft",
+                    text=text.strip(),
+                )
             )
-        )
-    elif plan_organizations(raw, lambda _text, _pos: "any"):
-        return []
+        elif plan_organizations(raw, lambda _text, _pos: "any"):
+            return []
     for pattern in (_ORG_UNIT_COUNT, _ORG_LEVEL_WORDS):
         for match in pattern.finditer(raw):
             start, end = match.span()

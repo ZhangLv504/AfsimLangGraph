@@ -311,3 +311,113 @@ def mixed_battalion_span(requirement: str) -> tuple[int, int, str] | None:
             # 判定项，两个都要报，不能互相吞掉
             return match.start(), match.start("tail"), match.group(0)
     return None
+
+
+# ---- 显式混编营计划（B-3 MVP）----
+
+_MIXED_HEAD_RE = re.compile(
+    rf"(?P<count>{_NUM})\s*个?\s*(?P<branch>{_BRANCH}|{'|'.join(MIXED_BATTALION_WORDS)})营"
+)
+_SENTENCE_END_RE = re.compile(r"[。；;\n]")
+
+
+@dataclass(frozen=True)
+class MixedCompanyGroup:
+    """混编营内一个兵种的连数组成。"""
+
+    branch: str
+    role_key: str
+    companies: int
+
+
+@dataclass(frozen=True)
+class MixedOrgPlan:
+    """显式写明各兵种连及每连数量的单个混编营计划（MVP 唯一放行形态）。
+
+    恰好 1 个营、无旅级、至少 2 个不同兵种连组、全局唯一的“每连 K 辆”；
+    任一条件不满足都不产生计划，继续走能力边界软拦。
+    """
+
+    side: str
+    battalion_word: str
+    groups: tuple[MixedCompanyGroup, ...]
+    per_company: int
+    span: tuple[int, int]
+
+    @property
+    def total_companies(self) -> int:
+        return sum(group.companies for group in self.groups)
+
+    @property
+    def total(self) -> int:
+        return self.total_companies * self.per_company
+
+    def detail(self) -> str:
+        groups = "、".join(
+            f"{group.companies} 个{group.branch}连" for group in self.groups
+        )
+        return (
+            f"{self.battalion_word}营下辖 {groups}，每连 {self.per_company} 辆 "
+            f"= {self.total} 辆"
+        )
+
+
+def plan_mixed_battalion(requirement: str, side_before) -> MixedOrgPlan | None:
+    """从原文认出显式混编营；条件不全时返回 None（保持软拦，绝不猜测构成）。
+
+    判定顺序：单营头（数量恰为 1、无旅/团在同句）→ 下辖分句内至少两个
+    不同兵种连组 → 本句“每连 K 辆”恰好一个取值。装备总数式（无连级归属）
+    无法通过连组与每连数量两关，自然被排除。
+    """
+    for match in _MIXED_HEAD_RE.finditer(requirement):
+        if (_number(match.group("count")) or 1) != 1:
+            continue
+        seg_start = max(requirement.rfind(mark, 0, match.start()) for mark in "。；;\n") + 1
+        end_match = _SENTENCE_END_RE.search(requirement, match.end())
+        seg_end = end_match.start() if end_match else len(requirement)
+        if any(word in requirement[seg_start : match.end()] for word in ("旅", "团")):
+            continue
+        side = side_before(requirement, match.start())
+        if not side:
+            continue
+        tail = requirement[match.end() : seg_end]
+        groups: dict[str, MixedCompanyGroup] = {}
+        last_end = match.end()
+        for company in COMPANY_RE.finditer(tail):
+            role_key = BRANCH_ROLE.get(company.group("branch"))
+            if role_key is None:
+                continue
+            companies = _number(company.group("count")) or 1
+            existing = groups.get(role_key)
+            if existing is None:
+                groups[role_key] = MixedCompanyGroup(
+                    branch=company.group("branch"),
+                    role_key=role_key,
+                    companies=companies,
+                )
+            else:
+                groups[role_key] = MixedCompanyGroup(
+                    branch=existing.branch,
+                    role_key=role_key,
+                    companies=existing.companies + companies,
+                )
+            last_end = max(last_end, match.end() + company.end())
+        if len(groups) < 2:
+            continue
+        per_values: set[int] = set()
+        span_end = last_end
+        for per in PER_UNIT_RE.finditer(requirement[match.start() : seg_end]):
+            value = _number(per.group("n"))
+            if value > 0:
+                per_values.add(value)
+                span_end = max(span_end, match.start() + per.end())
+        if len(per_values) != 1:
+            continue
+        return MixedOrgPlan(
+            side=side,
+            battalion_word=match.group("branch"),
+            groups=tuple(groups.values()),
+            per_company=next(iter(per_values)),
+            span=(match.start(), span_end),
+        )
+    return None

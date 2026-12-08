@@ -183,6 +183,8 @@ class GroundOrgFields(BaseModel):
     org_companies: int = Field(default=0, ge=0, le=64)
     org_battalions: int = Field(default=0, ge=0, le=64)
     org_per_unit: int = Field(default=0, ge=0, le=MAX_PLATFORM_COUNT)
+    # 混编营（B-3）：本声明各连长车的上级营长车所属声明名；仅归一化写入
+    org_parent_platform: str | None = None
 
 
 class FormationSlot(BaseModel):
@@ -230,6 +232,7 @@ _DOMAIN_DEFAULTS: dict[str, Any] = {
     "org_companies": 0,
     "org_battalions": 0,
     "org_per_unit": 0,
+    "org_parent_platform": None,
     "orbit_alt_km": DEFAULT_ORBIT_ALT_KM,
     "orbit_incl_deg": DEFAULT_ORBIT_INCL_DEG,
     "orbit_ecc": 0.0,
@@ -829,6 +832,7 @@ class Laydown(BaseModel):
                 "formation_slots",
                 "formation_leader_index",
                 "formation_holding",
+                "org_parent_platform",
             ):
                 item.pop(name, None)
             for name, default in _DOMAIN_DEFAULTS.items():
@@ -868,6 +872,7 @@ class Laydown(BaseModel):
             "formation_slots",
             "formation_leader_index",
             "formation_holding",
+            "org_parent_platform",
         ):
             merged["properties"].pop(name, None)
         merged["properties"]["equipment"] = {

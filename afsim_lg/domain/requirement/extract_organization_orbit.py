@@ -1,7 +1,7 @@
 """编制与轨道事实抽取。"""
 
 from afsim_lg.domain.requirement.common import source_ref
-from afsim_lg.domain.requirement.model import OrganizationFact, OrbitFact
+from afsim_lg.domain.requirement.model import CompanyGroupFact, OrganizationFact, OrbitFact
 from afsim_lg.domain.requirement.raw import (
     SPACE_ALT_AFTER_RE,
     SPACE_ALT_BEFORE_RE,
@@ -19,7 +19,11 @@ from afsim_lg.domain.requirement.raw import (
     SPACE_TLE_RE,
     _side_before,
 )
-from afsim_lg.laydown.organization import mixed_battalion_span, plan_organizations
+from afsim_lg.laydown.organization import (
+    mixed_battalion_span,
+    plan_mixed_battalion,
+    plan_organizations,
+)
 
 
 def extract_organization(raw: str) -> list[OrganizationFact]:
@@ -40,6 +44,32 @@ def extract_organization(raw: str) -> list[OrganizationFact]:
                 ref=source_ref(raw, start, end),
             )
         )
+    # 显式分连混编营（B-3 MVP）：带连数组成；其余混编跨度保持占位事实供软拦报告
+    mixed_plan = plan_mixed_battalion(raw, _side_before)
+    if mixed_plan is not None:
+        start, end = mixed_plan.span
+        facts.append(
+            OrganizationFact(
+                side=mixed_plan.side,
+                role_key="mixed",
+                branch=mixed_plan.battalion_word,
+                brigades=0,
+                battalions=1,
+                companies=mixed_plan.total_companies,
+                per_company=mixed_plan.per_company,
+                mixed=True,
+                company_groups=[
+                    CompanyGroupFact(
+                        branch=group.branch,
+                        role_key=group.role_key,
+                        companies=group.companies,
+                    )
+                    for group in mixed_plan.groups
+                ],
+                ref=source_ref(raw, start, end),
+            )
+        )
+        return facts
     mixed = mixed_battalion_span(raw)
     if mixed:
         start, end, _ = mixed

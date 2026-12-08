@@ -386,6 +386,7 @@ def _compose_legacy(
                 instance_creation_sec(platform, index),
                 index=index,
                 type_label=render_type_name(platform, controls),
+                laydown=laydown,
             )
             main.append("")
 

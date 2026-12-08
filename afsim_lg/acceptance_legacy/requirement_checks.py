@@ -186,6 +186,9 @@ def _organization_checks(requirement: str, laydown: Laydown) -> list[dict]:
             problems.append(f"{SIDE_WORDS.get(plan.side, plan.side)}{plan.branch} 编制没有平台")
             continue
         platform = matches[0]
+        if getattr(platform, "org_parent_platform", None):
+            # 混编营子声明由 Spec 口径跨平台验收负责（B-3），旧口径跳过
+            continue
         total = total_instances(platform)
         if total != plan.total:
             problems.append(

@@ -1,7 +1,13 @@
 """Spec 对应的数量、编制、装备与变速检查。"""
 
 from afsim_lg.acceptance.checks import _check
-from afsim_lg.acceptance.spec_utils import SIDE_WORDS, _angle_diff, _point_bearing, _point_distance
+from afsim_lg.acceptance.spec_utils import (
+    SIDE_WORDS,
+    _angle_diff,
+    _instance_points,
+    _point_bearing,
+    _point_distance,
+)
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.tactics import TACTIC_MACROS
 from afsim_lg.laydown.platforms import MODELS
@@ -131,13 +137,13 @@ def _role_count_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
     return [_check("需求数量（分方）", True, f"比对 {len(declared)} 项，一致")]
 
 
-def _chain_depth(platform: PlatformSpec, total: int) -> int:
+def _chain_depth(platform: PlatformSpec, total: int, laydown: Laydown | None = None) -> int:
     depth = 1
     for index in range(total):
         current = index
         steps = 0
         while True:
-            target = command_chain_target(platform, current)
+            target = command_chain_target(platform, current, laydown)
             if not target:
                 break
             steps += 1
@@ -189,6 +195,9 @@ def _organization_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
             problems.append(f"{SIDE_WORDS.get(plan.side, plan.side)}{plan.branch} 编制没有平台")
             continue
         platform = matches[0]
+        if getattr(platform, "org_parent_platform", None):
+            # 混编营子声明由跨平台混编验收负责，单声明口径在此跳过
+            continue
         wanted = max(plan.battalions, 1) * plan.companies * plan.per_company
         total = total_instances(platform)
         if total != wanted:
@@ -199,12 +208,12 @@ def _organization_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
         names = set(instance_names(platform))
         roots = 0
         for index in range(total):
-            target = command_chain_target(platform, index)
+            target = command_chain_target(platform, index, laydown)
             if not target:
                 roots += 1
             elif target not in names:
                 problems.append(f"上级 {target} 不存在")
-        depth = _chain_depth(platform, total)
+        depth = _chain_depth(platform, total, laydown)
         if depth == 0:
             problems.append("指挥链有环")
         if platform.org_companies > 0:
@@ -221,6 +230,113 @@ def _organization_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
     if problems:
         return [_check("编制", False, "；".join(problems))]
     return [_check("编制", True, "；".join(details))]
+
+
+def _mixed_organization_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
+    """显式混编营跨平台验收（B-3）：数量/父子链接/唯一根无环/零重合。
+
+    只处理带 `company_groups` 的显式混编事实；裸混编占位事实由能力边界
+    软拦报告，此处不重复裁决。
+    """
+    facts = [fact for fact in spec.organization if fact.mixed and fact.company_groups]
+    if not facts:
+        return []
+    problems: list[str] = []
+    details: list[str] = []
+    routes = resolve_routes(laydown)
+    for fact in facts:
+        resolved: list[tuple[object, PlatformSpec]] = []
+        for group in fact.company_groups:
+            role = role_by_key(group.role_key)
+            if role is None:
+                continue
+            matches = [
+                platform
+                for platform in laydown.platforms
+                if platform.side == fact.side
+                and (role_by_key(platform.role) or role_by_name(platform.name)) is role
+            ]
+            if not matches:
+                problems.append(f"{SIDE_WORDS.get(fact.side, fact.side)}{group.branch}编制没有平台")
+                continue
+            platform = matches[0]
+            wanted = group.companies * fact.per_company
+            total = total_instances(platform)
+            if total != wanted:
+                problems.append(
+                    f"{SIDE_WORDS.get(fact.side, fact.side)}{group.branch}连编制 {wanted} 辆，部署 {total} 辆"
+                )
+            if platform.wave_count != 1:
+                problems.append(f"{platform.name} 多波次混编营本期不支持")
+            resolved.append((group, platform))
+        if len(resolved) != len(fact.company_groups) or not resolved:
+            continue
+        primary = resolved[0][1]
+        if getattr(primary, "org_parent_platform", None):
+            problems.append(f"{primary.name} 应为营长车声明，不应有上级声明")
+        for _group, platform in resolved[1:]:
+            if getattr(platform, "org_parent_platform", None) != primary.name:
+                problems.append(
+                    f"{platform.name} 未挂接到营长车声明 {primary.name}"
+                )
+        universe: set[str] = set()
+        parent_of: dict[str, str] = {}
+        for _group, platform in resolved:
+            names = instance_names(platform)
+            universe.update(names)
+            for index, instance in enumerate(names):
+                target = command_chain_target(platform, index, laydown)
+                if target:
+                    parent_of[instance] = target
+        root_name = (
+            f"{primary.name}_1" if total_instances(primary) > 1 else primary.name
+        )
+        roots: set[str] = set()
+        max_depth = 1
+        for instance in sorted(universe):
+            seen: list[str] = []
+            current = instance
+            while True:
+                if current in seen:
+                    problems.append("指挥链有环")
+                    break
+                seen.append(current)
+                target = parent_of.get(current)
+                if not target:
+                    roots.add(current)
+                    max_depth = max(max_depth, len(seen))
+                    break
+                if target not in universe:
+                    problems.append(f"上级 {target} 不存在")
+                    break
+                current = target
+        if roots != {root_name}:
+            problems.append(
+                f"指挥链应有唯一根 {root_name}，实际 {sorted(roots) or '无'}"
+            )
+        points = {
+            name: (lat, lon)
+            for _side, name, lat, lon in _instance_points(laydown, routes)
+            if name in universe
+        }
+        ordered = [name for _g, p in resolved for name in instance_names(p)]
+        for index, first in enumerate(ordered):
+            if first not in points:
+                continue
+            for second in ordered[index + 1 :]:
+                if second not in points:
+                    continue
+                distance_km = _point_distance(*points[first], *points[second])
+                if distance_km < 0.001:
+                    problems.append(f"{first} 与 {second} 位置重合")
+        total_all = sum(total_instances(platform) for _g, platform in resolved)
+        details.append(
+            f"混编营 {len(fact.company_groups)} 兵种 {fact.companies} 连共 {total_all} 辆，"
+            f"唯一根 {root_name}、{max_depth} 层"
+        )
+    if problems:
+        return [_check("编制（混编营）", False, "；".join(problems))]
+    return [_check("编制（混编营）", True, "；".join(details))]
 
 
 def _pad_gaps(intervals: list[float], waves: int) -> list[float]:
@@ -357,6 +473,7 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
             )
     checks += _role_count_checks(spec, laydown)
     checks += _organization_checks(spec, laydown)
+    checks += _mixed_organization_checks(spec, laydown)
 
     radar_range = next((fact.value for fact in spec.sensing if fact.kind == "radar_range_km"), None)
     if radar_range is not None:

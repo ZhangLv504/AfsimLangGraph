@@ -160,6 +160,7 @@ def build_ir(laydown: Laydown) -> Scenario:
                 instance_creation_sec(platform, index),
                 index=index,
                 type_label=type_label,
+                laydown=laydown,
             )
             lines += instance_lines
             lines.append("")

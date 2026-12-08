@@ -7,6 +7,8 @@
 经纬度。动态队形保持不在此列，仍由能力边界报告近似。
 """
 
+import math
+
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.requirement.model import FormationFact
 from afsim_lg.laydown.layout import compute_layout_offsets
@@ -139,9 +141,113 @@ def _apply_platform_layout(
         )
 
 
+def _apply_mixed_battalion_layout(
+    laydown: Laydown, spec: RequirementSpec
+) -> set[str]:
+    """混编营跨声明块布势（B-3）：全营一张网格按声明顺序切块，互不压叠。
+
+    统一参考航向写入各成员 LayoutSpec（首组航向或展开方位），防止跨声明
+    旋转角不一致；子声明首点对齐到首组锚点（需求只给营级一个位置）。
+    多波次成员本期 fail-closed：不写块槽位，仅留痕，由验收明示失败。
+    返回已处理平台名集合，令逐声明循环跳过其槽位覆盖。
+    """
+    handled: set[str] = set()
+    roots = [
+        platform
+        for platform in laydown.platforms
+        if not getattr(platform, "org_parent_platform", None)
+        and any(
+            getattr(other, "org_parent_platform", None) == platform.name
+            for other in laydown.platforms
+        )
+    ]
+    fact = next(
+        (item for item in spec.organization if item.mixed and item.company_groups),
+        None,
+    )
+    group_order = {
+        group.role_key: index for index, group in enumerate(fact.company_groups)
+    } if fact is not None else {}
+    for root in roots:
+        children = [
+            platform
+            for platform in laydown.platforms
+            if getattr(platform, "org_parent_platform", None) == root.name
+        ]
+        members = [root] + sorted(
+            children, key=lambda p: group_order.get(p.role, len(group_order))
+        )
+        handled.update(platform.name for platform in members)
+        if any(platform.wave_count != 1 for platform in members):
+            _note(
+                laydown,
+                f"{root.name} 混编营成员存在多波次入场，本期不支持块布势"
+                "（验收将明示失败），按逐声明静态布势展开",
+            )
+            handled.difference_update(platform.name for platform in members)
+            continue
+        if not root.route:
+            _note(laydown, f"{root.name} 无锚点航路点，混编营块布势跳过")
+            handled.difference_update(platform.name for platform in members)
+            continue
+        anchor = root.route[0]
+        for child in children:
+            if child.route:
+                first = child.route[0]
+                if (first.lat, first.lon, first.alt_m) != (anchor.lat, anchor.lon, anchor.alt_m):
+                    child.route[0] = first.model_copy(
+                        update={"lat": anchor.lat, "lon": anchor.lon, "alt_m": anchor.alt_m}
+                    )
+                    _note(
+                        laydown,
+                        f"{child.name} 首点对齐到营级锚点（与 {root.name} 同点展开）",
+                    )
+        total = sum(platform.count for platform in members)
+        spacing_km = _spacing_fact_km(spec, root)
+        spacing_m = spacing_km * 1000.0 if spacing_km else _LARGE_GROUND_SPACING_M
+        heading_deg = (
+            float(root.heading_deg)
+            if root.heading_deg is not None
+            else float(root.spacing_bearing_deg)
+        )
+        all_slots, _leader = compute_layout_offsets(
+            "grid", total, spacing_m, center_on_anchor=True
+        )
+        # files 与 compute 的默认列数保持一致（ceil(sqrt(T))），写入 LayoutSpec 供审计
+        files = math.ceil(math.sqrt(total)) if total > 0 else None
+        cursor = 0
+        for platform in members:
+            count = platform.count
+            platform.layout = LayoutSpec(
+                shape="grid",
+                spacing_m=spacing_m,
+                files=files,
+                heading_deg=heading_deg,
+                center_on_anchor=True,
+            )
+            platform.formation_slots = [
+                FormationSlot(forward_m=forward, right_m=right)
+                for forward, right in all_slots[cursor : cursor + count]
+            ]
+            platform.formation_leader_index = 0
+            platform.formation_holding = False
+            if spacing_m > 0:
+                platform.spacing_km = round(spacing_m / 1000.0, 6)
+            cursor += count
+        _note(
+            laydown,
+            f"{root.name} 混编营 {total} 台统一按 {spacing_m:g} m 网格块布势"
+            f"（锚点为中心、统一航向 {heading_deg:g} 度，互不压叠）",
+        )
+    return handled
+
+
 def _apply_formation_shape_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     """Spec 版静态队形/布势展开；只消费已抽取事实，不重读原文。"""
+    handled = _apply_mixed_battalion_layout(laydown, spec)
     for platform in laydown.platforms:
+        if platform.name in handled:
+            continue
         platform.formation_holding = False
         if platform.domain == "space":
             continue

@@ -232,7 +232,9 @@ def _platform_type_block(
     lines.append("end_platform_type")
     return lines
 
-def command_chain_target(platform: PlatformSpec, index: int) -> str:
+def command_chain_target(
+    platform: PlatformSpec, index: int, laydown: Laydown | None = None
+) -> str:
     """第 index 个实例的上级平台名；空串表示它是链根（报自己）。
 
     编成最多三级（旅/团—营—连，每连固定数量），上级完全由下标算出：
@@ -256,6 +258,14 @@ def command_chain_target(platform: PlatformSpec, index: int) -> str:
     per = platform.org_per_unit
     if per <= 0:
         return ""
+    # 混编营子声明：连长车报营长车（首组声明首实例），其余报本连连长车
+    parent_name = getattr(platform, "org_parent_platform", None) if laydown is not None else None
+    if parent_name:
+        parent = next((p for p in laydown.platforms if p.name == parent_name), None)
+        if parent is not None:
+            if index % per == 0:
+                return f"{parent.name}_1" if total_instances(parent) > 1 else parent.name
+            return f"{platform.name}_{index - index % per + 1}"
     total = total_instances(platform)
     if total <= 1:
         return ""
@@ -296,6 +306,7 @@ def _platform_instance(
     creation_sec: float = 0.0,
     index: int = 0,
     type_label: str | None = None,
+    laydown: Laydown | None = None,
 ) -> list[str]:
     """渲染一个平台实例：阵营 + 入场时刻 + 航路或定点。
 
@@ -320,8 +331,10 @@ def _platform_instance(
     route = _route_with_profile(platform, route)
     lines = [f"platform {name} {type_label or type_name(platform)}", f"   side {platform.side}"]
     # 编成：链根报自己（`SELF`），其余报上级；没有编成时整行不输出
-    if platform.org_per_unit > 0 and total_instances(platform) > 1:
-        target = command_chain_target(platform, index)
+    if platform.org_per_unit > 0 and (
+        total_instances(platform) > 1 or getattr(platform, "org_parent_platform", None)
+    ):
+        target = command_chain_target(platform, index, laydown)
         lines.append(f"   command_chain ARMY {target or 'SELF'}")
     elif platform.member_roles and index < len(platform.member_roles):
         role = platform.member_roles[index]
