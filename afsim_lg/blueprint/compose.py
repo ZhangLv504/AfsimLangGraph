@@ -105,10 +105,14 @@ def _component_for_slot(slot: str, platform: PlatformSpec, laydown: Laydown, con
             "reporting": "comm" in platform.equipment or platform.commander,
         }
     elif slot == "shooter":
+        item = next(item for item in FIRE_ITEMS if item in platform.equipment)
         params = {
-            "item": next(item for item in FIRE_ITEMS if item in platform.equipment),
+            "item": item,
             "range_m": _scene_weapon_range(platform),
         }
+        # 与单文件链路一致：SAM 显式射程时包线取平台射程（B-2）
+        if item == "sam" and platform.weapon_range_km:
+            params["envelope_km"] = float(platform.weapon_range_km)
     else:
         params = {}
     return build_component(definition.key, params).component

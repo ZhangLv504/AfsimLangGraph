@@ -178,7 +178,14 @@ def _platform_type_block(
         primary = fire_items[0]
         direct = primary in ("gun", "spaa")
         anti_radiation = primary == "arm"
-        envelope_km = default_fire_range_km([primary])
+        # SAM 显式射程（如需求 90 km）时包线取平台射程：模板导引头可在
+        # 远距对头接近目标上交战，40 km 通用模板包线会把已探测的来袭
+        # 目标挡在门外整场不发（#142）；未显式设射程仍用模板包线口径
+        envelope_km = (
+            float(platform.weapon_range_km)
+            if primary == "sam" and platform.weapon_range_km
+            else default_fire_range_km([primary])
+        )
         fire_gap_sec = (
             1.0
             if primary == "spaa"

@@ -1053,9 +1053,10 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
 
         if platform.asset_key is None and platform.side:
             keys = unit_assets_by_side_role.get((platform.side, platform.role))
-            if not keys:
+            if not keys and role_by_key(platform.role) is None:
                 # 平台角色缺失/无效时（apply_models 先于 apply_roles）：同侧
-                # 单位资产唯一时按侧回填，不依赖模型角色写得规范（B-1）
+                # 单位资产唯一时按侧回填，不依赖模型角色写得规范（B-1）；
+                # 有效角色平台不走此兜底，避免同侧其它资产串台（B-2 守卫）
                 side_assets = unit_assets_by_side.get(platform.side) or set()
                 if len(side_assets) == 1:
                     keys = side_assets
