@@ -335,6 +335,10 @@ def _organization_flags(raw: str) -> list[CapabilityFlagFact]:
     mixed_plan = plan_mixed_battalion(raw, lambda _text, _pos: "any")
     if mixed_plan is not None:
         covered.append(mixed_plan.span)
+        # 双侧共存：同需求另一方单兵种营计划跨度一并覆盖，
+        # 避免组织词表把已可展开的单兵种营误报软拦（B-3.1）
+        for plan in plan_organizations(raw, lambda _text, _pos: "any"):
+            covered.append(plan.span)
     else:
         mixed = mixed_battalion_span(raw)
         if mixed:

@@ -151,3 +151,78 @@ def test_bare_mixed_still_soft_and_no_parent_link():
     run_pipeline(laydown, spec)
     assert getattr(laydown.platforms[0], "org_parent_platform", None) is None
     assert _mixed_organization_checks(spec, laydown) == []
+
+
+def test_cross_side_battalion_shell_retained():
+    """清理空壳只限本方声明：蓝方 battalion 占位不被红方混编营误删（B-3.1）。"""
+    platforms = _mixed_platforms() + [
+        PlatformSpec(name="blue_battalion", side="blue", domain="ground", role="battalion", count=1,
+                     route=[Waypoint(lat=34.0, lon=120.0)])
+    ]
+    laydown, _spec = _run(EXPLICIT, platforms)
+    names = {platform.name for platform in laydown.platforms}
+    assert "blue_battalion" in names
+    assert "red_battalion" not in names
+
+
+DUAL_SIDE = (
+    "红方 1 个合成营下辖 2 个坦克连和 1 个机步连，每连 3 辆，在 34 度北 119 度东；"
+    "蓝方 1 个装甲营下辖 3 个坦克连，每连 3 辆，在 34 度北 120 度东，仿真 300 秒"
+)
+
+
+def test_dual_side_mixed_and_single_battalion_coexist():
+    """同需求另一方单兵种营不被混编覆盖误删：事实与链接双保留（B-3.1）。"""
+    spec, _ = extract_requirement_spec(DUAL_SIDE)
+    mixed = [fact for fact in spec.organization if fact.mixed]
+    singles = [fact for fact in spec.organization if not fact.mixed]
+    assert len(mixed) == 1 and mixed[0].company_groups
+    assert any(
+        fact.side == "blue" and fact.role_key == "tank" and fact.battalions == 1
+        for fact in singles
+    ), [(f.side, f.role_key, f.battalions) for f in singles]
+    # 能力扫描也不得把蓝方单兵种营误报为组织软拦
+    assert [item for item in scan(spec).items if item.category == "organization"] == []
+
+    laydown, _spec = _run(
+        DUAL_SIDE,
+        _mixed_platforms()[:2]
+        + [
+            PlatformSpec(name="blue_tank", side="blue", domain="ground", role="tank", count=3,
+                         route=[Waypoint(lat=34.0, lon=120.0)])
+        ],
+    )
+    by_name = {platform.name: platform for platform in laydown.platforms}
+    assert by_name["red_ifv"].org_parent_platform == "red_tank"
+    assert by_name["blue_tank"].count == 9
+    assert by_name["blue_tank"].org_companies == 3
+    assert getattr(by_name["blue_tank"], "org_parent_platform", None) is None
+
+
+def test_mixed_relative_anchor_synced_to_children():
+    """首组带 relative 时子声明同步相对定位（同锚点展开，B-3.1）。"""
+    from afsim_lg.laydown.schema import RelativePlacement
+
+    laydown, _spec = _run(
+        EXPLICIT,
+        [
+            PlatformSpec(name="blue_anchor", side="blue", domain="ground", role="tank", count=1,
+                         route=[Waypoint(lat=34.0, lon=121.0)]),
+            PlatformSpec(
+                name="red_tank", side="red", domain="ground", role="tank", count=2,
+                relative=RelativePlacement(anchor="blue_anchor", bearing_deg=90.0, distance_km=10.0),
+                route=[Waypoint(lat=34.0, lon=119.5)],
+            ),
+            PlatformSpec(name="red_ifv", side="red", domain="ground", role="ifv", count=1,
+                         route=[Waypoint(lat=34.0, lon=119.0)]),
+        ],
+    )
+    by_name = {platform.name: platform for platform in laydown.platforms}
+    assert by_name["red_ifv"].relative is not None
+    assert by_name["red_ifv"].relative.anchor == "blue_anchor"
+    assert by_name["red_ifv"].relative.bearing_deg == pytest.approx(90.0)
+    assert by_name["red_ifv"].relative.distance_km == pytest.approx(10.0)
+    tank_first = by_name["red_tank"].route[0]
+    ifv_first = by_name["red_ifv"].route[0]
+    assert (ifv_first.lat, ifv_first.lon) == (tank_first.lat, tank_first.lon)
+    assert any("相对锚点同步" in note for note in laydown.auto_notes)

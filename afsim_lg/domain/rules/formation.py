@@ -192,6 +192,13 @@ def _apply_mixed_battalion_layout(
             continue
         anchor = root.route[0]
         for child in children:
+            # 首组带 relative 相对定位时子声明同步复制，保持同锚点相对关系（B-3.1）
+            if root.relative is not None and child.relative != root.relative:
+                child.relative = root.relative.model_copy(deep=True)
+                _note(
+                    laydown,
+                    f"{child.name} 相对锚点同步到营长车声明 {root.name}（同锚点展开）",
+                )
             if child.route:
                 first = child.route[0]
                 if (first.lat, first.lon, first.alt_m) != (anchor.lat, anchor.lon, anchor.alt_m):

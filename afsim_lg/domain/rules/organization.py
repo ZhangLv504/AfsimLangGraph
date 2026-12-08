@@ -153,7 +153,11 @@ def _apply_mixed_battalion(laydown: Laydown, plan: MixedOrgPlan) -> None:
         return
     target_platforms = [target for _, target in targets]
     for platform in list(laydown.platforms):
-        if platform.role == "battalion" and platform not in target_platforms:
+        if (
+            platform.role == "battalion"
+            and platform.side == plan.side
+            and platform not in target_platforms
+        ):
             laydown.platforms.remove(platform)
             laydown.auto_notes.append(
                 f"{platform.name} 是营级空壳占位声明，已清理（数量由各兵种连计）"
