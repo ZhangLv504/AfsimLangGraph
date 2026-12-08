@@ -314,6 +314,43 @@ def _geometry_checks(spec: RequirementSpec, laydown: Laydown, routes: dict) -> l
                 )
             if len(platform.formation_slots) != per_wave * platform.wave_count:
                 problems.append(f"{platform.name} 槽位数量与实例总数不一致")
+        # 混合场景逐台点名：任一保持事实命中不合格平台都须失败，
+        # 不许借另一合格平台的成立而静默放行（Slice 3.1）
+        reported = {platform.name for platform in eligible}
+        for fact in spec.formation:
+            if not fact.holding:
+                continue
+            matched_any = False
+            for platform in laydown.platforms:
+                if platform.count <= 1:
+                    continue
+                if fact.side is not None and platform.side != fact.side:
+                    continue
+                if fact.role_key is not None and platform.role != fact.role_key:
+                    continue
+                matched_any = True
+                if platform.name in reported:
+                    continue
+                if platform.domain != "air":
+                    reason = "非 air 域不支持动态保持"
+                elif (
+                    getattr(platform, "layout", None) is not None
+                    and platform.layout.shape == "grid"
+                ):
+                    reason = "grid 布势不支持动态保持"
+                elif not getattr(platform, "formation_slots", None):
+                    reason = "未生成队形槽位"
+                else:
+                    reason = "未满足动态保持白名单"
+                problems.append(
+                    f"{platform.name} 命中动态保持但{reason}"
+                    "（按静态站位展开，动态保持不予启用）"
+                )
+                reported.add(platform.name)
+            if not matched_any:
+                problems.append(
+                    f"动态保持事实（“{fact.word}”）未找到对应多实例平台"
+                )
         checks.append(
             _check(
                 "动态编队保持白名单",

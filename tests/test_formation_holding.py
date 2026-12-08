@@ -161,7 +161,13 @@ def test_geometry_checks_fail_closed_when_ineligible():
     assert checks["动态编队保持白名单"]["ok"] is True
 
 
-def _synthetic_samples(platform: PlatformSpec, *, displace_deg: float = 0.0, turn: bool = True):
+def _synthetic_samples(
+    platform: PlatformSpec,
+    *,
+    displace_deg: float = 0.0,
+    turn: bool = True,
+    drop_name: str | None = None,
+):
     names = [platform.name] if platform.count == 1 else [
         f"{platform.name}_{i}" for i in range(1, platform.count + 1)
     ]
@@ -175,6 +181,8 @@ def _synthetic_samples(platform: PlatformSpec, *, displace_deg: float = 0.0, tur
         else:
             lat, lon, hdg = 30.0, 120.0 + 0.002 * t, 90.0
         for index, name in enumerate(names):
+            if name == drop_name:
+                continue
             forward, right = offsets[index]
             elat, elon = offset_point_local(lat, lon, hdg, forward, right)
             # 位移只加在僚机上（长机是参照系），否则相对误差会被整体平移抵消
@@ -213,6 +221,101 @@ def test_holding_aer_check_windows():
 
     missing = _formation_holding_check(laydown, None)
     assert missing is not None and missing["ok"] is False
+
+    # 个别僚机零样本必须点名失败，不得被其余僚机达标掩盖（Slice 3.1）
+    dropped = _formation_holding_check(
+        laydown, _synthetic_samples(platform, drop_name="red_fighter_4")
+    )
+    assert dropped is not None and dropped["ok"] is False
+    assert "red_fighter_4" in dropped["detail"]
+
+
+def test_geometry_checks_mixed_scene_fail_closed():
+    """合格空中保持不能掩盖不合格地面保持：混合场景逐台点名失败（Slice 3.1）。"""
+    text = (
+        "红方 4 架战斗机以楔形编队飞行，间距 5 公里，并在飞行中动态保持队形；"
+        "红方 12 辆坦克以纵队沿公路开进，并在行进中保持队形，仿真 300 秒"
+    )
+    laydown = Laydown(
+        scenario="mixed-holding",
+        duration_sec=300,
+        platforms=[_fighter(), _tank(12)],
+    )
+    spec, _ = extract_requirement_spec(text)
+    run_pipeline(laydown, spec)
+    by_name = {platform.name: platform for platform in laydown.platforms}
+    assert by_name["red_fighter"].formation_holding is True
+    assert by_name["red_tank"].formation_holding is False
+
+    checks = {
+        item["name"]: item
+        for item in _geometry_checks(spec, laydown, resolve_routes(laydown))
+    }
+    whitelist = checks["动态编队保持白名单"]
+    assert whitelist["ok"] is False
+    assert "red_tank" in whitelist["detail"]
+
+
+def test_render_shared_type_label_still_gets_telemetry():
+    """同名一静一动两支平台：共享类型名时遥测处理器按标签聚合挂载（Slice 3.1）。"""
+    from afsim_lg.laydown.layout import compute_layout_offsets
+    from afsim_lg.laydown.schema import FormationSlot
+
+    static = PlatformSpec(
+        name="red_patrol",
+        side="red",
+        domain="air",
+        role="fighter",
+        count=2,
+        route=[
+            Waypoint(lat=31.0, lon=121.0, alt_m=8000.0, speed_kts=450.0),
+            Waypoint(lat=31.0, lon=121.5, alt_m=8000.0, speed_kts=450.0),
+        ],
+    )
+    holding = _fighter(4)
+    offsets, leader = compute_layout_offsets("wedge", 4, 5000.0)
+    holding.formation_slots = [
+        FormationSlot(forward_m=fwd, right_m=right) for fwd, right in offsets
+    ]
+    holding.formation_leader_index = leader
+    holding.formation_holding = True
+    # 前提：两支平台类型名相同（同阵营/域/机型/装备），会共用一个 platform_type
+    assert render_type_name(static) == render_type_name(holding)
+
+    laydown = Laydown(
+        scenario="mixed-static-holding", duration_sec=180, platforms=[static, holding]
+    )
+    text = render(laydown)["main.txt"]
+    label = render_type_name(static)
+    type_start = text.index(f"platform_type {label} ")
+    type_block = text[type_start : text.index("end_platform_type", type_start)]
+    assert "holding_telem" in type_block
+
+
+@pytest.mark.skipif(
+    not (ROOT / "afsim2.9en" / "bin" / "mission.exe").exists(),
+    reason="本机无 mission.exe，跳过 deploy 主链路动态保持验证",
+)
+def test_deploy_pure_laydown_runs_holding_check(tmp_path, monkeypatch):
+    """纯部署态（无行为编译）主链路必须执行动态保持 AER 验收（Slice 3.1 P0-1）。"""
+    from dataclasses import replace
+
+    from afsim_lg.config import get_settings
+    from afsim_lg.laydown import build
+
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+
+    def fake_parse(requirement, *, spec):
+        return Laydown(scenario="holding-deploy", platforms=[_fighter(4)]), ""
+
+    monkeypatch.setattr(build, "parse_laydown", fake_parse)
+    report = build.deploy(WEDGE_HOLDING, run_id="holding-deploy")
+    holding_checks = [
+        item for item in report["checks"] if item["name"] == "动态编队保持"
+    ]
+    assert holding_checks, "deploy 主链路未执行动态编队保持检查"
+    assert holding_checks[0]["ok"] is True, holding_checks[0]["detail"]
 
 
 @pytest.mark.skipif(

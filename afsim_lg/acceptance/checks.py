@@ -1181,6 +1181,7 @@ def _formation_holding_check(
         post: list[float] = []
         has_turn = False
         evidence_ok = True
+        missing_names: list[str] = []
         for wave in range(platform.wave_count):
             leader_global = wave * per_wave + platform.formation_leader_index
             if leader_global >= len(names):
@@ -1189,6 +1190,7 @@ def _formation_holding_check(
             leader_rows = _air_samples_by_name(air_samples, names[leader_global])
             if len(leader_rows) < 3:
                 evidence_ok = False
+                missing_names.append(names[leader_global])
                 continue
             times = [row["time"] for row in leader_rows]
             initial_hdg = leader_rows[0]["heading"]
@@ -1220,7 +1222,13 @@ def _formation_holding_check(
                 if index == leader_global:
                     continue
                 slot = platform.formation_slots[index]
-                for row in _air_samples_by_name(air_samples, names[index]):
+                follower_rows = _air_samples_by_name(air_samples, names[index])
+                if not follower_rows:
+                    # 个别僚机零样本须点名失败，不得被其余僚机达标掩盖（Slice 3.1）
+                    evidence_ok = False
+                    missing_names.append(names[index])
+                    continue
+                for row in follower_rows:
                     pos = bisect.bisect_left(times, row["time"])
                     candidates = [
                         leader_rows[pos + delta]
@@ -1269,7 +1277,11 @@ def _formation_holding_check(
         details.append(
             f"{platform.name} 门槛 {tol_m:g} m；直线段 n={len(straight)} "
             f"最大={max(straight, default=0):.0f} m 达标 {_pct(straight)}%（需≥95%）；{post_text}（需≥80%）"
-            + ("" if evidence_ok else "；证据不足：缺少长机/僚机 AER 样本")
+            + (
+                ""
+                if evidence_ok
+                else f"；证据不足：缺少 AER 样本 {'、'.join(dict.fromkeys(missing_names)) or '（样本不足）'}"
+            )
         )
     return _check("动态编队保持", all_ok, "；".join(details))
 
@@ -1829,9 +1841,8 @@ def evaluate_behaviors(
     terrain_check = _terrain_masking_check(laydown, evt, files_text)
     if terrain_check is not None:
         checks.append(terrain_check)
-    holding_check = _formation_holding_check(laydown, air_samples)
-    if holding_check is not None:
-        checks.append(holding_check)
+    # 动态保持检查不在此挂载：纯部署态无行为编译时本函数不会被调用，
+    # 由 build.py 独立调用 _formation_holding_check（Slice 3.1）
     return checks
 
 

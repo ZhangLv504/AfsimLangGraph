@@ -21,7 +21,7 @@ from afsim_lg.afsim.statics import check_platform_types
 from afsim_lg.config import get_settings
 from afsim_lg.contract import ScenarioContract
 from afsim_lg.acceptance.checks import evaluate
-from afsim_lg.acceptance.checks import evaluate_behaviors
+from afsim_lg.acceptance.checks import _formation_holding_check, evaluate_behaviors
 from afsim_lg.acceptance.iads_checks import evaluate_iads_chain
 from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spec
@@ -662,6 +662,10 @@ def _attempt(
             laydown, summary, _files_text(files), evidence.get("air_samples")
         )
     checks += evaluate_iads_chain(laydown, summary)
+    # 动态保持 AER 验收独立于行为编译：纯部署态（compiled=None）同样必须裁决
+    holding_check = _formation_holding_check(laydown, evidence.get("air_samples"))
+    if holding_check is not None:
+        checks.append(holding_check)
     checks += _function_checks(laydown, evidence, routes, requirement)
     checks += _seeker_checks(laydown, summary)
     # 逐段检查都通过、链路却可能是断的：这里按同一阵营把四段串起来验收

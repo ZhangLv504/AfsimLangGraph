@@ -33,10 +33,18 @@ def build_ir(laydown: Laydown) -> Scenario:
             controls.terrain_masking = True
     iads_names = iads_platform_names(laydown)
     seen: dict[str, PlatformSpec] = {}
+    # 同型一静一动共用同一 type_label 时，seen 只保留首声明——遥测须按标签聚合：
+    # 任一映射到该标签的平台启用动态保持，该类型即挂 holding_telem（Slice 3.1）
+    telemetry_labels: set[str] = set()
     for platform in laydown.platforms:
         if platform.name in iads_names:
             continue
-        seen.setdefault(render_type_name(platform, controls), platform)
+        label = render_type_name(platform, controls)
+        seen.setdefault(label, platform)
+        if getattr(platform, "formation_holding", False) and getattr(
+            platform, "formation_slots", None
+        ):
+            telemetry_labels.add(label)
 
     platform_types: list[PlatformType] = []
     for platform in seen.values():
@@ -47,10 +55,7 @@ def build_ir(laydown: Laydown) -> Scenario:
             laydown.radar_range_km,
             controls,
             type_label=type_label,
-            telemetry=bool(
-                getattr(platform, "formation_holding", False)
-                and getattr(platform, "formation_slots", None)
-            ),
+            telemetry=type_label in telemetry_labels,
         )
         lines += block_lines
         lines.append("")
