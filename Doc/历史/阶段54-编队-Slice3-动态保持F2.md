@@ -72,3 +72,15 @@
 4. **缺失样本静默跳过（P1）**：个别僚机零 AIR_TELEM 样本时原直接跳过。现置证据不足并在详情中点名缺失实例。
 
 门禁复跑：L2 32 份 0 diff、import-linter 5/0、幂等审计 1312/1312、全量 pytest 1134 passed。能力边界顶部数字同步为幂等 1312 项、L2 32 份输入 / 34 项。
+
+## 5. g147 真模型封口（2026-12-08，Slice 3.1 收口）
+
+- 命令：`scripts/eval_nlu.py --case g147-formation-holding --out workspace/nlu/slice3-1-g147`
+  （真模型解析 + 真引擎，报告 `workspace/nlu/slice3-1-g147/report.md`）：**1/1 通过**，
+  `expected_status=approximated` 与系统状态 `approximated` 一致、近似已如实报告（未报告 0）、
+  `mission.ok=true`、项覆盖率 1.0（sides/entity/quantity/duration 全过）。
+- 主链路证据（`workspace/runs/nlu-g147-formation-holding/manifest.json`，共 20 项检查全过）：
+  「动态编队保持」检查由 `deploy()` 主链路产出且 `ok=True`——纯部署态（无行为编译）下 AER
+  站位误差验收已不再被跳过；详情：门槛 300 m，直线段 n=258、最大误差 96 m、达标 100%（无转弯窗口）。
+  同报「动态编队保持白名单」「编队间距」通过与能力边界 warning，整体能力状态仍为
+  `approximated`（不升 supported）。
