@@ -1920,11 +1920,16 @@ def evaluate(
 
     sensor_types = " ".join(SENSOR_DEF_RE.findall(files_text)).lower()
     weapon_types = " ".join(WEAPON_DEF_RE.findall(files_text)).lower()
+    # 卫星载荷渲染为对地几何传感器（§20 抽象）：其声明族由 geo 定义满足，
+    # 空间平台的传感器描述单独按 geo 存在性裁决，不与地面传感器类型混判（B-1）
+    space_sensor_descriptions = [
+        s for p in contract.platforms if p.domain == "space" for s in p.sensors
+    ]
     for label, hints, descriptions, types_text, any_type in (
         (
             "传感器",
             SENSOR_HINTS,
-            [s for p in contract.platforms for s in p.sensors],
+            [s for p in contract.platforms if p.domain != "space" for s in p.sensors],
             sensor_types,
             sensor_types,
         ),
@@ -1937,7 +1942,7 @@ def evaluate(
         ),
     ):
         required = _required_equipment(descriptions, hints)
-        if not required:
+        if not required and not (label == "传感器" and space_sensor_descriptions):
             continue
         missing_terms = []
         for term, markers in required.items():
@@ -1946,13 +1951,21 @@ def evaluate(
                 continue
             if not any(_contains_marker(types_text, marker) for marker in markers):
                 missing_terms.append(term)
+        if label == "传感器" and space_sensor_descriptions and "geometric" not in types_text:
+            for term in _required_equipment(space_sensor_descriptions, hints):
+                if term not in missing_terms:
+                    missing_terms.append(term)
         checks.append(
             _check(
                 f"装备:{label}",
                 not missing_terms,
                 "缺少：" + "、".join(missing_terms)
                 if missing_terms
-                else "已包含 " + "、".join(required),
+                else (
+                    "已包含 " + "、".join(required)
+                    if required
+                    else "卫星几何传感器已挂载"
+                ),
             )
         )
 

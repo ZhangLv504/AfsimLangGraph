@@ -424,7 +424,11 @@ def _mark_commanders(requirement: str, units: list[UnitFact]) -> list[UnitFact]:
 
 
 def _corpus_asset_in_quote(quote: str, role_key: str, role_word: str) -> str | None:
-    """从单位片段抽取出表外语料资产 key（仅当 Tier=corpus 且角色严格一致）。"""
+    """从单位片段抽取出表外语料资产 key（Tier=corpus 且资产角色与声明一致或被其覆盖）。
+
+    声明用通用角色（如 `satellite`）而资产细化角色为 `recon_satellite` 时经
+    `covers` 认定一致——否则 Haiyang/Jilin 等点名卫星的确定性链接恒丢失（B-1）。
+    """
     body = _QUOTE_LEAD_QTY_RE.sub("", quote).strip()
     if body.endswith(role_word):
         remainder = body[: -len(role_word)].strip()
@@ -435,10 +439,22 @@ def _corpus_asset_in_quote(quote: str, role_key: str, role_word: str) -> str | N
     candidate = remainder or role_word
     if not candidate:
         return None
-    res = default_catalog().resolve(candidate)
-    profile = res.profile
-    if profile is not None and profile.tier == "corpus" and profile.role_key == role_key:
-        return profile.key
+    # 点名常带载荷修饰词（“Haiyang 海洋卫星”），整串解析会 miss；
+    # 依次尝试整串、首词、去掉尾部修饰词的余串，命中即按覆盖口径认定
+    attempts = [candidate]
+    parts = candidate.split()
+    if len(parts) > 1:
+        attempts.append(parts[0])
+        attempts.append(" ".join(parts[:-1]))
+    declared_role = role_by_key(role_key)
+    for attempt in dict.fromkeys(attempts):
+        profile = default_catalog().resolve(attempt).profile
+        if profile is None or profile.tier != "corpus":
+            continue
+        if profile.role_key == role_key:
+            return profile.key
+        if declared_role is not None and profile.role_key in declared_role.covers:
+            return profile.key
     return None
 
 

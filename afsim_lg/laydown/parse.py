@@ -292,6 +292,16 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
                     continue
                 lat = wp.get("lat")
                 lon = wp.get("lon")
+                # 跨日界等价经度先回绕：180<|lon|≤360 归一到 [-180,180]；
+                # ±180 原样保留，|lon|>360 仍走下方丢弃（明显荒谬值不猜测）
+                if (
+                    isinstance(lon, (int, float))
+                    and not isinstance(lon, bool)
+                    and math.isfinite(float(lon))
+                    and 180.0 < abs(float(lon)) <= 360.0
+                ):
+                    lon = ((float(lon) + 540.0) % 360.0) - 180.0
+                    wp["lon"] = lon
                 if (
                     isinstance(lat, bool)
                     or isinstance(lon, bool)

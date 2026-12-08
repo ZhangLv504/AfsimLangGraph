@@ -627,10 +627,12 @@ def _function_checks(
         ]
         if sum(item.count for item in nodes) < 2:
             continue
+        # 卫星几何传感器的探测是过顶窗口证据（由「卫星探测」单独裁决），
+        # 无 track_proc 链路时不计入可共享航迹，避免数据链场景误判未上报（B-1）
         track_names = {
             name
             for platform in members
-            if SENSOR_ITEMS & set(platform.equipment)
+            if platform.domain != "space" and SENSOR_ITEMS & set(platform.equipment)
             for name in instance_names(platform)
         }
         tracks = sum(det_by_actor.get(name, 0) for name in track_names)

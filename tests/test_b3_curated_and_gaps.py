@@ -202,7 +202,8 @@ def test_space_orbit_backfill_and_strict_override_and_idempotency() -> None:
     assert sat.orbit_alt_km == pytest.approx(701.7)
     assert sat.orbit_incl_deg == pytest.approx(98.2)
     assert sat.orbit_apo_alt_km == pytest.approx(703.9)
-    assert sat.equipment == ["comm"]
+    # B-1：已链接资产的载荷族按并集填充（yaogan 为 esm 载荷），保留 comm
+    assert sat.equipment == ["comm", "esm"]
 
     # 二次归一化严格幂等
     snapshot = lay_def.model_dump()

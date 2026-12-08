@@ -11,6 +11,7 @@ def _space_sensor_block(
     *,
     reports_side: bool = False,
     link_track_proc: bool = False,
+    sensor_name: str = "geo",
 ) -> list[str]:
     """卫星对地几何传感器。
 
@@ -32,7 +33,7 @@ def _space_sensor_block(
     # 星下点斜距就是高度本身，再加 2500 km 覆盖视场边缘的地面点
     reach_km = max(alt_km + 2500.0, 2000.0)
     lines = [
-        "   sensor geo WSF_GEOMETRIC_SENSOR",
+        f"   sensor {sensor_name} WSF_GEOMETRIC_SENSOR",
         "      tilt -90 deg",
         "      frame_time 10 s",
         f"      maximum_range {reach_km:g} km",
@@ -150,10 +151,17 @@ def _space_type_block(platform: PlatformSpec, *, controls=None) -> list[str]:
     needs_tracks = controls is not None and platform.name in getattr(
         controls, "reports_side", frozenset()
     )
+    # 几何传感器按声明载荷族命名（物理仍为几何可见性抽象，见 §20）；
+    # 无载荷声明的通用卫星保持 geo 名，历史快照不变
+    sensor_name = next(
+        (family for family in ("radar", "eoir", "esm") if family in platform.equipment),
+        "geo",
+    )
     lines += _space_sensor_block(
         platform.orbit_alt_km,
         reports_side=needs_tracks,
         link_track_proc=needs_tracks,
+        sensor_name=sensor_name,
     )
     if needs_tracks:
         lines += [

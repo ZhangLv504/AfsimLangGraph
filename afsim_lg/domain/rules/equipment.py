@@ -34,7 +34,7 @@ from afsim_lg.laydown.render import (
 )
 from afsim_lg.laydown.roles import ROLES, default_role_for, role_by_key, role_by_name, role_mentioned
 from afsim_lg.laydown.roles import aam_policy_for
-from afsim_lg.laydown.schema import Laydown, PlatformSpec
+from afsim_lg.laydown.schema import ComponentRef, Laydown, PlatformSpec
 
 # 需求词 → 必须具备的装备组合（命中任一即可）。验收要对着需求原文判，
 # 不能只看由部署态反推的契约：那样渲染器写什么就验什么，恒真。
@@ -634,6 +634,43 @@ def _apply_roles(laydown: Laydown) -> None:
                 point.speed_kts = clamped_speed
 
 
+def _prune_space_equipment(platform: PlatformSpec, laydown: Laydown) -> None:
+    """卫星装备裁剪（legacy/Spec 双轨共用）：保留 comm 并并入已链接资产的载荷族。
+
+    传感器渲染固定为对地几何传感器抽象，但装备声明须如实反映资产载荷
+    （B-1）；未链接资产时行为与旧版一致（仅保留 comm）。填充幂等。
+    """
+    allowed = {"comm"}
+    asset_families: list[str] = []
+    asset_key = getattr(platform, "asset_key", None)
+    if asset_key:
+        catalog = default_catalog()
+        if asset_key in catalog:
+            for sensor in catalog.get(asset_key).sensors or ():
+                family = getattr(sensor, "family", None)
+                if family in {"radar", "eoir", "esm", "jammer"} and family not in asset_families:
+                    asset_families.append(family)
+                    allowed.add(family)
+    kept = [item for item in platform.equipment if str(item) in allowed]
+    dropped = [str(item) for item in platform.equipment if str(item) not in allowed]
+    added = [family for family in asset_families if family not in {str(i) for i in kept}]
+    for family in added:
+        kept.append(ComponentRef(family))
+    if dropped or platform.commander or added:
+        if dropped:
+            laydown.auto_notes.append(
+                f"{platform.name} 是卫星，非载荷装备 {'、'.join(dropped)} 已移除"
+                "（传感器固定为对地几何传感器抽象）"
+            )
+        if added:
+            laydown.auto_notes.append(
+                f"{platform.name} 按链接资产 {asset_key} 的载荷声明装备"
+                f"（{'、'.join(added)}，传感器仍为对地几何抽象）"
+            )
+        platform.equipment = kept
+        platform.commander = False
+
+
 def _prune_equipment(laydown: Laydown, requirement: str) -> None:
     """去掉与平台域矛盾、或需求没要求的武器/电子战装备。
 
@@ -647,15 +684,7 @@ def _prune_equipment(laydown: Laydown, requirement: str) -> None:
     for platform in laydown.platforms:
         # v1 卫星传感器固定为对地几何传感器；comm 是类型里可正常渲染的组件，需保留
         if platform.domain == "space":
-            kept = [item for item in platform.equipment if item == "comm"]
-            dropped = [item for item in platform.equipment if item != "comm"]
-            if dropped or platform.commander:
-                dropped_text = "、".join(dropped) or "（无）"
-                platform.equipment = kept
-                platform.commander = False
-                laydown.auto_notes.append(
-                    f"{platform.name} 是卫星，传感器固定为对地几何传感器，已移除 {dropped_text}"
-                )
+            _prune_space_equipment(platform, laydown)
             continue
         for item, reason in DOMAIN_FORBIDDEN.get(platform.domain, {}).items():
             if item in platform.equipment:
@@ -905,6 +934,13 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             unit_assets_by_side_role.setdefault((unit.side, unit.role_key), set()).add(
                 unit.asset_key
             )
+            # 通用角色声明的资产同时登记到被覆盖角色下，recon 平台也能按角色找到（B-1）
+            unit_role_obj = role_by_key(unit.role_key)
+            if unit_role_obj is not None:
+                for covered in unit_role_obj.covers:
+                    unit_assets_by_side_role.setdefault((unit.side, covered), set()).add(
+                        unit.asset_key
+                    )
             unit_assets_by_side.setdefault(unit.side, set()).add(unit.asset_key)
     catalog = None
     for platform in laydown.platforms:
@@ -1015,8 +1051,14 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                     )
                     continue
 
-        if platform.asset_key is None and platform.role and platform.side:
+        if platform.asset_key is None and platform.side:
             keys = unit_assets_by_side_role.get((platform.side, platform.role))
+            if not keys:
+                # 平台角色缺失/无效时（apply_models 先于 apply_roles）：同侧
+                # 单位资产唯一时按侧回填，不依赖模型角色写得规范（B-1）
+                side_assets = unit_assets_by_side.get(platform.side) or set()
+                if len(side_assets) == 1:
+                    keys = side_assets
             if keys and len(keys) == 1:
                 if catalog is None:
                     catalog = default_catalog()
@@ -1066,6 +1108,7 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                         role_obj is not None
                         and profile.role_key
                         and profile.role_key != role_obj.key
+                        and profile.role_key not in role_obj.covers
                     ):
                         continue
                     tokens = [
@@ -1108,15 +1151,7 @@ def _prune_equipment_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     }
     for platform in laydown.platforms:
         if platform.domain == "space":
-            kept = [item for item in platform.equipment if item == "comm"]
-            dropped = [item for item in platform.equipment if item != "comm"]
-            if dropped or platform.commander:
-                dropped_text = "、".join(dropped) or "（无）"
-                platform.equipment = kept
-                platform.commander = False
-                laydown.auto_notes.append(
-                    f"{platform.name} 是卫星，传感器固定为对地几何传感器，已移除 {dropped_text}"
-                )
+            _prune_space_equipment(platform, laydown)
             continue
         for item, reason in DOMAIN_FORBIDDEN.get(platform.domain, {}).items():
             if item in platform.equipment:
