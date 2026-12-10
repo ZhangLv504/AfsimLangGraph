@@ -48,6 +48,8 @@ router = APIRouter(tags=["scenarios"])
 # 只读预览白名单：运行目录里可能有客户组件与二进制产物，一律不暴露
 ARTIFACT_WHITELIST = (
     "main.txt",
+    "globals.txt",
+    "behavior.txt",
     "main.wizard.txt",
     "laydown.json",
     "manifest.json",
@@ -105,8 +107,14 @@ def generate(request: Request, payload: GenerateRequest) -> TaskCreated:
 @router.get("/api/scenarios", response_model=ScenarioListOut)
 def list_scenarios_route(
     session: Session = Depends(get_session),
-    status: str | None = Query(default=None, description="passed/approximated/failed/unsupported"),
-    chain: str | None = Query(default=None, description="auto/laydown/blueprint"),
+    status: str | None = Query(
+        default=None, description="passed/degraded/unsupported/failed/approximated"
+    ),
+    chain: str | None = Query(default=None, description="single/blueprint/auto/laydown"),
+    mode: str | None = Query(default=None, description="laydown/tactic/standard/pure/legacy"),
+    output_format: str | None = Query(
+        default=None, alias="format", description="single/blueprint"
+    ),
     side: str | None = Query(default=None, description="red/blue/green/white"),
     keyword: str | None = Query(default=None, description="标题/需求/运行号/标签模糊匹配"),
     favorite_only: bool = Query(default=False),
@@ -118,6 +126,8 @@ def list_scenarios_route(
         session,
         status=status,
         chain=chain,
+        mode=mode,
+        output_format=output_format,
         side=side,
         keyword=keyword,
         favorite_only=favorite_only,

@@ -65,22 +65,50 @@ ACTION_LABELS = {
     "maneuver_orbit": "盘旋机动",
 }
 
-CHAIN_LABELS = {
-    "auto": "自动（build）",
-    "laydown": "部署态（laydown）",
+MODE_LABELS = {
+    "laydown": "纯态势必达（laydown）",
+    "tactic": "战术行为（tactic）",
+}
+
+HISTORICAL_MODE_LABELS = {
+    **MODE_LABELS,
+    "standard": "标准（历史 standard）",
+    "pure": "纯净基础（历史 pure）",
+    "legacy": "行为兜底（历史 legacy）",
+}
+
+FORMAT_LABELS = {
+    "single": "单文件（single）",
     "blueprint": "三层蓝图（blueprint）",
+}
+
+BEHAVIOR_LAYER_LABELS = {
+    "none": "无行为（none）",
+    "L1_macro": "L1 受控宏",
+    "L2_atomic": "L2 原子积木",
+    "L3_free": "L3 自由脚本",
+    "degraded": "行为降级回退",
+}
+
+CHAIN_LABELS = {
+    "single": "单文件（single）",
+    "blueprint": "三层蓝图（blueprint）",
+    "laydown": "部署态（laydown）",
+    "auto": "自动（历史 build）",
     "asset": "资产基线（asset）",
 }
 
 STATUS_LABELS = {
     "passed": "通过",
-    "approximated": "近似",
-    "failed": "失败",
+    "degraded": "降级交付",
     "unsupported": "不支持",
+    "failed": "失败",
+    "approximated": "近似（历史）",
 }
 
 _STATUS_COLORS = {
     "passed": "#15803d",
+    "degraded": "#d97706",
     "approximated": "#a16207",
     "unsupported": "#c2410c",
     "failed": "#b91c1c",
@@ -90,6 +118,35 @@ _STATUS_COLORS = {
 def status_color(status: str) -> str:
     """状态对应的文字颜色；未知状态按失败色处理。"""
     return _STATUS_COLORS.get(status, "#475569")
+
+
+def mode_label(value: object) -> str:
+    text = str(value or "").strip()
+    return HISTORICAL_MODE_LABELS.get(text, text or "—")
+
+
+def format_label(value: object) -> str:
+    text = str(value or "").strip()
+    if text in FORMAT_LABELS:
+        return FORMAT_LABELS[text]
+    return CHAIN_LABELS.get(text, text or "—")
+
+
+def degradation_rows(report: dict) -> list[dict[str, str]]:
+    """提取结构化降级说明；旧报告缺少字段时返回空列表。"""
+    rows: list[dict[str, str]] = []
+    for item in report.get("degradations") or []:
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            {
+                "code": str(item.get("code") or ""),
+                "stage": str(item.get("stage") or ""),
+                "detail": str(item.get("detail") or ""),
+                "source": str(item.get("source") or ""),
+            }
+        )
+    return rows
 
 
 def side_label(value: object) -> str:

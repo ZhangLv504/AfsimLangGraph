@@ -7,13 +7,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 from afsim_lg.afsim.runner import check_env, run_mission
-from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
-from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.build import deploy
 from afsim_lg.missile_probe import run_probe
 from afsim_lg.regression import CASES, run_all
-from afsim_lg.router import detect_mode
 
 
 def _mission_dict(result) -> dict:
@@ -31,9 +28,24 @@ def _mission_dict(result) -> dict:
 
 def _laydown_summary(report: dict, explain: bool = False) -> dict:
     """把部署态报告压成 CLI 输出摘要，去掉整份部署与契约明细。"""
+    output_format = report.get(
+        "format",
+        "blueprint" if report.get("chain") == "blueprint" else "single",
+    )
+    deliverable = bool(
+        report.get(
+            "deliverable",
+            report.get("status") in {"passed", "degraded", "approximated"},
+        )
+    )
     summary = {
         "run_id": report["run_id"],
         "status": report["status"],
+        "deliverable": deliverable,
+        "mode": report.get("mode", "laydown"),
+        "format": output_format,
+        "behavior_layer": report.get("behavior_layer", "none"),
+        "degradations": report.get("degradations", []),
         "fail": report.get("fail", 0 if report.get("status") == "passed" else 1),
         "fail_reason": report.get("fail_reason", ""),
         "default_fallbacks": report.get("default_fallbacks", []),
@@ -52,11 +64,52 @@ def _laydown_summary(report: dict, explain: bool = False) -> dict:
         "capabilities": report.get("capabilities", {}),
         "manifest": str(Path(report["run_dir"]) / "manifest.json"),
     }
-    if "purity" in report:
-        summary["purity"] = report["purity"]
+    for key in ("error_code", "components", "customer"):
+        if key in report:
+            summary[key] = report[key]
     if explain:
         summary["decisions"] = report.get("decisions", {"version": 1, "passes": []})
     return summary
+
+
+def _resolve_customer_path(raw: str | None) -> Path | None:
+    """把客户组件覆盖表路径解析为绝对路径。"""
+    if not raw or not raw.strip():
+        return None
+    customer = Path(raw.strip())
+    if not customer.is_absolute():
+        customer = get_settings().project_root / customer
+    return customer
+
+
+def _run_generate(
+    args: argparse.Namespace,
+    *,
+    mode: str,
+    output_format: str,
+    strict: bool = False,
+) -> int:
+    """执行正交双模式生成并输出统一摘要。"""
+    raw_customer = getattr(args, "customer", None)
+    if raw_customer and raw_customer.strip() and output_format != "blueprint":
+        print("配置错误：--customer 仅在 --format blueprint 时可用", file=sys.stderr)
+        return 2
+    customer = _resolve_customer_path(raw_customer)
+    try:
+        report = deploy(
+            args.requirement,
+            args.run_id,
+            mode=mode,
+            output_format=output_format,
+            customer_path=customer,
+            fallback_to_laydown=not strict,
+        )
+    except ValueError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+    summary = _laydown_summary(report, args.explain)
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0 if summary["deliverable"] else 1
 
 
 def _split_values(values: list[str] | None) -> list[str]:
@@ -143,35 +196,86 @@ def main(argv: list[str] | None = None) -> int:
     asset_batch_parser.add_argument("--out", help="产物目录，相对路径按项目根解析")
 
     laydown_parser = sub.add_parser(
-        "laydown", help="自然语言需求 → 兵力部署态想定（模板渲染）"
+        "laydown", help="自然语言需求 → 纯态势必达想定（支持单文件与三层蓝图）"
     )
     laydown_parser.add_argument("requirement")
     laydown_parser.add_argument("--run-id")
-    laydown_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
     laydown_parser.add_argument(
-        "--pure", action="store_true", help="P0 纯净基础：只允许纯部署，拒绝行为与近似"
+        "--format",
+        choices=["single", "blueprint"],
+        default="single",
+        help="输出格式：single（单文件）或 blueprint（三层蓝图）",
     )
+    laydown_parser.add_argument(
+        "--customer", help="客户组件覆盖表（JSON，仅 --format blueprint 可用）"
+    )
+    laydown_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
+
+    tactic_parser = sub.add_parser(
+        "tactic", help="自然语言需求 → 战术行为想定（支持单文件与三层蓝图）"
+    )
+    tactic_parser.add_argument("requirement")
+    tactic_parser.add_argument("--run-id")
+    tactic_parser.add_argument(
+        "--format",
+        choices=["single", "blueprint"],
+        default="single",
+        help="输出格式：single（单文件）或 blueprint（三层蓝图）",
+    )
+    tactic_parser.add_argument(
+        "--customer", help="客户组件覆盖表（JSON，仅 --format blueprint 可用）"
+    )
+    tactic_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="严格模式：行为失败时不回退为纯态势",
+    )
+    tactic_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
 
     blueprint_parser = sub.add_parser(
         "blueprint",
-        help="自然语言需求 → 三层蓝图工程（平台类型 + 组件蓝图 + 全局定义）",
+        help="三层蓝图快捷入口（等价于 --format blueprint）",
     )
     blueprint_parser.add_argument("requirement")
     blueprint_parser.add_argument("--run-id")
+    blueprint_parser.add_argument(
+        "--mode",
+        choices=["laydown", "tactic"],
+        default="laydown",
+        help="生成模式：laydown（纯态势必达）或 tactic（战术行为）",
+    )
     blueprint_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
     blueprint_parser.add_argument(
         "--customer", help="客户组件覆盖表（JSON），相对路径按项目根解析"
     )
+    blueprint_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="严格模式（仅 --mode tactic 有效）：行为失败时不回退为纯态势",
+    )
 
     build_parser = sub.add_parser(
-        "build", help="统一入口：自动判定走部署态模板还是行为层生成"
+        "build", help="tactic 命令别名：在纯态势底座上生成战术行为"
     )
     build_parser.add_argument("requirement")
     build_parser.add_argument("--run-id")
-    build_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
-    build_parser.add_argument("--max-attempts", type=int, default=3)
     build_parser.add_argument(
-        "--pure", action="store_true", help="P0 纯净基础：只允许纯部署，拒绝行为与近似"
+        "--format",
+        choices=["single", "blueprint"],
+        default="single",
+        help="输出格式：single（单文件）或 blueprint（三层蓝图）",
+    )
+    build_parser.add_argument(
+        "--customer", help="客户组件覆盖表（JSON，仅 --format blueprint 可用）"
+    )
+    build_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="严格模式：行为失败时不回退为纯态势",
+    )
+    build_parser.add_argument("--explain", action="store_true", help="输出逐 pass 决策留痕")
+    build_parser.add_argument(
+        "--max-attempts", type=int, default=3, help=argparse.SUPPRESS
     )
 
     args = parser.parse_args(argv)
@@ -229,50 +333,22 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if report["summary"]["failed"] == 0 else 1
     if args.command == "laydown":
-        summary = _laydown_summary(
-            deploy(args.requirement, args.run_id, pure=args.pure), args.explain
+        return _run_generate(args, mode="laydown", output_format=args.format)
+
+    if args.command == "tactic":
+        return _run_generate(
+            args, mode="tactic", output_format=args.format, strict=args.strict
         )
-        print(json.dumps(summary, indent=2, ensure_ascii=False))
-        return 0 if summary["status"] == "passed" else 1
 
     if args.command == "blueprint":
-        customer = Path(args.customer) if args.customer else None
-        if customer is not None and not customer.is_absolute():
-            customer = get_settings().project_root / customer
-        try:
-            report = deploy_blueprint(args.requirement, args.run_id, customer)
-        except ValueError as exc:
-            # 配置错误（槽位写错、客户文件缺失、派生基类型不存在）重试无益
-            print(f"蓝图配置错误：{exc}", file=sys.stderr)
-            return 2
-        summary = _laydown_summary(report, args.explain)
-        summary["chain"] = report.get("chain", "blueprint")
-        summary["components"] = report.get("components", [])
-        summary["customer"] = report.get("customer", {})
-        print(json.dumps(summary, indent=2, ensure_ascii=False))
-        return 0 if summary["status"] == "passed" else 1
+        return _run_generate(
+            args, mode=args.mode, output_format="blueprint", strict=args.strict
+        )
 
     if args.command == "build":
-        spec, _ = extract_requirement_spec(args.requirement)
-        mode, reason = detect_mode(spec)
-        if mode == "laydown":
-            summary = _laydown_summary(
-                deploy(args.requirement, args.run_id, pure=args.pure), args.explain
-            )
-        else:
-            # 含行为的需求也走同一套态势渲染，只是多追加一层行为片段
-            summary = _laydown_summary(
-                deploy(
-                    args.requirement,
-                    args.run_id,
-                    with_behavior=True,
-                    pure=args.pure,
-                ),
-                args.explain,
-            )
-        summary["route"] = {"mode": mode, "reason": reason}
-        print(json.dumps(summary, indent=2, ensure_ascii=False))
-        return 0 if summary["status"] == "passed" else 1
+        return _run_generate(
+            args, mode="tactic", output_format=args.format, strict=args.strict
+        )
 
     if args.command == "probe-missile":
         report = run_probe(args.out, args.timeout)

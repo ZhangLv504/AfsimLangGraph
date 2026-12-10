@@ -20,7 +20,12 @@ watch(keyword, (value) => {
 })
 
 watch(
-  () => [scenario.filters.status, scenario.filters.favoriteOnly],
+  () => [
+    scenario.filters.status,
+    scenario.filters.mode,
+    scenario.filters.format,
+    scenario.filters.favoriteOnly,
+  ],
   () => scenario.loadList(),
 )
 
@@ -61,6 +66,21 @@ async function remove(id: number, runId: string): Promise<void> {
           仅收藏
         </label>
       </div>
+      <div class="filter-row-dual">
+        <select v-model="scenario.filters.mode" class="select">
+          <option value="">全部模式</option>
+          <option value="laydown">纯态势必达（laydown）</option>
+          <option value="tactic">战术行为（tactic）</option>
+          <option value="standard">标准（历史）</option>
+          <option value="pure">纯净（历史）</option>
+          <option value="legacy">兜底（历史）</option>
+        </select>
+        <select v-model="scenario.filters.format" class="select">
+          <option value="">全部格式</option>
+          <option value="single">单文件（single）</option>
+          <option value="blueprint">三层蓝图（blueprint）</option>
+        </select>
+      </div>
     </div>
 
     <div class="summary muted">
@@ -90,6 +110,8 @@ async function remove(id: number, runId: string): Promise<void> {
         <div class="row-meta muted">
           <span class="mono">{{ item.run_id }}</span>
           <span>{{ catalog.statusLabel(item.status) }}</span>
+          <span>{{ catalog.modeLabel(item.mode) }}</span>
+          <span>{{ catalog.formatLabel(item.format || item.chain) }}</span>
           <span>{{ item.platform_count }} 平台</span>
           <span>{{ Math.round(item.duration_sec) }}s</span>
         </div>
@@ -135,6 +157,12 @@ async function remove(id: number, runId: string): Promise<void> {
   grid-template-columns: 1fr auto;
   gap: 8px;
   align-items: center;
+}
+
+.filter-row-dual {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
 .fav-toggle {

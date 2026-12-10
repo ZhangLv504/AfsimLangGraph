@@ -354,3 +354,43 @@ def test_sqlite_schema_is_created(db_url: str):
         "scenario_events",
         "scenario_tasks",
     } <= tables
+
+
+def test_db_coexists_legacy_and_dual_mode_manifests(db_url: str, tmp_path: Path):
+    """新旧 manifest 共存入库时支持按 output_format 与 mode 检索并正确投影摘要。"""
+    from afsim_lg.db.repository import scenario_summary
+
+    legacy_dir = make_run(tmp_path, "legacy-run-1")
+    new_dir = make_run(tmp_path, "blueprint-run-1")
+    new_manifest = json.loads((new_dir / "manifest.json").read_text(encoding="utf-8"))
+    new_manifest.update(
+        {
+            "chain": "blueprint",
+            "mode": "tactic",
+            "format": "blueprint",
+            "deliverable": True,
+            "behavior_layer": "L1_macro",
+            "status": "degraded",
+        }
+    )
+    (new_dir / "manifest.json").write_text(
+        json.dumps(new_manifest, ensure_ascii=False), encoding="utf-8"
+    )
+
+    with session_scope(db_url) as session:
+        upsert_scenario(session, payload_from_run(legacy_dir))
+        upsert_scenario(session, payload_from_run(new_dir))
+
+        singles, single_total = list_scenarios(session, output_format="single")
+        assert single_total == 1
+        legacy_summary = scenario_summary(singles[0])
+        assert legacy_summary["format"] == "single"
+        assert legacy_summary["mode"] == "standard"
+        assert legacy_summary["deliverable"] is True
+
+        bps, bp_total = list_scenarios(session, mode="tactic", output_format="blueprint")
+        assert bp_total == 1
+        bp_summary = scenario_summary(bps[0])
+        assert bp_summary["format"] == "blueprint"
+        assert bp_summary["behavior_layer"] == "L1_macro"
+        assert bp_summary["status"] == "degraded"

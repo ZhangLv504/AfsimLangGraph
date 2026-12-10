@@ -99,8 +99,11 @@ def catalog_meta() -> CatalogMetaOut:
     return CatalogMetaOut(
         chains=[
             {"key": key, "label": label}
-            for key, label in ui_data.CHAIN_LABELS.items()
-            if key != "asset"
+            for key, label in ui_data.FORMAT_LABELS.items()
+        ],
+        formats=[
+            {"key": key, "label": label}
+            for key, label in ui_data.FORMAT_LABELS.items()
         ],
         statuses=[
             {
@@ -118,11 +121,7 @@ def catalog_meta() -> CatalogMetaOut:
             }
             for key in ui_data.SIDE_ORDER
         ],
-        modes={
-            "standard": "标准（部署态 + 自动行为）",
-            "pure": "纯净基础（P0，拒绝行为与近似）",
-            "legacy": "行为兜底（未映射行为走近似）",
-        },
+        modes=dict(ui_data.MODE_LABELS),
         counts={
             "roles": ui_data.role_count(),
             "weapons": ui_data.weapon_count(),

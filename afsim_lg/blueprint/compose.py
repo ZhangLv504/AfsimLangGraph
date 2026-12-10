@@ -182,10 +182,15 @@ def _mount_slot(
             "radar": "radar",
             "eoir": "eoir",
             "esm": "esm",
+            "jammer": "jammer",
             "track_proc": "track_proc",
             "shooter": "shooter",
         }[slot]
-        keyword = "sensor" if slot in {"radar", "eoir", "esm"} else "processor"
+        keyword = (
+            "sensor"
+            if slot in {"radar", "eoir", "esm"}
+            else ("weapon" if slot == "jammer" else "processor")
+        )
         return [f"   {keyword} {instance} {override.type_name}", f"   end_{keyword}"]
     if slot in {"radar", "eoir", "esm", "jammer"}:
         lines: list[str] = []

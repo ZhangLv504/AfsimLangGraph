@@ -17,6 +17,7 @@ from PySide6.QtCore import QThread, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -44,14 +46,9 @@ from PySide6.QtWidgets import (
 )
 
 from afsim_lg import ui_data
-from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
-from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.build import deploy
-from afsim_lg.router import detect_mode
 from afsim_lg.wizard_view import write_view as write_wizard_view
-
-CHAIN_CHOICES = ("auto", "laydown", "blueprint")
 
 
 class DeployWorker(QThread):
@@ -63,48 +60,30 @@ class DeployWorker(QThread):
     def __init__(
         self,
         requirement: str,
-        with_behavior: bool,
-        pure: bool,
-        chain: str = "laydown",
+        mode: str = "laydown",
+        output_format: str = "single",
+        *,
+        fallback_to_laydown: bool = True,
         customer_path: str | None = None,
     ) -> None:
         super().__init__()
         self.requirement = requirement
-        self.with_behavior = with_behavior
-        self.pure = pure
-        self.chain = chain
+        self.mode = mode
+        self.output_format = output_format
+        self.fallback_to_laydown = fallback_to_laydown
         self.customer_path = customer_path
-
-    def _wants_behavior(self) -> bool:
-        """自动路由：命中受控/自由行为才追加行为层；抽取失败按纯部署继续。"""
-        if self.with_behavior:
-            return True
-        try:
-            spec, error = extract_requirement_spec(self.requirement)
-        except Exception:  # noqa: BLE001 - 路由失败不阻断部署，deploy 会给出报告
-            return False
-        if error:
-            return False
-        try:
-            mode, _reason = detect_mode(spec)
-        except Exception:  # noqa: BLE001 - 同上
-            return False
-        return mode in {"controlled", "legacy"}
 
     def run(self) -> None:
         try:
-            if self.chain == "blueprint":
-                report = deploy_blueprint(
-                    self.requirement, customer_path=self.customer_path
-                )
-            else:
-                report = deploy(
-                    self.requirement,
-                    with_behavior=(
-                        self._wants_behavior() if self.chain == "auto" else self.with_behavior
-                    ),
-                    pure=self.pure,
-                )
+            report = deploy(
+                self.requirement,
+                mode=self.mode,
+                output_format=self.output_format,
+                customer_path=(
+                    self.customer_path if self.output_format == "blueprint" else None
+                ),
+                fallback_to_laydown=self.fallback_to_laydown,
+            )
         except Exception as exc:  # noqa: BLE001 - GUI 需要把任意异常反馈给用户
             self.failed.emit(f"{type(exc).__name__}: {exc}")
             return
@@ -239,9 +218,8 @@ class MainWindow(QMainWindow):
         self.open_manifest_button.clicked.connect(self._open_manifest)
         self.open_events_button.clicked.connect(self._open_events)
         self.open_wizard_button.clicked.connect(self._open_wizard)
-        self.pure_checkbox.toggled.connect(self._on_pure_toggled)
-        self.legacy_checkbox.toggled.connect(self._on_legacy_toggled)
-        self.chain_combo.currentIndexChanged.connect(self._on_chain_changed)
+        self.mode_group.buttonToggled.connect(self._on_option_changed)
+        self.format_group.buttonToggled.connect(self._on_option_changed)
         self.customer_button.clicked.connect(self._choose_customer)
         self.refresh_runs_button.clicked.connect(self._refresh_recent)
         self.load_run_button.clicked.connect(self._load_recent)
@@ -256,38 +234,68 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ 构建界面
 
     def _build_options(self, parent: QWidget) -> QGroupBox:
-        box = QGroupBox("生成链路与选项", parent)
+        box = QGroupBox("生成模式与输出格式", parent)
         grid = QGridLayout(box)
-        self.chain_combo = QComboBox(box)
-        self.chain_combo.setObjectName("chainCombo")
-        for key in CHAIN_CHOICES:
-            self.chain_combo.addItem(ui_data.CHAIN_LABELS[key], key)
-        self.chain_combo.setToolTip(
-            "自动：按需求路由到部署态或行为层；部署态：单文件模板；蓝图：三层装配"
+
+        self.laydown_radio = QRadioButton("纯态势必达（laydown）", box)
+        self.laydown_radio.setObjectName("modeLaydownRadio")
+        self.laydown_radio.setChecked(True)
+        self.laydown_radio.setToolTip(
+            "必达输出基础态势工程；输入中的战术行为描述按规则略过并在降级说明披露。"
         )
-        self.pure_checkbox = QCheckBox("纯净基础（P0：仅部署，不含行为）", box)
-        self.pure_checkbox.setToolTip(
-            "只允许纯部署；出现任何行为、近似能力或残差时直接失败。"
+        self.tactic_radio = QRadioButton("战术行为（tactic）", box)
+        self.tactic_radio.setObjectName("modeTacticRadio")
+        self.tactic_radio.setToolTip(
+            "在纯态势底座之上分级生成战术行为脚本（L1 宏 → L2 原子积木 → L3 自由脚本）。"
         )
-        self.legacy_checkbox = QCheckBox("允许自由行为片段", box)
-        self.legacy_checkbox.setToolTip(
-            "遇到受控词库未覆盖的行为时，允许本地模型生成近似 edit platform 片段。"
+        self.mode_group = QButtonGroup(box)
+        self.mode_group.addButton(self.laydown_radio)
+        self.mode_group.addButton(self.tactic_radio)
+
+        mode_row = QHBoxLayout()
+        mode_row.setContentsMargins(0, 0, 0, 0)
+        mode_row.addWidget(self.laydown_radio)
+        mode_row.addWidget(self.tactic_radio)
+        mode_row.addStretch()
+
+        self.single_radio = QRadioButton("单文件（single）", box)
+        self.single_radio.setObjectName("formatSingleRadio")
+        self.single_radio.setChecked(True)
+        self.blueprint_radio = QRadioButton("三层蓝图（blueprint）", box)
+        self.blueprint_radio.setObjectName("formatBlueprintRadio")
+        self.format_group = QButtonGroup(box)
+        self.format_group.addButton(self.single_radio)
+        self.format_group.addButton(self.blueprint_radio)
+
+        format_row = QHBoxLayout()
+        format_row.setContentsMargins(0, 0, 0, 0)
+        format_row.addWidget(self.single_radio)
+        format_row.addWidget(self.blueprint_radio)
+        format_row.addStretch()
+
+        self.fallback_checkbox = QCheckBox("行为失败时保底纯态势", box)
+        self.fallback_checkbox.setObjectName("fallbackCheckbox")
+        self.fallback_checkbox.setChecked(True)
+        self.fallback_checkbox.setToolTip(
+            "战术行为模式失败时从原始纯态势底座重新装配并验证交付；取消勾选为严格模式。"
         )
+
         self.customer_input = QLineEdit(box)
         self.customer_input.setObjectName("customerInput")
-        self.customer_input.setPlaceholderText("客户组件覆盖表 JSON（仅蓝图链路，可留空）")
+        self.customer_input.setPlaceholderText("客户组件覆盖表 JSON（仅三层蓝图可用，可留空）")
         self.customer_button = QPushButton("选择…", box)
-        self.customer_hint = QLabel("蓝图链路可由客户文件整体接管组件槽位", box)
+        self.customer_hint = QLabel("三层蓝图可由客户文件接管组件槽位，平台槽位名保持不变", box)
         self.customer_hint.setStyleSheet("color: #94a3b8;")
 
-        grid.addWidget(QLabel("链路", box), 0, 0)
-        grid.addWidget(self.chain_combo, 0, 1)
-        grid.addWidget(self.pure_checkbox, 0, 2)
-        grid.addWidget(self.legacy_checkbox, 0, 3)
-        grid.addWidget(QLabel("客户覆盖", box), 1, 0)
-        grid.addWidget(self.customer_input, 1, 1, 1, 2)
-        grid.addWidget(self.customer_button, 1, 3)
-        grid.addWidget(self.customer_hint, 2, 1, 1, 3)
+        grid.addWidget(QLabel("生成模式", box), 0, 0)
+        grid.addLayout(mode_row, 0, 1, 1, 2)
+        grid.addWidget(self.fallback_checkbox, 0, 3)
+        grid.addWidget(QLabel("输出格式", box), 1, 0)
+        grid.addLayout(format_row, 1, 1, 1, 3)
+        grid.addWidget(QLabel("客户覆盖", box), 2, 0)
+        grid.addWidget(self.customer_input, 2, 1, 1, 2)
+        grid.addWidget(self.customer_button, 2, 3)
+        grid.addWidget(self.customer_hint, 3, 1, 1, 3)
         grid.setColumnStretch(1, 1)
         return box
 
@@ -340,14 +348,15 @@ class MainWindow(QMainWindow):
         self.summary_labels: dict[str, QLabel] = {}
         for key, title in (
             ("status", "结论"),
-            ("chain", "链路"),
+            ("deliverable", "可交付"),
+            ("mode_format", "模式 / 格式"),
             ("platforms", "平台数量"),
             ("schema", "Schema / 实体"),
             ("sides", "阵营"),
             ("mission", "mission"),
             ("evidence", "事件证据"),
             ("behavior", "战术行为"),
-            ("purity", "纯净度"),
+            ("degradations", "降级说明"),
             ("residual", "语义残差"),
             ("attempts", "尝试轮数"),
             ("capabilities", "能力边界"),
@@ -487,26 +496,19 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ 控制状态
 
-    def _current_chain(self) -> str:
-        return str(self.chain_combo.currentData() or "laydown")
+    def _current_mode(self) -> str:
+        return "tactic" if self.tactic_radio.isChecked() else "laydown"
+
+    def _current_format(self) -> str:
+        return "blueprint" if self.blueprint_radio.isChecked() else "single"
 
     def _clear_input(self) -> None:
         self.requirement_input.clear()
         self.requirement_input.setFocus()
         self._set_status("就绪", "idle")
 
-    def _on_pure_toggled(self, checked: bool) -> None:
-        if checked:
-            self.legacy_checkbox.setChecked(False)
-        self._sync_controls()
-
-    def _on_legacy_toggled(self, checked: bool) -> None:
-        if checked:
-            self.pure_checkbox.setChecked(False)
-        self._sync_controls()
-
-    def _on_chain_changed(self, _index: int) -> None:
-        """链路切换只改变可用选项，不把索引当成 busy 标记。"""
+    def _on_option_changed(self, *_args) -> None:
+        """模式或格式切换后刷新可用选项，不改变运行忙状态。"""
         self._sync_controls()
 
     def _sync_controls(self, busy: bool | None = None) -> None:
@@ -515,16 +517,16 @@ class MainWindow(QMainWindow):
                 (self.worker is not None and self.worker.isRunning())
                 or (self.asset_worker is not None and self.asset_worker.isRunning())
             )
-        chain = self._current_chain()
-        deployment = chain in {"auto", "laydown"}
-        pure = self.pure_checkbox.isChecked()
-        legacy = self.legacy_checkbox.isChecked()
+        mode = self._current_mode()
+        output_format = self._current_format()
         self.send_button.setEnabled(not busy)
         self.clear_button.setEnabled(not busy)
-        self.chain_combo.setEnabled(not busy)
-        self.pure_checkbox.setEnabled(not busy and deployment and not legacy)
-        self.legacy_checkbox.setEnabled(not busy and deployment and not pure)
-        blueprint = chain == "blueprint"
+        self.laydown_radio.setEnabled(not busy)
+        self.tactic_radio.setEnabled(not busy)
+        self.single_radio.setEnabled(not busy)
+        self.blueprint_radio.setEnabled(not busy)
+        self.fallback_checkbox.setEnabled(not busy and mode == "tactic")
+        blueprint = output_format == "blueprint"
         self.customer_input.setEnabled(not busy and blueprint)
         self.customer_button.setEnabled(not busy and blueprint)
         self.asset_build_button.setEnabled(
@@ -541,6 +543,7 @@ class MainWindow(QMainWindow):
             "idle": "#334155",
             "running": "#2563eb",
             "passed": ui_data.status_color("passed"),
+            "degraded": ui_data.status_color("degraded"),
             "approximated": ui_data.status_color("approximated"),
             "failed": ui_data.status_color("failed"),
             "unsupported": ui_data.status_color("unsupported"),
@@ -588,21 +591,27 @@ class MainWindow(QMainWindow):
         if self.worker is not None and self.worker.isRunning():
             return
 
-        chain = self._current_chain()
-        customer_path = self.customer_input.text().strip() or None
+        mode = self._current_mode()
+        output_format = self._current_format()
+        customer_path = (
+            self.customer_input.text().strip() or None
+            if output_format == "blueprint"
+            else None
+        )
         if customer_path is not None and not Path(customer_path).is_absolute():
             customer_path = str(get_settings().project_root / customer_path)
 
         self._clear_result()
         self._set_busy(True)
         self._started_at = time.monotonic()
-        label = ui_data.CHAIN_LABELS.get(chain, chain)
-        self._set_status(f"{label}：正在解析、渲染并仿真…", "running")
+        mode_text = ui_data.mode_label(mode)
+        format_text = ui_data.format_label(output_format)
+        self._set_status(f"{mode_text} × {format_text}：正在解析、渲染并仿真…", "running")
         self.worker = DeployWorker(
             requirement,
-            self.legacy_checkbox.isChecked(),
-            self.pure_checkbox.isChecked(),
-            chain=chain,
+            mode=mode,
+            output_format=output_format,
+            fallback_to_laydown=self.fallback_checkbox.isChecked(),
             customer_path=customer_path,
         )
         self.worker.succeeded.connect(self._on_success)
@@ -614,7 +623,11 @@ class MainWindow(QMainWindow):
         self.report = report
         self._render_report(report)
         status = str(report.get("status", "failed"))
-        level = status if status in {"passed", "approximated", "failed", "unsupported"} else "failed"
+        level = (
+            status
+            if status in {"passed", "degraded", "approximated", "failed", "unsupported"}
+            else "failed"
+        )
         elapsed = self._elapsed()
         self._set_status(f"完成：{status}（{elapsed}）", level)
         self._refresh_recent()
@@ -651,7 +664,6 @@ class MainWindow(QMainWindow):
         mission = report.get("mission") or {}
         evidence = report.get("evidence") or {}
         behavior = report.get("behavior") or {}
-        purity = report.get("purity") or {}
         laydown_summary = report.get("laydown_summary") or {}
         residual = report.get("behavior_residual") or {}
         run_dir_value = str(report.get("run_dir") or "")
@@ -662,6 +674,7 @@ class MainWindow(QMainWindow):
         warnings = ui_data.warning_rows(report)
         fallbacks = ui_data.collect_fallbacks(report)
         issues = ui_data.issue_rows(report)
+        degradations = ui_data.degradation_rows(report)
         evidence_parts = [
             f"{label} {evidence.get(key, 0)}"
             for key, label in (
@@ -673,22 +686,49 @@ class MainWindow(QMainWindow):
                 ("messages", "通信"),
             )
         ]
-        purity_text = "未启用"
-        if purity.get("enabled"):
-            purity_text = "通过" if purity.get("pure") else "不通过"
-            if purity.get("violations"):
-                purity_text += f"（{len(purity['violations'])} 项违规）"
+        status_text = str(report.get("status", "failed"))
+        if "deliverable" in report:
+            deliverable = bool(report.get("deliverable"))
+        else:
+            deliverable = bool(
+                mission.get("ok") and status_text in {"passed", "degraded", "approximated"}
+            )
+        raw_mode = report.get("mode")
+        if not raw_mode:
+            if report.get("purity"):
+                raw_mode = "pure"
+            elif behavior.get("mode") == "legacy":
+                raw_mode = "legacy"
+            elif behavior.get("mode"):
+                raw_mode = "tactic"
+            else:
+                raw_mode = "laydown"
+        raw_format = report.get("format") or report.get("chain") or "single"
+        mode_format_text = (
+            f"{ui_data.mode_label(raw_mode)} × {ui_data.format_label(raw_format)}"
+        )
+        if report.get("chain") == "asset":
+            mode_format_text = ui_data.format_label("asset")
+        if degradations:
+            degradation_text = f"{len(degradations)} 项（{degradations[0]['detail']}）"
+        elif isinstance(report.get("purity"), dict) and report["purity"].get("enabled"):
+            legacy_purity = report["purity"]
+            degradation_text = "历史纯净度记录：" + (
+                "通过" if legacy_purity.get("pure") else "不通过"
+            )
+        else:
+            degradation_text = "无"
+        layer_text = str(report.get("behavior_layer") or "")
         behavior_text = (
-            f"{behavior.get('mode', '未启用')} / {len(behavior.get('rules') or [])} 条规则"
+            f"{layer_text or behavior.get('mode', '未启用')} / "
+            f"{len(behavior.get('rules') or [])} 条规则"
         )
         if report.get("chain") == "asset":
             behavior_text = "资产基线（无行为层）"
         values = {
-            "status": str(report.get("status", "failed")),
-            "chain": ui_data.CHAIN_LABELS.get(
-                str(report.get("chain") or "laydown"),
-                str(report.get("chain") or "laydown"),
-            ),
+            "status": status_text,
+            "deliverable": "是" if deliverable else "否",
+            "mode_format": mode_format_text,
             "platforms": str(len(platforms)),
             "schema": (
                 f"v{laydown_summary.get('schema_version', '—')} / "
@@ -701,7 +741,7 @@ class MainWindow(QMainWindow):
             "mission": "通过" if mission.get("ok") else "失败",
             "evidence": "，".join(evidence_parts),
             "behavior": behavior_text,
-            "purity": purity_text,
+            "degradations": degradation_text,
             "residual": f"{residual.get('unmapped', 0)} 条未映射",
             "attempts": str(report.get("attempts", 0)),
             "capabilities": (

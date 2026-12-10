@@ -18,6 +18,8 @@ export const useScenarioStore = defineStore('scenario', () => {
   const filters = reactive({
     status: '',
     chain: '',
+    mode: '',
+    format: '',
     side: '',
     keyword: '',
     favoriteOnly: false,
@@ -59,6 +61,8 @@ export const useScenarioStore = defineStore('scenario', () => {
       const page = await api.listScenarios({
         status: filters.status || undefined,
         chain: filters.chain || undefined,
+        mode: filters.mode || undefined,
+        format: filters.format || undefined,
         side: filters.side || undefined,
         keyword: filters.keyword || undefined,
         favorite_only: filters.favoriteOnly || undefined,

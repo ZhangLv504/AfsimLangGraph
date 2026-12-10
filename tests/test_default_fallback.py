@@ -96,7 +96,9 @@ def test_requirement_checks_downgrades_unlinked_curated_model_with_matching_role
     assert bad_model_check["ok"] is False
 
 
-def test_deploy_sets_fail_codes_for_normal_fallback_failure_and_pure(tmp_path, monkeypatch):
+def test_deploy_sets_fail_codes_for_normal_fallback_failure_and_laydown_degraded(
+    tmp_path, monkeypatch
+):
     settings = replace(get_settings(), runs_dir=tmp_path / "runs")
     monkeypatch.setattr(build, "get_settings", lambda: settings)
 
@@ -150,12 +152,17 @@ def test_deploy_sets_fail_codes_for_normal_fallback_failure_and_pure(tmp_path, m
     assert rep_fail["fail"] == 1
     assert "探测 0 次" in rep_fail["fail_reason"]
 
-    # 4) pure=True 时不允许默认兜底 -> 判失败且 fail == 1
+    # 4) mode="laydown" 下默认角色兜底仍可交付，记为 status == "degraded", deliverable=True, fail == -1
     monkeypatch.setattr(build, "_attempt", _mock_attempt(True))
-    rep_pure = build.deploy("红方 1 架战斗机巡逻，仿真 120 秒", run_id="df-pure", pure=True)
-    assert rep_pure["status"] == "failed"
-    assert rep_pure["fail"] == 1
-    assert any(v["category"] == "default_fallback" for v in rep_pure["purity"]["violations"])
+    rep_laydown_fb = build.deploy(
+        "红方 1 架战斗机巡逻，仿真 120 秒",
+        run_id="df-laydown-degraded",
+        mode="laydown",
+    )
+    assert rep_laydown_fb["deliverable"] is True
+    assert rep_laydown_fb["status"] == "degraded"
+    assert rep_laydown_fb["fail"] == -1
+    assert any(item["code"] == "DEFAULT_FALLBACK" for item in rep_laydown_fb["degradations"])
 
 
 def test_ambiguous_mention_resolved_by_unit_asset_clears_default_fallback():

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Chain, Mode } from '@/api/types'
+import type { Mode, OutputFormat } from '@/api/types'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { STAGE_LABELS, STAGE_ORDER, useTaskStore } from '@/stores/task'
@@ -14,8 +14,10 @@ const ui = useUiStore()
 const requirement = ref(
   '红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在 31 度北 123 度东空域警戒；仿真 300 秒',
 )
-const chain = ref<Chain>('auto')
-const mode = ref<Mode>('standard')
+const mode = ref<Mode>('laydown')
+const format = ref<OutputFormat>('single')
+const fallbackToLaydown = ref(true)
+const customerOverride = ref('')
 
 const samples = [
   '红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在 31 度北 123 度东空域警戒；仿真 300 秒',
@@ -25,14 +27,16 @@ const samples = [
 
 const canSubmit = computed(() => requirement.value.trim().length > 0 && !task.running)
 const stageIndex = computed(() => STAGE_ORDER.indexOf(task.stage))
-const modes = computed(() => catalog.meta?.modes ?? {})
 
 async function submit(): Promise<void> {
   if (!canSubmit.value) return
+  const override = customerOverride.value.trim()
   await task.submit({
     requirement: requirement.value.trim(),
-    chain: chain.value,
     mode: mode.value,
+    format: format.value,
+    fallback_to_laydown: mode.value === 'tactic' ? fallbackToLaydown.value : true,
+    customer_override: format.value === 'blueprint' && override ? override : null,
   })
 }
 
@@ -63,21 +67,48 @@ async function openResult(): Promise<void> {
       </button>
     </div>
 
-    <div class="row">
-      <div class="field">
-        <label>生成链路</label>
-        <select v-model="chain" class="select">
-          <option v-for="item in catalog.chainOptions" :key="item.key" :value="item.key">
-            {{ item.label }}
-          </option>
-        </select>
+    <div class="field">
+      <label>生成模式</label>
+      <div class="radio-group">
+        <label
+          v-for="item in catalog.modeOptions"
+          :key="item.key"
+          class="radio-pill"
+          :class="{ active: mode === item.key }"
+        >
+          <input v-model="mode" type="radio" name="gen-mode" :value="item.key" />
+          <span>{{ item.label }}</span>
+        </label>
       </div>
-      <div class="field">
-        <label>模式</label>
-        <select v-model="mode" class="select">
-          <option v-for="(label, key) in modes" :key="key" :value="key">{{ label }}</option>
-        </select>
+    </div>
+
+    <div class="field">
+      <label>输出格式</label>
+      <div class="radio-group">
+        <label
+          v-for="item in catalog.formatOptions"
+          :key="item.key"
+          class="radio-pill"
+          :class="{ active: format === item.key }"
+        >
+          <input v-model="format" type="radio" name="gen-format" :value="item.key" />
+          <span>{{ item.label }}</span>
+        </label>
       </div>
+    </div>
+
+    <label v-if="mode === 'tactic'" class="check-row">
+      <input v-model="fallbackToLaydown" type="checkbox" />
+      <span>行为失败时保底纯态势（取消勾选为严格模式）</span>
+    </label>
+
+    <div v-if="format === 'blueprint'" class="field">
+      <label>客户组件覆盖表（可选 JSON 路径）</label>
+      <input
+        v-model="customerOverride"
+        class="input"
+        placeholder="例如：customer.json（相对工程根或绝对路径）"
+      />
     </div>
 
     <button class="btn btn-primary submit" :disabled="!canSubmit" @click="submit">
@@ -143,10 +174,36 @@ async function openResult(): Promise<void> {
   border-style: dashed;
 }
 
-.row {
+.radio-group {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  gap: 8px;
+}
+
+.radio-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(9, 16, 27, 0.72);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.radio-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
 }
 
 .submit {

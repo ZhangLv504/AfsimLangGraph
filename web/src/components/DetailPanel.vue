@@ -20,6 +20,14 @@ const mission = computed(() => {
   const value = current.value?.manifest?.['mission']
   return (value ?? null) as { ok?: boolean; errors?: string[]; summary?: string } | null
 })
+const degradations = computed(() => {
+  const value = current.value?.manifest?.['degradations']
+  if (!Array.isArray(value)) return []
+  return value.filter(
+    (item): item is { code?: string; stage?: string; detail?: string } =>
+      Boolean(item && typeof item === 'object'),
+  )
+})
 // 选中可能是实例名（地图拾取/兵力树实例行），详情卡始终按所属声明展示
 const selected = computed<Platform | null>(
   () => declarationFor(current.value?.platforms ?? [], scene.selected),
@@ -71,12 +79,22 @@ async function saveTags(): Promise<void> {
   <div v-if="current" class="panel">
     <div class="overview">
       <div class="cell">
-        <span class="k">链路</span>
-        <span class="v">{{ current.chain }}</span>
+        <span class="k">模式</span>
+        <span class="v">{{ catalog.modeLabel(current.mode) }}</span>
       </div>
       <div class="cell">
-        <span class="k">模式</span>
-        <span class="v">{{ current.mode }}</span>
+        <span class="k">格式</span>
+        <span class="v">{{ catalog.formatLabel(current.format || current.chain) }}</span>
+      </div>
+      <div class="cell">
+        <span class="k">可交付</span>
+        <span class="v" :class="current.deliverable ? 'ok' : 'bad'">
+          {{ current.deliverable ? '是' : '否' }}
+        </span>
+      </div>
+      <div class="cell">
+        <span class="k">行为层</span>
+        <span class="v">{{ current.behavior_layer || 'none' }}</span>
       </div>
       <div class="cell">
         <span class="k">时长</span>
@@ -117,6 +135,14 @@ async function saveTags(): Promise<void> {
     <div v-if="current.requirement_text" class="requirement">
       <div class="section-title">需求原文</div>
       <p>{{ current.requirement_text }}</p>
+    </div>
+
+    <div v-if="degradations.length" class="degrade">
+      <div class="section-title">降级与省略说明（{{ degradations.length }}）</div>
+      <p v-for="(item, index) in degradations" :key="index">
+        · <span v-if="item.code" class="mono">[{{ item.code }}]</span>
+        {{ item.detail || item.stage || '' }}
+      </p>
     </div>
 
     <div v-if="mission?.errors?.length" class="alert">
@@ -262,6 +288,19 @@ async function saveTags(): Promise<void> {
   margin: 0;
   font-size: 11.5px;
   color: #fca5a5;
+}
+
+.degrade {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(217, 119, 6, 0.45);
+  background: rgba(217, 119, 6, 0.1);
+}
+
+.degrade p {
+  margin: 0;
+  font-size: 11.5px;
+  color: #fcd34d;
 }
 
 .table {

@@ -19,7 +19,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from afsim_lg.blueprint import deploy_blueprint
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
@@ -64,6 +63,8 @@ class TaskState:
     chain: str
     mode: str
     run_id: str
+    format: str = "single"
+    fallback_to_laydown: bool = True
     stage: str = "queued"
     progress: int = 0
     message: str = STAGE_MESSAGES["queued"]
@@ -142,6 +143,8 @@ class TaskState:
                 "chain": self.chain,
                 "mode": self.mode,
                 "run_id": self.run_id,
+                "format": self.format,
+                "fallback_to_laydown": self.fallback_to_laydown,
                 "stage": self.stage,
                 "progress": self.progress,
                 "message": self.message,
@@ -227,13 +230,16 @@ class TaskRegistry:
     def submit(self, request: GenerateRequest) -> TaskState:
         """登记任务并交给线程池；`run_id` 在此确定，便于前端提前展示目录名。"""
         task_id = uuid.uuid4().hex[:12]
-        run_id = self._unique_run_id(request.chain)
+        prefix = "blueprint" if request.format == "blueprint" else request.mode
+        run_id = self._unique_run_id(prefix)
         state = TaskState(
             task_id=task_id,
             requirement=request.requirement,
-            chain=request.chain,
+            chain=request.format,
             mode=request.mode,
             run_id=run_id,
+            format=request.format,
+            fallback_to_laydown=request.fallback_to_laydown,
         )
         with self._lock:
             self._tasks[task_id] = state
@@ -242,9 +248,8 @@ class TaskRegistry:
         self._executor.submit(self._execute, state, request)
         return state
 
-    def _unique_run_id(self, chain: str) -> str:
+    def _unique_run_id(self, prefix: str) -> str:
         """`new_run_id` 精确到秒，同秒并发时补序号，避免两个任务写同一个目录。"""
-        prefix = "laydown" if chain == "auto" else chain
         base = new_run_id(prefix)
         candidate = base
         index = 2
@@ -274,37 +279,21 @@ class TaskRegistry:
         self._persist_task(state, scenario_id=scenario_id)
 
     def _deploy(self, request: GenerateRequest, run_id: str) -> dict:
-        """按链路分派生成；与 GUI 的 `DeployWorker` 保持同一调用口径。"""
-        pure = request.mode == "pure"
-        if request.chain == "blueprint":
-            return deploy_blueprint(
-                request.requirement, run_id, request.customer_override
-            )
-        with_behavior = request.mode == "legacy"
-        if request.chain == "auto" and not with_behavior:
-            with_behavior = self._wants_behavior(request.requirement)
+        """按正交 mode × format 分派生成；与 CLI/GUI 保持同一调用口径。"""
+        customer_path: Path | None = None
+        if request.format == "blueprint" and request.customer_override:
+            candidate = Path(request.customer_override)
+            if not candidate.is_absolute():
+                candidate = get_settings().project_root / candidate
+            customer_path = candidate
         return deploy(
             request.requirement,
             run_id,
-            with_behavior=with_behavior,
-            pure=pure,
-            chain="laydown",
+            mode=request.mode,
+            output_format=request.format,
+            customer_path=customer_path,
+            fallback_to_laydown=request.fallback_to_laydown,
         )
-
-    @staticmethod
-    def _wants_behavior(requirement: str) -> bool:
-        """自动路由：命中受控/自由行为才追加行为层，抽取失败按纯部署继续。"""
-        from afsim_lg.domain.requirement import extract_requirement_spec
-        from afsim_lg.router import detect_mode
-
-        try:
-            spec, error = extract_requirement_spec(requirement)
-            if error:
-                return False
-            mode, _reason = detect_mode(spec)
-        except Exception:  # noqa: BLE001 - 路由失败不阻断部署，deploy 会给出报告
-            return False
-        return mode in {"controlled", "legacy"}
 
     # -- 入库 ------------------------------------------------------------- #
     def _persist_scenario(self, state: TaskState) -> tuple[int | None, bool]:
@@ -314,7 +303,11 @@ class TaskRegistry:
         run_dir = self.runs_dir / state.run_id
         try:
             with session_scope(self.db_url) as session:
-                payload = payload_from_run(run_dir, mode=state.mode)
+                payload = payload_from_run(
+                    run_dir,
+                    mode=state.mode,
+                    output_format=state.format,
+                )
                 if payload is None:
                     return None, False
                 scenario = upsert_scenario(session, payload)

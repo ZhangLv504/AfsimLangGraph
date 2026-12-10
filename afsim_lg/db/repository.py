@@ -75,13 +75,52 @@ def _attempt_count(value: Any) -> int:
 
 
 def _mode_of(manifest: dict) -> str:
-    """模式推断：有纯净审计字段即 pure，行为兜底标记即 legacy。"""
+    """模式推断：优先读取新版 mode 字段，旧报告回退到 purity / behavior 标记。"""
+    explicit = str(manifest.get("mode") or "").strip()
+    if explicit:
+        return explicit
     if manifest.get("purity"):
         return "pure"
     behavior = manifest.get("behavior") or {}
-    if isinstance(behavior, dict) and behavior.get("legacy"):
+    if isinstance(behavior, dict) and (
+        behavior.get("legacy") or behavior.get("mode") == "legacy"
+    ):
         return "legacy"
     return "standard"
+
+
+def _format_of(manifest: dict | None, chain: str | None = None) -> str:
+    """格式投影：新报告优先取 format，旧记录从 chain 投影为 single / blueprint。"""
+    if isinstance(manifest, dict):
+        explicit = str(manifest.get("format") or "").strip()
+        if explicit in {"single", "blueprint"}:
+            return explicit
+        manifest_chain = str(manifest.get("chain") or "").strip()
+        if manifest_chain == "blueprint":
+            return "blueprint"
+        if manifest_chain == "asset":
+            return "asset"
+    if chain == "blueprint":
+        return "blueprint"
+    if chain == "asset":
+        return "asset"
+    return "single"
+
+
+def _behavior_layer_of(manifest: dict | None) -> str:
+    """实际生效的行为层级：优先读取新字段，旧报告由 behavior.mode 推导。"""
+    if isinstance(manifest, dict):
+        explicit = str(manifest.get("behavior_layer") or "").strip()
+        if explicit:
+            return explicit
+        behavior = manifest.get("behavior") or {}
+        if isinstance(behavior, dict):
+            bmode = str(behavior.get("mode") or "")
+            if bmode == "controlled":
+                return "L1_macro"
+            if bmode == "legacy":
+                return "L3_free"
+    return "none"
 
 
 def _duration_of(manifest: dict, laydown: dict | None) -> float:
@@ -265,13 +304,15 @@ def payload_from_run(
     run_dir: str | Path,
     *,
     mode: str | None = None,
+    output_format: str | None = None,
     tags: str = "",
 ) -> dict | None:
     """把一次运行目录解析为可入库的记录。
 
     Args:
         run_dir: `workspace/runs/<run_id>/` 目录。
-        mode: 覆盖模式推断（任务提交时已知是 pure/standard）。
+        mode: 覆盖模式推断（任务提交时已知是 laydown/tactic）。
+        output_format: 覆盖输出格式（single/blueprint）。
         tags: 初始标签。
 
     Returns:
@@ -315,11 +356,17 @@ def payload_from_run(
 
     requirement = str(manifest.get("requirement") or "")
     mission = manifest.get("mission") or {}
+    explicit_format = output_format or (
+        manifest.get("format")
+        if manifest.get("format") in {"single", "blueprint"}
+        else None
+    )
+    chain_value = str(explicit_format or manifest.get("chain") or "laydown")
     return {
         "run_id": str(manifest.get("run_id") or root.name),
         "title": _title_of(requirement) or root.name,
         "requirement_text": requirement,
-        "chain": str(manifest.get("chain") or "laydown"),
+        "chain": chain_value,
         "mode": mode or _mode_of(manifest),
         "status": str(manifest.get("status") or "running"),
         "duration_sec": _duration_of(manifest, laydown_payload),
@@ -458,6 +505,8 @@ def _filters(
     *,
     status: str | None,
     chain: str | None,
+    mode: str | None = None,
+    output_format: str | None = None,
     side: str | None,
     keyword: str | None,
     favorite_only: bool,
@@ -467,6 +516,15 @@ def _filters(
         conditions.append(Scenario.status == status)
     if chain:
         conditions.append(Scenario.chain == chain)
+    if mode:
+        conditions.append(Scenario.mode == mode)
+    if output_format:
+        if output_format == "single":
+            conditions.append(Scenario.chain.in_(("single", "laydown", "auto")))
+        elif output_format == "blueprint":
+            conditions.append(Scenario.chain == "blueprint")
+        else:
+            conditions.append(Scenario.chain == output_format)
     if favorite_only:
         conditions.append(Scenario.is_favorite.is_(True))
     if keyword:
@@ -495,6 +553,8 @@ def list_scenarios(
     *,
     status: str | None = None,
     chain: str | None = None,
+    mode: str | None = None,
+    output_format: str | None = None,
     side: str | None = None,
     keyword: str | None = None,
     favorite_only: bool = False,
@@ -509,6 +569,8 @@ def list_scenarios(
     conditions = _filters(
         status=status,
         chain=chain,
+        mode=mode,
+        output_format=output_format,
         side=side,
         keyword=keyword,
         favorite_only=favorite_only,
@@ -658,14 +720,25 @@ def _iso(value) -> str | None:
 
 
 def scenario_summary(scenario: Scenario) -> dict:
-    """列表行：不展开 JSON 快照，避免响应体膨胀。"""
+    """列表行：不展开 JSON 快照，避免响应体膨胀；兼容新旧状态与格式字段。"""
+    manifest = scenario.manifest_json if isinstance(scenario.manifest_json, dict) else None
+    if manifest is not None and "deliverable" in manifest:
+        deliverable = bool(manifest.get("deliverable"))
+    else:
+        deliverable = bool(
+            scenario.mission_ok
+            and scenario.status in {"passed", "degraded", "approximated"}
+        )
     return {
         "id": scenario.id,
         "run_id": scenario.run_id,
         "title": scenario.title,
         "chain": scenario.chain,
+        "format": _format_of(manifest, scenario.chain),
         "mode": scenario.mode,
         "status": scenario.status,
+        "deliverable": deliverable,
+        "behavior_layer": _behavior_layer_of(manifest),
         "duration_sec": scenario.duration_sec,
         "platform_count": scenario.platform_count,
         "mission_ok": scenario.mission_ok,

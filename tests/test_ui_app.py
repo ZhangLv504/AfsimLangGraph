@@ -40,16 +40,15 @@ def _tree_text(item):
     return parts
 
 
-def _set_chain(window, key):
-    index = window.chain_combo.findData(key)
-    assert index >= 0, f"未找到链路 {key}"
-    window.chain_combo.setCurrentIndex(index)
-
-
 def _report(tmp_path, status="passed"):
     return {
         "run_id": "ui-test",
-        "chain": "laydown",
+        "chain": "single",
+        "mode": "laydown",
+        "format": "single",
+        "deliverable": status in {"passed", "degraded", "approximated"},
+        "behavior_layer": "none",
+        "degradations": [],
         "status": status,
         "requirement": "测试需求",
         "laydown": {
@@ -58,7 +57,7 @@ def _report(tmp_path, status="passed"):
                 {"side": "blue", "domain": "air", "name": "blue_awacs"},
             ]
         },
-        "mission": {"ok": status == "passed", "errors": []},
+        "mission": {"ok": status in {"passed", "degraded", "approximated"}, "errors": []},
         "checks": [
             {"name": "需求数量", "ok": True, "detail": "数量一致"},
             {"name": "雷达探测", "ok": status == "passed", "detail": "探测 3 次"},
@@ -81,24 +80,41 @@ def _report(tmp_path, status="passed"):
     }
 
 
-def test_send_uses_behavior_mode_and_renders_report(qapp, tmp_path, monkeypatch):
+def test_send_uses_tactic_mode_and_renders_report(qapp, tmp_path, monkeypatch):
     calls = []
 
-    def fake_deploy(requirement, *, with_behavior=False, pure=False):
-        calls.append((requirement, with_behavior, pure))
-        return _report(tmp_path)
+    def fake_deploy(
+        requirement,
+        *,
+        mode="laydown",
+        output_format="single",
+        customer_path=None,
+        fallback_to_laydown=True,
+    ):
+        calls.append((requirement, mode, output_format, customer_path, fallback_to_laydown))
+        rep = _report(tmp_path)
+        rep["mode"] = mode
+        rep["format"] = output_format
+        return rep
 
     monkeypatch.setattr(ui, "deploy", fake_deploy)
     window = ui.MainWindow()
-    _set_chain(window, "laydown")
+    assert window.laydown_radio.isChecked()
+    assert window.single_radio.isChecked()
+    assert not window.fallback_checkbox.isEnabled()
+
+    window.tactic_radio.setChecked(True)
+    assert window.fallback_checkbox.isEnabled()
+    assert window.fallback_checkbox.isChecked()
     window.requirement_input.setPlainText("红方战斗机发现目标后发射")
-    window.legacy_checkbox.setChecked(True)
 
     window.send_button.click()
 
     assert _wait_for(lambda: window.report is not None and window.send_button.isEnabled())
-    assert calls == [("红方战斗机发现目标后发射", True, False)]
+    assert calls == [("红方战斗机发现目标后发射", "tactic", "single", None, True)]
     assert window.summary_labels["status"].text() == "passed"
+    assert window.summary_labels["deliverable"].text() == "是"
+    assert "战术行为" in window.summary_labels["mode_format"].text()
     assert window.summary_labels["platforms"].text() == "2"
     assert window.summary_labels["schema"].text() == "v2 / 编组 1、网络 1、区域 1、任务 0"
     assert window.summary_labels["sides"].text() == "红方、蓝方"
@@ -108,89 +124,116 @@ def test_send_uses_behavior_mode_and_renders_report(qapp, tmp_path, monkeypatch)
     window.close()
 
 
-def test_send_pure_mode_passes_flag_and_disables_legacy(qapp, tmp_path, monkeypatch):
+def test_send_tactic_blueprint_with_customer_and_strict_fallback(
+    qapp, tmp_path, monkeypatch
+):
     calls = []
 
-    def fake_deploy(requirement, *, with_behavior=False, pure=False):
-        calls.append((requirement, with_behavior, pure))
-        return _report(tmp_path)
+    def fake_deploy(
+        requirement,
+        *,
+        mode="laydown",
+        output_format="single",
+        customer_path=None,
+        fallback_to_laydown=True,
+    ):
+        calls.append((requirement, mode, output_format, customer_path, fallback_to_laydown))
+        rep = _report(tmp_path)
+        rep["mode"] = mode
+        rep["format"] = output_format
+        rep["chain"] = output_format
+        return rep
 
     monkeypatch.setattr(ui, "deploy", fake_deploy)
     window = ui.MainWindow()
-    _set_chain(window, "laydown")
-    window.requirement_input.setPlainText("红方 2 架战斗机巡逻，仿真 120 秒")
-    window.pure_checkbox.setChecked(True)
+    window.tactic_radio.setChecked(True)
+    window.blueprint_radio.setChecked(True)
+    assert window.fallback_checkbox.isEnabled()
+    assert window.customer_input.isEnabled()
+    assert window.customer_button.isEnabled()
 
-    assert not window.legacy_checkbox.isChecked()
-    assert not window.legacy_checkbox.isEnabled()
+    window.fallback_checkbox.setChecked(False)
+    customer_file = tmp_path / "customer.json"
+    window.customer_input.setText(str(customer_file))
+    window.requirement_input.setPlainText("红方 2 架战斗机掩护巡逻")
 
     window.send_button.click()
 
     assert _wait_for(lambda: window.report is not None and window.send_button.isEnabled())
-    assert calls == [("红方 2 架战斗机巡逻，仿真 120 秒", False, True)]
+    assert calls == [
+        ("红方 2 架战斗机掩护巡逻", "tactic", "blueprint", str(customer_file), False)
+    ]
     window.close()
 
 
-def test_pure_and_legacy_are_mutually_exclusive(qapp):
-    window = ui.MainWindow()
-
-    window.pure_checkbox.setChecked(True)
-    assert window.pure_checkbox.isChecked()
-    assert not window.legacy_checkbox.isChecked()
-    assert not window.legacy_checkbox.isEnabled()
-
-    window.pure_checkbox.setChecked(False)
-    assert window.legacy_checkbox.isEnabled()
-
-    window.legacy_checkbox.setChecked(True)
-    assert not window.pure_checkbox.isChecked()
-    assert not window.pure_checkbox.isEnabled()
-
-    window.legacy_checkbox.setChecked(False)
-    assert window.pure_checkbox.isEnabled()
-    window.close()
-
-
-def test_blueprint_chain_only_enables_customer_file(qapp, tmp_path, monkeypatch):
+def test_blueprint_format_enables_customer_file(qapp, tmp_path, monkeypatch):
     calls = []
 
-    def fake_blueprint(requirement, *, customer_path=None):
-        calls.append((requirement, customer_path))
-        return _report(tmp_path)
+    def fake_deploy(
+        requirement,
+        *,
+        mode="laydown",
+        output_format="single",
+        customer_path=None,
+        fallback_to_laydown=True,
+    ):
+        calls.append((requirement, mode, output_format, customer_path, fallback_to_laydown))
+        rep = _report(tmp_path)
+        rep["mode"] = mode
+        rep["format"] = output_format
+        rep["chain"] = "blueprint"
+        return rep
 
-    monkeypatch.setattr(ui, "deploy_blueprint", fake_blueprint)
+    monkeypatch.setattr(ui, "deploy", fake_deploy)
     window = ui.MainWindow()
-    _set_chain(window, "blueprint")
+    window.blueprint_radio.setChecked(True)
 
     assert window.customer_input.isEnabled()
-    assert not window.pure_checkbox.isEnabled()
-    assert not window.legacy_checkbox.isEnabled()
+    assert not window.fallback_checkbox.isEnabled()
 
     window.requirement_input.setPlainText("红方 2 架歼-20 巡逻")
     window.send_button.click()
 
     assert _wait_for(lambda: window.report is not None and window.send_button.isEnabled())
-    assert calls == [("红方 2 架歼-20 巡逻", None)]
+    assert calls == [("红方 2 架歼-20 巡逻", "laydown", "blueprint", None, True)]
     assert window.summary_labels["status"].text() == "passed"
     window.close()
 
 
-def test_purity_summary_shows_violations(qapp, tmp_path):
+def test_legacy_report_renders_backward_compatibly(qapp, tmp_path):
     window = ui.MainWindow()
-    report = _report(tmp_path, status="failed")
-    report["purity"] = {
-        "enabled": True,
-        "level": "P0",
-        "pure": False,
-        "violations": [
-            {"category": "behavior_tactic", "detail": "low_alt_penetration"}
-        ],
+    report = {
+        "run_id": "legacy-ui-test",
+        "chain": "auto",
+        "status": "approximated",
+        "requirement": "历史需求",
+        "laydown": {
+            "platforms": [
+                {"side": "red", "domain": "air", "name": "red_fighter"},
+            ]
+        },
+        "mission": {"ok": True, "errors": []},
+        "checks": [],
+        "evidence": {},
+        "attempts": 1,
+        "run_dir": str(tmp_path),
+        "capabilities": {},
+        "purity": {
+            "enabled": True,
+            "level": "P0",
+            "pure": False,
+            "violations": [
+                {"category": "behavior_tactic", "detail": "low_alt_penetration"}
+            ],
+        },
     }
 
     window._render_report(report)
 
-    assert "不通过" in window.summary_labels["purity"].text()
-    assert "1 项违规" in window.summary_labels["purity"].text()
+    assert window.summary_labels["deliverable"].text() == "是"
+    assert "历史纯净度记录" in window.summary_labels["degradations"].text()
+    assert "不通过" in window.summary_labels["degradations"].text()
+    assert "历史" in window.summary_labels["mode_format"].text()
     window.close()
 
 
@@ -213,7 +256,7 @@ def test_worker_failure_restores_controls(qapp, monkeypatch):
 
     monkeypatch.setattr(ui, "deploy", fail)
     window = ui.MainWindow()
-    _set_chain(window, "laydown")
+    window.laydown_radio.setChecked(True)
     window.requirement_input.setPlainText("测试需求")
 
     window.send_button.click()
@@ -224,7 +267,10 @@ def test_worker_failure_restores_controls(qapp, monkeypatch):
     )
     assert window.report is None
     assert window.send_button.isEnabled()
-    assert window.legacy_checkbox.isEnabled()
+    assert window.laydown_radio.isEnabled()
+    assert window.tactic_radio.isEnabled()
+    assert window.single_radio.isEnabled()
+    assert window.blueprint_radio.isEnabled()
     assert window.progress.isHidden()
     window.close()
 
@@ -246,13 +292,20 @@ def test_render_without_run_dir_disables_open_buttons(qapp, tmp_path):
 def test_window_stays_responsive_while_worker_runs(qapp, tmp_path, monkeypatch):
     release = threading.Event()
 
-    def blocking_deploy(requirement, *, with_behavior=False, pure=False):
+    def blocking_deploy(
+        requirement,
+        *,
+        mode="laydown",
+        output_format="single",
+        customer_path=None,
+        fallback_to_laydown=True,
+    ):
         release.wait(5)
         return _report(tmp_path)
 
     monkeypatch.setattr(ui, "deploy", blocking_deploy)
     window = ui.MainWindow()
-    _set_chain(window, "laydown")
+    window.laydown_radio.setChecked(True)
     window.requirement_input.setPlainText("测试需求")
     window.send_button.click()
     try:
@@ -273,6 +326,7 @@ def test_summary_exposes_chain_warnings_fallbacks_and_issues(qapp, tmp_path):
     window = ui.MainWindow()
     report = _report(tmp_path)
     report["chain"] = "blueprint"
+    report["format"] = "blueprint"
     report["warnings"] = [
         {"name": "交战射程", "code": "engagement_out_of_range", "detail": "全程未进射程"}
     ]
@@ -288,7 +342,7 @@ def test_summary_exposes_chain_warnings_fallbacks_and_issues(qapp, tmp_path):
 
     window._render_report(report)
 
-    assert window.summary_labels["chain"].text() == "三层蓝图（blueprint）"
+    assert "三层蓝图（blueprint）" in window.summary_labels["mode_format"].text()
     assert "1 条" in window.summary_labels["warnings"].text()
     assert "1 条" in window.summary_labels["fallbacks"].text()
     assert "1 条" in window.summary_labels["issues"].text()

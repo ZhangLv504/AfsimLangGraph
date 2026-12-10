@@ -1,8 +1,8 @@
 // 与 afsim_lg/web/schemas.py 一一对应的前端契约类型。
 // 只描述对外字段，不复制后端内部结构。
 
-export type Chain = 'auto' | 'laydown' | 'blueprint'
-export type Mode = 'standard' | 'pure' | 'legacy'
+export type Mode = 'laydown' | 'tactic'
+export type OutputFormat = 'single' | 'blueprint'
 export type Side = 'red' | 'blue' | 'green' | 'white'
 
 export interface ScenarioSummary {
@@ -10,8 +10,11 @@ export interface ScenarioSummary {
   run_id: string
   title: string
   chain: string
+  format?: string
   mode: string
   status: string
+  deliverable?: boolean
+  behavior_layer?: string
   duration_sec: number
   platform_count: number
   mission_ok: boolean
@@ -142,6 +145,8 @@ export interface TaskSnapshot {
   chain: string
   mode: string
   run_id: string
+  format?: string
+  fallback_to_laydown?: boolean
   stage: string
   progress: number
   message: string
@@ -163,6 +168,7 @@ export interface CesiumConfig {
 
 export interface CatalogMeta {
   chains: Array<{ key: string; label: string }>
+  formats?: Array<{ key: string; label: string }>
   statuses: Array<{ key: string; label: string; color: string }>
   sides: Array<{ key: string; label: string; color: string }>
   modes: Record<string, string>
@@ -187,7 +193,8 @@ export interface Health {
 
 export interface GeneratePayload {
   requirement: string
-  chain: Chain
   mode: Mode
+  format: OutputFormat
+  fallback_to_laydown?: boolean
   customer_override?: string | null
 }

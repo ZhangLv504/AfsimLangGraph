@@ -3,6 +3,22 @@ import { computed, ref } from 'vue'
 import { api } from '@/api/client'
 import type { CatalogMeta, CesiumConfig, Health } from '@/api/types'
 
+const HISTORICAL_MODE_LABELS: Record<string, string> = {
+  laydown: '纯态势必达（laydown）',
+  tactic: '战术行为（tactic）',
+  standard: '标准（历史 standard）',
+  pure: '纯净基础（历史 pure）',
+  legacy: '行为兜底（历史 legacy）',
+}
+
+const FORMAT_LABELS: Record<string, string> = {
+  single: '单文件（single）',
+  blueprint: '三层蓝图（blueprint）',
+  laydown: '单文件（历史 laydown）',
+  auto: '单文件（历史 auto）',
+  asset: '资产基线（asset）',
+}
+
 export const useCatalogStore = defineStore('catalog', () => {
   const meta = ref<CatalogMeta | null>(null)
   const cesium = ref<CesiumConfig | null>(null)
@@ -16,13 +32,21 @@ export const useCatalogStore = defineStore('catalog', () => {
   }
 
   const statusOptions = computed(() => meta.value?.statuses ?? [])
-  const chainOptions = computed(
+  const formatOptions = computed(
     () =>
+      meta.value?.formats ??
       meta.value?.chains ?? [
-        { key: 'auto', label: '自动' },
-        { key: 'laydown', label: '部署态' },
+        { key: 'single', label: '单文件（single）' },
+        { key: 'blueprint', label: '三层蓝图（blueprint）' },
       ],
   )
+  const modeOptions = computed(() => {
+    const modes = meta.value?.modes ?? {
+      laydown: '纯态势必达（laydown）',
+      tactic: '战术行为（tactic）',
+    }
+    return Object.entries(modes).map(([key, label]) => ({ key, label }))
+  })
   const sideColor = (side: string): string =>
     meta.value?.side_colors?.[side] ?? '#94a3b8'
   const sideLabel = (side: string): string =>
@@ -31,6 +55,12 @@ export const useCatalogStore = defineStore('catalog', () => {
     meta.value?.statuses.find((item) => item.key === status)?.label ?? status
   const statusColor = (status: string): string =>
     meta.value?.statuses.find((item) => item.key === status)?.color ?? '#94a3b8'
+  const modeLabel = (mode: string): string =>
+    meta.value?.modes?.[mode] ?? HISTORICAL_MODE_LABELS[mode] ?? (mode || '—')
+  const formatLabel = (fmt: string): string =>
+    formatOptions.value.find((item) => item.key === fmt)?.label ??
+    FORMAT_LABELS[fmt] ??
+    (fmt || '—')
 
   async function load(): Promise<void> {
     try {
@@ -56,11 +86,14 @@ export const useCatalogStore = defineStore('catalog', () => {
     imageryMode,
     setImagery,
     statusOptions,
-    chainOptions,
+    formatOptions,
+    modeOptions,
     sideColor,
     sideLabel,
     statusLabel,
     statusColor,
+    modeLabel,
+    formatLabel,
     load,
   }
 })

@@ -5,6 +5,7 @@ import json
 import math
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import NamedTuple
 import httpx
 from afsim_lg import SCHEMA_VERSION
@@ -69,11 +70,6 @@ from afsim_lg.laydown.render import DEFAULT_WEAPON_RANGE_KM
 from afsim_lg.laydown.render import ARTILLERY_TABLES
 from afsim_lg.laydown.render import MORTAR_TABLES
 from afsim_lg.laydown.render import ROCKET_TABLES
-from afsim_lg.purity import PurityViolation
-from afsim_lg.purity import audit as audit_purity
-from afsim_lg.purity import check as purity_check
-from afsim_lg.purity import precheck as purity_precheck
-from afsim_lg.purity import summary as purity_summary
 from afsim_lg.laydown.render import artillery_table
 from afsim_lg.laydown.render import command_chain_target
 from afsim_lg.laydown.render import mortar_table
@@ -482,25 +478,17 @@ def _apply_capability_checks(
     attempt: dict,
     capability: CapabilityReport,
     soft_unsupported: tuple,
-    *,
-    pure: bool,
 ) -> None:
     """将能力近似与软拦检查项附加到本次 attempt。"""
     if capability.approximated:
-        if pure:
-            check = _capability_check(capability, capability.approximated)
-            if check:
-                attempt["checks"].append(check)
-                attempt["passed"] = False
-        else:
-            attempt["checks"].append(
-                {
-                    "name": "能力边界",
-                    "ok": True,
-                    "severity": "warning",
-                    "detail": capability.detail(capability.approximated),
-                }
-            )
+        attempt["checks"].append(
+            {
+                "name": "能力边界",
+                "ok": True,
+                "severity": "warning",
+                "detail": capability.detail(capability.approximated),
+            }
+        )
     if soft_unsupported:
         # 软拦同样保留工程，但结论只能是 unsupported：编制被摊平成若干平台，
         # 态势能看，兵力关系不成立，不能算通过
@@ -779,15 +767,12 @@ def _spec_failure_report(
     *,
     chain: str,
     meta: dict | None,
-    pure: bool = False,
     mode: str = "laydown",
     output_format: str = "single",
+    fallback_to_laydown: bool = True,
 ) -> dict:
     """需求事实抽取失败时显式终止，不拿空 Spec 或原文继续部署。"""
     check = _check("需求事实抽取", False, error)
-    purity_fields = (
-        purity_summary([PurityViolation("requirement_spec", error)]) if pure else {}
-    )
     report = {
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
@@ -795,6 +780,7 @@ def _spec_failure_report(
         "chain": chain,
         "mode": mode,
         "format": output_format,
+        "fallback_to_laydown": bool(fallback_to_laydown),
         "deliverable": False,
         "behavior_layer": "none",
         "degradations": [],
@@ -823,76 +809,9 @@ def _spec_failure_report(
         "attempts": 0,
         "capabilities": {},
         "run_dir": str(run_dir),
-        **purity_fields,
         **(meta if meta is not None else {}),
     }
     (run_dir / "requirement_spec.error.txt").write_text(error, encoding="utf-8")
-    (run_dir / "manifest.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    return report
-
-
-def _pure_failure_report(
-    requirement: str,
-    run_id: str,
-    run_dir,
-    chain: str,
-    meta: dict | None,
-    violations: list[PurityViolation],
-    capability: CapabilityReport,
-    *,
-    mode: str = "laydown",
-    output_format: str = "single",
-) -> dict:
-    """P0 预检失败：不调模型、不生成工程，只留纯净度证据。"""
-    laydown = Laydown(scenario=requirement.strip()[:100])
-    check = purity_check(violations)
-    (run_dir / "laydown.json").write_text(
-        laydown.model_dump_json(indent=1), encoding="utf-8"
-    )
-    _write_decisions(run_dir, laydown)
-    (run_dir / "capabilities.json").write_text(
-        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    report = {
-        "schema_version": SCHEMA_VERSION,
-        "run_id": run_id,
-        "requirement": requirement,
-        "chain": chain,
-        "mode": mode,
-        "format": output_format,
-        "deliverable": False,
-        "behavior_layer": "none",
-        "degradations": [],
-        "error_code": "PURITY_VIOLATION",
-        "status": "failed",
-        "fail": 1,
-        "fail_reason": check["detail"],
-        "default_fallbacks": [],
-        "parse_error": "",
-        "laydown": laydown.model_dump(),
-        "laydown_summary": _laydown_summary(laydown),
-        "decisions": _decisions(laydown),
-        "behavior": {},
-        "contract": {},
-        "mission": {"ok": False, "errors": [check["detail"]]},
-        "checks": annotate_checks([check]),
-        "issues": [
-            issue.as_dict()
-            for issue in issues_from_attempt(
-                {"checks": [check], "mission": {"ok": False, "errors": []}}
-            )
-        ],
-        "evidence": {},
-        "repairs": [],
-        "attempts": 0,
-        "capabilities": capability.as_dict(),
-        "run_dir": str(run_dir),
-        **purity_summary(violations),
-        **(meta if meta is not None else {}),
-    }
     (run_dir / "manifest.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -907,10 +826,12 @@ def deploy(
     chain: str = "laydown",
     meta: dict | None = None,
     check_patch=None,
-    pure: bool = False,
     *,
     mode: str | None = None,
     output_format: str | None = None,
+    customer_path: str | Path | None = None,
+    root: str | Path | None = None,
+    fallback_to_laydown: bool = True,
 ) -> dict:
     """执行一次部署态生成与验收。
 
@@ -927,16 +848,16 @@ def deploy(
         meta: 额外写进报告的字段（组件清单、客户覆盖等）。**不拷贝**：渲染器
             会把组件清单写进同一个字典，拷贝会让这些信息停在旧副本里。
         check_patch: 检查项后处理钩子，透传给 `_attempt`。
-        pure: P0 纯净基础模式；只允许纯部署，生成前拒绝行为，生成后审计
-            行为通道、近似能力与残差。默认关闭，保持既有链路不变。
+        mode: 正交生成模式（`laydown` / `tactic`）；默认 None 兼容旧直接调用。
+        output_format: 正交输出格式（`single` / `blueprint`）；默认按 `chain` 推导。
+        customer_path: 客户组件覆盖表（JSON），仅 `output_format="blueprint"` 有效。
+        root: 客户组件相对路径解析基准，默认工程根。
+        fallback_to_laydown: `tactic` 模式下行为失败时是否允许保底回退纯态势。
 
     Returns:
         含状态、部署结构、检查项与证据的摘要字典。
     """
     settings = get_settings()
-    run_id = run_id or new_run_id(chain)
-    run_dir = settings.runs_dir / run_id
-    (run_dir / "output").mkdir(parents=True, exist_ok=True)
     if settings.requirement_spec_mode not in {"off", "shadow"}:
         raise ValueError(f"未知 AFSIM_REQUIREMENT_SPEC：{settings.requirement_spec_mode}")
     if settings.checks_mode not in {"spec", "legacy"}:
@@ -946,13 +867,44 @@ def deploy(
     if output_format is not None and output_format not in {"single", "blueprint"}:
         raise ValueError(f"未知 output_format：{output_format}")
     effective_format = output_format or ("blueprint" if chain == "blueprint" else "single")
+    customer_text = str(customer_path).strip() if customer_path is not None else ""
+    if customer_text and effective_format != "blueprint":
+        raise ValueError("customer_path 仅在 output_format='blueprint' 时有效")
+
+    extra = meta if meta is not None else {}
+    if effective_format == "blueprint" and render_fn is None:
+        from afsim_lg.blueprint import BlueprintRenderer, _patch_checks
+        from afsim_lg.blueprint.customer import load as load_customer
+        from afsim_lg.blueprint.customer import preflight as preflight_customer
+
+        root_path = Path(root) if root is not None else settings.project_root
+        if customer_text:
+            resolved_customer = Path(customer_text)
+            if not resolved_customer.is_absolute():
+                resolved_customer = root_path / resolved_customer
+            overrides = load_customer(resolved_customer)
+        else:
+            overrides = {}
+        problems = preflight_customer(overrides, root_path)
+        if problems:
+            raise ValueError("；".join(problems))
+        render_fn = BlueprintRenderer(overrides, extra, root_path)
+        if check_patch is None:
+            check_patch = lambda checks: _patch_checks(checks, overrides)
+        if chain == "laydown":
+            chain = "blueprint"
+
+    run_id = run_id or new_run_id("blueprint" if effective_format == "blueprint" else chain)
+    run_dir = settings.runs_dir / run_id
+    (run_dir / "output").mkdir(parents=True, exist_ok=True)
     omit_behavior = mode == "laydown"
     if omit_behavior:
         with_behavior = False
+    elif mode == "tactic":
+        with_behavior = True
     effective_mode = mode if mode is not None else ("tactic" if with_behavior else "laydown")
     spec_summary_field: dict = {}
     behavior: dict = {}
-    extra = meta if meta is not None else {}
 
     if mode is not None and not requirement.strip():
         empty_laydown = Laydown(scenario="")
@@ -973,6 +925,7 @@ def deploy(
             "chain": chain,
             "mode": effective_mode,
             "format": effective_format,
+            "fallback_to_laydown": bool(fallback_to_laydown),
             "deliverable": False,
             "behavior_layer": "none",
             "degradations": [],
@@ -1023,11 +976,6 @@ def deploy(
         # 能力硬拦先于 Spec 抽取：空间站等边界外需求可能没有可抽取单位，
         # 但报告必须保留 unsupported 理由，不能被“需求事实抽取失败”覆盖。
         detail = capability.detail(hard_unsupported)
-        purity_fields = (
-            purity_summary([PurityViolation("unsupported_capability", detail)])
-            if pure
-            else {}
-        )
         laydown = Laydown(scenario=requirement.strip()[:100])
         (run_dir / "laydown.json").write_text(
             laydown.model_dump_json(indent=1), encoding="utf-8"
@@ -1040,6 +988,7 @@ def deploy(
             "chain": chain,
             "mode": effective_mode,
             "format": effective_format,
+            "fallback_to_laydown": bool(fallback_to_laydown),
             "deliverable": False,
             "behavior_layer": "none",
             "degradations": [],
@@ -1070,7 +1019,6 @@ def deploy(
             "attempts": 0,
             "capabilities": capability.as_dict(),
             "run_dir": str(run_dir),
-            **purity_fields,
             **extra,
         }
         (run_dir / "manifest.json").write_text(
@@ -1088,10 +1036,10 @@ def deploy(
             run_dir,
             f"{type(exc).__name__}: {exc}",
             chain=chain,
-            meta=meta,
-            pure=pure,
+            meta=extra,
             mode=effective_mode,
             output_format=effective_format,
+            fallback_to_laydown=fallback_to_laydown,
         )
     if spec_error:
         return _spec_failure_report(
@@ -1100,37 +1048,13 @@ def deploy(
             run_dir,
             spec_error,
             chain=chain,
-            meta=meta,
-            pure=pure,
+            meta=extra,
             mode=effective_mode,
             output_format=effective_format,
+            fallback_to_laydown=fallback_to_laydown,
         )
 
     capability = scan(requirement_spec)
-    purity_violations = (
-        purity_precheck(
-            requirement_spec,
-            capability,
-            has_controlled_phrase=has_controlled_behavior(requirement),
-        )
-        if pure
-        else []
-    )
-    if pure and purity_violations:
-        return _pure_failure_report(
-            requirement,
-            run_id,
-            run_dir,
-            chain,
-            meta,
-            purity_violations,
-            capability,
-            mode=effective_mode,
-            output_format=effective_format,
-        )
-    if pure:
-        # P0 零行为：即使预检漏掉，也不允许自由片段或受控行为进入生成。
-        with_behavior = False
     legacy_residual = [
         fact for fact in requirement_spec.residual if fact.kind == "behavior"
     ]
@@ -1156,7 +1080,7 @@ def deploy(
 
     laydown, parse_error = parse_laydown(requirement, spec=requirement_spec)
     if (
-        mode == "laydown"
+        mode in {"laydown", "tactic"}
         and parse_error
         and not laydown.platforms
         and not soft_unsupported
@@ -1183,11 +1107,6 @@ def deploy(
         # 解析彻底失败时不要拿空工程去跑，直接如实报错。
         # 软拦例外：需求本身就是不支持的编制，空工程正是“降级产物”，
         # 该继续走到渲染，让报告带 status=unsupported 而不是 failed。
-        purity_fields = (
-            purity_summary([PurityViolation("parse_error", parse_error)])
-            if pure
-            else {}
-        )
         report = {
             "schema_version": SCHEMA_VERSION,
             "run_id": run_id,
@@ -1195,6 +1114,7 @@ def deploy(
             "chain": chain,
             "mode": effective_mode,
             "format": effective_format,
+            "fallback_to_laydown": bool(fallback_to_laydown),
             "deliverable": False,
             "behavior_layer": "none",
             "degradations": [],
@@ -1217,7 +1137,6 @@ def deploy(
             "attempts": 0,
             "capabilities": capability.as_dict(),
             "run_dir": str(run_dir),
-            **purity_fields,
             **spec_summary_field,
             **extra,
         }
@@ -1249,7 +1168,7 @@ def deploy(
 
     _behavior_payload, behavior_residual, behavior_error = (
         _prepare_behaviors(requirement, laydown)
-        if not parse_error and not pure and not omit_behavior
+        if not parse_error and not omit_behavior
         else (None, None, "")
     )
     if legacy_fallback and not omit_behavior:
@@ -1288,7 +1207,7 @@ def deploy(
         attempt["behavior"]["unmapped"] = [
             clause.as_dict() for clause in behavior_residual.unmapped
         ]
-    _apply_capability_checks(attempt, capability, soft_unsupported, pure=pure)
+    _apply_capability_checks(attempt, capability, soft_unsupported)
     repairs: list[dict] = []
     for round_no in range(1, REPAIR_BUDGET + 1):
         if soft_unsupported or spec_error:
@@ -1336,7 +1255,7 @@ def deploy(
             attempt["files"]["main.txt"], encoding="utf-8"
         )
         laydown = fixed
-        if not pure and not omit_behavior:
+        if not omit_behavior:
             _behavior_payload, behavior_residual, behavior_error = _prepare_behaviors(
                 requirement, laydown
             )
@@ -1374,7 +1293,7 @@ def deploy(
             attempt["behavior"]["unmapped"] = [
                 clause.as_dict() for clause in behavior_residual.unmapped
             ]
-        _apply_capability_checks(attempt, capability, soft_unsupported, pure=pure)
+        _apply_capability_checks(attempt, capability, soft_unsupported)
         repairs.append(
             {
                 "attempt": round_no,
@@ -1398,17 +1317,6 @@ def deploy(
                 "detail": "；".join(fallbacks),
             }
         )
-
-    if pure:
-        purity_violations = audit_purity(
-            attempt, laydown, capability, behavior_residual
-        )
-        attempt["checks"].append(purity_check(purity_violations))
-        if purity_violations:
-            attempt["passed"] = False
-        purity_fields = purity_summary(purity_violations)
-    else:
-        purity_fields = {}
 
     for item in capability.approximated:
         degradations.append(
@@ -1456,9 +1364,8 @@ def deploy(
             status = "passed"
         else:
             status = "failed"
-    elif passed and capability.approximated and not pure:
-        # 标准模式下全部验收通过但存在能力近似：一等状态记为 approximated，
-        # 既不掩盖近似披露，也不与真正仿真/验收失败的 failed 混为一谈
+    elif passed and capability.approximated:
+        # 兼容未传 mode 时的历史调用口径：存在能力近似时记为 approximated
         status = "approximated"
     else:
         status = "passed" if passed else "failed"
@@ -1475,6 +1382,7 @@ def deploy(
         "chain": chain,
         "mode": final_mode,
         "format": effective_format,
+        "fallback_to_laydown": bool(fallback_to_laydown),
         "deliverable": deliverable,
         "behavior_layer": behavior_layer,
         "degradations": degradations,
@@ -1503,7 +1411,6 @@ def deploy(
         "attempts": 1 + sum(1 for item in repairs if item["status"] == "retried"),
         "capabilities": capability.as_dict(),
         "run_dir": str(run_dir),
-        **purity_fields,
         **spec_summary_field,
         **extra,
     }

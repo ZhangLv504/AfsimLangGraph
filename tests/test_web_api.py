@@ -131,7 +131,16 @@ def test_health_and_metadata(client: TestClient):
     assert {item["key"] for item in cesium["layers"]} >= {"platforms", "events"}
 
     meta = client.get("/api/catalog/meta").json()
-    assert {item["key"] for item in meta["chains"]} == {"auto", "laydown", "blueprint"}
+    assert {item["key"] for item in meta["formats"]} == {"single", "blueprint"}
+    assert set(meta["modes"]) == {"laydown", "tactic"}
+    assert "pure" not in meta["modes"]
+    assert {item["key"] for item in meta["statuses"]} >= {
+        "passed",
+        "degraded",
+        "unsupported",
+        "failed",
+        "approximated",
+    }
     assert meta["counts"]["roles"] > 0
     assert "fighter" in meta["icon_categories"]
     assert meta["side_colors"]["red"] == "#ef4444"
@@ -223,7 +232,26 @@ def test_generate_rejects_bad_payload(client: TestClient):
     assert (
         client.post(
             "/api/scenarios/generate",
-            json={"requirement": "红方一架战斗机", "chain": "asset"},
+            json={"requirement": "红方一架战斗机", "mode": "pure"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/scenarios/generate",
+            json={"requirement": "红方一架战斗机", "chain": "auto"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/scenarios/generate",
+            json={
+                "requirement": "红方一架战斗机",
+                "mode": "laydown",
+                "format": "single",
+                "customer_override": "customer.json",
+            },
         ).status_code
         == 422
     )
@@ -242,6 +270,13 @@ def test_task_pipeline_with_fake_deploy(client: TestClient, runs_dir: Path, monk
     def fake_deploy(self, request, run_id):  # noqa: ANN001 - 替换实例方法
         run_dir = write_run(self.runs_dir, run_id, requirement=request.requirement)
         report = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        report["mode"] = request.mode
+        report["format"] = request.format
+        report["deliverable"] = True
+        report["behavior_layer"] = "none" if request.mode == "laydown" else "L1_macro"
+        (run_dir / "manifest.json").write_text(
+            json.dumps(report, ensure_ascii=False), encoding="utf-8"
+        )
         report["run_dir"] = str(run_dir)
         return report
 
@@ -249,7 +284,11 @@ def test_task_pipeline_with_fake_deploy(client: TestClient, runs_dir: Path, monk
 
     created = client.post(
         "/api/scenarios/generate",
-        json={"requirement": "红方两架战斗机巡逻，蓝方一架预警机警戒", "chain": "auto"},
+        json={
+            "requirement": "红方两架战斗机巡逻，蓝方一架预警机警戒",
+            "mode": "laydown",
+            "format": "single",
+        },
     ).json()
     assert created["stage"] == "queued"
     task_id = created["task_id"]
@@ -260,9 +299,16 @@ def test_task_pipeline_with_fake_deploy(client: TestClient, runs_dir: Path, monk
         if snapshot["finished"]:
             break
     assert snapshot["stage"] == "done", snapshot
+    assert snapshot["format"] == "single"
     assert snapshot["progress"] == 100
     assert snapshot["db_saved"] is True
     assert snapshot["scenario_id"] is not None
+
+    detail = client.get(f"/api/scenarios/{snapshot['scenario_id']}").json()
+    assert detail["format"] == "single"
+    assert detail["mode"] == "laydown"
+    assert detail["deliverable"] is True
+    assert detail["behavior_layer"] == "none"
 
     czml = client.get(f"/api/scenarios/{snapshot['scenario_id']}/czml").json()
     assert any(item["id"] == "plat-red_fighter_1" for item in czml)
@@ -282,12 +328,85 @@ def test_task_pipeline_with_fake_deploy(client: TestClient, runs_dir: Path, monk
     assert "parsing" in stages
 
 
+def test_scenarios_filter_by_mode_and_format_with_legacy_compat(
+    client: TestClient, runs_dir: Path
+):
+    """新旧记录共存在库时，format/mode/status 筛选和只读投影必须同时成立。"""
+    legacy_pure = runs_dir / "legacy-pure-1"
+    (legacy_pure / "output").mkdir(parents=True)
+    (legacy_pure / "manifest.json").write_text(
+        json.dumps(
+            {
+                "run_id": "legacy-pure-1",
+                "requirement": "历史纯净记录",
+                "chain": "laydown",
+                "status": "passed",
+                "attempts": 1,
+                "mission": {"ok": True},
+                "laydown": LAYDOWN,
+                "purity": {"enabled": True, "level": "P0", "pure": True, "violations": []},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (legacy_pure / "laydown.json").write_text(json.dumps(LAYDOWN), encoding="utf-8")
+
+    bp_tactic = runs_dir / "blueprint-tactic-1"
+    (bp_tactic / "output").mkdir(parents=True)
+    (bp_tactic / "manifest.json").write_text(
+        json.dumps(
+            {
+                "run_id": "blueprint-tactic-1",
+                "requirement": "蓝图战术降级记录",
+                "chain": "blueprint",
+                "mode": "tactic",
+                "format": "blueprint",
+                "deliverable": True,
+                "behavior_layer": "degraded",
+                "status": "degraded",
+                "attempts": 1,
+                "mission": {"ok": True},
+                "laydown": LAYDOWN,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (bp_tactic / "laydown.json").write_text(json.dumps(LAYDOWN), encoding="utf-8")
+
+    synced = client.post("/api/scenarios/sync-workspace", json={"limit": 20}).json()
+    assert synced["imported"] == 4
+
+    singles = client.get("/api/scenarios", params={"format": "single"}).json()
+    assert singles["total"] == 3  # 2 个初始 laydown + 1 个历史 pure(laydown)
+    assert all(item["format"] == "single" for item in singles["items"])
+
+    blueprints = client.get("/api/scenarios", params={"format": "blueprint"}).json()
+    assert blueprints["total"] == 1
+    assert blueprints["items"][0]["run_id"] == "blueprint-tactic-1"
+    assert blueprints["items"][0]["behavior_layer"] == "degraded"
+    assert blueprints["items"][0]["deliverable"] is True
+
+    pure_rows = client.get("/api/scenarios", params={"mode": "pure"}).json()
+    assert pure_rows["total"] == 1
+    assert pure_rows["items"][0]["format"] == "single"
+    assert pure_rows["items"][0]["deliverable"] is True
+
+    degraded_rows = client.get("/api/scenarios", params={"status": "degraded"}).json()
+    assert degraded_rows["total"] == 1
+
+
 def test_run_watcher_advances_stages_once(tmp_path: Path):
     """观察线程按产物落地推进阶段，重复轮询不产生重复事件。"""
     from afsim_lg.web.task_runner import TaskState, _RunWatcher
 
     state = TaskState(
-        task_id="watch-1", requirement="x", chain="auto", mode="standard", run_id="run-1"
+        task_id="watch-1",
+        requirement="x",
+        chain="single",
+        mode="laydown",
+        run_id="run-1",
     )
     state.push("parsing", "解析")
     watcher = _RunWatcher(state, tmp_path)

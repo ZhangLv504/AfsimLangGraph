@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-Chain = Literal["auto", "laydown", "blueprint"]
-Mode = Literal["standard", "pure", "legacy"]
+Mode = Literal["laydown", "tactic"]
+OutputFormat = Literal["single", "blueprint"]
 
 
 class GenerateRequest(BaseModel):
@@ -20,11 +20,23 @@ class GenerateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     requirement: str = Field(min_length=1, max_length=4000, description="自然语言需求")
-    chain: Chain = Field(default="auto", description="生成链路")
-    mode: Mode = Field(default="standard", description="standard/pure/legacy")
-    customer_override: str | None = Field(
-        default=None, description="客户组件覆盖表（仅 blueprint 链路，相对工程根或绝对路径）"
+    mode: Mode = Field(default="laydown", description="laydown/tactic")
+    format: OutputFormat = Field(default="single", description="single/blueprint")
+    fallback_to_laydown: bool = Field(
+        default=True, description="tactic 行为失败时是否保底交付纯态势"
     )
+    customer_override: str | None = Field(
+        default=None, description="客户组件覆盖表（仅 blueprint 格式，相对工程根或绝对路径）"
+    )
+
+    @model_validator(mode="after")
+    def _validate_customer_override(self) -> "GenerateRequest":
+        if self.customer_override is not None:
+            cleaned = self.customer_override.strip()
+            self.customer_override = cleaned or None
+        if self.customer_override and self.format != "blueprint":
+            raise ValueError("customer_override 仅在 format='blueprint' 时有效")
+        return self
 
 
 class TaskCreated(BaseModel):
@@ -56,6 +68,8 @@ class TaskSnapshot(BaseModel):
     chain: str
     mode: str
     run_id: str
+    format: str = "single"
+    fallback_to_laydown: bool = True
     stage: str
     progress: int
     message: str = ""
@@ -103,8 +117,11 @@ class ScenarioSummaryOut(BaseModel):
     run_id: str
     title: str
     chain: str
+    format: str = "single"
     mode: str
     status: str
+    deliverable: bool = False
+    behavior_layer: str = "none"
     duration_sec: float
     platform_count: int
     mission_ok: bool
@@ -222,6 +239,7 @@ class CatalogMetaOut(BaseModel):
     """前端静态字典：枚举、标签、门禁与资产统计。"""
 
     chains: list[dict[str, str]]
+    formats: list[dict[str, str]] = Field(default_factory=list)
     statuses: list[dict[str, str]]
     sides: list[dict[str, str]]
     modes: dict[str, str]

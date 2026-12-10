@@ -79,11 +79,11 @@ class Scenario(Base):
     # 方案标题，默认取需求摘要
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     requirement_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    # auto/laydown/blueprint/asset
-    chain: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
-    # standard/pure/legacy
-    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="standard")
-    # running/passed/approximated/failed/unsupported
+    # single/blueprint（兼容历史 auto/laydown/asset）
+    chain: Mapped[str] = mapped_column(String(32), nullable=False, default="single")
+    # laydown/tactic（兼容历史 standard/pure/legacy）
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="laydown")
+    # running/passed/degraded/unsupported/failed（兼容历史 approximated）
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="running")
     duration_sec: Mapped[float] = mapped_column(Double, nullable=False, default=0.0)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

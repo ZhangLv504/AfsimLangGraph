@@ -88,6 +88,10 @@ def deploy_blueprint(
     run_id: str | None = None,
     customer_path: str | Path | None = None,
     root: str | Path | None = None,
+    *,
+    mode: str | None = None,
+    with_behavior: bool = False,
+    fallback_to_laydown: bool = True,
 ) -> dict:
     """按蓝图链路生成并验收一个想定。
 
@@ -96,6 +100,9 @@ def deploy_blueprint(
         run_id: 指定运行标识；不传时按时间生成（`blueprint-<时间>`）。
         customer_path: 客户组件覆盖表（JSON）；不传表示全部走预设。
         root: 客户组件文件的相对路径基准，默认工程根。
+        mode: 生成模式（`laydown` / `tactic`）；默认 None 兼容旧直接调用。
+        with_behavior: 兼容参数；当 `mode` 为 None 时控制是否附加行为层。
+        fallback_to_laydown: 战术行为失败时是否保底交付纯态势底座。
 
     Returns:
         与 `laydown.deploy` 同构的报告字典，另含 `chain` / `components` /
@@ -114,10 +121,14 @@ def deploy_blueprint(
     return deploy(
         requirement,
         run_id or new_run_id("blueprint"),
+        with_behavior=with_behavior,
         render_fn=BlueprintRenderer(overrides, meta, root_path),
         chain="blueprint",
         meta=meta,
         check_patch=lambda checks: _patch_checks(checks, overrides),
+        mode=mode,
+        output_format="blueprint",
+        fallback_to_laydown=fallback_to_laydown,
     )
 
 
