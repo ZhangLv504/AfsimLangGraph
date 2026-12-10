@@ -1,5 +1,7 @@
 """自然语言需求到部署结构的解析、清洗与语义校验。"""
 
+from typing import get_args
+import httpx
 from afsim_lg.assets.catalog import normalize as normalize_asset_text
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
@@ -9,9 +11,10 @@ from afsim_lg.laydown.roles import catalog_text
 from afsim_lg.laydown.roles import role_mentioned
 from afsim_lg.domain.rules.equipment import _upgrade_declared_roles_spec
 from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
+from afsim_lg.llm import LLMError
 from afsim_lg.ports.model import ModelGateway
 from afsim_lg.ports.model import ModelOutputError
-from afsim_lg.laydown.schema import PlatformSpec
+from afsim_lg.laydown.schema import Equipment, PlatformSpec
 from afsim_lg.domain.tactics import UnmappedBehavior
 from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT
 from afsim_lg.laydown.render import instance_names, total_instances
@@ -249,7 +252,73 @@ def _complete_digit_mention(mention: str, requirement: str | None) -> str:
         start = index + len(cleaned)
 
 
-def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
+_VALID_EQUIPMENT = frozenset(get_args(Equipment))
+_SIDE_SYNONYMS = {
+    "红方": "red",
+    "我方": "red",
+    "friendly": "red",
+    "蓝方": "blue",
+    "敌方": "blue",
+    "hostile": "blue",
+    "enemy": "blue",
+    "绿方": "green",
+    "中立": "green",
+    "neutral": "green",
+    "白方": "white",
+}
+_NUMERIC_UNIT_RE = re.compile(
+    r"^\s*([+-]?\d+(?:\.\d+)?)\s*(?:[A-Za-z\u4e00-\u9fff°/]*)\s*$"
+)
+_INT_UNIT_RE = re.compile(r"^\s*([+-]?\d+)\s*(?:[A-Za-z\u4e00-\u9fff]*)\s*$")
+
+
+def _coerce_float(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        val = float(value)
+        return val if math.isfinite(val) else None
+    if isinstance(value, str):
+        match = _NUMERIC_UNIT_RE.match(value)
+        if match:
+            val = float(match.group(1))
+            return val if math.isfinite(val) else None
+    return None
+
+
+def _coerce_int(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        return None
+    if isinstance(value, str):
+        match = _INT_UNIT_RE.match(value)
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def _spec_duration_sec(spec: RequirementSpec | None) -> float | None:
+    if spec is None:
+        return None
+    for fact in spec.timing:
+        if fact.kind == "duration":
+            val = fact.value.get("duration_sec")
+            if isinstance(val, (int, float)) and float(val) > 0:
+                return float(val)
+    return None
+
+
+def _sanitize_payload(
+    data: dict,
+    *,
+    requirement: str | None = None,
+    spec: RequirementSpec | None = None,
+) -> dict:
     """清掉模型写在火力参数上的 0，并锚定/清洗 `model_mention`。
 
     “只有雷达和干扰机、没有火力”的需求里，7B 模型偶尔会给干扰机补一个
@@ -269,6 +338,16 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
         就地清洗后的同一对象。
     """
     norm_req = normalize_asset_text(requirement) if requirement is not None else None
+    if "duration_sec" in data:
+        coerced_duration = _coerce_float(data.get("duration_sec"))
+        if coerced_duration is not None and coerced_duration > 0:
+            data["duration_sec"] = coerced_duration
+        else:
+            recovered_duration = _spec_duration_sec(spec)
+            if recovered_duration is not None:
+                data["duration_sec"] = recovered_duration
+            else:
+                data.pop("duration_sec", None)
     raw_platforms = [p for p in (data.get("platforms") or []) if isinstance(p, dict)]
     used_names = {
         p["name"].strip()
@@ -297,6 +376,23 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
             name_renames[raw_name] = candidate
             platform["name"] = candidate
     for platform in raw_platforms:
+        # 已知中英文同义阵营映射；保留任意非法值（如 bogus）让模型重试接管
+        raw_side = platform.get("side")
+        if isinstance(raw_side, str):
+            stripped_side = raw_side.strip()
+            lowered_side = stripped_side.lower()
+            if lowered_side in {"red", "blue", "green", "white"}:
+                platform["side"] = lowered_side
+            elif stripped_side in _SIDE_SYNONYMS:
+                platform["side"] = _SIDE_SYNONYMS[stripped_side]
+            elif lowered_side in _SIDE_SYNONYMS:
+                platform["side"] = _SIDE_SYNONYMS[lowered_side]
+        if "count" in platform:
+            coerced_count = _coerce_int(platform.get("count"))
+            if coerced_count is not None and 1 <= coerced_count <= MAX_PLATFORM_COUNT:
+                platform["count"] = coerced_count
+            else:
+                platform.pop("count", None)
         # asset_key 只能由归一化阶段确定性写入
         platform.pop("asset_key", None)
         # 无路径点模式下模型输出单个 position 对象，这里统一折叠成单点 route
@@ -310,6 +406,12 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
             for wp in raw_route:
                 if not isinstance(wp, dict):
                     continue
+                lat_val = _coerce_float(wp.get("lat"))
+                lon_val = _coerce_float(wp.get("lon"))
+                if lat_val is not None and isinstance(wp.get("lat"), str):
+                    wp["lat"] = lat_val
+                if lon_val is not None and isinstance(wp.get("lon"), str):
+                    wp["lon"] = lon_val
                 lat = wp.get("lat")
                 lon = wp.get("lon")
                 # 跨日界等价经度先回绕：180<|lon|≤360 归一到 [-180,180]；
@@ -333,13 +435,23 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
                     or not (-180.0 <= float(lon) <= 180.0)
                 ):
                     continue
-                spd = wp.get("speed_kts")
-                if (
-                    isinstance(spd, (int, float))
-                    and not isinstance(spd, bool)
-                    and spd < 0
-                ):
-                    wp["speed_kts"] = abs(float(spd))
+                if "alt_m" in wp:
+                    alt_val = _coerce_float(wp.get("alt_m"))
+                    if alt_val is not None and -1000.0 <= alt_val <= 40000.0:
+                        wp["alt_m"] = alt_val
+                    else:
+                        wp.pop("alt_m", None)
+                if "speed_kts" in wp:
+                    spd_val = _coerce_float(wp.get("speed_kts"))
+                    if spd_val is not None:
+                        if spd_val < 0:
+                            spd_val = abs(spd_val)
+                        if spd_val <= 3000.0:
+                            wp["speed_kts"] = spd_val
+                        else:
+                            wp.pop("speed_kts", None)
+                    else:
+                        wp.pop("speed_kts", None)
                 cleaned_route.append(wp)
             platform["route"] = cleaned_route
         relative = platform.get("relative")
@@ -371,14 +483,20 @@ def _sanitize_payload(data: dict, *, requirement: str | None = None) -> dict:
             for item in equipment:
                 if not isinstance(item, str):
                     continue
-                mapped = "radar" if item.strip().lower() == "sar" else item.strip()
-                if mapped and mapped not in normalized_eq:
+                mapped = "radar" if item.strip().lower() == "sar" else item.strip().lower()
+                if mapped in _VALID_EQUIPMENT and mapped not in normalized_eq:
                     normalized_eq.append(mapped)
             platform["equipment"] = normalized_eq
         for key in ("weapon_quantity", "weapon_range_km"):
-            value = platform.get(key)
+            raw_val = platform.get(key)
+            coerced_val = _coerce_float(raw_val)
+            if isinstance(raw_val, str):
+                if coerced_val is not None and coerced_val > 0:
+                    platform[key] = int(coerced_val) if key == "weapon_quantity" else coerced_val
+                else:
+                    platform.pop(key, None)
             # bool 是 int 的子类，显式排除，避免 True/False 落进来
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and value <= 0:
+            elif isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool) and raw_val <= 0:
                 platform.pop(key, None)
         mention = platform.get("model_mention")
         if mention is not None:
@@ -700,6 +818,7 @@ def parse_laydown(
     *,
     gateway: ModelGateway | None = None,
     spec: RequirementSpec,
+    allow_fallback: bool = False,
 ) -> tuple[Laydown, str]:
     """把自然语言解析成部署态，失败或兵力残缺时最多重试三次。
 
@@ -740,7 +859,9 @@ def parse_laydown(
                 schema=request_schema,
                 temperature=0.3 if truncated_retry else 0.2,
             )
-            laydown = Laydown.model_validate(_sanitize_payload(payload, requirement=requirement))
+            laydown = Laydown.model_validate(
+                _sanitize_payload(payload, requirement=requirement, spec=spec)
+            )
             # 需求没写探测距离时清掉模型自填的值，避免把默认参数当成需求
             if not RADAR_RANGE_RE.search(requirement):
                 laydown.radar_range_km = None
@@ -769,6 +890,9 @@ def parse_laydown(
                 retry_feedback = problem
                 truncated_retry = False
                 continue
+        except (LLMError, httpx.HTTPError, TimeoutError, ConnectionError, OSError) as exc:
+            error = f"{type(exc).__name__}: {exc}"[:500]
+            break
         except (json.JSONDecodeError, ValueError) as exc:
             # 模型 JSON/结构与 pydantic ValidationError 都按解析失败处理
             error = str(exc)[:500]
@@ -808,6 +932,18 @@ def parse_laydown(
         if not _semantic_problem(last_laydown, requirement, spec=spec):
             build._normalize(last_laydown, spec)
             return last_laydown, ""
+    if allow_fallback:
+        from afsim_lg.laydown.fallback_synth import synthesize_laydown
+
+        synth, _ = synthesize_laydown(requirement, spec)
+        if synth is not None:
+            _complete_declared_units_spec(synth, spec)
+            _apply_declared_counts_spec(synth, spec)
+            problem = _semantic_problem(synth, requirement, spec=spec)
+            if not problem:
+                build._normalize(synth, spec)
+                return synth, ""
+            error = error or problem
     return Laydown(scenario=requirement.strip()[:100]), error
 
 

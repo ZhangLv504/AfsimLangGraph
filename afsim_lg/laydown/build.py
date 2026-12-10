@@ -6,6 +6,7 @@ import math
 import re
 from datetime import datetime
 from typing import NamedTuple
+import httpx
 from afsim_lg import SCHEMA_VERSION
 from afsim_lg.afsim.evt import find_evt
 from afsim_lg.afsim.evt import parse_air_states
@@ -271,7 +272,7 @@ from afsim_lg.domain.rules.timing import _speed_events
 from afsim_lg.domain.rules.timing import _apply_speed_events
 from afsim_lg.laydown.pipeline import DecisionLog
 from afsim_lg.laydown.pipeline import run_pipeline
-from afsim_lg.llm import chat
+from afsim_lg.llm import LLMError, chat
 from afsim_lg.ports.model import ModelGateway
 from afsim_lg.laydown.parse import LAYDOWN_SYSTEM
 from afsim_lg.laydown.parse import _sanitize_payload
@@ -285,6 +286,7 @@ from afsim_lg.laydown.normalize import _normalize
 from afsim_lg.laydown.normalize import _decisions
 from afsim_lg.laydown.normalize import _write_decisions
 from afsim_lg.laydown.count_hint import _platform_count_hint
+from afsim_lg.laydown.fallback_synth import degradations_from_laydown
 from afsim_lg.acceptance.requirement_checks import _role_count_checks
 from afsim_lg.acceptance.requirement_checks import _chain_depth
 from afsim_lg.acceptance.requirement_checks import _organization_checks
@@ -450,7 +452,7 @@ def _fail_summary(
         ]
         reason = fallback_error or "；".join(dict.fromkeys(failed_details)) or status
         return 1, reason
-    if status in {"passed", "approximated"} and fallbacks:
+    if status in {"passed", "approximated", "degraded"} and fallbacks:
         return -1, "；".join(fallbacks)
     return 0, ""
 
@@ -534,6 +536,8 @@ def _attempt(
     behavior_error: str = "",
     requirement_spec: RequirementSpec | None = None,
     spec_error: str = "",
+    *,
+    omit_behavior: bool = False,
 ) -> dict:
     """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。
 
@@ -564,7 +568,10 @@ def _attempt(
     routes = resolve_routes(laydown)
     fragment = ""
     behavior: dict = {}
-    if requirement_spec is None:
+    if omit_behavior:
+        controlled_channel = False
+        legacy_channel = False
+    elif requirement_spec is None:
         controlled_channel = has_controlled_behavior(requirement)
         legacy_channel = with_behavior and not controlled_channel
     else:
@@ -676,7 +683,7 @@ def _attempt(
         checks += legacy_requirement_checks._requirement_checks(requirement, laydown)
         checks += legacy_requirement_checks._equipment_checks(requirement, laydown)
         checks += legacy_geometry_checks._geometry_checks(requirement, laydown, routes)
-        if compiled is None:
+        if compiled is None and not omit_behavior:
             checks += legacy_sequence_checks._sequence_checks(requirement, summary, laydown)
         checks += legacy_requirement_checks._speed_event_checks(requirement, laydown)
     else:
@@ -685,7 +692,7 @@ def _attempt(
         checks += _requirement_checks(requirement_spec, laydown)
         checks += _equipment_checks(requirement_spec, laydown)
         checks += _geometry_checks(requirement_spec, laydown, routes)
-        if compiled is None:
+        if compiled is None and not omit_behavior:
             checks += _sequence_checks(requirement_spec, summary, laydown)
         checks += _speed_event_checks(requirement_spec, laydown)
     # 链接告警不阻塞引擎，但会让传感/通信静默失效，必须当成验收项
@@ -773,6 +780,8 @@ def _spec_failure_report(
     chain: str,
     meta: dict | None,
     pure: bool = False,
+    mode: str = "laydown",
+    output_format: str = "single",
 ) -> dict:
     """需求事实抽取失败时显式终止，不拿空 Spec 或原文继续部署。"""
     check = _check("需求事实抽取", False, error)
@@ -784,6 +793,12 @@ def _spec_failure_report(
         "run_id": run_id,
         "requirement": requirement,
         "chain": chain,
+        "mode": mode,
+        "format": output_format,
+        "deliverable": False,
+        "behavior_layer": "none",
+        "degradations": [],
+        "error_code": "SPEC_EXTRACTION_FAILED",
         "status": "failed",
         "fail": 1,
         "fail_reason": error,
@@ -826,6 +841,9 @@ def _pure_failure_report(
     meta: dict | None,
     violations: list[PurityViolation],
     capability: CapabilityReport,
+    *,
+    mode: str = "laydown",
+    output_format: str = "single",
 ) -> dict:
     """P0 预检失败：不调模型、不生成工程，只留纯净度证据。"""
     laydown = Laydown(scenario=requirement.strip()[:100])
@@ -843,6 +861,12 @@ def _pure_failure_report(
         "run_id": run_id,
         "requirement": requirement,
         "chain": chain,
+        "mode": mode,
+        "format": output_format,
+        "deliverable": False,
+        "behavior_layer": "none",
+        "degradations": [],
+        "error_code": "PURITY_VIOLATION",
         "status": "failed",
         "fail": 1,
         "fail_reason": check["detail"],
@@ -884,6 +908,9 @@ def deploy(
     meta: dict | None = None,
     check_patch=None,
     pure: bool = False,
+    *,
+    mode: str | None = None,
+    output_format: str | None = None,
 ) -> dict:
     """执行一次部署态生成与验收。
 
@@ -914,9 +941,71 @@ def deploy(
         raise ValueError(f"未知 AFSIM_REQUIREMENT_SPEC：{settings.requirement_spec_mode}")
     if settings.checks_mode not in {"spec", "legacy"}:
         raise ValueError(f"未知 AFSIM_CHECKS：{settings.checks_mode}")
+    if mode is not None and mode not in {"laydown", "tactic"}:
+        raise ValueError(f"未知 mode：{mode}")
+    if output_format is not None and output_format not in {"single", "blueprint"}:
+        raise ValueError(f"未知 output_format：{output_format}")
+    effective_format = output_format or ("blueprint" if chain == "blueprint" else "single")
+    omit_behavior = mode == "laydown"
+    if omit_behavior:
+        with_behavior = False
+    effective_mode = mode if mode is not None else ("tactic" if with_behavior else "laydown")
     spec_summary_field: dict = {}
     behavior: dict = {}
     extra = meta if meta is not None else {}
+
+    if mode is not None and not requirement.strip():
+        empty_laydown = Laydown(scenario="")
+        empty_cap = CapabilityReport()
+        (run_dir / "capabilities.json").write_text(
+            json.dumps(empty_cap.as_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        (run_dir / "laydown.json").write_text(
+            empty_laydown.model_dump_json(indent=1), encoding="utf-8"
+        )
+        _write_decisions(run_dir, empty_laydown)
+        empty_check = _check("输入校验", False, "输入想定文本为空")
+        report = {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id,
+            "requirement": requirement,
+            "chain": chain,
+            "mode": effective_mode,
+            "format": effective_format,
+            "deliverable": False,
+            "behavior_layer": "none",
+            "degradations": [],
+            "error_code": "EMPTY_INPUT",
+            "status": "failed",
+            "fail": 1,
+            "fail_reason": "输入想定文本为空，无法提取部署实体",
+            "default_fallbacks": [],
+            "parse_error": "",
+            "laydown": empty_laydown.model_dump(),
+            "laydown_summary": _laydown_summary(empty_laydown),
+            "decisions": _decisions(empty_laydown),
+            "behavior": behavior,
+            "contract": {},
+            "mission": {"ok": False, "errors": ["输入想定文本为空"]},
+            "checks": annotate_checks([empty_check]),
+            "issues": [
+                issue.as_dict()
+                for issue in issues_from_attempt(
+                    {"checks": [empty_check], "mission": {"ok": False, "errors": []}}
+                )
+            ],
+            "evidence": {},
+            "repairs": [],
+            "attempts": 0,
+            "capabilities": empty_cap.as_dict(),
+            "run_dir": str(run_dir),
+            **extra,
+        }
+        (run_dir / "manifest.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return report
 
     capability_spec = RequirementSpec(
         raw=requirement,
@@ -949,7 +1038,13 @@ def deploy(
             "run_id": run_id,
             "requirement": requirement,
             "chain": chain,
-            "status": "failed",
+            "mode": effective_mode,
+            "format": effective_format,
+            "deliverable": False,
+            "behavior_layer": "none",
+            "degradations": [],
+            "error_code": "CAPABILITY_HARD_UNSUPPORTED",
+            "status": "unsupported" if mode is not None else "failed",
             "fail": 1,
             "fail_reason": f"能力边界不支持：{detail}",
             "default_fallbacks": [],
@@ -995,6 +1090,8 @@ def deploy(
             chain=chain,
             meta=meta,
             pure=pure,
+            mode=effective_mode,
+            output_format=effective_format,
         )
     if spec_error:
         return _spec_failure_report(
@@ -1005,6 +1102,8 @@ def deploy(
             chain=chain,
             meta=meta,
             pure=pure,
+            mode=effective_mode,
+            output_format=effective_format,
         )
 
     capability = scan(requirement_spec)
@@ -1026,6 +1125,8 @@ def deploy(
             meta,
             purity_violations,
             capability,
+            mode=effective_mode,
+            output_format=effective_format,
         )
     if pure:
         # P0 零行为：即使预检漏掉，也不允许自由片段或受控行为进入生成。
@@ -1054,6 +1155,23 @@ def deploy(
                 pass
 
     laydown, parse_error = parse_laydown(requirement, spec=requirement_spec)
+    if (
+        mode == "laydown"
+        and parse_error
+        and not laydown.platforms
+        and not soft_unsupported
+    ):
+        from afsim_lg.domain.rules.geometry import _complete_declared_units_spec
+        from afsim_lg.domain.rules.quantities import _apply_declared_counts_spec
+        from afsim_lg.laydown.fallback_synth import synthesize_laydown
+
+        synth, _ = synthesize_laydown(requirement, requirement_spec)
+        if synth is not None:
+            _complete_declared_units_spec(synth, requirement_spec)
+            _apply_declared_counts_spec(synth, requirement_spec)
+            if not _semantic_problem(synth, requirement, spec=requirement_spec):
+                _normalize(synth, requirement_spec)
+                laydown, parse_error = synth, ""
     (run_dir / "laydown.json").write_text(
         laydown.model_dump_json(indent=1), encoding="utf-8"
     )
@@ -1075,6 +1193,12 @@ def deploy(
             "run_id": run_id,
             "requirement": requirement,
             "chain": chain,
+            "mode": effective_mode,
+            "format": effective_format,
+            "deliverable": False,
+            "behavior_layer": "none",
+            "degradations": [],
+            "error_code": "PARSE_FAILED",
             "status": "failed",
             "fail": 1,
             "fail_reason": parse_error,
@@ -1102,12 +1226,33 @@ def deploy(
         )
         return report
 
+    degradations: list[dict] = degradations_from_laydown(laydown)
+    if omit_behavior:
+        for fact in requirement_spec.controlled_tactics:
+            degradations.append(
+                {
+                    "code": "BEHAVIOR_OMITTED_IN_LAYDOWN",
+                    "stage": "mode_gate",
+                    "detail": f"纯态势模式已略过受控战术描述：{fact.alias or fact.key}",
+                    "source": "requirement_spec",
+                }
+            )
+        for fact in legacy_residual:
+            degradations.append(
+                {
+                    "code": "BEHAVIOR_OMITTED_IN_LAYDOWN",
+                    "stage": "mode_gate",
+                    "detail": f"纯态势模式已略过行为描述：{fact.text}",
+                    "source": "requirement_spec",
+                }
+            )
+
     _behavior_payload, behavior_residual, behavior_error = (
         _prepare_behaviors(requirement, laydown)
-        if not parse_error and not pure
+        if not parse_error and not pure and not omit_behavior
         else (None, None, "")
     )
-    if legacy_fallback:
+    if legacy_fallback and not omit_behavior:
         behavior_residual = ResidualAudit(
             tuple(
                 ClauseSpan(
@@ -1125,6 +1270,7 @@ def deploy(
     )
     _write_decisions(run_dir, laydown)
 
+    attempt_kwargs = {"omit_behavior": True} if omit_behavior else {}
     attempt = _attempt(
         laydown,
         requirement,
@@ -1135,8 +1281,9 @@ def deploy(
         behavior_error,
         requirement_spec,
         spec_error,
+        **attempt_kwargs,
     )
-    if legacy_fallback:
+    if legacy_fallback and not omit_behavior:
         attempt["behavior"]["resolution"] = "approximated"
         attempt["behavior"]["unmapped"] = [
             clause.as_dict() for clause in behavior_residual.unmapped
@@ -1161,9 +1308,16 @@ def deploy(
             )
             break
         brief = _failure_brief(attempt)
-        fixed, repair_error, patch = _repair_laydown(
-            requirement, laydown, brief, issues=issues, spec=requirement_spec
-        )
+        try:
+            fixed, repair_error, patch = _repair_laydown(
+                requirement, laydown, brief, issues=issues, spec=requirement_spec
+            )
+        except (LLMError, httpx.HTTPError, TimeoutError, ConnectionError, OSError) as exc:
+            fixed, repair_error, patch = (
+                None,
+                f"修复模型不可用：{type(exc).__name__}: {exc}",
+                [],
+            )
         if fixed is None:
             repairs.append(
                 {
@@ -1182,7 +1336,7 @@ def deploy(
             attempt["files"]["main.txt"], encoding="utf-8"
         )
         laydown = fixed
-        if not pure:
+        if not pure and not omit_behavior:
             _behavior_payload, behavior_residual, behavior_error = _prepare_behaviors(
                 requirement, laydown
             )
@@ -1213,8 +1367,9 @@ def deploy(
             behavior_error,
             requirement_spec,
             spec_error,
+            **attempt_kwargs,
         )
-        if legacy_fallback:
+        if legacy_fallback and not omit_behavior:
             attempt["behavior"]["resolution"] = "approximated"
             attempt["behavior"]["unmapped"] = [
                 clause.as_dict() for clause in behavior_residual.unmapped
@@ -1255,11 +1410,52 @@ def deploy(
     else:
         purity_fields = {}
 
+    for item in capability.approximated:
+        degradations.append(
+            {
+                "code": "CAPABILITY_APPROXIMATED",
+                "stage": "capability",
+                "detail": f"{item.text}（{item.reason}）",
+                "source": "capability",
+            }
+        )
+    for reason in fallbacks:
+        degradations.append(
+            {
+                "code": "DEFAULT_FALLBACK",
+                "stage": "normalize",
+                "detail": reason,
+                "source": "laydown",
+            }
+        )
+
+    mission_ok = bool(attempt["mission"].get("ok"))
     passed = not parse_error and attempt["passed"]
+    deliverable = bool(passed and not soft_unsupported and mission_ok)
+    behavior_mode = (
+        attempt["behavior"].get("mode")
+        if isinstance(attempt.get("behavior"), dict)
+        else ""
+    )
+    behavior_layer = (
+        "L1_macro"
+        if behavior_mode == "controlled"
+        else ("L3_free" if behavior_mode == "legacy" else "none")
+    )
+    final_mode = (
+        mode if mode is not None else ("tactic" if behavior_layer != "none" else "laydown")
+    )
     if soft_unsupported:
         # 软拦的工程照常产出，但结论必须如实记 unsupported；这是唯一一个
         # status 与 mission 可以不一致的状态：mission 跑通只说明语法成立
         status = "unsupported"
+    elif mode is not None:
+        if deliverable and (degradations or capability.approximated):
+            status = "degraded"
+        elif deliverable:
+            status = "passed"
+        else:
+            status = "failed"
     elif passed and capability.approximated and not pure:
         # 标准模式下全部验收通过但存在能力近似：一等状态记为 approximated，
         # 既不掩盖近似披露，也不与真正仿真/验收失败的 failed 混为一谈
@@ -1277,6 +1473,11 @@ def deploy(
         "run_id": run_id,
         "requirement": requirement,
         "chain": chain,
+        "mode": final_mode,
+        "format": effective_format,
+        "deliverable": deliverable,
+        "behavior_layer": behavior_layer,
+        "degradations": degradations,
         "status": status,
         "fail": fail_code,
         "fail_reason": fail_reason,
