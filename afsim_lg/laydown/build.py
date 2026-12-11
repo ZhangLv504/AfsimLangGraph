@@ -669,7 +669,10 @@ def _attempt(
     # 卫星与空中机动都依赖周期性遥测；evt 本身没有连续轨迹事件
     evidence["orbit_samples"] = parse_orbit_states(mission_output)
     evidence["air_samples"] = parse_air_states(mission_output)
-    if compiled is not None and not compiled.errors and not compiler_errors:
+    # override_fragment（修复轮）跳过了编译，但 laydown.behaviors 里的 IR 仍在：
+    # 必须照常跑定向验收，否则 L1/L2 修复轮只凭“能加载”就通过、绕过因果检查。
+    # compiler_errors 已含 compiled.errors（见上方汇总），故只需判其为空。
+    if not compiler_errors and (compiled is not None or laydown.behaviors):
         checks += evaluate_behaviors(
             laydown,
             summary,
@@ -693,7 +696,7 @@ def _attempt(
     checks += _requirement_checks(requirement_spec, laydown)
     checks += _equipment_checks(requirement_spec, laydown)
     checks += _geometry_checks(requirement_spec, laydown, routes)
-    if compiled is None and not omit_behavior:
+    if compiled is None and not laydown.behaviors and not omit_behavior:
         checks += _sequence_checks(requirement_spec, summary, laydown)
     checks += _speed_event_checks(requirement_spec, laydown)
     # 链接告警不阻塞引擎，但会让传感/通信静默失效，必须当成验收项
@@ -729,7 +732,7 @@ def _attempt(
                 "编辑平台：" + "、".join(behavior.get("edited_platforms", [])),
             )
         )
-        if compiled is None:
+        if compiled is None and not laydown.behaviors:
             checks += _behavior_checks(
                 fragment, files["main.txt"], evidence, requirement_spec
             )
@@ -1241,8 +1244,11 @@ def deploy(
             )
         elif failure_source == "behavior":
             current_fragment = attempt["files"].get("behavior.txt", "")
+            # 保留 behaviors IR：override_fragment 只替换文本、不触发重编译，
+            # 但渲染侧靠 IR 发射协同类全局定义（COOP_COMM/COOP_MISSILE）、武器置换、
+            # 雷达关断与事件开关。清掉 IR 会让修复片段引用未定义的 COOP_COMM，
+            # 每轮修复都以同样的 mission FATAL 收场（#186 实测）。
             repair_base = laydown.model_copy(deep=True)
-            repair_base.behaviors = []
             repair_base.unmapped_behaviors = []
             for round_no in range(1, BEHAVIOR_REPAIR_BUDGET + 1):
                 if attempt["passed"]:
@@ -1262,11 +1268,23 @@ def deploy(
                         }
                     )
                     break
+                if fixed_frag.strip() == current_fragment.strip():
+                    # 修复模型原样返回旧片段时再跑一轮只会得到同样结果
+                    repairs.append(
+                        {
+                            "attempt": round_no,
+                            "scope": "behavior",
+                            "reason": brief,
+                            "status": "skipped",
+                            "error": "修复模型返回与上一轮完全相同的行为片段，不再重复运行",
+                        }
+                    )
+                    break
                 (run_dir / f"behavior.attempt{round_no}.txt").write_text(
                     current_fragment, encoding="utf-8"
                 )
                 current_fragment = fixed_frag
-                # 专属修复不动底座，基于 repair_base（保留前置槽位且无旧 IR）重新渲染干净 main.txt 并合入修复片段
+                # 专属修复不动底座，基于 repair_base（保留前置槽位与 behaviors IR）重新渲染干净 main.txt 并合入修复片段
                 laydown = repair_base.model_copy(deep=True)
                 attempt = _attempt(
                     laydown,

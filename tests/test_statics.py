@@ -124,3 +124,33 @@ def test_component_reference_with_definition_across_files():
         "setup.txt": "weapon AAM_IR WSF_EXPLICIT_WEAPON\nend_weapon\n",
     }
     assert check_component_types(files) == []
+
+
+def test_component_add_mount_reference_without_definition():
+    """edit 块里的 `add comm` 挂载同样要查类型定义（行为片段的标准写法）。"""
+    files = {
+        "main.txt": (
+            "edit platform red_awacs\n"
+            "   add comm coop_wpn COOP_COMM\n"
+            "   end_comm\n"
+            "end_platform\n"
+        )
+    }
+    errors = check_component_types(files)
+    assert errors == ["Could not find comm type COOP_COMM @ 'main.txt', line 2"]
+
+
+def test_component_add_mount_reference_with_definition():
+    """add 挂载引用的类型有顶格定义时不报错。"""
+    files = {
+        "main.txt": (
+            "comm COOP_COMM WSF_COMM_TRANSCEIVER\nend_comm\n"
+            "edit platform red_awacs\n"
+            "   add comm coop_wpn COOP_COMM\n"
+            "   end_comm\n"
+            "   add processor tactic_x WSF_SCRIPT_PROCESSOR\n"
+            "   end_processor\n"
+            "end_platform\n"
+        )
+    }
+    assert check_component_types(files) == []

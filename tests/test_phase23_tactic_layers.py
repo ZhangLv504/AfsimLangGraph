@@ -755,6 +755,96 @@ def test_tactic_repair_behavior_succeeds_without_mutating_base(monkeypatch, tmp_
     assert (tmp_path / "runs" / "tactic-beh-repair" / "behavior.attempt1.txt").is_file()
 
 
+def test_cooperative_repair_attempt_keeps_globals_and_directed_acceptance_186(
+    monkeypatch, tmp_path: Path
+):
+    """#186：行为修复轮曾清掉 behaviors IR，渲染不再发射 COOP_COMM 定义，
+    修复片段必然以 Could not find comm COOP_COMM 的 FATAL 收场；
+    且 override 路径跳过定向验收会让修复轮绕过因果检查。"""
+    from afsim_lg.domain.requirement import RequirementSpec
+
+    laydown = Laydown(
+        scenario="A射B导修复轮",
+        duration_sec=90,
+        platforms=[
+            PlatformSpec(
+                name="shooter",
+                side="blue",
+                equipment=["radar", "comm", "aam"],
+                route=[
+                    Waypoint(lat=30.0, lon=120.0, alt_m=8000, speed_kts=300),
+                    Waypoint(lat=30.0, lon=120.2, alt_m=8000, speed_kts=300),
+                ],
+            ),
+            PlatformSpec(
+                name="tracker",
+                side="blue",
+                equipment=["radar", "comm"],
+                route=[
+                    Waypoint(lat=30.0, lon=120.05, alt_m=8000, speed_kts=300),
+                    Waypoint(lat=30.0, lon=120.25, alt_m=8000, speed_kts=300),
+                ],
+            ),
+            PlatformSpec(
+                name="target",
+                side="red",
+                route=[
+                    Waypoint(lat=30.05, lon=120.1, alt_m=8000, speed_kts=300),
+                    Waypoint(lat=30.05, lon=120.3, alt_m=8000, speed_kts=300),
+                ],
+            ),
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="blue_coop",
+                source_quote="蓝方A射B导",
+                actor=Selector(kind="group", platform_name="shooter"),
+                trigger=TriggerSpec(
+                    type="on_in_range",
+                    observer=Selector(kind="group", platform_name="tracker"),
+                    target=Selector(kind="nearest_hostile", side="red"),
+                ),
+                macro_key="cooperative_engagement",
+                resolution="exact",
+            )
+        ],
+    )
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    assert "COOP_COMM" in compiled.fragment
+
+    def _run_ok(workdir, input_file="main.txt", timeout_sec=600):
+        out = Path(workdir) / "output"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "events.evt").write_text("ok\n", encoding="utf-8")
+        return MissionResult(
+            ok=True,
+            exit_code=0,
+            workdir=Path(workdir),
+            input_file=input_file,
+            elapsed_sec=0.05,
+            sim_end_sec=90.0,
+        )
+
+    monkeypatch.setattr(build, "run_mission", _run_ok)
+    # 修复轮的真实调用形态：behaviors IR 保留在 laydown 上，文本走 override_fragment
+    attempt = build._attempt(
+        laydown,
+        "蓝方A射B导",
+        tmp_path / "run",
+        True,
+        requirement_spec=RequirementSpec(raw="蓝方A射B导"),
+        override_fragment=compiled.fragment,
+        behavior_layer_hint="L1_macro",
+    )
+    main_text = attempt["files"]["main.txt"]
+    assert "comm COOP_COMM WSF_COMM_TRANSCEIVER" in main_text
+    assert "weapon COOP_AAM WSF_EXPLICIT_WEAPON" in main_text
+    assert attempt["mission"]["errors"] == []
+    # evt 为空也必须产出定向检查项，修复轮不得绕过因果验收只凭“能加载”通过
+    assert any(check["name"] == "行为协同" for check in attempt["checks"])
+
+
 @pytest.mark.parametrize("output_format", ["single", "blueprint"])
 def test_tactic_lazy_fallback_reassembles_clean_base_and_strict_mode(
     monkeypatch, tmp_path: Path, output_format: str

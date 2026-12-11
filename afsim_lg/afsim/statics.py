@@ -51,8 +51,9 @@ EDIT_REVERSED_RE = re.compile(
     r"^platform\s+([A-Za-z_][A-Za-z0-9_]*)\s+edit\s*$", re.I
 )
 # 组件行：`命令 <名字>` 是定义，`命令 <名字> <类型>` 中类型为 WSF_ 时也是定义
+# `add <命令> ...` 是 edit platform 块内的挂载写法（行为片段的标准形态），同样要查引用
 COMPONENT_HEAD_RE = re.compile(
-    r"^(sensor|weapon|processor|comm)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    r"^(?:add\s+)?(sensor|weapon|processor|comm)\s+([A-Za-z_][A-Za-z0-9_]*)"
     r"(?:\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$",
     re.I,
 )
