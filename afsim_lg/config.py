@@ -47,7 +47,6 @@ class Settings:
     model_backend: str
     native_json_schema: bool
     requirement_spec_mode: str
-    checks_mode: str
     render_mode: str
     # --- B/S 扩展（Phase 1）---
     # 前端构建产物目录；存在 index.html 时由 FastAPI 静态托管
@@ -195,7 +194,6 @@ def get_settings() -> Settings:
         native_json_schema=os.getenv("AFSIM_NATIVE_JSON_SCHEMA", "0").lower()
         not in {"0", "false", "no"},
         requirement_spec_mode=os.getenv("AFSIM_REQUIREMENT_SPEC", "off"),
-        checks_mode=os.getenv("AFSIM_CHECKS", "spec"),
         render_mode=os.getenv("AFSIM_RENDER", "ir"),
         web_dist=_project_path("AFSIM_WEB_DIST", PROJECT_ROOT / "web" / "dist"),
         # 本地推理与仿真争抢 CPU/显存，默认单线程串行，必要时用环境变量放开

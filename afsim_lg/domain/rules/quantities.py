@@ -2,18 +2,12 @@
 
 import re
 
+from afsim_lg.constants import SIDE_ALIASES, SIDE_TERMS, SIDE_WORDS
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.laydown.organization import OrgPlan, plan_organizations
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.roles import ROLES, Role, role_by_key, role_by_name
 from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT, Laydown, PlatformSpec
-
-SIDE_WORDS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
-SIDE_ALIASES = {"我方": "red", "敌方": "blue"}
-SIDE_TERMS = {
-    **{word: side for side, word in SIDE_WORDS.items()},
-    **SIDE_ALIASES,
-}
 
 
 # 量词只收“平台个数”用的那几种；枚是弹药数，混进来会把平台数算错

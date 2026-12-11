@@ -5,9 +5,6 @@ from types import SimpleNamespace
 
 from afsim_lg.acceptance.checks import _wingman_cover_checks
 from afsim_lg.acceptance.geometry_checks import _geometry_checks
-from afsim_lg.acceptance_legacy.sequence_checks import (
-    _requirement_sequence as _legacy_requirement_sequence,
-)
 from afsim_lg.afsim.evt import EvtSummary
 from afsim_lg.assets import default_catalog
 from afsim_lg.domain.requirement import extract_requirement_spec
@@ -157,13 +154,11 @@ def test_sequence_ignores_negated_jam_keyword():
     spec_neg = _spec(neg_req)
     seq_facts = [f.value["actions"] for f in spec_neg.timing if f.kind == "sequence"]
     assert seq_facts == [["radar"]]
-    assert _legacy_requirement_sequence(neg_req) == ["radar"]
 
     pos_req = "红方 2 架歼-16D 先探测目标，再实施电子干扰，随后发射反辐射导弹，仿真 300 秒。"
     spec_pos = _spec(pos_req)
     seq_pos = [f.value["actions"] for f in spec_pos.timing if f.kind == "sequence"]
     assert seq_pos == [["radar", "jam", "fire"]]
-    assert _legacy_requirement_sequence(pos_req) == ["radar", "jam", "fire"]
 
 
 def test_intercept_heading_relation_turns_sides_head_on():

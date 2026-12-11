@@ -29,16 +29,10 @@ from afsim_lg.adapters.models import get_gateway
 from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spec
 from afsim_lg.domain.requirement import write_requirement_spec
 from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
-from afsim_lg.domain.tactics import TACTIC_MACROS
-from afsim_lg.domain.tactics import UnmappedBehavior
-from afsim_lg.issues import Issue
 from afsim_lg.issues import annotate_checks
-from afsim_lg.issues import issue_prompt
 from afsim_lg.issues import issues_from_attempt
-from afsim_lg.issues import patch_context
 from afsim_lg.issues import retry_policy
 from afsim_lg.laydown.behavior import check_fragment
-from afsim_lg.laydown.behavior import EDIT_PLATFORM_RE
 from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
 from afsim_lg.laydown.behavior import merge as merge_behavior
@@ -46,166 +40,48 @@ from afsim_lg.laydown.behavior_compiler import apply_behavior_payload
 from afsim_lg.laydown.behavior_compiler import compile_behaviors
 from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
 from afsim_lg.laydown.behavior_compiler import parse_atomic_behaviors
-from afsim_lg.laydown.behavior_compiler import parse_behaviors
 from afsim_lg.laydown.capability import CapabilityReport
 from afsim_lg.laydown.capability import ClauseSpan
 from afsim_lg.laydown.capability import ResidualAudit
 from afsim_lg.laydown.capability import audit_residual
 from afsim_lg.laydown.capability import scan
-from afsim_lg.laydown.capability import split_clauses
-from afsim_lg.laydown.geo import is_land
-from afsim_lg.laydown.geo import nearest_water
-from afsim_lg.laydown.platforms import MODELS
-from afsim_lg.laydown.platforms import catalog_text as model_catalog_text
-from afsim_lg.laydown.platforms import model_by_key
-from afsim_lg.laydown.platforms import model_by_name
-from afsim_lg.laydown.platforms import model_mentioned
-from afsim_lg.laydown.render import DEFAULT_ARM_RANGE_KM
-from afsim_lg.laydown.render import DEFAULT_ATGM_RANGE_KM
-from afsim_lg.laydown.render import DEFAULT_GUN_RANGE_KM
-from afsim_lg.laydown.render import DEFAULT_MORTAR_RANGE_KM
-from afsim_lg.laydown.render import DEFAULT_SPAA_RANGE_KM
-from afsim_lg.laydown.render import DEFAULT_TBM_RANGE_KM
-from afsim_lg.laydown.render import DEFAULT_RADAR_RANGE_NM
-from afsim_lg.laydown.render import DEFAULT_WEAPON_RANGE_KM
-from afsim_lg.laydown.render import ARTILLERY_TABLES
-from afsim_lg.laydown.render import MORTAR_TABLES
-from afsim_lg.laydown.render import ROCKET_TABLES
-from afsim_lg.laydown.render import artillery_table
-from afsim_lg.laydown.render import command_chain_target
-from afsim_lg.laydown.render import mortar_table
-from afsim_lg.laydown.render import rocket_table
-from afsim_lg.laydown.render import EARTH_RADIUS_KM
-from afsim_lg.laydown.render import destination
-from afsim_lg.laydown.render import geocentric_radius_km
-from afsim_lg.laydown.render import instance_names
-from afsim_lg.laydown.render import instances_per_wave
 from afsim_lg.laydown.render import render
 from afsim_lg.laydown.render import resolve_routes
-from afsim_lg.laydown.render import total_instances
-from afsim_lg.laydown.render import type_name
-from afsim_lg.laydown.render import wave_gaps
-from afsim_lg.laydown.organization import OrgPlan
-from afsim_lg.laydown.organization import plan_organizations
-from afsim_lg.laydown.roles import REQUIRED_ROLE_WORDS
-from afsim_lg.laydown.roles import ROLES
-from afsim_lg.laydown.roles import Role
-from afsim_lg.laydown.roles import catalog_text
-from afsim_lg.laydown.roles import role_by_key
-from afsim_lg.laydown.roles import role_by_name
-from afsim_lg.laydown.roles import role_mentioned
-from afsim_lg.laydown.schema import DEFAULT_ORBIT_ALT_KM
-from afsim_lg.laydown.schema import DEFAULT_ORBIT_INCL_DEG
-from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT
 from afsim_lg.laydown.schema import Laydown
-from afsim_lg.laydown.schema import PlatformSpec
-from afsim_lg.laydown.schema import RelativePlacement
-from afsim_lg.laydown.schema import Waypoint
-from afsim_lg.domain.rules.quantities import SIDE_WORDS
-from afsim_lg.domain.rules.quantities import COUNT_RE
-from afsim_lg.domain.rules.quantities import COUNT_EXCLUDES
-from afsim_lg.domain.rules.quantities import CN_NUMBERS
-from afsim_lg.domain.rules.quantities import PLATFORM_CLASSIFIERS
-from afsim_lg.domain.rules.quantities import ROLE_COUNT_EXCLUDES
-from afsim_lg.domain.rules.quantities import _ROLE_COUNT_PATTERNS
 from afsim_lg.domain.rules.quantities import _side_before
 from afsim_lg.domain.rules.quantities import _declared_role_counts
-from afsim_lg.domain.rules.quantities import _allocate_declared
 from afsim_lg.domain.rules.quantities import _apply_declared_counts
 from afsim_lg.domain.rules.quantities import _apply_declared_sides
 from afsim_lg.domain.rules.quantities import _apply_commander_hint
-from afsim_lg.domain.rules.quantities import MISSILE_QTY_RE
-from afsim_lg.domain.rules.quantities import WEAPON_RANGE_RE
-from afsim_lg.domain.rules.quantities import _model_alias_pattern
-from afsim_lg.domain.rules.quantities import _MODEL_COUNT_PATTERNS
 from afsim_lg.domain.rules.quantities import _declared_units
-from afsim_lg.domain.rules.quantities import _role_of_platform
-from afsim_lg.domain.rules.quantities import _missile_quantity
 from afsim_lg.domain.rules.quantities import _side_quantities
-from afsim_lg.domain.rules.quantities import _weapon_range
-from afsim_lg.domain.rules.geometry import DISTANCE_RE
-from afsim_lg.domain.rules.geometry import SEPARATION_HINTS
-from afsim_lg.domain.rules.geometry import RANGE_VERBS
-from afsim_lg.domain.rules.geometry import RANGE_PHRASES
-from afsim_lg.domain.rules.geometry import DIRECTIONS
-from afsim_lg.domain.rules.geometry import HEADING_WORDS
-from afsim_lg.domain.rules.geometry import HEADING_PHRASE_RE
-from afsim_lg.domain.rules.geometry import HEADING_DEGREE_RE
-from afsim_lg.domain.rules.geometry import _heading_target
-from afsim_lg.domain.rules.geometry import FORMATION_RE
 from afsim_lg.domain.rules.geometry import _separation_targets
-from afsim_lg.domain.rules.geometry import DEFAULT_SEPARATION_KM
 from afsim_lg.domain.rules.geometry import _separate_coincident
-from afsim_lg.domain.rules.geometry import DECLARED_POINT_RE
 from afsim_lg.domain.rules.geometry import _normalize_anchors
 from afsim_lg.domain.rules.geometry import _order_by_anchors
-from afsim_lg.domain.rules.geometry import _add_declared_platform
 from afsim_lg.domain.rules.geometry import _complete_declared_units
-from afsim_lg.domain.rules.geometry import _last_role_in
 from afsim_lg.domain.rules.geometry import _apply_declared_positions
-from afsim_lg.domain.rules.geometry import MIN_ENGAGEMENT_GAP_KM
 from afsim_lg.domain.rules.geometry import _avoid_formation_overlap
 from afsim_lg.domain.rules.geometry import _apply_requirement_geometry
-from afsim_lg.domain.rules.geometry import PATROL_WORDS
-from afsim_lg.domain.rules.geometry import PATROL_LEG_MIN_KM
-from afsim_lg.domain.rules.geometry import PATROL_LEG_MAX_KM
-from afsim_lg.domain.rules.geometry import TURN_ABS_RE
-from afsim_lg.domain.rules.geometry import TURN_REL_RE
-from afsim_lg.domain.rules.geometry import UTURN_WORDS
-from afsim_lg.domain.rules.geometry import DETOUR_WORDS
-from afsim_lg.domain.rules.geometry import DEFAULT_DETOUR_KM
-from afsim_lg.domain.rules.geometry import COMPASS
-from afsim_lg.domain.rules.geometry import _current_heading
 from afsim_lg.domain.rules.geometry import _apply_turns
 from afsim_lg.domain.rules.geometry import _apply_patrol
 from afsim_lg.domain.rules.geometry import _apply_detour
 from afsim_lg.domain.rules.geometry import NAVAL_ROLES
-from afsim_lg.domain.rules.geometry import _smooth_route
-from afsim_lg.domain.rules.geometry import _land_runs
-from afsim_lg.domain.rules.geometry import _nudge_pass
 from afsim_lg.domain.rules.geometry import _nudge_route_off_land
 from afsim_lg.domain.rules.geometry import _shift_scenario_to_water
-from afsim_lg.domain.rules.geometry import ENGAGEMENT_RANGE_RATIO
-from afsim_lg.domain.rules.geometry import EXPLICIT_HEADING_RE
 from afsim_lg.domain.rules.geometry import _apply_engagement_geometry
-from afsim_lg.domain.rules.geometry import RELATIVE_WORDS
-from afsim_lg.domain.rules.geometry import CLAUSE_SPLIT_RE
-from afsim_lg.domain.rules.geometry import _clause_spans
-from afsim_lg.domain.rules.geometry import _clause_authorizes_relative
-from afsim_lg.domain.rules.geometry import _relative_grants
-from afsim_lg.domain.rules.geometry import _relative_granted
 from afsim_lg.domain.rules.geometry import _apply_formation_spacing
 from afsim_lg.domain.rules.geometry import _point_distance
 from afsim_lg.domain.rules.geometry import _point_bearing
-from afsim_lg.domain.rules.geometry import _angle_diff
 from afsim_lg.domain.rules.geometry import _instance_points
-from afsim_lg.domain.rules.geometry import _cross_pairs
-from afsim_lg.domain.rules.geometry import _formation_target
 from afsim_lg.domain.rules.geometry import _prune_heading
 from afsim_lg.domain.rules.geometry import _apply_explicit_heading
 from afsim_lg.domain.rules.geometry import _normalize_headings
-from afsim_lg.domain.rules.geometry import ORDINAL_WORDS
-from afsim_lg.domain.rules.geometry import ORDINAL_BEARING
-from afsim_lg.domain.rules.geometry import _ordered_entities
 from afsim_lg.domain.rules.geometry import _apply_ordinal_relative
-from afsim_lg.domain.rules.geometry import _platform_heading
-from afsim_lg.domain.rules.geometry import _fill_missing_positions
 from afsim_lg.domain.rules.geometry import _break_anchor_cycles
-from afsim_lg.domain.rules.geometry import _enemy_bearing
-from afsim_lg.domain.rules.geometry import _clean_routes
-from afsim_lg.domain.rules.geometry import FIRE_WORDS
-from afsim_lg.domain.rules.geometry import HEADING_RUN_KM
-from afsim_lg.domain.rules.geometry import HEADING_RELATIONS
-from afsim_lg.domain.rules.geometry import WEAPON_ITEMS
 from afsim_lg.domain.rules.organization import _organization_plans
 from afsim_lg.domain.rules.organization import _apply_organization
-from afsim_lg.domain.rules.equipment import EQUIPMENT_WORDS
-from afsim_lg.domain.rules.equipment import RADAR_RANGE_RE
-from afsim_lg.domain.rules.equipment import DOMAIN_FORBIDDEN
-from afsim_lg.domain.rules.equipment import EQUIPMENT_TERMS
-from afsim_lg.domain.rules.equipment import FIRE_EQUIPMENT
 from afsim_lg.domain.rules.equipment import _fire_range_km
-from afsim_lg.domain.rules.equipment import GROUND_ATTACK_RE
 from afsim_lg.domain.rules.equipment import _upgrade_declared_roles
 from afsim_lg.domain.rules.equipment import _apply_models
 from afsim_lg.domain.rules.equipment import _apply_roles
@@ -215,62 +91,16 @@ from afsim_lg.domain.rules.equipment import _resolve_arm_mix
 from afsim_lg.domain.rules.equipment import _apply_fire_equipment
 from afsim_lg.domain.rules.equipment import _apply_weapon_params
 from afsim_lg.domain.rules.equipment import _apply_indirect_range
-from afsim_lg.domain.rules.equipment import NEGATION_WORDS
-from afsim_lg.domain.rules.equipment import ONLY_WORDS
-from afsim_lg.domain.rules.equipment import NEGATABLE_TERMS
-from afsim_lg.domain.rules.equipment import MISSILE_FAMILY
-from afsim_lg.domain.rules.equipment import _negatable_in
-from afsim_lg.domain.rules.equipment import _negation_rules
-from afsim_lg.domain.rules.equipment import _negated_items
 from afsim_lg.domain.rules.equipment import _apply_negations
 from afsim_lg.domain.rules.equipment import _resolve_tbm_mix
-from afsim_lg.domain.rules.orbit import SPACE_ALT_AFTER_RE
-from afsim_lg.domain.rules.orbit import SPACE_ALT_BEFORE_RE
-from afsim_lg.domain.rules.orbit import SPACE_INCL_RE
-from afsim_lg.domain.rules.orbit import SPACE_POINT_RE
-from afsim_lg.domain.rules.orbit import SPACE_POINT_CJK_RE
-from afsim_lg.domain.rules.orbit import SPACE_GEO_RE
-from afsim_lg.domain.rules.orbit import SPACE_GEO_ALT_KM
-from afsim_lg.domain.rules.orbit import SPACE_GEO_LON_RE
-from afsim_lg.domain.rules.orbit import SPACE_PERIGEE_RE
-from afsim_lg.domain.rules.orbit import SPACE_APOGEE_RE
-from afsim_lg.domain.rules.orbit import SPACE_ECC_RE
-from afsim_lg.domain.rules.orbit import SPACE_ALT_RANGE_RE
-from afsim_lg.domain.rules.orbit import SPACE_TLE_RE
-from afsim_lg.domain.rules.orbit import SPACE_BURN_RE
-from afsim_lg.domain.rules.orbit import SPACE_BURN_DV_RE
-from afsim_lg.domain.rules.orbit import SPACE_SPACING_DEG
 from afsim_lg.domain.rules.orbit import _apply_orbits
-from afsim_lg.domain.rules.timing import TIME_UNITS
-from afsim_lg.domain.rules.timing import TIME_TOKEN_RE
-from afsim_lg.domain.rules.timing import TIME_VALUE
-from afsim_lg.domain.rules.timing import WAVE_RE
-from afsim_lg.domain.rules.timing import WAVE_INTERVAL_RE
-from afsim_lg.domain.rules.timing import WAVE_INTERVALS_RE
-from afsim_lg.domain.rules.timing import PER_WAVE_RE
-from afsim_lg.domain.rules.timing import WAVE_TIME_RE
-from afsim_lg.domain.rules.timing import DURATION_RE
-from afsim_lg.domain.rules.timing import DEFAULT_WAVE_INTERVAL_SEC
-from afsim_lg.domain.rules.timing import _to_seconds
-from afsim_lg.domain.rules.timing import _duration_target
-from afsim_lg.domain.rules.timing import WavePlan
-from afsim_lg.domain.rules.timing import _wave_interval_list
-from afsim_lg.domain.rules.timing import _per_wave
-from afsim_lg.domain.rules.timing import _wave_absolute_times
 from afsim_lg.domain.rules.timing import _wave_plan
-from afsim_lg.domain.rules.timing import _pad_gaps
 from afsim_lg.domain.rules.timing import _apply_waves
-from afsim_lg.domain.rules.timing import _merge_wave_duplicates
-from afsim_lg.domain.rules.timing import SPEED_KMH_RE
 from afsim_lg.domain.rules.timing import _apply_speed
-from afsim_lg.domain.rules.timing import SPEED_EVENT_RE
 from afsim_lg.domain.rules.timing import MACH_TO_KTS
 from afsim_lg.domain.rules.timing import _speed_events
 from afsim_lg.domain.rules.timing import _apply_speed_events
-from afsim_lg.laydown.pipeline import DecisionLog
-from afsim_lg.laydown.pipeline import run_pipeline
 from afsim_lg.llm import LLMError, chat
-from afsim_lg.ports.model import ModelGateway
 from afsim_lg.laydown.parse import LAYDOWN_SYSTEM
 from afsim_lg.laydown.parse import _sanitize_payload
 from afsim_lg.laydown.parse import _drop_unrequested_relative
@@ -284,38 +114,21 @@ from afsim_lg.laydown.normalize import _decisions
 from afsim_lg.laydown.normalize import _write_decisions
 from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.laydown.fallback_synth import degradations_from_laydown
-from afsim_lg.acceptance.requirement_checks import _role_count_checks
-from afsim_lg.acceptance.requirement_checks import _chain_depth
-from afsim_lg.acceptance.requirement_checks import _organization_checks
 from afsim_lg.acceptance.requirement_checks import _requirement_checks
 from afsim_lg.acceptance.requirement_checks import _equipment_checks
 from afsim_lg.acceptance.requirement_checks import _speed_event_checks
 from afsim_lg.acceptance.geometry_checks import _geometry_checks
 from afsim_lg.acceptance.geometry_checks import _physical_checks
 from afsim_lg.acceptance.function_checks import _effect_checks
-from afsim_lg.acceptance.function_checks import JAMMER_JS_THRESHOLD_DB
 from afsim_lg.acceptance.function_checks import _indirect_checks
 from afsim_lg.acceptance.function_checks import _tbm_checks
 from afsim_lg.acceptance.function_checks import _ground_fire_checks
-from afsim_lg.acceptance.function_checks import _space_checks
 from afsim_lg.acceptance.function_checks import _function_checks
-from afsim_lg.acceptance.function_checks import CHAIN_REPORT_WORDS
-from afsim_lg.acceptance.function_checks import SENSOR_ITEMS
-from afsim_lg.acceptance.function_checks import _c2_sides
-from afsim_lg.acceptance.function_checks import _nearest_enemy_km
 from afsim_lg.acceptance.function_checks import _chain_checks
-from afsim_lg.acceptance.function_checks import _arm_only_without_emitter
 from afsim_lg.acceptance.function_checks import _seeker_checks
 from afsim_lg.acceptance.sequence_checks import _behavior_checks
-from afsim_lg.acceptance.sequence_checks import SEQUENCE_ACTIONS
-from afsim_lg.acceptance.sequence_checks import SEQUENCE_LABELS
 from afsim_lg.acceptance.sequence_checks import _requirement_sequence
-from afsim_lg.acceptance.sequence_checks import _first_event_time
-from afsim_lg.acceptance.sequence_checks import _fire_within_envelope
 from afsim_lg.acceptance.sequence_checks import _sequence_checks
-from afsim_lg.acceptance_legacy import geometry_checks as legacy_geometry_checks
-from afsim_lg.acceptance_legacy import requirement_checks as legacy_requirement_checks
-from afsim_lg.acceptance_legacy import sequence_checks as legacy_sequence_checks
 from afsim_lg.laydown.repair import BEHAVIOR_REPAIR_BUDGET
 from afsim_lg.laydown.repair import REPAIR_LAYDOWN_SYSTEM
 from afsim_lg.laydown.repair import REPAIR_PATCH_SYSTEM
@@ -875,22 +688,14 @@ def _attempt(
     checks += _chain_checks(laydown, evidence, routes, requirement)
     checks += _physical_checks(laydown, routes)
     checks += _effect_checks(requirement, laydown, evidence)
-    if get_settings().checks_mode == "legacy":
-        checks += legacy_requirement_checks._requirement_checks(requirement, laydown)
-        checks += legacy_requirement_checks._equipment_checks(requirement, laydown)
-        checks += legacy_geometry_checks._geometry_checks(requirement, laydown, routes)
-        if compiled is None and not omit_behavior:
-            checks += legacy_sequence_checks._sequence_checks(requirement, summary, laydown)
-        checks += legacy_requirement_checks._speed_event_checks(requirement, laydown)
-    else:
-        if requirement_spec is None:
-            raise ValueError("Spec 验收必须由 deploy 传入唯一 RequirementSpec")
-        checks += _requirement_checks(requirement_spec, laydown)
-        checks += _equipment_checks(requirement_spec, laydown)
-        checks += _geometry_checks(requirement_spec, laydown, routes)
-        if compiled is None and not omit_behavior:
-            checks += _sequence_checks(requirement_spec, summary, laydown)
-        checks += _speed_event_checks(requirement_spec, laydown)
+    if requirement_spec is None:
+        raise ValueError("Spec 验收必须由 deploy 传入唯一 RequirementSpec")
+    checks += _requirement_checks(requirement_spec, laydown)
+    checks += _equipment_checks(requirement_spec, laydown)
+    checks += _geometry_checks(requirement_spec, laydown, routes)
+    if compiled is None and not omit_behavior:
+        checks += _sequence_checks(requirement_spec, summary, laydown)
+    checks += _speed_event_checks(requirement_spec, laydown)
     # 链接告警不阻塞引擎，但会让传感/通信静默失效，必须当成验收项
     link_warnings = mission.get("link_warnings") or []
     checks.append(
@@ -925,14 +730,9 @@ def _attempt(
             )
         )
         if compiled is None:
-            if get_settings().checks_mode == "legacy":
-                checks += legacy_sequence_checks._behavior_checks(
-                    fragment, files["main.txt"], evidence, requirement
-                )
-            else:
-                checks += _behavior_checks(
-                    fragment, files["main.txt"], evidence, requirement_spec
-                )
+            checks += _behavior_checks(
+                fragment, files["main.txt"], evidence, requirement_spec
+            )
     elif legacy_channel:
         checks.append(
             _check("行为片段", False, behavior.get("error", "未生成行为片段"))
@@ -1068,8 +868,6 @@ def deploy(
     settings = get_settings()
     if settings.requirement_spec_mode not in {"off", "shadow"}:
         raise ValueError(f"未知 AFSIM_REQUIREMENT_SPEC：{settings.requirement_spec_mode}")
-    if settings.checks_mode not in {"spec", "legacy"}:
-        raise ValueError(f"未知 AFSIM_CHECKS：{settings.checks_mode}")
     if mode is not None and mode not in {"laydown", "tactic"}:
         raise ValueError(f"未知 mode：{mode}")
     if output_format is not None and output_format not in {"single", "blueprint"}:

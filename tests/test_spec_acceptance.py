@@ -11,7 +11,6 @@ from afsim_lg.acceptance.requirement_checks import (
     _requirement_checks,
     _speed_event_checks,
 )
-from afsim_lg.acceptance_legacy import requirement_checks as legacy_requirement_checks
 from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spec
 from afsim_lg.laydown import build
@@ -220,21 +219,9 @@ def test_negated_engagement_is_not_positive_fire_demand():
     )
 
 
-def test_legacy_requirement_checks_remain_callable():
-    requirement = "红方 2 架战斗机，蓝方 1 架预警机"
-    laydown = Laydown(
-        platforms=[
-            _platform("red_fighter", "red", "fighter", count=2),
-            _platform("blue_awacs", "blue", "awacs"),
-        ]
-    )
-    checks = legacy_requirement_checks._requirement_checks(requirement, laydown)
-    assert checks and all(check["ok"] for check in checks)
-
-
 def test_spec_error_check_has_stable_code_and_path(tmp_path, monkeypatch):
     requirement = "红方 1 架战斗机巡逻"
-    settings = replace(get_settings(), runs_dir=tmp_path, checks_mode="spec")
+    settings = replace(get_settings(), runs_dir=tmp_path)
     monkeypatch.setattr(build, "get_settings", lambda: settings)
     monkeypatch.setattr(build, "render", lambda laydown: {"main.txt": "platform red_fighter RED_AIR\nend_platform\n"})
     for name in ("check_platform_types", "check_component_types", "check_builtin_types", "check_instance_components"):

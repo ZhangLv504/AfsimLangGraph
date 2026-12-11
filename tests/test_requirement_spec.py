@@ -413,7 +413,7 @@ def test_shadow_extract_failure_explicitly_fails_without_raw_fallback(tmp_path, 
 
 def test_spec_error_result_explicitly_fails_without_parsing(tmp_path, monkeypatch):
     settings = replace(
-        get_settings(), runs_dir=tmp_path, checks_mode="legacy", requirement_spec_mode="off"
+        get_settings(), runs_dir=tmp_path, requirement_spec_mode="off"
     )
     monkeypatch.setattr(build, "get_settings", lambda: settings)
     requirement = "红方 1 架战斗机巡逻"
@@ -484,16 +484,14 @@ def test_shadow_default_off_writes_nothing(tmp_path, monkeypatch):
     assert "requirement_spec_summary" not in report
 
 
-@pytest.mark.parametrize("checks_mode", ["spec", "legacy"])
 @pytest.mark.parametrize("spec_mode", ["off", "shadow"])
 def test_r31_deploy_extracts_once_and_reuses_spec(
-    tmp_path, monkeypatch, checks_mode, spec_mode
+    tmp_path, monkeypatch, spec_mode
 ):
     requirement = "红方 1 架战斗机巡逻，仿真 60 秒"
     settings = replace(
         get_settings(),
         runs_dir=tmp_path,
-        checks_mode=checks_mode,
         requirement_spec_mode=spec_mode,
     )
     monkeypatch.setattr(build, "get_settings", lambda: settings)

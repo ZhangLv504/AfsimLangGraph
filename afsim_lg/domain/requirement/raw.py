@@ -7,6 +7,7 @@
 import re
 from typing import NamedTuple
 
+from afsim_lg.constants import SIDE_ALIASES, SIDE_TERMS, SIDE_WORDS
 from afsim_lg.domain.requirement.coords import iter_declared_points
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
 from afsim_lg.laydown.platforms import MODELS
@@ -15,15 +16,6 @@ from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 
 # ---- quantities ----
-
-SIDE_WORDS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
-
-# 口语阵营：我方=红方、敌方=蓝方；仅用于抽取匹配，保留 SIDE_WORDS 1-to-1 显示映射
-SIDE_ALIASES = {"我方": "red", "敌方": "blue"}
-SIDE_TERMS = {
-    **{word: side for side, word in SIDE_WORDS.items()},
-    **SIDE_ALIASES,
-}
 
 CN_NUMBERS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,

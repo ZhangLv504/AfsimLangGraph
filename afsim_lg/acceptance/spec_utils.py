@@ -3,6 +3,7 @@
 import math
 import re
 
+from afsim_lg.constants import SIDE_TERMS, SIDE_WORDS
 from afsim_lg.laydown.layout import iter_instance_points
 from afsim_lg.laydown.render import (
     DEFAULT_ARM_RANGE_KM,
@@ -17,13 +18,6 @@ from afsim_lg.laydown.render import (
     rocket_table,
 )
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
-
-SIDE_WORDS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
-SIDE_TERMS = {
-    **{word: side for side, word in SIDE_WORDS.items()},
-    "我方": "red",
-    "敌方": "blue",
-}
 FIRE_EQUIPMENT = (
     "aam", "sam", "gun", "artillery", "rocket", "mortar", "spaa", "atgm", "arm", "tbm"
 )

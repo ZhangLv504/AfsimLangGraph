@@ -194,10 +194,7 @@ def has_controlled_behavior(requirement: str) -> bool:
     return has_controlled_tactic(requirement)
 
 
-_SIDE_WORDS = {"红方": "red", "蓝方": "blue", "绿方": "green", "白方": "white"}
-# 口语写法：我方=红、敌方=蓝
-_SIDE_TERMS = {**_SIDE_WORDS, "我方": "red", "敌方": "blue"}
-_SIDE_NAMES = {value: key for key, value in _SIDE_WORDS.items()}
+from afsim_lg.constants import SIDE_TERMS as _SIDE_TERMS, SIDE_WORDS as _SIDE_NAMES
 _LOW_ALT_RE = re.compile(r"(超低空突防|低空突防|低空渗透|低空接近)")
 _EMCON_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达|EMCON)", re.IGNORECASE)
 _EMCON_TIME_RE = re.compile(
@@ -288,7 +285,7 @@ def _side_before(requirement: str, index: int) -> str | None:
 
 
 def _opposite_side(side: str) -> str:
-    return next(value for value in _SIDE_WORDS.values() if value != side)
+    return next(key for key in _SIDE_NAMES if key != side)
 
 
 def _target_selector(
