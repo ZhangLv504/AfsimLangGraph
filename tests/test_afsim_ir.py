@@ -14,8 +14,7 @@ from afsim_lg.afsim_ir import (
     validate_ir,
 )
 from afsim_lg.blueprint.compose import _compose_legacy, compose
-from afsim_lg.config import get_settings
-from afsim_lg.laydown.render import _render_legacy, build_ir, render
+from afsim_lg.laydown.render import build_ir, render
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 
@@ -44,7 +43,7 @@ def test_single_file_ir_serialization_matches_legacy_bytes():
     files = serialize_single(ir)
 
     assert files.ir is ir
-    assert files["main.txt"] == _render_legacy(laydown)["main.txt"]
+    assert files["main.txt"] == "\n".join(ir.main_lines)
     assert render(laydown)["main.txt"] == files["main.txt"]
     assert validate_ir(ir) == []
     assert ir.platform_types[0].components
@@ -73,19 +72,6 @@ def test_ir_nodes_are_immutable_and_components_have_stable_fingerprint():
     assert component.filename == "components/radar_test.txt"
     with pytest.raises(FrozenInstanceError):
         component.key = "CHANGED"
-
-
-def test_legacy_render_switch_bypasses_ir_serializers(monkeypatch):
-    monkeypatch.setenv("AFSIM_RENDER", "legacy")
-    get_settings.cache_clear()
-    laydown = _laydown()
-
-    assert render(laydown) == _render_legacy(laydown)
-    blueprint = compose(laydown)
-    assert blueprint.ir is None
-    assert blueprint.files == _compose_legacy(laydown).files
-    monkeypatch.undo()
-    get_settings.cache_clear()
 
 
 def test_ir_validation_rejects_missing_type_and_duplicate_names():

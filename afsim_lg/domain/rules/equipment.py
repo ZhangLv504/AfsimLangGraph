@@ -789,14 +789,6 @@ def _negation_rules(
     return rules
 
 
-def _negated_items(requirement: str) -> set[str]:
-    """整份需求里被明确否定的装备（不区分阵营），供需求侧检查跳过它们。"""
-    result: set[str] = set()
-    for _, negated, _ in _negation_rules(requirement):
-        result |= set(negated)
-    return result
-
-
 def _apply_negations(laydown: Laydown, requirement: str) -> None:
     """按需求里的“不携带 X”“只携带 X”裁剪装备。
 

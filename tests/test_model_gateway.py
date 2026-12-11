@@ -484,34 +484,6 @@ def test_ollama_gateway_native_schema_matches_single_point_and_multi_waypoint_pr
     assert isinstance(multi_laydown, Laydown) and len(multi_laydown.platforms[0].route) == 3
 
 
-def test_legacy_gateway_calls_chat_without_schema(monkeypatch):
-    calls = []
-
-    def fake_chat(system, user, **kwargs):
-        calls.append(kwargs)
-        return '{"ok": true}'
-
-    monkeypatch.setattr(models, "chat", fake_chat)
-    gateway = models.LegacyGateway(ModelProfile(native_json_schema=True))
-
-    assert gateway.structured("system", "user", schema=Laydown) == {"ok": True}
-    assert calls[0]["json_mode"] is True
-    assert "json_schema" not in calls[0]
-
-
-def test_gateway_selection_honors_legacy_switch(monkeypatch):
-    monkeypatch.setattr(
-        models,
-        "get_settings",
-        lambda: SimpleNamespace(model_backend="legacy", native_json_schema=True),
-    )
-
-    gateway = models.get_gateway()
-
-    assert isinstance(gateway, models.LegacyGateway)
-    assert gateway.profile.native_json_schema is False
-
-
 def test_default_gateway_uses_plain_json(monkeypatch):
     monkeypatch.delenv("AFSIM_MODEL", raising=False)
     monkeypatch.delenv("AFSIM_NATIVE_JSON_SCHEMA", raising=False)

@@ -10,7 +10,6 @@ from afsim_lg.afsim_ir import (
     parse_type_components,
     serialize_single,
 )
-from afsim_lg.config import render_mode
 from afsim_lg.laydown.layout import place_instance_route, reference_heading_deg
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 from afsim_lg.laydown.build_ir import *  # noqa: F401,F403
@@ -214,12 +213,6 @@ def build_ir(laydown: Laydown) -> Scenario:
     )
 
 
-def _render_legacy(laydown: Laydown) -> dict[str, str]:
-    return {"main.txt": "\n".join(build_ir(laydown).main_lines)}
-
-
 def render(laydown: Laydown) -> dict[str, str]:
-    """渲染单文件工程；默认走 IR，AFSIM_RENDER=legacy 可回退。"""
-    if render_mode() == "legacy":
-        return _render_legacy(laydown)
+    """渲染单文件工程（通过 IR 序列化输出 `main.txt`）。"""
     return serialize_single(build_ir(laydown))

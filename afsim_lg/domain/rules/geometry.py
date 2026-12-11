@@ -81,17 +81,6 @@ HEADING_PHRASE_RE = re.compile(
 HEADING_DEGREE_RE = re.compile(r"(?:朝向|航向)\s*(\d+(?:\.\d+)?)\s*度")
 
 
-def _heading_target(requirement: str) -> tuple[float, int] | None:
-    """抽出需求里的绝对朝向，返回 (角度, 匹配位置)；没有时返回 None。"""
-    degree = HEADING_DEGREE_RE.search(requirement)
-    if degree:
-        return float(degree.group(1)) % 360.0, degree.start()
-    phrase = HEADING_PHRASE_RE.search(requirement)
-    if phrase:
-        return HEADING_WORDS[phrase.group(1)], phrase.start()
-    return None
-
-
 # 编队间隔的显式写法；“间距 5 公里”
 FORMATION_RE = re.compile(r"(?:间距|间隔)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
 

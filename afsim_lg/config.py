@@ -47,7 +47,6 @@ class Settings:
     model_backend: str
     native_json_schema: bool
     requirement_spec_mode: str
-    render_mode: str
     # --- B/S 扩展（Phase 1）---
     # 前端构建产物目录；存在 index.html 时由 FastAPI 静态托管
     web_dist: Path
@@ -194,7 +193,6 @@ def get_settings() -> Settings:
         native_json_schema=os.getenv("AFSIM_NATIVE_JSON_SCHEMA", "0").lower()
         not in {"0", "false", "no"},
         requirement_spec_mode=os.getenv("AFSIM_REQUIREMENT_SPEC", "off"),
-        render_mode=os.getenv("AFSIM_RENDER", "ir"),
         web_dist=_project_path("AFSIM_WEB_DIST", PROJECT_ROOT / "web" / "dist"),
         # 本地推理与仿真争抢 CPU/显存，默认单线程串行，必要时用环境变量放开
         web_max_workers=max(1, _int_env("AFSIM_WEB_MAX_WORKERS", 1)),
@@ -203,11 +201,3 @@ def get_settings() -> Settings:
         db_name=os.getenv("AFSIM_DB_NAME", DEFAULT_DB_NAME),
         db_user=os.getenv("AFSIM_DB_USER", DEFAULT_DB_USER),
     )
-
-
-def render_mode(settings: Settings | None = None) -> str:
-    """返回渲染模式；非法值立即失败，避免静默走错链路。"""
-    value = (settings or get_settings()).render_mode.lower()
-    if value not in {"ir", "legacy"}:
-        raise ValueError(f"未知 AFSIM_RENDER：{value}")
-    return value

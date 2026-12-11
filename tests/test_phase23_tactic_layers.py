@@ -508,10 +508,8 @@ def test_l3_slot_validation_model_routing_and_repair_behavior(monkeypatch):
         seen_calls.append(kwargs)
         return "ok"
 
-    import afsim_lg.adapters.models as models_pkg
     import afsim_lg.adapters.models.ollama as ollama_pkg
 
-    monkeypatch.setattr(models_pkg, "chat", _fake_chat)
     monkeypatch.setattr(ollama_pkg, "chat", _fake_chat)
     try:
         gw_base = get_gateway()

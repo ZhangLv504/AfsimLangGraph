@@ -33,7 +33,7 @@ from afsim_lg.catalog import build as build_component
 from afsim_lg.catalog import get as get_component
 from afsim_lg.blueprint import catalog
 from afsim_lg.blueprint.customer import CustomerComponent
-from afsim_lg.config import get_settings, render_mode
+from afsim_lg.config import get_settings
 from afsim_lg.laydown.layout import place_instance_route
 from afsim_lg.laydown.platforms import model_by_key
 from afsim_lg.laydown.render import (
@@ -507,13 +507,10 @@ def compose(
     overrides: dict[str, CustomerComponent] | None = None,
     root: Path | None = None,
 ) -> Blueprint:
-    """默认通过 IR 序列化蓝图；AFSIM_RENDER=legacy 保留旧文本装配。"""
+    """通过 IR 序列化三层蓝图。"""
     if any(mission.iads is not None for mission in laydown.missions):
         raise ValueError("IADS 只支持单文件链路，蓝图链路尚未实现")
-    settings = get_settings()
     legacy = _compose_legacy(laydown, overrides, root)
-    if render_mode(settings) == "legacy":
-        return legacy
     ir = _blueprint_ir(legacy, laydown)
     files = serialize_blueprint(ir)
     return Blueprint(
