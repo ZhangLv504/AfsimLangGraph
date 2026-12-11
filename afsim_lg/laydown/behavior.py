@@ -16,9 +16,13 @@ from afsim_lg.laydown.script_api import (
     CLASS_MEMBERS,
     PLATFORM_METHODS,
 )
+from afsim_lg.laydown.build_ir.common import FIRE_ITEMS
 from afsim_lg.laydown.render import instance_names
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.ports.model import ModelGateway
+
+_SENSOR_SLOTS = ("radar", "eoir", "esm")
+_WEAPON_SLOTS = tuple(FIRE_ITEMS) + ("jammer", "artillery", "mortar", "rocket")
 
 BEHAVIOR_SYSTEM = """你在已有 AFSIM 工程上追加行为逻辑。平台和装备都已定义好，只缺交互逻辑。
 
@@ -49,6 +53,7 @@ end_platform
 硬性约束：
 - 平台名必须与清单完全一致：清单里写 `red_fighter` 就只能写 `red_fighter`，不要自行加 `_1` 之类的序号；清单里带序号的（如 `red_fighter_1`）才是可编辑实例。
 - 平台名必须是下面清单里的名字，不能新增平台，也不能编辑未列出的平台。
+- 传感器/武器/通信槽位名必须严格使用下方清单列出的名称（如 `PLATFORM.Sensor("radar")`、`PLATFORM.Weapon("aam")`、`PLATFORM.Comm("datalink")`），禁止编造未挂载的槽位名。
 - edit 块内新增组件必须写 `add processor` / `add sensor` / `add weapon` / `add comm`；
   写 `processor xxx WSF_...` 会被引擎当成引用已存在组件而报 Unknown processor。
 - 不要写 platform_type、platform 定义、event_output、end_time、include，这些已存在。
@@ -62,13 +67,13 @@ end_platform
 - 取平台：WsfPlatform p = WsfSimulation.FindPlatform("red_fighter");
 - 距离：PLATFORM.SlantRangeTo(p)（单位米）
 - 时间：TIME_NOW
-- 上报/通信：WsfComm tx = PLATFORM.Comm("comm");
+- 上报/通信：WsfComm tx = PLATFORM.Comm("datalink");
   WsfPlatform rxPlat = WsfSimulation.FindPlatform("接收平台名");
-  WsfComm rx = rxPlat.Comm("comm");
+  WsfComm rx = rxPlat.Comm("datalink");
   WsfMessage msg = WsfMessage();
   msg.SetType("REPORT");
   tx.SendMessage(msg, rx);
-  接收平台名和通信设备名必须来自下方清单，发送前确认双方都有 comm。
+  接收平台名和通信设备名必须来自下方清单，发送前确认双方都有 datalink。
   上报只在发送平台的 edit 块里调用 tx.SendMessage；不要编辑接收平台，也不要在 WsfComm 上调用 ReceiveMessage。
 禁止使用 SendData(...)、DistanceTo(...)，这些方法在 AFSIM 2.9 里不存在；
 也不要判断目标类型（IsAir / IsMissile 之类），需要区分敌我时直接比 PLATFORM.Side()。
@@ -127,36 +132,130 @@ def _platform_names(platform) -> list[str]:
     return instance_names(platform)
 
 
+def platform_slots(laydown: Laydown) -> dict[str, dict[str, set[str]]]:
+    """返回每个平台实例在 Stage A 实际挂载的传感器、武器与通信槽位名集合。"""
+    slots: dict[str, dict[str, set[str]]] = {}
+    for platform in laydown.platforms:
+        eq = set(platform.equipment)
+        sensors = {item for item in _SENSOR_SLOTS if item in eq}
+        if platform.domain == "space" and not sensors:
+            sensors.add("eoir")
+        weapons = {item for item in _WEAPON_SLOTS if item in eq}
+        comms = {"datalink"} if ("comm" in eq or platform.commander) else set()
+        for inst in _platform_names(platform):
+            slots[inst] = {
+                "sensors": set(sensors),
+                "weapons": set(weapons),
+                "comms": set(comms),
+            }
+    return slots
+
+
 def _platform_catalog(laydown: Laydown) -> str:
-    """把态势层的平台清单写成模型能直接引用的文本。"""
+    """把态势层的平台清单写成模型能直接引用的文本（含真实挂载槽位）。"""
+    slots_map = platform_slots(laydown)
     lines = []
     for platform in laydown.platforms:
         equipment = "、".join(platform.equipment) or "无装备"
-        names = " / ".join(_platform_names(platform))
+        names = _platform_names(platform)
+        sample = slots_map.get(names[0], {}) if names else {}
+        s_txt = ",".join(sorted(sample.get("sensors", set()))) or "none"
+        w_txt = ",".join(sorted(sample.get("weapons", set()))) or "none"
+        c_txt = ",".join(sorted(sample.get("comms", set()))) or "none"
         lines.append(
-            f"- {names}（{platform.side}，{platform.domain}，{equipment}）"
+            f"- {' / '.join(names)}（{platform.side}，{platform.domain}，{equipment}；"
+            f"sensors=[{s_txt}], weapons=[{w_txt}], comms=[{c_txt}]）"
         )
     return "\n".join(lines)
 
 
 def _reference_hits(requirement: str) -> str:
-    """检索行为相关的语法片段，作为写法的参考。
-
-    检索栈是可选依赖，导入失败与检索失败都按“没有参考片段”处理：
-    行为生成本身只依赖平台清单与脚本白名单，不该因为装不上向量库就不可用。
-    """
+    """检索行为相关的真实 WSF_SCRIPT_PROCESSOR 语法范例，作为 L3 写法参考。"""
+    hits: list[dict] = []
     try:
-        from afsim_lg.rag.provider import search
+        from afsim_lg.rag.provider import lexical_search, search
 
-        hits = search(requirement, k=3)
+        try:
+            hits = search(f"{requirement} WSF_SCRIPT_PROCESSOR on_update", k=3)
+        except Exception:  # noqa: BLE001 - 向量检索不可用时降级词法检索
+            hits = []
+        if not hits:
+            try:
+                hits = lexical_search("WSF_SCRIPT_PROCESSOR on_update", k=3)
+            except Exception:  # noqa: BLE001
+                hits = []
     except Exception:  # noqa: BLE001 - 检索失败不该阻断生成
         return ""
-    parts = [f"[{hit.get('path', '')}]\n{hit.get('text', '')[:800]}" for hit in hits]
+    parts = [
+        f"[{hit.get('path') or hit.get('metadata', {}).get('path', '')}]\n"
+        f"{(hit.get('text') or hit.get('document', ''))[:800]}"
+        for hit in hits[:3]
+        if (hit.get("text") or hit.get("document"))
+    ]
     return "\n\n".join(parts)
 
 
+_EDIT_BLOCK_RE = re.compile(
+    r"(?mis)^[ \t]*edit[ \t]+platform[ \t]+(\S+)[^\n]*\n(.*?)^[ \t]*end_platform[ \t]*$"
+)
+_ADD_SLOT_RE = re.compile(
+    r"(?mi)^[ \t]*add[ \t]+(sensor|weapon|comm)[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_SLOT_REF_RE = re.compile(
+    r'\bPLATFORM\.(Sensor|Weapon|Comm)\s*\(\s*"([^"]+)"\s*\)'
+)
+_FIND_PLAT_COMM_RE = re.compile(
+    r'WsfSimulation\.FindPlatform\(\s*"([^"]+)"\s*\)\s*\.Comm\(\s*"([^"]+)"\s*\)'
+)
+_FIND_PLAT_VAR_RE = re.compile(
+    r'\bWsfPlatform\s+([a-z_][A-Za-z0-9_]*)\s*=\s*WsfSimulation\.FindPlatform\(\s*"([^"]+)"\s*\)'
+)
+
+
+def _slot_problems(text: str, laydown: Laydown) -> list[str]:
+    """校验 edit 块引用的 Sensor/Weapon/Comm 槽位在对应平台上真实存在。"""
+    slots_map = platform_slots(laydown)
+    problems: list[str] = []
+    family_key = {"Sensor": "sensors", "Weapon": "weapons", "Comm": "comms"}
+    add_family_key = {"sensor": "sensors", "weapon": "weapons", "comm": "comms"}
+    for match in _EDIT_BLOCK_RE.finditer(text):
+        plat_name, body = match.group(1), match.group(2)
+        base_slots = slots_map.get(plat_name)
+        if base_slots is None:
+            continue
+        local_slots = {k: set(v) for k, v in base_slots.items()}
+        for add_m in _ADD_SLOT_RE.finditer(body):
+            local_slots[add_family_key[add_m.group(1).lower()]].add(add_m.group(2))
+        for ref_m in _SLOT_REF_RE.finditer(body):
+            kind, slot_name = ref_m.group(1), ref_m.group(2)
+            allowed = local_slots[family_key[kind]]
+            if slot_name not in allowed:
+                problems.append(
+                    f"{plat_name} 引用了未挂载的 {kind} 槽位 {slot_name!r}（可用：{','.join(sorted(allowed)) or 'none'}）"
+                )
+        plat_vars = {m.group(1): m.group(2) for m in _FIND_PLAT_VAR_RE.finditer(body)}
+        for comm_m in _FIND_PLAT_COMM_RE.finditer(body):
+            target_plat, slot_name = comm_m.group(1), comm_m.group(2)
+            target_slots = slots_map.get(target_plat)
+            if target_slots is not None and slot_name not in target_slots["comms"]:
+                problems.append(
+                    f"{target_plat} 未挂载 Comm 槽位 {slot_name!r}"
+                )
+        for var_name, target_plat in plat_vars.items():
+            target_slots = slots_map.get(target_plat)
+            if target_slots is None:
+                continue
+            for m in re.finditer(rf'\b{re.escape(var_name)}\.Comm\(\s*"([^"]+)"\s*\)', body):
+                slot_name = m.group(1)
+                if slot_name not in target_slots["comms"]:
+                    problems.append(
+                        f"{target_plat} 未挂载 Comm 槽位 {slot_name!r}"
+                    )
+    return sorted(set(problems))
+
+
 def check_fragment(text: str, laydown: Laydown) -> str:
-    """校验行为片段是否只动已知平台、且没有重写整个工程。
+    """校验行为片段是否只动已知平台、真实槽位且没有重写整个工程。
 
     Args:
         text: 模型给出的片段文本。
@@ -193,6 +292,9 @@ def check_fragment(text: str, laydown: Laydown) -> str:
             return f"片段里出现了 {block.strip()}，行为层不允许重写工程"
     if not EDIT_PLATFORM_RE.search(text):
         return "片段里没有任何 edit platform 块"
+    slot_errs = _slot_problems(text, laydown)
+    if slot_errs:
+        return "引用了不存在的设备槽位：" + "；".join(slot_errs)
     return ""
 
 
@@ -204,16 +306,16 @@ def generate_behavior(
     Args:
         requirement: 用户原始需求。
         laydown: 已确定的部署结构。
-        gateway: 可选模型网关；默认按配置选择。
+        gateway: 可选模型网关；默认按配置选择（支持 AFSIM_BEHAVIOR_LLM_MODEL）。
 
     Returns:
         片段文本与错误信息；成功时错误为空字符串。
     """
     catalog = _platform_catalog(laydown)
     references = _reference_hits(requirement)
-    model = gateway or get_gateway()
+    model = gateway or get_gateway(for_behavior=True)
     prompt = (
-        f"【可用平台】\n{catalog}\n\n"
+        f"【可用平台与真实槽位】\n{catalog}\n\n"
         f"【用户需求】\n{requirement}\n\n"
         + (f"【语法参考】\n{references}\n\n" if references else "")
         + "请只输出 edit platform 片段。"
@@ -231,7 +333,10 @@ def generate_behavior(
         text = _strip_code_fence(text)
         problem = check_fragment(text, laydown)
         if not problem:
-            return text, ""
+            builtin_errs = fragment_errors(text)
+            if not builtin_errs:
+                return text, ""
+            problem = "；".join(builtin_errs)
         error = problem
     return "", error
 
@@ -283,4 +388,5 @@ __all__ = [
     "merge",
     "describe",
     "fragment_errors",
+    "platform_slots",
 ]

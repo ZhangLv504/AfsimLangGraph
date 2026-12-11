@@ -61,6 +61,7 @@ class Settings:
     # 完整 DSN；空串表示未配置数据库（不阻塞 CLI / GUI / 离线单测）
     db_url: str = field(default="", repr=False)
     cesium_token: str = field(default="", repr=False)
+    behavior_llm_model: str = ""
 
 
 def _project_path(env_name: str, default: Path) -> Path:
@@ -178,8 +179,9 @@ def get_settings() -> Settings:
         afsim_bin=afsim_bin,
         mission_exe=afsim_bin / "mission.exe",
         ollama_host=os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434"),
-        llm_model=os.getenv("AFSIM_LLM_MODEL", "qwen2.5-coder-7b"),
+        llm_model=(llm_model := os.getenv("AFSIM_LLM_MODEL", "qwen2.5-coder-7b")),
         embed_model=os.getenv("AFSIM_EMBED_MODEL", "bge-m3"),
+        behavior_llm_model=os.getenv("AFSIM_BEHAVIOR_LLM_MODEL", "").strip() or llm_model,
         chroma_dir=_project_path("AFSIM_CHROMA_DIR", PROJECT_ROOT / "data" / "chroma"),
         corpus_collection="afsim_corpus",
         corpus_root=_project_path("AFSIM_CORPUS_ROOT", PROJECT_ROOT / "afsim-tools"),

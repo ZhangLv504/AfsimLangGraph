@@ -18,6 +18,7 @@ def chat(
     *,
     json_mode: bool = False,
     json_schema: dict | None = None,
+    model: str | None = None,
     temperature: float = 0.2,
     num_ctx: int = 8192,
     num_predict: int = 4096,
@@ -44,7 +45,7 @@ def chat(
     """
     settings = get_settings()
     payload = {
-        "model": settings.llm_model,
+        "model": model or settings.llm_model,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},

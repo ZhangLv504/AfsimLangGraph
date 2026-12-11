@@ -43,6 +43,7 @@ from afsim_lg.domain.rules.geometry import _relative_grants
 from afsim_lg.domain.rules.quantities import SIDE_TERMS, SIDE_WORDS
 from afsim_lg.domain.rules.geometry import _relative_granted
 from afsim_lg.laydown.roles import role_by_name
+from afsim_lg.laydown.roles import IADS_ROLES
 
 
 LAYDOWN_SYSTEM = """你是 AFSIM 想定的部署分析器。把用户需求解析成"初始部署态" JSON，只输出 JSON，不要解释。
@@ -1145,4 +1146,101 @@ def _semantic_problem(
             f"需求点名{labels}，但没有平台的 model 是 {keys}；"
             "点名的机型要填到对应平台的 model 字段"
         )
+    grounding = _grounding_problem(laydown, requirement, spec)
+    if grounding:
+        return grounding
     return ""
+
+
+def _platform_grounded(
+    platform: PlatformSpec,
+    requirement: str,
+    spec: RequirementSpec | None,
+    norm_requirement: str,
+) -> bool:
+    """平台的角色 / 型号 / 单位事实是否能在原文中找到依据。"""
+    role = role_by_key(platform.role) or role_by_name(platform.name)
+    if role is not None:
+        if role_mentioned(requirement, role):
+            return True
+        # 上下位角色互认：写“卫星”可落成侦察卫星，写“侦察卫星”也满足“卫星”
+        for other in ROLES:
+            related = role.key in other.covers or other.key in role.covers
+            if related and role_mentioned(requirement, other):
+                return True
+        if role.key in IADS_ROLES and (
+            (spec is not None and spec.iads) or extract_iads(requirement)
+        ):
+            return True
+    model = model_by_key(platform.model) if platform.model else None
+    if model is not None and model_mentioned(requirement, model):
+        return True
+    if platform.model_mention and norm_requirement:
+        mention = normalize_asset_text(platform.model_mention)
+        if mention and mention in norm_requirement:
+            return True
+    if spec is not None:
+        for unit in spec.units:
+            if role is not None and unit.role_key == role.key:
+                return True
+            if platform.model and unit.model_key == platform.model:
+                return True
+    return False
+
+
+def _has_scenario_facts(spec: RequirementSpec | None) -> bool:
+    if spec is None:
+        return False
+    return bool(
+        spec.units
+        or spec.positions
+        or spec.equipment
+        or spec.weapon_params
+        or spec.weapon_models
+        or spec.motion
+        or spec.orbit
+        or spec.sensing
+        or spec.tactics
+        or spec.organization
+        or spec.iads
+        or spec.formation
+    )
+
+
+def _grounding_problem(
+    laydown: Laydown,
+    requirement: str,
+    spec: RequirementSpec | None = None,
+) -> str:
+    """拦截无原文依据的凭空平台。
+
+    模型（或兜底合成）在原文没有任何部署实体时仍可能“补”出一架运输机，
+    该工程能跑通引擎却与需求毫无关系，绝不能判为可交付。要求至少一个
+    平台的角色、型号或单位事实能在原文中找到依据，或在明确军事想定事实
+    前提下与需求点名阵营一致；“红方今天天气真不错”等无事实输入仍被拦截。
+    """
+    if not laydown.platforms:
+        return ""
+    norm_requirement = normalize_asset_text(requirement) if requirement else ""
+    if any(
+        _platform_grounded(platform, requirement, spec, norm_requirement)
+        for platform in laydown.platforms
+    ):
+        return ""
+    effective_spec = spec
+    if effective_spec is None and requirement:
+        from afsim_lg.domain.requirement import extract_requirement_spec
+
+        effective_spec, _ = extract_requirement_spec(requirement)
+    mentioned_sides = {
+        side for word, side in SIDE_TERMS.items() if requirement and word in requirement
+    }
+    if mentioned_sides and _has_scenario_facts(effective_spec) and any(
+        platform.side in mentioned_sides for platform in laydown.platforms
+    ):
+        return ""
+    names = "、".join(platform.name for platform in laydown.platforms)
+    return (
+        f"原文没有可部署实体依据：{names} 的角色/型号都未在需求中点名，"
+        "不得凭空生成平台"
+    )

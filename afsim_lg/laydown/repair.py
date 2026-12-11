@@ -46,6 +46,16 @@ REPAIR_PATCH_SYSTEM = """你是 AFSIM 部署结构的补丁生成器。上一次
 # 修复轮预算：两次足够覆盖“首轮漏平台 + 修完又踩装备约束”这类连锁问题，
 # 再多会显著拉长单例耗时，而收益主要来自第一轮
 REPAIR_BUDGET = 2
+BEHAVIOR_REPAIR_BUDGET = 2
+
+REPAIR_BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为脚本修复器。
+底座 Laydown 与平台设备已经固定，绝不修改平台定义，只能修复 `behavior.txt` 中的 `edit platform <平台名>` 块。
+
+硬性要求：
+- 只输出修正后的完整 `edit platform ... end_platform` 块，不要输出解释或 markdown 围栏。
+- 平台名、Sensor/Weapon/Comm 槽位名必须严格匹配下方清单。
+- 只能使用 AFSIM 2.9 合法脚本 API（如 `PLATFORM.MasterTrackList()`、`PLATFORM.Sensor("radar")`、`PLATFORM.Weapon("aam")`、`PLATFORM.Comm("datalink")`、`WsfSimulation.FindPlatform(...)`）。
+"""
 
 
 def _event_timeline(summary) -> str:
@@ -254,3 +264,64 @@ def _repair_laydown(
         return None, f"补丁失败（{patch_error}），整份重写仍有语义问题：{problem}", []
     _normalize(fixed, spec)
     return fixed, "", []
+
+
+def _behavior_error_refs(brief: str) -> str:
+    try:
+        from afsim_lg.rag.provider import search_error_refs
+
+        keywords = [
+            token
+            for token in ("WSF_SCRIPT_PROCESSOR", "on_update", "WsfTrack", "StartJamming", "SendMessage")
+            if token.lower() in brief.lower()
+        ] or ["WSF_SCRIPT_PROCESSOR"]
+        hits = search_error_refs(keywords, k=2)
+    except Exception:  # noqa: BLE001
+        return ""
+    return "\n\n".join(
+        f"[{hit.get('metadata', {}).get('path', '')}]\n{hit.get('document', '')[:600]}"
+        for hit in hits
+        if hit.get("document")
+    )
+
+
+def repair_behavior(
+    requirement: str,
+    laydown: Laydown,
+    current_fragment: str,
+    brief: str,
+    *,
+    gateway=None,
+) -> tuple[str, str]:
+    """行为专属修复闭环：只定向重修 behavior.txt，绝不动底座 Laydown。"""
+    from afsim_lg.adapters.models import get_gateway
+    from afsim_lg.laydown.behavior import (
+        _platform_catalog,
+        _strip_code_fence,
+        check_fragment,
+        fragment_errors,
+    )
+
+    model = gateway or get_gateway(for_behavior=True)
+    catalog = _platform_catalog(laydown)
+    refs = _behavior_error_refs(brief)
+    prompt = (
+        f"【用户需求】\n{requirement}\n\n"
+        f"【可用平台与真实槽位（只读，不可更改）】\n{catalog}\n\n"
+        f"【当前 behavior.txt】\n{current_fragment or '（空）'}\n\n"
+        f"【失败诊断与报错行】\n{brief}\n\n"
+        + (f"【语法与错误参考】\n{refs}\n\n" if refs else "")
+        + "请输出修正后的 edit platform 块。"
+    )
+    try:
+        raw = model.text(REPAIR_BEHAVIOR_SYSTEM, prompt)
+    except Exception as exc:  # noqa: BLE001
+        return "", f"行为修复模型不可用：{type(exc).__name__}: {exc}"
+    fixed = _strip_code_fence(raw)
+    problem = check_fragment(fixed, laydown)
+    if problem:
+        return "", problem
+    builtin_errs = fragment_errors(fixed)
+    if builtin_errs:
+        return "", "；".join(builtin_errs)
+    return fixed, ""

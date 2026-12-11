@@ -19,6 +19,14 @@ const FORMAT_LABELS: Record<string, string> = {
   asset: '资产基线（asset）',
 }
 
+const BEHAVIOR_LAYER_LABELS: Record<string, string> = {
+  none: '无行为（none）',
+  L1_macro: 'L1 受控宏',
+  L2_atomic: 'L2 原子积木',
+  L3_free: 'L3 自由脚本',
+  degraded: '行为降级回退',
+}
+
 export const useCatalogStore = defineStore('catalog', () => {
   const meta = ref<CatalogMeta | null>(null)
   const cesium = ref<CesiumConfig | null>(null)
@@ -61,6 +69,8 @@ export const useCatalogStore = defineStore('catalog', () => {
     formatOptions.value.find((item) => item.key === fmt)?.label ??
     FORMAT_LABELS[fmt] ??
     (fmt || '—')
+  const behaviorLayerLabel = (layer: string | undefined): string =>
+    BEHAVIOR_LAYER_LABELS[layer || 'none'] ?? (layer || 'none')
 
   async function load(): Promise<void> {
     try {
@@ -94,6 +104,7 @@ export const useCatalogStore = defineStore('catalog', () => {
     statusColor,
     modeLabel,
     formatLabel,
+    behaviorLayerLabel,
     load,
   }
 })

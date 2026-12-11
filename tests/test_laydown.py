@@ -689,6 +689,9 @@ def test_deploy_legacy_fallback_is_approximated_and_records_residual(tmp_path, m
         platforms=[P(name="red_fighter", side="red", role="fighter", equipment=["aam"])]
     )
     monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (laydown, ""))
+    monkeypatch.setattr(build, "parse_atomic_behaviors", lambda *a, **kw: (None, ""))
+    monkeypatch.setattr(build, "generate_behavior", lambda *a, **kw: ("", "mocked"))
+    monkeypatch.setattr(build, "repair_behavior", lambda *a, **kw: ("", "mocked"))
 
     def fake_attempt(current, requirement, run_dir, with_behavior, *args, **kwargs):
         return {
@@ -732,6 +735,9 @@ def test_deploy_controlled_residual_is_approximated_without_legacy(tmp_path, mon
     monkeypatch.setattr(build, "get_settings", lambda: settings)
     laydown = Laydown(platforms=[P(name="red_fighter", side="red", role="fighter")])
     monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (laydown, ""))
+    monkeypatch.setattr(build, "parse_atomic_behaviors", lambda *a, **kw: (None, ""))
+    monkeypatch.setattr(build, "generate_behavior", lambda *a, **kw: ("", "mocked"))
+    monkeypatch.setattr(build, "repair_behavior", lambda *a, **kw: ("", "mocked"))
     requirement = "红方 1 架战斗机电磁静默接近，随后实施未受控机动，仿真 120 秒"
     monkeypatch.setattr(
         build,
@@ -2254,6 +2260,9 @@ def test_deploy_repair_budget_uses_two_rounds(monkeypatch):
         ]
     )
     monkeypatch.setattr(build, "parse_laydown", lambda requirement, *, spec: (laydown, ""))
+    monkeypatch.setattr(build, "parse_atomic_behaviors", lambda *a, **kw: (None, ""))
+    monkeypatch.setattr(build, "generate_behavior", lambda *a, **kw: ("", "mocked"))
+    monkeypatch.setattr(build, "repair_behavior", lambda *a, **kw: ("", "mocked"))
     monkeypatch.setattr(
         build, "_repair_laydown", lambda requirement, current, brief, issues=None, *, spec: (current, "", [])
     )

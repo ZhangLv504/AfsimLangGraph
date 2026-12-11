@@ -11,8 +11,9 @@ from afsim_lg.ports.model import ModelGateway, ModelProfile, decode_json_object
 class OllamaGateway:
     """按模型能力选择 JSON Schema 或普通 JSON 模式。"""
 
-    def __init__(self, profile: ModelProfile):
+    def __init__(self, profile: ModelProfile, *, model: str | None = None):
         self._profile = profile
+        self._model = model
 
     @property
     def profile(self) -> ModelProfile:
@@ -29,20 +30,23 @@ class OllamaGateway:
         num_predict: int = 4096,
         timeout: float = 600,
     ) -> dict[str, Any]:
-        raw = chat(
-            system,
-            user,
-            json_mode=True,
-            json_schema=(
+        kwargs: dict[str, Any] = {
+            "json_mode": True,
+            "json_schema": (
                 schema.model_input_json_schema()
                 if hasattr(schema, "model_input_json_schema")
                 else schema.model_json_schema()
-            ) if self._profile.native_json_schema else None,
-            temperature=temperature,
-            num_ctx=num_ctx,
-            num_predict=num_predict,
-            timeout=timeout,
-        )
+            )
+            if self._profile.native_json_schema
+            else None,
+            "temperature": temperature,
+            "num_ctx": num_ctx,
+            "num_predict": num_predict,
+            "timeout": timeout,
+        }
+        if self._model:
+            kwargs["model"] = self._model
+        raw = chat(system, user, **kwargs)
         return decode_json_object(raw)
 
     def text(
@@ -55,11 +59,12 @@ class OllamaGateway:
         num_predict: int = 4096,
         timeout: float = 600,
     ) -> str:
-        return chat(
-            system,
-            user,
-            temperature=temperature,
-            num_ctx=num_ctx,
-            num_predict=num_predict,
-            timeout=timeout,
-        )
+        kwargs: dict[str, Any] = {
+            "temperature": temperature,
+            "num_ctx": num_ctx,
+            "num_predict": num_predict,
+            "timeout": timeout,
+        }
+        if self._model:
+            kwargs["model"] = self._model
+        return chat(system, user, **kwargs)

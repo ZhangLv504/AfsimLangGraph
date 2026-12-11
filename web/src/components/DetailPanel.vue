@@ -94,7 +94,7 @@ async function saveTags(): Promise<void> {
       </div>
       <div class="cell">
         <span class="k">行为层</span>
-        <span class="v">{{ current.behavior_layer || 'none' }}</span>
+        <span class="v">{{ catalog.behaviorLayerLabel(current.behavior_layer) }}</span>
       </div>
       <div class="cell">
         <span class="k">时长</span>

@@ -48,6 +48,9 @@ SUPPORTED_TRIGGERS = frozenset(
         "on_detect",
         "on_in_range",
         "on_track_received",
+        "on_message_received",
+        "on_under_attack",
+        "on_track_lost",
     }
 )
 SUPPORTED_ACTIONS = frozenset(
@@ -61,7 +64,13 @@ SUPPORTED_ACTIONS = frozenset(
         "send_message",
         "maneuver_intercept",
         "maneuver_escort",
+        "maneuver_evade",
         "jam_on",
+        "jam_off",
+        "cease_fire",
+        "assign_task",
+        "set_speed_profile",
+        "maneuver_orbit",
     }
 )
 _RULE_ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -139,6 +148,44 @@ BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为抽取器。只输出 JSON，不�
 - cooperative_engagement 的 actor 是唯一 A 机发射平台，trigger.observer 是唯一 B 机跟踪平台；两者同阵营、不同实例，trigger 用 on_in_range，target 用 nearest_hostile，resolution 必须为 exact。不要输出其他第 3 梯队原语。
 - detect_jam_fire 的 actor 必须同时具备 radar、jammer 与火力装备，initial_state 含 "hold_fire"，trigger 必须为 on_detect，resolution 必须为 exact，且 actions 包含 hold_fire、jam_on 与 engage_target。
 - per_unit_salvo 的 trigger 必须为 on_detect，initial_state 含 "hold_fire"，resolution 必须为 exact，且 engage_target 必须写明单机发射枚数 count。
+"""
+
+
+ATOMIC_BEHAVIOR_SYSTEM = """你是 AFSIM L2 原子行为积木组合抽取器。只输出 JSON，不解释。
+不要手写 WSF 脚本，而是把【用户原文】拆解为受约束的 BehaviorRule[]（使用 9 Trigger × 16 Action × 5 Selector，macro_key 一律为 null）。
+
+可用 Trigger.type（9 种）：
+- on_start, on_time(time_sec), on_interval(interval_sec), on_detect, on_in_range(range_km), on_track_received, on_message_received, on_under_attack(range_km), on_track_lost
+
+可用 Action.op（16 种）：
+- set_altitude_profile(profile/altitude_m), sensor_off(sensor), sensor_on(sensor), hold_fire, engage_target(target, weapon, count), share_track, send_message(target, message_type), maneuver_intercept(target), maneuver_escort(protect), maneuver_evade(speed_mps, altitude_m), jam_on(frequency_mhz, bandwidth_mhz), jam_off(frequency_mhz, bandwidth_mhz), cease_fire, assign_task(target, message_type), set_speed_profile(profile/speed_mps), maneuver_orbit(interval_sec, speed_mps, altitude_m)
+
+可用 Selector.kind（5 种）：
+- side(side), group(platform_name), slot(platform_name, slot), trigger_target, nearest_hostile(side)
+
+输出结构：
+{
+  "altitude_profiles": [],
+  "behaviors": [
+    {
+      "id": "<字母数字下划线>",
+      "source_quote": "<逐字复制原文连续子串>",
+      "actor": {"kind": "group", "platform_name": "<平台声明名>"},
+      "initial_state": [],
+      "trigger": {"type": "on_time", "time_sec": 30},
+      "actions": [{"op": "jam_off"}],
+      "macro_key": null,
+      "resolution": "exact"
+    }
+  ],
+  "unmapped_behaviors": []
+}
+
+硬性规则：
+- source_quote 必须逐字复制【用户原文】中连续子串，禁止改写或编造。
+- actor 必须是 side/group/slot，且解析到下方清单的真实平台实例。
+- on_time 必须写 time_sec；on_interval 必须写 interval_sec；send_message 必须写非自身静态接收方 target。
+- 未表达明确行为时输出空列表，不得把“仿真 N 秒”写进 unmapped_behaviors。
 """
 
 
@@ -273,6 +320,24 @@ def _target_selector(
                 return Selector(
                     kind="group", side=target_side, platform_name=platform.name
                 )
+    if "雷达站" in phrase or "警戒雷达" in phrase:
+        for platform in laydown.platforms:
+            if platform.side == target_side and platform.role in {"radar_site", "ew_radar"}:
+                return Selector(
+                    kind="group", side=target_side, platform_name=platform.name
+                )
+    if "防空阵地" in phrase or "防空导弹" in phrase:
+        for platform in laydown.platforms:
+            if platform.side == target_side and platform.role in {"sam_site", "sam_battalion"}:
+                return Selector(
+                    kind="group", side=target_side, platform_name=platform.name
+                )
+    if "航母" in phrase:
+        for platform in laydown.platforms:
+            if platform.side == target_side and platform.role == "carrier":
+                return Selector(
+                    kind="group", side=target_side, platform_name=platform.name
+                )
     if "加油机" in phrase:
         for platform in laydown.platforms:
             if platform.side == target_side and platform.role == "tanker":
@@ -280,7 +345,7 @@ def _target_selector(
                     kind="group", side=target_side, platform_name=platform.name
                 )
     if "高价值" in phrase:
-        for role_key in ("awacs", "command_post", "tanker"):
+        for role_key in ("awacs", "command_post", "tanker", "carrier", "radar_site", "sam_site"):
             for platform in laydown.platforms:
                 if platform.side == target_side and platform.role == role_key:
                     return Selector(
@@ -451,11 +516,21 @@ def _fallback_payload(
         if side is None:
             continue
         target = _target_selector(requirement, side, match.group(0), laydown)
+        same_side = [platform for platform in laydown.platforms if platform.side == side]
+        armed = [
+            platform
+            for platform in same_side
+            if any(item in platform.equipment for item in FIRE_EQUIPMENT)
+        ]
+        if armed and len(armed) < len(same_side):
+            actor_sel = Selector(kind="group", platform_name=armed[0].name)
+        else:
+            actor_sel = Selector(kind="side", side=side)
         rules.append(
             BehaviorRule(
                 id=f"targeted_attack_{index}",
                 source_quote=match.group(0),
-                actor=Selector(kind="side", side=side),
+                actor=actor_sel,
                 initial_state=["hold_fire"],
                 trigger=TriggerSpec(type="on_in_range", target=target),
                 macro_key="targeted_attack",
@@ -703,16 +778,39 @@ def _fallback_payload(
         )
 
     seen_coop_pairs: set[tuple[str, str]] = set()
+    coop_air_roles = {"fighter", "heavy_fighter", "stealth_fighter", "carrier_fighter", "bomber"}
+    coop_surface_roles = {"destroyer", "frigate", "cruiser", "sam_site", "sam_battalion"}
     for index, match in enumerate(_COOPERATIVE_RE.finditer(requirement), start=1):
+        pref_side = _side_before(requirement, match.start())
+        air_candidates = [
+            platform
+            for platform in laydown.platforms
+            if platform.domain == "air" and len(_instance_names(platform)) in {1, 2}
+        ]
+
+        def _find_tracker_for(cand: PlatformSpec) -> PlatformSpec | None:
+            same_air = [
+                p for p in air_candidates if p.name != cand.name and p.side == cand.side
+            ]
+            return next(
+                (p for p in same_air if p.role == "awacs"),
+                next(
+                    (p for p in same_air if "radar" in p.equipment),
+                    same_air[0] if same_air else None,
+                ),
+            )
+
         shooter_candidates = [
             platform
             for platform in laydown.platforms
             if (
-                platform.domain in {"air", "surface"}
-                and len(_instance_names(platform)) == 1
+                (platform.domain in {"air", "surface"} and len(_instance_names(platform)) == 1)
+                or (platform.domain == "air" and len(_instance_names(platform)) == 2)
             )
-            or (platform.domain == "air" and len(_instance_names(platform)) == 2)
+            and _find_tracker_for(platform) is not None
         ]
+        if pref_side is not None and any(p.side == pref_side for p in shooter_candidates):
+            shooter_candidates = [p for p in shooter_candidates if p.side == pref_side]
         shooter = next(
             (
                 platform
@@ -729,7 +827,7 @@ def _fallback_payload(
                     (
                         platform
                         for platform in shooter_candidates
-                        if platform.role == "fighter"
+                        if platform.role in coop_air_roles or platform.role in coop_surface_roles
                     ),
                     None,
                 ),
@@ -737,38 +835,7 @@ def _fallback_payload(
         )
         if shooter is None:
             continue
-        air_candidates = [
-            platform
-            for platform in laydown.platforms
-            if platform.domain == "air" and len(_instance_names(platform)) == 1
-        ]
-        tracker = next(
-            (
-                platform
-                for platform in air_candidates
-                if platform.name != shooter.name
-                and platform.side == shooter.side
-                and platform.role == "awacs"
-            ),
-            next(
-                (
-                    platform
-                    for platform in air_candidates
-                    if platform.name != shooter.name
-                    and platform.side == shooter.side
-                    and "radar" in platform.equipment
-                ),
-                next(
-                    (
-                        platform
-                        for platform in air_candidates
-                        if platform.name != shooter.name
-                        and platform.side == shooter.side
-                    ),
-                    None,
-                ),
-            ),
-        )
+        tracker = _find_tracker_for(shooter)
         if tracker is None or (shooter.name, tracker.name) in seen_coop_pairs:
             continue
         seen_coop_pairs.add((shooter.name, tracker.name))
@@ -777,6 +844,11 @@ def _fallback_payload(
             if len(_instance_names(shooter)) == 2
             else Selector(kind="group", platform_name=shooter.name)
         )
+        observer_sel = (
+            Selector(kind="slot", platform_name=tracker.name, slot="leader")
+            if len(_instance_names(tracker)) == 2
+            else Selector(kind="group", platform_name=tracker.name)
+        )
         rules.append(
             BehaviorRule(
                 id=f"cooperative_engagement_{index}",
@@ -784,7 +856,7 @@ def _fallback_payload(
                 actor=actor_sel,
                 trigger=TriggerSpec(
                     type="on_in_range",
-                    observer=Selector(kind="group", platform_name=tracker.name),
+                    observer=observer_sel,
                     target=Selector(
                         kind="nearest_hostile", side=_opposite_side(shooter.side)
                     ),
@@ -1158,7 +1230,11 @@ def _macro_quote_problem(rule: BehaviorRule) -> str | None:
 
 
 def _payload_problem(
-    payload: BehaviorSpecPayload, requirement: str, laydown: Laydown
+    payload: BehaviorSpecPayload,
+    requirement: str,
+    laydown: Laydown,
+    *,
+    allow_atomic: bool = False,
 ) -> str | None:
     """Stage 2 的代码侧硬校验；失败原因会回灌给下一轮结构化抽取。"""
     try:
@@ -1328,13 +1404,17 @@ def _payload_problem(
                         actor_names=actor_set,
                         allow_dynamic=False,
                     )
-        if _DETECT_JAM_FIRE_RE.search(requirement) and not any(
+            if allow_atomic:
+                rule_errors = _rule_problems(rule, laydown)
+                if rule_errors:
+                    raise ValueError("；".join(rule_errors))
+        if not allow_atomic and _DETECT_JAM_FIRE_RE.search(requirement) and not any(
             rule.macro_key == "detect_jam_fire" for rule in payload.behaviors
         ):
             raise ValueError(
                 "原文包含“探测→干扰→发射”时序，必须抽取为 macro_key='detect_jam_fire'"
             )
-        if _PER_UNIT_SALVO_RE.search(requirement):
+        if not allow_atomic and _PER_UNIT_SALVO_RE.search(requirement):
             salvo_rules = [
                 rule for rule in payload.behaviors if rule.macro_key == "per_unit_salvo"
             ]
@@ -1354,7 +1434,7 @@ def _payload_problem(
                 ws < match.end() and match.start() < we for ws, we in wingman_spans
             )
         ]
-        if escort_matches:
+        if not allow_atomic and escort_matches:
             needs_escort = False
             for match in escort_matches:
                 side = _side_before(match.group(0), len(match.group(0))) or _side_before(
@@ -1375,6 +1455,279 @@ def _payload_problem(
     except ValueError as exc:
         return str(exc)
     return None
+
+
+_ATOMIC_JAM_OFF_RE = re.compile(
+    r"(?:第|在|于)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:后|之后|时|时刻)?[^，。；;\n]{0,12}?(?:关闭|停止|取消).{0,6}?(?:干扰|压制)",
+    re.IGNORECASE,
+)
+_ATOMIC_CEASE_FIRE_RE = re.compile(
+    r"(?:第|在|于)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:后|之后|时|时刻)?[^，。；;\n]{0,12}?(?:停火|停止射击|停止开火|停止发射)",
+    re.IGNORECASE,
+)
+_ATOMIC_SPEED_TIME_RE = re.compile(
+    r"(?:第|在|于)?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*(?:后|之后|时|时刻)?[^，。；;\n]{0,12}?(?:加速|减速|改速|调整速度)[^，。；;\n]{0,16}?(\d+(?:\.\d+)?)\s*(?:m/s|米/秒|公里/小时|km/h|节|kts)",
+    re.IGNORECASE,
+)
+_ATOMIC_UNDER_ATTACK_EVADE_RE = re.compile(
+    r"(?:受到攻击|被导弹攻击|遭遇袭击|遇袭|来袭)[^，。；;\n]{0,16}?(?:规避|机动脱离|撤离|回避)"
+)
+_ATOMIC_TRACK_LOST_RE = re.compile(
+    r"(?:目标丢失|航迹丢失|失跟|失去目标)[^，。；;\n]{0,24}?(?:停火|停止干扰|规避|盘旋|绕飞|发送|上报|告警)"
+)
+_ATOMIC_ORBIT_RE = re.compile(r"(?:盘旋|绕飞|滞空盘旋)")
+_ATOMIC_MSG_RECV_RE = re.compile(
+    r"(?:收到(?:消息|告警|指令|通报)|接到(?:指令|告警))[^，。；;\n]{0,20}?(?:开启雷达|开火|发射|拦截|规避|开启干扰|停火|加速)"
+)
+
+
+def _atomic_actor_for(
+    requirement: str,
+    start: int,
+    laydown: Laydown,
+    *,
+    required_equipment: str | None = None,
+) -> PlatformSpec | None:
+    side = _side_before(requirement, start)
+    pool = [
+        platform
+        for platform in laydown.platforms
+        if (side is None or platform.side == side)
+        and (required_equipment is None or required_equipment in platform.equipment)
+    ]
+    if not pool:
+        return None
+    clause_start = max(
+        (requirement.rfind(sep, 0, start) for sep in "，,。；;\n"),
+        default=-1,
+    )
+    snippet = requirement[clause_start + 1 : start]
+    matched = _match_platform_from_text(snippet, laydown, side=side)
+    if matched is not None and matched in pool:
+        return matched
+    return pool[0]
+
+
+def _atomic_fallback_payload(
+    requirement: str, laydown: Laydown
+) -> BehaviorSpecPayload | None:
+    """L2 原子积木确定性兜底抽取（仅匹配明确非宏原语组合）。"""
+    rules: list[BehaviorRule] = []
+    for index, match in enumerate(_ATOMIC_JAM_OFF_RE.finditer(requirement), start=1):
+        actor = _atomic_actor_for(
+            requirement, match.start(), laydown, required_equipment="jammer"
+        )
+        if actor is None:
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"atomic_jam_off_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(type="on_time", time_sec=float(match.group(1))),
+                actions=[ActionSpec(op="jam_off", weapon="jammer")],
+                macro_key=None,
+                resolution="exact",
+            )
+        )
+    for index, match in enumerate(_ATOMIC_CEASE_FIRE_RE.finditer(requirement), start=1):
+        actor = next(
+            (
+                platform
+                for platform in laydown.platforms
+                if (_side_before(requirement, match.start()) is None or platform.side == _side_before(requirement, match.start()))
+                and any(item in platform.equipment for item in FIRE_EQUIPMENT)
+            ),
+            None,
+        )
+        if actor is None:
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"atomic_cease_fire_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(type="on_time", time_sec=float(match.group(1))),
+                actions=[ActionSpec(op="cease_fire")],
+                macro_key=None,
+                resolution="exact",
+            )
+        )
+    for index, match in enumerate(_ATOMIC_SPEED_TIME_RE.finditer(requirement), start=1):
+        actor = _atomic_actor_for(requirement, match.start(), laydown)
+        if actor is None:
+            continue
+        val = float(match.group(2))
+        quote_low = match.group(0).lower()
+        if "km/h" in quote_low or "公里/小时" in quote_low:
+            speed_mps = val / 3.6
+        elif "kts" in quote_low or "节" in quote_low:
+            speed_mps = val * 0.514444
+        else:
+            speed_mps = val
+        rules.append(
+            BehaviorRule(
+                id=f"atomic_speed_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(type="on_time", time_sec=float(match.group(1))),
+                actions=[ActionSpec(op="set_speed_profile", speed_mps=round(speed_mps, 2))],
+                macro_key=None,
+                resolution="exact",
+            )
+        )
+    for index, match in enumerate(_ATOMIC_UNDER_ATTACK_EVADE_RE.finditer(requirement), start=1):
+        actor = _atomic_actor_for(requirement, match.start(), laydown)
+        if actor is None:
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"atomic_evade_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(type="on_under_attack", range_km=30.0),
+                actions=[ActionSpec(op="maneuver_evade")],
+                macro_key=None,
+                resolution="exact",
+            )
+        )
+    for index, match in enumerate(_ATOMIC_TRACK_LOST_RE.finditer(requirement), start=1):
+        actor = _atomic_actor_for(requirement, match.start(), laydown)
+        if actor is None:
+            continue
+        quote = match.group(0)
+        actions: list[ActionSpec] = []
+        if "停火" in quote:
+            actions.append(ActionSpec(op="cease_fire"))
+        elif "停止干扰" in quote and "jammer" in actor.equipment:
+            actions.append(ActionSpec(op="jam_off", weapon="jammer"))
+        elif "规避" in quote:
+            actions.append(ActionSpec(op="maneuver_evade"))
+        elif "盘旋" in quote or "绕飞" in quote:
+            actions.append(ActionSpec(op="maneuver_orbit", interval_sec=20.0))
+        if not actions:
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"atomic_track_lost_{index}",
+                source_quote=quote,
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(
+                    type="on_track_lost",
+                    target=Selector(kind="nearest_hostile", side=_opposite_side(actor.side)),
+                ),
+                actions=actions,
+                macro_key=None,
+                resolution="exact",
+            )
+        )
+    for index, match in enumerate(_ATOMIC_ORBIT_RE.finditer(requirement), start=1):
+        if any(match.start() >= 0 and match.group(0) in r.source_quote for r in rules):
+            continue
+        actor = _atomic_actor_for(requirement, match.start(), laydown)
+        if actor is None or actor.domain != "air":
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"atomic_orbit_{index}",
+                source_quote=match.group(0),
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(type="on_start"),
+                actions=[ActionSpec(op="maneuver_orbit", interval_sec=20.0)],
+                macro_key=None,
+                resolution="exact",
+            )
+        )
+    for index, match in enumerate(_ATOMIC_MSG_RECV_RE.finditer(requirement), start=1):
+        actor = _atomic_actor_for(requirement, match.start(), laydown)
+        if actor is None:
+            continue
+        quote = match.group(0)
+        actions = []
+        if "开启雷达" in quote and "radar" in actor.equipment:
+            actions.append(ActionSpec(op="sensor_on", sensor="radar"))
+        elif "停火" in quote:
+            actions.append(ActionSpec(op="cease_fire"))
+        elif "规避" in quote:
+            actions.append(ActionSpec(op="maneuver_evade"))
+        elif "开启干扰" in quote and "jammer" in actor.equipment:
+            actions.append(ActionSpec(op="jam_on", weapon="jammer"))
+        elif any(k in quote for k in ("开火", "发射", "拦截")) and any(
+            item in actor.equipment for item in FIRE_EQUIPMENT
+        ):
+            actions.append(
+                ActionSpec(
+                    op="engage_target",
+                    target=Selector(kind="nearest_hostile", side=_opposite_side(actor.side)),
+                )
+            )
+        if not actions:
+            continue
+        rules.append(
+            BehaviorRule(
+                id=f"atomic_msg_recv_{index}",
+                source_quote=quote,
+                actor=Selector(kind="group", platform_name=actor.name),
+                trigger=TriggerSpec(type="on_message_received"),
+                actions=actions,
+                macro_key=None,
+                resolution="exact",
+            )
+        )
+    if not rules:
+        return None
+    return BehaviorSpecPayload(behaviors=rules, altitude_profiles=[], unmapped_behaviors=[])
+
+
+def parse_atomic_behaviors(
+    requirement: str,
+    laydown: Laydown,
+    gateway: ModelGateway | None = None,
+) -> tuple[BehaviorSpecPayload | None, str]:
+    """L2：将非受控宏的复合战术拆解为 9×16 原子行为组合（BehaviorRule[]）。"""
+    try:
+        model = gateway or get_gateway()
+    except Exception as exc:  # noqa: BLE001
+        return None, f"原子行为模型初始化失败：{exc}"
+
+    prompt = (
+        f"【用户原文】\n{requirement}\n\n"
+        f"【已确定平台与槽位】\n{_platform_catalog(laydown)}\n\n"
+        "请只用 9 Trigger × 16 Action 组合抽取行为（macro_key 为 null）。"
+    )
+    error = ""
+    for _ in range(2):
+        try:
+            raw = model.structured(
+                ATOMIC_BEHAVIOR_SYSTEM + (f"\n上一次校验失败：{error}" if error else ""),
+                prompt,
+                schema=BehaviorSpecPayload,
+                temperature=0.0,
+            )
+            cleaned = dict(raw) if isinstance(raw, dict) else {}
+            if isinstance(cleaned.get("behaviors"), list):
+                for item in cleaned["behaviors"]:
+                    if isinstance(item, dict):
+                        item["macro_key"] = None
+            payload = _drop_duration_unmapped(
+                BehaviorSpecPayload.model_validate(cleaned)
+            )
+            probe = laydown.model_copy(deep=True)
+            _ensure_behavior_prerequisites(probe, payload)
+            problem = _payload_problem(payload, requirement, probe, allow_atomic=True)
+            if problem is None and payload.behaviors:
+                return payload, ""
+            error = problem or "未抽取到原子行为规则"
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"[:500]
+    fallback = _atomic_fallback_payload(requirement, laydown)
+    if fallback is not None:
+        probe = laydown.model_copy(deep=True)
+        _ensure_behavior_prerequisites(probe, fallback)
+        problem = _payload_problem(fallback, requirement, probe, allow_atomic=True)
+        if problem is None:
+            return fallback, ""
+    return None, error
 
 
 def parse_behaviors(
@@ -1444,6 +1797,70 @@ def _selector_declarations(
     return [platform for platform in laydown.platforms if platform.name in selected]
 
 
+def _ensure_behavior_prerequisites(
+    laydown: Laydown, payload: BehaviorSpecPayload
+) -> None:
+    """在 IR 校验前按白名单补齐协同/通联前置槽位，不破坏缺强硬件（如 jammer）的显式拦截。"""
+    for rule in payload.behaviors:
+        try:
+            actor_decls = _actor_declarations(rule, laydown)
+            actor_set = set(_actor_names(rule.actor, laydown))
+        except ValueError:
+            continue
+        actions = _expanded_actions(rule)
+        if rule.macro_key == "wingman_cover":
+            for platform in actor_decls:
+                for item in ("comm", "radar"):
+                    if item not in platform.equipment:
+                        platform.equipment.append(item)
+        elif rule.macro_key in {"detect_and_report", "periodic_report"}:
+            for platform in actor_decls:
+                if "comm" not in platform.equipment:
+                    platform.equipment.append("comm")
+                if rule.trigger.type == "on_detect" and not (
+                    {"radar", "eoir", "esm"} & set(platform.equipment)
+                ):
+                    platform.equipment.append("radar")
+        elif rule.macro_key == "dynamic_sead_jamming":
+            for platform in actor_decls:
+                if "jammer" in platform.equipment and "esm" not in platform.equipment:
+                    platform.equipment.append("esm")
+        elif rule.macro_key == "cooperative_engagement":
+            for platform in actor_decls:
+                weapon_item = "sam" if platform.domain == "surface" else "aam"
+                for item in ("comm", "radar", weapon_item):
+                    if item not in platform.equipment:
+                        platform.equipment.append(item)
+            if rule.trigger.observer is not None:
+                try:
+                    for tracker in _selector_declarations(
+                        rule.trigger.observer, laydown, actor_names=actor_set
+                    ):
+                        for item in ("radar", "comm"):
+                            if item not in tracker.equipment:
+                                tracker.equipment.append(item)
+                except ValueError:
+                    pass
+        if rule.trigger.type == "on_message_received":
+            for platform in actor_decls:
+                if "comm" not in platform.equipment:
+                    platform.equipment.append("comm")
+        for action in actions:
+            if action.op in {"send_message", "assign_task"} and action.target is not None:
+                for platform in actor_decls:
+                    if "comm" not in platform.equipment:
+                        platform.equipment.append("comm")
+                if action.target.kind in {"side", "group", "slot"}:
+                    try:
+                        for recipient in _selector_declarations(
+                            action.target, laydown, actor_names=actor_set
+                        ):
+                            if "comm" not in recipient.equipment:
+                                recipient.equipment.append("comm")
+                    except ValueError:
+                        pass
+
+
 def apply_behavior_payload(
     laydown: Laydown,
     payload: BehaviorSpecPayload,
@@ -1451,6 +1868,7 @@ def apply_behavior_payload(
 ) -> None:
     """把已校验 IR 写入部署态；重复应用同一 payload 不追加、不改无关字段。"""
     payload = _drop_duration_unmapped(payload)
+    _ensure_behavior_prerequisites(laydown, payload)
     problem = _payload_problem(payload, requirement, laydown)
     if problem is not None:
         raise ValueError(problem)
@@ -1513,6 +1931,8 @@ def apply_behavior_payload(
             platform.altitude_profile = profile.profile
     for rule in payload.behaviors:
         actors = set(_actor_names(rule.actor, laydown))
+        if rule.macro_key is None and rule.trigger.type != "on_start":
+            continue
         for action in rule.actions:
             if action.op != "set_altitude_profile":
                 continue
@@ -1579,7 +1999,8 @@ def behavior_controls(laydown: Laydown) -> BehaviorControls:
             or any(action.op in {"hold_fire", "engage_target"} for action in actions)
         )
         track_driven = (
-            rule.trigger.type in {"on_detect", "on_in_range", "on_track_received"}
+            rule.trigger.type
+            in {"on_detect", "on_in_range", "on_track_received", "on_track_lost"}
             or rule.macro_key == "escort_guard"
             or any(action.op in {"share_track", "engage_target"} for action in actions)
         )
@@ -1597,6 +2018,9 @@ def behavior_controls(laydown: Laydown) -> BehaviorControls:
                 )
         if any(action.op == "jam_on" for action in actions):
             controls.skip_static_jammer.update(names)
+        if rule.trigger.type == "on_time" and any(action.op == "jam_off" for action in actions):
+            # 若先通过静态/初始干扰开启后再按时关闭，保留初始干扰开启；同时存在 jam_on 则跳过静态干扰
+            pass
         initial_radar_off = _rule_initially_radar_off(rule, actions)
         if initial_radar_off or rule.macro_key == "wingman_cover":
             controls.radar_off.update(names)
@@ -1867,6 +2291,18 @@ def _track_loop_lines(
     return lines
 
 
+def _speed_mps_for_action(action: ActionSpec) -> float:
+    if action.speed_mps is not None:
+        return float(action.speed_mps)
+    return {"low": 160.0, "medium": 250.0, "high": 340.0}.get(action.profile or "medium", 250.0)
+
+
+def _altitude_m_for_action(action: ActionSpec) -> float:
+    if action.altitude_m is not None:
+        return float(action.altitude_m)
+    return {"low": 400.0, "medium": 4000.0, "high": 10000.0}.get(action.profile or "medium", 4000.0)
+
+
 def _trigger_lines(
     rule: BehaviorRule,
     laydown: Laydown,
@@ -1898,6 +2334,74 @@ def _trigger_lines(
         lines.append(f"{inner}   triggered = true;")
         lines.extend(once_lines)
         lines.append(f"{inner}}}")
+    elif trigger.type == "on_message_received":
+        lines.append(f"{inner}if (msg_received)")
+        lines.append(f"{inner}{{")
+        lines.append(f"{inner}   triggered = true;")
+        lines.extend(once_lines)
+        lines.append(f"{inner}}}")
+    elif trigger.type == "on_under_attack":
+        range_m = (trigger.range_km or 30.0) * 1000.0
+        lines.extend(
+            [
+                f"{inner}bool under_attack = false;",
+                f"{inner}for (int i = 0; i < WsfSimulation.PlatformCount(); i = i + 1)",
+                f"{inner}{{",
+                f"{inner}   WsfPlatform p = WsfSimulation.PlatformEntry(i);",
+                f'{inner}   if (p.IsValid() && p.Side() != PLATFORM.Side() && (p.Type() == "MISSILE" || p.Type() == "COOP_MISSILE" || p.Type() == "ARM_MISSILE" || p.Type() == "TBM_MISSILE" || p.Type() == "ATGM_MISSILE") && PLATFORM.SlantRangeTo(p) <= {range_m:g})',
+                f"{inner}   {{",
+                f"{inner}      under_attack = true;",
+                f"{inner}   }}",
+                f"{inner}}}",
+            ]
+        )
+        if trigger.target is not None:
+            condition = _target_condition(trigger.target, laydown, actor_names)
+            track_list = _observer_track_list(rule, laydown, actor_instance)
+            lines.extend(
+                _track_loop_lines(
+                    condition,
+                    track_list,
+                    inner,
+                    range_m=range_m,
+                    body=[f"{inner}      under_attack = true;"],
+                )
+            )
+        lines.extend(
+            [
+                f"{inner}if (under_attack)",
+                f"{inner}{{",
+                f"{inner}   triggered = true;",
+                *once_lines,
+                f"{inner}}}",
+            ]
+        )
+    elif trigger.type == "on_track_lost":
+        target = trigger.target or Selector(kind="trigger_target")
+        condition = _target_condition(target, laydown, actor_names)
+        track_list = _observer_track_list(rule, laydown, actor_instance)
+        lines.append(f"{inner}int matched_count = 0;")
+        lines.extend(
+            _track_loop_lines(
+                condition,
+                track_list,
+                inner,
+                body=[f"{inner}      matched_count = matched_count + 1;"],
+            )
+        )
+        lines.extend(
+            [
+                f"{inner}if (matched_count > 0)",
+                f"{inner}{{",
+                f"{inner}   had_track = true;",
+                f"{inner}}}",
+                f"{inner}else if (had_track)",
+                f"{inner}{{",
+                f"{inner}   triggered = true;",
+                *once_lines,
+                f"{inner}}}",
+            ]
+        )
     else:
         target = trigger.target or Selector(kind="trigger_target")
         condition = _target_condition(target, laydown, actor_names)
@@ -2087,6 +2591,7 @@ def _rule_block(
     initial_radar_off: bool,
 ) -> str:
     actor_names = {actor_instance}
+    actor_decl = _declaration_map(laydown)[actor_instance]
     actions = _expanded_actions(rule)
     engage_actions = [
         (index, action)
@@ -2095,16 +2600,28 @@ def _rule_block(
     ]
     jam_actions = [(index, action) for index, action in enumerate(actions) if action.op == "jam_on"]
     escort_actions = [action for action in actions if action.op == "maneuver_escort"]
+    orbit_actions = [action for action in actions if action.op == "maneuver_orbit"]
+    has_cease_fire = any(action.op == "cease_fire" for action in actions)
     once_lines: list[str] = []
     skipped_initial_off = False
+    indent_once = "            " if rule.trigger.type != "on_start" else "         "
     for action in actions:
         if action.op == "set_altitude_profile":
-            once_lines.append(
-                _comment("set_altitude_profile 由 PlatformSpec.altitude_profile 处理", "         ")
-            )
+            if rule.macro_key is None and rule.trigger.type != "on_start":
+                alt_m = _altitude_m_for_action(action)
+                once_lines.extend(
+                    [
+                        f"{indent_once}PLATFORM.GoToAltitude({alt_m:g});",
+                        f'{indent_once}writeln("ATOMIC_ACTION ", TIME_NOW, " actor=", PLATFORM.Name(), " rule={rule.id} op=set_altitude_profile");',
+                    ]
+                )
+            else:
+                once_lines.append(
+                    _comment("set_altitude_profile 由 PlatformSpec.altitude_profile 处理", indent_once)
+                )
         elif action.op == "hold_fire":
             once_lines.append(
-                _comment("hold_fire：默认 shooter 已关闭，发射等待本规则触发", "         ")
+                _comment("hold_fire：默认 shooter 已关闭，发射等待本规则触发", indent_once)
             )
         elif action.op in {"share_track", "maneuver_intercept"}:
             once_lines.extend(
@@ -2114,7 +2631,24 @@ def _rule_block(
             )
         elif action.op == "send_message":
             once_lines.extend(
-                _send_message_lines(action, laydown, actor_instance, "         ")
+                _send_message_lines(action, laydown, actor_instance, indent_once)
+            )
+        elif action.op == "assign_task":
+            if action.target is not None:
+                once_lines.extend(
+                    _send_message_lines(
+                        ActionSpec(
+                            op="send_message",
+                            target=action.target,
+                            message_type=action.message_type or "TASK_ASSIGN",
+                        ),
+                        laydown,
+                        actor_instance,
+                        indent_once,
+                    )
+                )
+            once_lines.append(
+                f'{indent_once}writeln("ATOMIC_ACTION ", TIME_NOW, " actor=", PLATFORM.Name(), " rule={rule.id} op=assign_task");'
             )
         elif action.op == "jam_on":
             if rule.macro_key == "detect_jam_fire":
@@ -2125,16 +2659,96 @@ def _rule_block(
                 weapon_name = action.weapon or "jammer"
                 once_lines.extend(
                     [
-                        f'            WsfWeapon jam = PLATFORM.Weapon("{weapon_name}");',
-                        "            if (!jamming_started && jam.IsValid())",
-                        "            {",
-                        f'               jam.StartJamming({freq_hz:.1f}, {bw_hz:.1f}, "noise_jamming");',
-                        "               jamming_started = true;",
-                        "               jam_time = TIME_NOW;",
-                        "            }",
+                        f'{indent_once}WsfWeapon jam = PLATFORM.Weapon("{weapon_name}");',
+                        f"{indent_once}if (!jamming_started && jam.IsValid())",
+                        f"{indent_once}{{",
+                        f'{indent_once}   jam.StartJamming({freq_hz:.1f}, {bw_hz:.1f}, "noise_jamming");',
+                        f"{indent_once}   jamming_started = true;",
+                        f"{indent_once}   jam_time = TIME_NOW;",
+                        f"{indent_once}}}",
                     ]
                 )
-            continue
+            elif rule.macro_key is None:
+                freq_hz = (
+                    action.frequency_mhz or laydown.radar_frequency_mhz or 9000.0
+                ) * 1_000_000.0
+                bw_hz = (action.bandwidth_mhz or 10.0) * 1_000_000.0
+                weapon_name = action.weapon or "jammer"
+                once_lines.extend(
+                    [
+                        f'{indent_once}WsfWeapon jam = PLATFORM.Weapon("{weapon_name}");',
+                        f"{indent_once}if (jam.IsValid())",
+                        f"{indent_once}{{",
+                        f'{indent_once}   jam.StartJamming({freq_hz:.1f}, {bw_hz:.1f}, "noise_jamming");',
+                        f'{indent_once}   writeln("ATOMIC_ACTION ", TIME_NOW, " actor=", PLATFORM.Name(), " rule={rule.id} op=jam_on");',
+                        f"{indent_once}}}",
+                    ]
+                )
+        elif action.op == "jam_off":
+            freq_hz = (
+                action.frequency_mhz or laydown.radar_frequency_mhz or 9000.0
+            ) * 1_000_000.0
+            bw_hz = (action.bandwidth_mhz or 10.0) * 1_000_000.0
+            weapon_name = action.weapon or "jammer"
+            once_lines.extend(
+                [
+                    f'{indent_once}WsfWeapon jam_off_wpn = PLATFORM.Weapon("{weapon_name}");',
+                    f"{indent_once}if (jam_off_wpn.IsValid())",
+                    f"{indent_once}{{",
+                    f"{indent_once}   jam_off_wpn.StopJamming({freq_hz:.1f}, {bw_hz:.1f});",
+                    f"{indent_once}   jam_off_wpn.TurnOff();",
+                    f'{indent_once}   writeln("ATOMIC_ACTION ", TIME_NOW, " actor=", PLATFORM.Name(), " rule={rule.id} op=jam_off");',
+                    f"{indent_once}}}",
+                ]
+            )
+        elif action.op == "cease_fire":
+            once_lines.append(f"{indent_once}fire_inhibited = true;")
+            actor_weapons = [item for item in FIRE_EQUIPMENT if item in actor_decl.equipment]
+            for w_idx, weapon_name in enumerate(actor_weapons):
+                once_lines.extend(
+                    [
+                        f'{indent_once}WsfWeapon cf_wpn_{w_idx} = PLATFORM.Weapon("{weapon_name}");',
+                        f"{indent_once}if (cf_wpn_{w_idx}.IsValid())",
+                        f"{indent_once}{{",
+                        f"{indent_once}   cf_wpn_{w_idx}.CeaseFire();",
+                        f"{indent_once}   cf_wpn_{w_idx}.TurnOff();",
+                        f"{indent_once}}}",
+                    ]
+                )
+            once_lines.extend(
+                [
+                    f'{indent_once}if (PLATFORM.Processor("shooter").IsValid())',
+                    f"{indent_once}{{",
+                    f'{indent_once}   PLATFORM.Processor("shooter").TurnOff();',
+                    f"{indent_once}}}",
+                    f'{indent_once}writeln("ATOMIC_ACTION ", TIME_NOW, " actor=", PLATFORM.Name(), " rule={rule.id} op=cease_fire");',
+                ]
+            )
+        elif action.op == "maneuver_evade":
+            once_lines.append(f"{indent_once}PLATFORM.TurnToRelativeHeading(135.0);")
+            if action.speed_mps is not None:
+                once_lines.append(f"{indent_once}PLATFORM.GoToSpeed({action.speed_mps:g});")
+            if action.altitude_m is not None:
+                once_lines.append(f"{indent_once}PLATFORM.GoToAltitude({action.altitude_m:g});")
+            once_lines.append(
+                f'{indent_once}writeln("ATOMIC_ACTION ", TIME_NOW, " actor=", PLATFORM.Name(), " rule={rule.id} op=maneuver_evade");'
+            )
+        elif action.op == "set_speed_profile":
+            speed_mps = _speed_mps_for_action(action)
+            once_lines.extend(
+                [
+                    f"{indent_once}PLATFORM.GoToSpeed({speed_mps:g});",
+                    f'{indent_once}writeln("ATOMIC_ACTION ", TIME_NOW, " actor=", PLATFORM.Name(), " rule={rule.id} op=set_speed_profile speed={speed_mps:g}");',
+                ]
+            )
+        elif action.op == "maneuver_orbit":
+            if action.speed_mps is not None:
+                once_lines.append(f"{indent_once}PLATFORM.GoToSpeed({action.speed_mps:g});")
+            if action.altitude_m is not None:
+                once_lines.append(f"{indent_once}PLATFORM.GoToAltitude({action.altitude_m:g});")
+            once_lines.append(
+                f'{indent_once}writeln("ATOMIC_ACTION ", TIME_NOW, " actor=", PLATFORM.Name(), " rule={rule.id} op=maneuver_orbit");'
+            )
         elif action.op in {"sensor_off", "sensor_on"}:
             sensor = action.sensor or "radar"
             if (
@@ -2145,11 +2759,11 @@ def _rule_block(
             ):
                 # 传感器初态 off 由渲染器写入；避免 EMCON 触发时先关再开。
                 once_lines.append(
-                    _comment("radar 初态 off 由传感器块处理", "         ")
+                    _comment("radar 初态 off 由传感器块处理", indent_once)
                 )
                 skipped_initial_off = True
             else:
-                once_lines.extend(_sensor_lines(action, "         "))
+                once_lines.extend(_sensor_lines(action, indent_once))
                 skipped_initial_off = True
 
     if jam_actions and rule.macro_key == "dynamic_sead_jamming":
@@ -2173,6 +2787,14 @@ def _rule_block(
         variables = [f"         double next_report = {interval:g};"]
     else:
         variables = ["         bool triggered = false;"]
+    if rule.trigger.type == "on_message_received":
+        variables.append("         bool msg_received = false;")
+    if rule.trigger.type == "on_track_lost":
+        variables.append("         bool had_track = false;")
+    if has_cease_fire:
+        variables.append("         bool fire_inhibited = false;")
+    if orbit_actions:
+        variables.append("         double next_orbit_turn = 0.0;")
     for index, action in engage_actions:
         variables.extend(
             [
@@ -2197,9 +2819,20 @@ def _rule_block(
             "      end_script_variables",
             "      update_interval 1 sec",
             _comment(f"trigger: {rule.trigger.type}", "      "),
-            "      on_update",
         ]
     )
+    if rule.trigger.type == "on_message_received":
+        lines.extend(
+            [
+                "      on_message",
+                "         default",
+                "            script",
+                "               msg_received = true;",
+                "            end_script",
+                "      end_on_message",
+            ]
+        )
+    lines.append("      on_update")
     if jam_actions and rule.macro_key == "dynamic_sead_jamming":
         for _, action in jam_actions:
             lines.extend(
@@ -2230,11 +2863,23 @@ def _rule_block(
                 lines.extend(_escort_guard_lines(vip_names[0], "         "))
             else:
                 lines.extend(_escort_follow_lines(laydown, actor_instance, "         "))
-    extra_guard = (
-        "jamming_started && TIME_NOW >= jam_time + 2.0"
-        if rule.macro_key == "detect_jam_fire"
-        else ""
-    )
+        for action in orbit_actions:
+            orbit_interval = action.interval_sec or 20.0
+            lines.extend(
+                [
+                    "         if (triggered && TIME_NOW >= next_orbit_turn)",
+                    "         {",
+                    f"            next_orbit_turn = TIME_NOW + {orbit_interval:g};",
+                    "            PLATFORM.TurnToRelativeHeading(90.0);",
+                    "         }",
+                ]
+            )
+    guards: list[str] = []
+    if rule.macro_key == "detect_jam_fire":
+        guards.append("jamming_started && TIME_NOW >= jam_time + 2.0")
+    if has_cease_fire:
+        guards.append("!fire_inhibited")
+    extra_guard = " && ".join(guards)
     for index, action in engage_actions:
         lines.extend(
             _engage_lines(
@@ -2256,6 +2901,18 @@ def _rule_block(
         ]
     )
     return "\n".join(lines)
+
+
+def _message_link_block(rule: BehaviorRule, actor_instance: str) -> str:
+    return "\n".join(
+        [
+            f"edit platform {actor_instance}",
+            "   edit comm datalink",
+            f"      internal_link tactic_{rule.id}",
+            "   end_comm",
+            "end_platform",
+        ]
+    )
 
 
 def _leader_radar_block(rule: BehaviorRule, leader: str) -> str:
@@ -2339,12 +2996,16 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
     if rule.trigger.type not in SUPPORTED_TRIGGERS:
         problems.append(
             f"{prefix}: unsupported trigger {rule.trigger.type!r}；当前只支持 "
-            "on_start/on_time/on_interval/on_detect/on_in_range/on_track_received"
+            + "/".join(sorted(SUPPORTED_TRIGGERS))
         )
     if rule.trigger.type == "on_time" and rule.trigger.time_sec is None:
         problems.append(f"{prefix}: on_time 缺少 time_sec")
     if rule.trigger.type == "on_interval" and rule.trigger.interval_sec is None:
         problems.append(f"{prefix}: on_interval 缺少 interval_sec")
+    if rule.trigger.type == "on_message_received":
+        for platform in _actor_declarations(rule, laydown):
+            if "comm" not in platform.equipment and not platform.commander:
+                problems.append(f"{prefix}: {platform.name} 缺少 on_message_received 所需 comm")
     if rule.trigger.observer is not None:
         try:
             _validate_selector(
@@ -2413,7 +3074,10 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
         problems.append(f"{prefix}: 没有可编译动作")
     jam_actions = [action for action in actions if action.op == "jam_on"]
     if jam_actions:
-        if rule.macro_key not in {"dynamic_sead_jamming", "detect_jam_fire"}:
+        if rule.macro_key is not None and rule.macro_key not in {
+            "dynamic_sead_jamming",
+            "detect_jam_fire",
+        }:
             problems.append(
                 f"{prefix}: jam_on 只允许用于 dynamic_sead_jamming 或 detect_jam_fire"
             )
@@ -2434,9 +3098,7 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
     for action in actions:
         if action.op not in SUPPORTED_ACTIONS:
             problems.append(
-                f"{prefix}: unsupported action {action.op!r}；当前只支持 "
-                "set_altitude_profile/sensor_off/sensor_on/hold_fire/engage_target/"
-                "share_track/send_message/maneuver_intercept/maneuver_escort/jam_on"
+                f"{prefix}: unsupported action {action.op!r}"
             )
             continue
         if action.op == "send_message":
@@ -2473,6 +3135,27 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
                 except ValueError as exc:
                     problems.append(f"{prefix}: send_message {exc}")
             continue
+        if action.op == "assign_task":
+            if action.target is not None:
+                try:
+                    _validate_selector(
+                        action.target, laydown, actor_names=actor_set, allow_dynamic=False
+                    )
+                    for platform in _actor_declarations(rule, laydown):
+                        if "comm" not in platform.equipment and not platform.commander:
+                            problems.append(
+                                f"{prefix}: {platform.name} 缺少 assign_task 所需 comm"
+                            )
+                    for recipient in _selector_declarations(
+                        action.target, laydown, actor_names=actor_set
+                    ):
+                        if "comm" not in recipient.equipment and not recipient.commander:
+                            problems.append(
+                                f"{prefix}: 接收方 {recipient.name} 缺少 assign_task 所需 comm"
+                            )
+                except ValueError as exc:
+                    problems.append(f"{prefix}: assign_task {exc}")
+            continue
         if action.op in {"sensor_off", "sensor_on"}:
             sensor = action.sensor or "radar"
             for platform in _actor_declarations(rule, laydown):
@@ -2485,13 +3168,17 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
                 _profile_for_action(action)
             except ValueError as exc:
                 problems.append(f"{prefix}: {exc}")
-        if action.op == "jam_on":
+        if action.op in {"jam_on", "jam_off"}:
             weapon = action.weapon or "jammer"
             if weapon != "jammer":
-                problems.append(f"{prefix}: jam_on 只支持 weapon=jammer")
+                problems.append(f"{prefix}: {action.op} 只支持 weapon=jammer")
             for platform in _actor_declarations(rule, laydown):
                 if weapon not in platform.equipment:
                     problems.append(f"{prefix}: {platform.name} 未配置 {weapon}")
+        if action.op == "cease_fire":
+            for platform in _actor_declarations(rule, laydown):
+                if not any(item in platform.equipment for item in FIRE_EQUIPMENT):
+                    problems.append(f"{prefix}: {platform.name} 未配置任何火力武器")
         if action.op == "engage_target":
             try:
                 _effective_target(rule, action)
@@ -2710,7 +3397,10 @@ def compile_behaviors(laydown: Laydown) -> CompileResult:
             blocks.extend(_cooperative_blocks(rule, laydown))
             edited.extend(_cooperative_pair(rule, laydown))
             continue
-        if all(action.op == "set_altitude_profile" for action in actions):
+        if (
+            all(action.op == "set_altitude_profile" for action in actions)
+            and not (rule.macro_key is None and rule.trigger.type != "on_start")
+        ):
             continue
         for actor_instance in _actor_names(rule.actor, laydown):
             try:
@@ -2726,6 +3416,8 @@ def compile_behaviors(laydown: Laydown) -> CompileResult:
                     errors=[*errors, f"behavior {rule.id!r}: {exc}"],
                 )
             blocks.append(block)
+            if rule.trigger.type == "on_message_received":
+                blocks.append(_message_link_block(rule, actor_instance))
             edited.append(actor_instance)
         if rule.macro_key == "wingman_cover":
             for actor_instance in _actor_names(rule.actor, laydown):
@@ -2733,7 +3425,14 @@ def compile_behaviors(laydown: Laydown) -> CompileResult:
                 blocks.append(_leader_radar_block(rule, leader))
                 edited.append(leader)
         if any(
-            action.op in {"maneuver_intercept", "maneuver_escort"}
+            action.op
+            in {
+                "maneuver_intercept",
+                "maneuver_escort",
+                "maneuver_evade",
+                "set_speed_profile",
+                "maneuver_orbit",
+            }
             for action in actions
         ):
             for platform_instance in _telemetry_instances(rule, laydown):
@@ -2753,5 +3452,6 @@ __all__ = [
     "behavior_controls",
     "compile_behaviors",
     "has_controlled_behavior",
+    "parse_atomic_behaviors",
     "parse_behaviors",
 ]

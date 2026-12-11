@@ -118,6 +118,8 @@ def _behavior_layer_of(manifest: dict | None) -> str:
             bmode = str(behavior.get("mode") or "")
             if bmode == "controlled":
                 return "L1_macro"
+            if bmode == "atomic":
+                return "L2_atomic"
             if bmode == "legacy":
                 return "L3_free"
     return "none"

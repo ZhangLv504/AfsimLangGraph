@@ -45,6 +45,7 @@ from afsim_lg.laydown.behavior import merge as merge_behavior
 from afsim_lg.laydown.behavior_compiler import apply_behavior_payload
 from afsim_lg.laydown.behavior_compiler import compile_behaviors
 from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
+from afsim_lg.laydown.behavior_compiler import parse_atomic_behaviors
 from afsim_lg.laydown.behavior_compiler import parse_behaviors
 from afsim_lg.laydown.capability import CapabilityReport
 from afsim_lg.laydown.capability import ClauseSpan
@@ -315,6 +316,7 @@ from afsim_lg.acceptance.sequence_checks import _sequence_checks
 from afsim_lg.acceptance_legacy import geometry_checks as legacy_geometry_checks
 from afsim_lg.acceptance_legacy import requirement_checks as legacy_requirement_checks
 from afsim_lg.acceptance_legacy import sequence_checks as legacy_sequence_checks
+from afsim_lg.laydown.repair import BEHAVIOR_REPAIR_BUDGET
 from afsim_lg.laydown.repair import REPAIR_LAYDOWN_SYSTEM
 from afsim_lg.laydown.repair import REPAIR_PATCH_SYSTEM
 from afsim_lg.laydown.repair import REPAIR_BUDGET
@@ -323,6 +325,7 @@ from afsim_lg.laydown.repair import _failure_brief
 from afsim_lg.laydown.repair import _repair_worthy
 from afsim_lg.laydown.repair import _apply_patch
 from afsim_lg.laydown.repair import _repair_laydown
+from afsim_lg.laydown.repair import repair_behavior
 from afsim_lg.acceptance.checks import _check
 
 # 时长截断容差：请求 120 s 却只跑到 30 s，说明引擎提前退出或 end_time 没生效。
@@ -514,6 +517,185 @@ def _files_text(files: dict[str, str]) -> str:
     return "\n".join(files.values())
 
 
+def _static_precheck_base(laydown: Laydown, render_fn=None) -> list[str]:
+    """底座毫秒级静态预检（IR + 内置类型 + 构件），不运行 mission.exe。"""
+    files = (render_fn or render)(laydown)
+    ir_errors = validate_ir(files.ir) if hasattr(files, "ir") else []
+    return (
+        ir_errors
+        + check_platform_types(files)
+        + check_component_types(files)
+        + check_builtin_types(files)
+        + check_instance_components(files)
+    )
+
+
+def _infer_behavior_layer(attempt: dict) -> str:
+    behavior = attempt.get("behavior") or {}
+    if not isinstance(behavior, dict):
+        return "none"
+    explicit = str(behavior.get("layer") or "").strip()
+    if explicit:
+        return explicit
+    bmode = str(behavior.get("mode") or "")
+    if bmode == "controlled":
+        return "L1_macro"
+    if bmode == "atomic":
+        return "L2_atomic"
+    if bmode == "legacy":
+        return "L3_free"
+    return "none"
+
+
+def _prepare_stage_b(
+    requirement: str,
+    laydown: Laydown,
+    requirement_spec: RequirementSpec,
+    *,
+    with_behavior: bool,
+    omit_behavior: bool,
+    base_static_errors: list[str] | None = None,
+) -> tuple[ResidualAudit | None, str, str, str]:
+    """Stage B 三级行为漏斗：L1 受控宏 → L2 9×16 原子积木 → L3 RAG 自由脚本。
+
+    Returns:
+        `(behavior_residual, behavior_error, l3_fragment, attempted_layer)`
+    """
+    if omit_behavior or base_static_errors:
+        return None, "", "", "none"
+
+    legacy_residual = [
+        fact for fact in requirement_spec.residual if fact.kind == "behavior"
+    ]
+    residual_audit = (
+        ResidualAudit(
+            tuple(
+                ClauseSpan(
+                    text=fact.text,
+                    span=(fact.ref.start, fact.ref.end),
+                    kind=fact.kind,
+                    consumed=False,
+                    source="requirement_spec",
+                )
+                for fact in legacy_residual
+            )
+        )
+        if legacy_residual
+        else None
+    )
+
+    # 外部直接传入预填 behaviors 时，按是否含 macro_key 区分 L1 / L2
+    if laydown.behaviors:
+        is_l1 = any(rule.macro_key is not None for rule in laydown.behaviors)
+        return None, "", "", ("L1_macro" if is_l1 else "L2_atomic")
+
+    # L1：受控战术宏
+    if requirement_spec.controlled_tactics or has_controlled_behavior(requirement):
+        _payload, behavior_residual, behavior_error = _prepare_behaviors(
+            requirement, laydown
+        )
+        if laydown.behaviors or any(p.altitude_profile for p in laydown.platforms):
+            compiled = compile_behaviors(laydown)
+            if not compiled.errors and not behavior_error:
+                is_l1 = (
+                    not laydown.behaviors
+                    or any(rule.macro_key is not None for rule in laydown.behaviors)
+                )
+                return behavior_residual, "", "", ("L1_macro" if is_l1 else "L2_atomic")
+            l1_err = "；".join(compiled.errors) or behavior_error
+            if with_behavior:
+                frag, l3_err = generate_behavior(requirement, laydown)
+                if frag:
+                    laydown.behaviors = []
+                    laydown.unmapped_behaviors = []
+                    return behavior_residual, "", frag, "L3_free"
+                return behavior_residual, l1_err or l3_err, "", "L1_macro"
+            return behavior_residual, l1_err, "", "L1_macro"
+        if not with_behavior:
+            return behavior_residual, behavior_error, "", "L1_macro"
+
+    # L2：原子积木组合（仅在明确请求行为模式且存在未映射行为需求时触发）
+    if with_behavior and legacy_residual:
+        atomic_payload, atomic_err = parse_atomic_behaviors(requirement, laydown)
+        if atomic_payload is not None and atomic_payload.behaviors:
+            try:
+                apply_behavior_payload(laydown, atomic_payload, requirement)
+            except ValueError as exc:
+                atomic_err = str(exc)
+            else:
+                compiled = compile_behaviors(laydown)
+                if not compiled.errors:
+                    return residual_audit, "", "", "L2_atomic"
+                atomic_err = "；".join(compiled.errors)
+                laydown.behaviors = []
+
+        # L3：RAG 范例 + 槽位约束自由脚本
+        frag, l3_err = generate_behavior(requirement, laydown)
+        if frag:
+            return residual_audit, "", frag, "L3_free"
+        return residual_audit, (l3_err or atomic_err or "未生成行为片段"), "", "L3_free"
+
+    return None, "", "", "none"
+
+
+def _classify_failure_source(attempt: dict, behavior_active: bool) -> str:
+    """将联合验收失败归因到 environment / base / behavior。"""
+    mission = attempt.get("mission") or {}
+    if mission.get("timed_out"):
+        return "environment"
+    if not mission.get("ok") and mission.get("environment_errors"):
+        known = mission.get("errors") or []
+        env = set(mission.get("environment_errors") or [])
+        if known and all(item in env for item in known):
+            return "environment"
+
+    if not behavior_active:
+        return "base"
+
+    issues = issues_from_attempt(attempt)
+    codes = {issue.code for issue in issues}
+    base_codes = {
+        "EQUIPMENT_MISMATCH",
+        "ORGANIZATION_MISMATCH",
+        "REQUIREMENT_COUNT",
+        "REQUIREMENT_MISMATCH",
+        "GEOMETRY_MISMATCH",
+        "TIMING_MISMATCH",
+        "ORBIT_MISMATCH",
+    }
+    behavior_codes = {
+        "BEHAVIOR_COMPILER",
+        "BEHAVIOR_CAUSALITY",
+        "BEHAVIOR_FRAGMENT",
+    }
+    if codes & base_codes and not (codes & behavior_codes):
+        return "base"
+    if codes & behavior_codes:
+        return "behavior"
+    # 合入 behavior.txt 后 mission.exe 报错或行为检查失败，优先走行为修复与懒回退
+    return "behavior"
+
+
+def _clear_behavior_artifacts(run_dir: Path) -> None:
+    """懒回退重装纯态势前清理行为片段与旧轮运行证据，防止串扰。"""
+    beh = run_dir / "behavior.txt"
+    if beh.is_file():
+        beh.unlink()
+    out_dir = run_dir / "output"
+    if out_dir.is_dir():
+        for evt_file in out_dir.glob("*.evt"):
+            try:
+                evt_file.unlink()
+            except OSError:
+                pass
+    log_file = run_dir / "mission.log"
+    if log_file.is_file():
+        try:
+            log_file.unlink()
+        except OSError:
+            pass
+
+
 def _attempt(
     laydown: Laydown,
     requirement: str,
@@ -526,6 +708,8 @@ def _attempt(
     spec_error: str = "",
     *,
     omit_behavior: bool = False,
+    override_fragment: str | None = None,
+    behavior_layer_hint: str = "",
 ) -> dict:
     """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。
 
@@ -545,7 +729,8 @@ def _attempt(
     """
     compiled = (
         compile_behaviors(laydown)
-        if laydown.behaviors or any(p.altitude_profile for p in laydown.platforms)
+        if override_fragment is None
+        and (laydown.behaviors or any(p.altitude_profile for p in laydown.platforms))
         else None
     )
     compiler_errors = ([behavior_error] if behavior_error else []) + (
@@ -567,10 +752,26 @@ def _attempt(
         legacy_channel = with_behavior and not controlled_channel and any(
             fact.kind == "behavior" for fact in requirement_spec.residual
         )
-    if compiled is not None and not compiled.errors and not compiler_errors:
-        fragment = compiled.fragment
+    if override_fragment is not None:
+        fragment = override_fragment
+        layer_tag = behavior_layer_hint or "L3_free"
+        mode_tag = "controlled" if layer_tag == "L1_macro" else ("atomic" if layer_tag == "L2_atomic" else "legacy")
         behavior = {
-            "mode": "controlled",
+            "mode": mode_tag,
+            "layer": layer_tag,
+            "resolution": "approximated" if layer_tag == "L3_free" else "exact",
+            **describe_behavior(laydown, fragment),
+        }
+    elif compiled is not None and not compiled.errors and not compiler_errors:
+        fragment = compiled.fragment
+        is_atomic = bool(laydown.behaviors) and all(
+            rule.macro_key is None for rule in laydown.behaviors
+        )
+        mode_tag = "atomic" if is_atomic else "controlled"
+        layer_tag = "L2_atomic" if is_atomic else "L1_macro"
+        behavior = {
+            "mode": mode_tag,
+            "layer": layer_tag,
             "edited_platforms": list(compiled.edited_platforms),
             "rules": [rule.model_dump() for rule in laydown.behaviors],
             "altitude_profiles": [
@@ -582,25 +783,28 @@ def _attempt(
             "unmapped": [item.model_dump() for item in laydown.unmapped_behaviors],
         }
     elif controlled_channel:
-        behavior = {"mode": "controlled", "error": "；".join(compiler_errors) or "未生成行为"}
+        behavior = {"mode": "controlled", "layer": "L1_macro", "error": "；".join(compiler_errors) or "未生成行为"}
     elif legacy_channel:
-        fragment, behavior_error = generate_behavior(requirement, laydown)
+        if not behavior_error:
+            fragment, behavior_error = generate_behavior(requirement, laydown)
         if fragment:
             behavior = {
                 "mode": "legacy",
+                "layer": "L3_free",
                 "resolution": "approximated",
                 **describe_behavior(laydown, fragment),
             }
         else:
             behavior = {
                 "mode": "legacy",
+                "layer": behavior_layer_hint or "L3_free",
                 "resolution": "approximated",
                 "error": behavior_error,
             }
     if fragment:
         files["behavior.txt"] = fragment
         files["main.txt"] = merge_behavior(files["main.txt"], fragment)
-        if compiled is not None:
+        if compiled is not None or override_fragment is not None:
             problem = check_fragment(fragment, laydown)
             if problem:
                 compiler_errors.append(problem)
@@ -654,7 +858,11 @@ def _attempt(
     evidence["air_samples"] = parse_air_states(mission_output)
     if compiled is not None and not compiled.errors and not compiler_errors:
         checks += evaluate_behaviors(
-            laydown, summary, _files_text(files), evidence.get("air_samples")
+            laydown,
+            summary,
+            _files_text(files),
+            evidence.get("air_samples"),
+            mission_output,
         )
     checks += evaluate_iads_chain(laydown, summary)
     # 动态保持 AER 验收独立于行为编译：纯部署态（compiled=None）同样必须裁决
@@ -1146,6 +1354,7 @@ def deploy(
         return report
 
     degradations: list[dict] = degradations_from_laydown(laydown)
+    base_laydown = laydown.model_copy(deep=True)
     if omit_behavior:
         for fact in requirement_spec.controlled_tactics:
             degradations.append(
@@ -1166,30 +1375,33 @@ def deploy(
                 }
             )
 
-    _behavior_payload, behavior_residual, behavior_error = (
-        _prepare_behaviors(requirement, laydown)
-        if not parse_error and not omit_behavior
-        else (None, None, "")
-    )
-    if legacy_fallback and not omit_behavior:
-        behavior_residual = ResidualAudit(
-            tuple(
-                ClauseSpan(
-                    text=fact.text,
-                    span=(fact.ref.start, fact.ref.end),
-                    kind=fact.kind,
-                    consumed=False,
-                    source="requirement_spec",
-                )
-                for fact in legacy_residual
-            )
+    base_static_errors: list[str] = []
+    if not parse_error and not omit_behavior and with_behavior and not soft_unsupported:
+        base_static_errors = _static_precheck_base(base_laydown, render_fn)
+
+    behavior_residual, behavior_error, l3_fragment, attempted_layer = (
+        _prepare_stage_b(
+            requirement,
+            laydown,
+            requirement_spec,
+            with_behavior=with_behavior,
+            omit_behavior=omit_behavior,
+            base_static_errors=base_static_errors,
         )
+        if not parse_error and not omit_behavior
+        else (None, "", "", "none")
+    )
     (run_dir / "laydown.json").write_text(
         laydown.model_dump_json(indent=1), encoding="utf-8"
     )
     _write_decisions(run_dir, laydown)
 
-    attempt_kwargs = {"omit_behavior": True} if omit_behavior else {}
+    attempt_kwargs: dict = {"omit_behavior": True} if omit_behavior else {}
+    if l3_fragment:
+        attempt_kwargs["override_fragment"] = l3_fragment
+        attempt_kwargs["behavior_layer_hint"] = attempted_layer
+    elif attempted_layer != "none":
+        attempt_kwargs["behavior_layer_hint"] = attempted_layer
     attempt = _attempt(
         laydown,
         requirement,
@@ -1202,109 +1414,218 @@ def deploy(
         spec_error,
         **attempt_kwargs,
     )
-    if legacy_fallback and not omit_behavior:
+    if legacy_fallback and not omit_behavior and behavior_residual is not None and not laydown.behaviors:
         attempt["behavior"]["resolution"] = "approximated"
         attempt["behavior"]["unmapped"] = [
             clause.as_dict() for clause in behavior_residual.unmapped
         ]
     _apply_capability_checks(attempt, capability, soft_unsupported)
+    behavior_active = (
+        not omit_behavior
+        and (attempted_layer != "none" or bool(attempt.get("behavior")) or bool(laydown.behaviors))
+    )
     repairs: list[dict] = []
-    for round_no in range(1, REPAIR_BUDGET + 1):
-        if soft_unsupported or spec_error:
-            break
-        if parse_error or attempt["passed"]:
-            break
-        issues = issues_from_attempt(attempt)
-        policy = retry_policy(issues, bool(attempt["mission"].get("ok")))
-        if policy.action != "repair":
+    failure_source = ""
+    fallback_triggered = False
+    strict_behavior_failed = False
+
+    if not soft_unsupported and not spec_error and not parse_error and not attempt["passed"]:
+        failure_source = _classify_failure_source(attempt, behavior_active)
+        if failure_source == "environment":
             repairs.append(
                 {
-                    "attempt": round_no,
+                    "attempt": 1,
+                    "scope": "environment",
                     "reason": _failure_brief(attempt),
                     "status": "skipped",
-                    "error": policy.reason,
+                    "error": "检测到环境或引擎超时错误，不触发修复或纯态势回退",
                 }
             )
-            break
-        brief = _failure_brief(attempt)
-        try:
-            fixed, repair_error, patch = _repair_laydown(
-                requirement, laydown, brief, issues=issues, spec=requirement_spec
-            )
-        except (LLMError, httpx.HTTPError, TimeoutError, ConnectionError, OSError) as exc:
-            fixed, repair_error, patch = (
-                None,
-                f"修复模型不可用：{type(exc).__name__}: {exc}",
-                [],
-            )
-        if fixed is None:
-            repairs.append(
-                {
-                    "attempt": round_no,
-                    "reason": brief,
-                    "status": "skipped",
-                    "error": repair_error,
-                }
-            )
-            break
-        # 每轮都留痕：修正前的结构与工程，便于对比“模型改了什么”
-        (run_dir / f"laydown.attempt{round_no}.json").write_text(
-            laydown.model_dump_json(indent=1), encoding="utf-8"
-        )
-        (run_dir / f"main.attempt{round_no}.txt").write_text(
-            attempt["files"]["main.txt"], encoding="utf-8"
-        )
-        laydown = fixed
-        if not omit_behavior:
-            _behavior_payload, behavior_residual, behavior_error = _prepare_behaviors(
-                requirement, laydown
-            )
-            if legacy_fallback:
-                behavior_residual = ResidualAudit(
-                    tuple(
-                        ClauseSpan(
-                            text=fact.text,
-                            span=(fact.ref.start, fact.ref.end),
-                            kind=fact.kind,
-                            consumed=False,
-                            source="requirement_spec",
-                        )
-                        for fact in legacy_residual
-                    )
+        elif failure_source == "behavior":
+            current_fragment = attempt["files"].get("behavior.txt", "")
+            repair_base = laydown.model_copy(deep=True)
+            repair_base.behaviors = []
+            repair_base.unmapped_behaviors = []
+            for round_no in range(1, BEHAVIOR_REPAIR_BUDGET + 1):
+                if attempt["passed"]:
+                    break
+                brief = _failure_brief(attempt)
+                fixed_frag, beh_rep_err = repair_behavior(
+                    requirement, repair_base, current_fragment, brief
                 )
-        (run_dir / "laydown.json").write_text(
-            laydown.model_dump_json(indent=1), encoding="utf-8"
-        )
-        _write_decisions(run_dir, laydown)
-        attempt = _attempt(
-            laydown,
-            requirement,
-            run_dir,
-            with_behavior,
-            render_fn,
-            check_patch,
-            behavior_error,
-            requirement_spec,
-            spec_error,
-            **attempt_kwargs,
-        )
-        if legacy_fallback and not omit_behavior:
-            attempt["behavior"]["resolution"] = "approximated"
-            attempt["behavior"]["unmapped"] = [
-                clause.as_dict() for clause in behavior_residual.unmapped
-            ]
-        _apply_capability_checks(attempt, capability, soft_unsupported)
-        repairs.append(
-            {
-                "attempt": round_no,
-                "reason": brief,
-                "status": "retried",
-                "passed": attempt["passed"],
-                # 补丁为空说明这一轮退回了整份重写，报告里能看出用的是哪条路
-                "patch": patch,
-                "mission_errors": attempt["mission"]["errors"][:5],
-            }
-        )
+                if not fixed_frag:
+                    repairs.append(
+                        {
+                            "attempt": round_no,
+                            "scope": "behavior",
+                            "reason": brief,
+                            "status": "skipped",
+                            "error": beh_rep_err,
+                        }
+                    )
+                    break
+                (run_dir / f"behavior.attempt{round_no}.txt").write_text(
+                    current_fragment, encoding="utf-8"
+                )
+                current_fragment = fixed_frag
+                # 专属修复不动底座，基于 repair_base（保留前置槽位且无旧 IR）重新渲染干净 main.txt 并合入修复片段
+                laydown = repair_base.model_copy(deep=True)
+                attempt = _attempt(
+                    laydown,
+                    requirement,
+                    run_dir,
+                    with_behavior,
+                    render_fn,
+                    check_patch,
+                    "",
+                    requirement_spec,
+                    spec_error,
+                    override_fragment=fixed_frag,
+                    behavior_layer_hint=attempted_layer if attempted_layer != "none" else "L3_free",
+                )
+                _apply_capability_checks(attempt, capability, soft_unsupported)
+                repairs.append(
+                    {
+                        "attempt": round_no,
+                        "scope": "behavior",
+                        "reason": brief,
+                        "status": "retried",
+                        "passed": attempt["passed"],
+                        "mission_errors": attempt["mission"]["errors"][:5],
+                    }
+                )
+            if not attempt["passed"]:
+                if fallback_to_laydown and mode == "tactic":
+                    fallback_triggered = True
+                    _clear_behavior_artifacts(run_dir)
+                    laydown = base_laydown.model_copy(deep=True)
+                    (run_dir / "laydown.json").write_text(
+                        laydown.model_dump_json(indent=1), encoding="utf-8"
+                    )
+                    _write_decisions(run_dir, laydown)
+                    attempt = _attempt(
+                        laydown,
+                        requirement,
+                        run_dir,
+                        False,
+                        render_fn,
+                        check_patch,
+                        "",
+                        requirement_spec,
+                        spec_error,
+                        omit_behavior=True,
+                    )
+                    _apply_capability_checks(attempt, capability, soft_unsupported)
+                    degradations.append(
+                        {
+                            "code": "BEHAVIOR_FALLBACK_TO_LAYDOWN",
+                            "stage": "behavior_fallback",
+                            "detail": (
+                                f"行为层（{attempted_layer}）未通过验收，已从原始纯态势底座重新装配同格式工程并验证交付"
+                            ),
+                            "source": attempted_layer,
+                        }
+                    )
+                else:
+                    strict_behavior_failed = True
+        else:
+            # 底座错误：走原有 Laydown 结构修复循环
+            for round_no in range(1, REPAIR_BUDGET + 1):
+                if attempt["passed"]:
+                    break
+                issues = issues_from_attempt(attempt)
+                policy = retry_policy(issues, bool(attempt["mission"].get("ok")))
+                if policy.action != "repair":
+                    repairs.append(
+                        {
+                            "attempt": round_no,
+                            "scope": "base",
+                            "reason": _failure_brief(attempt),
+                            "status": "skipped",
+                            "error": policy.reason,
+                        }
+                    )
+                    break
+                brief = _failure_brief(attempt)
+                try:
+                    fixed, repair_error, patch = _repair_laydown(
+                        requirement, laydown, brief, issues=issues, spec=requirement_spec
+                    )
+                except (LLMError, httpx.HTTPError, TimeoutError, ConnectionError, OSError) as exc:
+                    fixed, repair_error, patch = (
+                        None,
+                        f"修复模型不可用：{type(exc).__name__}: {exc}",
+                        [],
+                    )
+                if fixed is None:
+                    repairs.append(
+                        {
+                            "attempt": round_no,
+                            "scope": "base",
+                            "reason": brief,
+                            "status": "skipped",
+                            "error": repair_error,
+                        }
+                    )
+                    break
+                (run_dir / f"laydown.attempt{round_no}.json").write_text(
+                    laydown.model_dump_json(indent=1), encoding="utf-8"
+                )
+                (run_dir / f"main.attempt{round_no}.txt").write_text(
+                    attempt["files"]["main.txt"], encoding="utf-8"
+                )
+                laydown = fixed
+                base_laydown = laydown.model_copy(deep=True)
+                behavior_residual, behavior_error, l3_fragment, attempted_layer = (
+                    _prepare_stage_b(
+                        requirement,
+                        laydown,
+                        requirement_spec,
+                        with_behavior=with_behavior,
+                        omit_behavior=omit_behavior,
+                    )
+                    if not omit_behavior
+                    else (None, "", "", "none")
+                )
+                (run_dir / "laydown.json").write_text(
+                    laydown.model_dump_json(indent=1), encoding="utf-8"
+                )
+                _write_decisions(run_dir, laydown)
+                round_kwargs = {"omit_behavior": True} if omit_behavior else {}
+                if l3_fragment:
+                    round_kwargs["override_fragment"] = l3_fragment
+                    round_kwargs["behavior_layer_hint"] = attempted_layer
+                elif attempted_layer != "none":
+                    round_kwargs["behavior_layer_hint"] = attempted_layer
+                attempt = _attempt(
+                    laydown,
+                    requirement,
+                    run_dir,
+                    with_behavior,
+                    render_fn,
+                    check_patch,
+                    behavior_error,
+                    requirement_spec,
+                    spec_error,
+                    **round_kwargs,
+                )
+                if legacy_fallback and not omit_behavior and behavior_residual is not None and not laydown.behaviors:
+                    attempt["behavior"]["resolution"] = "approximated"
+                    attempt["behavior"]["unmapped"] = [
+                        clause.as_dict() for clause in behavior_residual.unmapped
+                    ]
+                _apply_capability_checks(attempt, capability, soft_unsupported)
+                repairs.append(
+                    {
+                        "attempt": round_no,
+                        "scope": "base",
+                        "reason": brief,
+                        "status": "retried",
+                        "passed": attempt["passed"],
+                        "patch": patch,
+                        "mission_errors": attempt["mission"]["errors"][:5],
+                    }
+                )
 
     fallbacks = _collect_default_fallbacks(laydown, attempt["checks"])
     if fallbacks and not any(item.get("fallback") for item in attempt["checks"]):
@@ -1340,15 +1661,10 @@ def deploy(
     mission_ok = bool(attempt["mission"].get("ok"))
     passed = not parse_error and attempt["passed"]
     deliverable = bool(passed and not soft_unsupported and mission_ok)
-    behavior_mode = (
-        attempt["behavior"].get("mode")
-        if isinstance(attempt.get("behavior"), dict)
-        else ""
-    )
     behavior_layer = (
-        "L1_macro"
-        if behavior_mode == "controlled"
-        else ("L3_free" if behavior_mode == "legacy" else "none")
+        "degraded"
+        if fallback_triggered
+        else _infer_behavior_layer(attempt)
     )
     final_mode = (
         mode if mode is not None else ("tactic" if behavior_layer != "none" else "laydown")
@@ -1386,6 +1702,15 @@ def deploy(
         "deliverable": deliverable,
         "behavior_layer": behavior_layer,
         "degradations": degradations,
+        **(
+            {"error_code": "ENVIRONMENT_ERROR"}
+            if not deliverable and failure_source == "environment"
+            else (
+                {"error_code": "BEHAVIOR_STRICT_FAILED"}
+                if not deliverable and strict_behavior_failed
+                else {}
+            )
+        ),
         "status": status,
         "fail": fail_code,
         "fail_reason": fail_reason,

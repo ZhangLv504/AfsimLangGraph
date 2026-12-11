@@ -1127,27 +1127,35 @@ def test_low_altitude_macro_is_field_only_but_recorded_as_expansion():
         "maneuver_orbit",
     ],
 )
-def test_compile_rejects_unsupported_primitives_with_explicit_error(op):
+def test_compile_supports_expanded_l2_atomic_actions(op):
     laydown = make_laydown()
+    laydown.platforms[0].equipment = ["radar", "aam", "jammer", "comm"]
+    laydown.platforms[1].equipment = ["radar", "comm"]
+    action = (
+        ActionSpec(op=op, target=Selector(kind="group", platform_name="blue_fighter"))
+        if op == "assign_task"
+        else ActionSpec(op=op)
+    )
     laydown.behaviors = [
         BehaviorRule(
-            id="unsupported",
-            source_quote="复杂行为",
+            id="atomic_l2",
+            source_quote="复合战术",
             actor=Selector(kind="group", platform_name="red_fighter"),
             trigger=TriggerSpec(type="on_start"),
-            actions=[ActionSpec(op=op)],
+            actions=[action],
         )
     ]
 
     result = compile_behaviors(laydown)
 
-    assert result.fragment == ""
-    assert result.edited_platforms == []
-    assert any("unsupported action" in error and op in error for error in result.errors)
+    assert result.errors == [], result.errors
+    assert "edit platform red_fighter_1" in result.fragment
+    assert f"op={op}" in result.fragment
 
 
-def test_compile_rejects_unsupported_trigger_and_fails_closed_with_valid_rule():
+def test_compile_supports_expanded_l2_triggers():
     laydown = make_laydown()
+    laydown.platforms[0].equipment = ["radar", "aam", "jammer", "comm"]
     laydown.behaviors = [
         targeted_rule(),
         BehaviorRule(
@@ -1155,14 +1163,34 @@ def test_compile_rejects_unsupported_trigger_and_fails_closed_with_valid_rule():
             source_quote="接收消息",
             actor=Selector(kind="group", platform_name="red_fighter"),
             trigger=TriggerSpec(type="on_message_received"),
-            actions=[ActionSpec(op="hold_fire")],
+            actions=[ActionSpec(op="cease_fire")],
+        ),
+        BehaviorRule(
+            id="evade_threat",
+            source_quote="遇袭规避",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_under_attack", range_km=25.0),
+            actions=[ActionSpec(op="maneuver_evade")],
+        ),
+        BehaviorRule(
+            id="lost_stop",
+            source_quote="失跟停火",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(
+                type="on_track_lost",
+                target=Selector(kind="nearest_hostile", side="blue"),
+            ),
+            actions=[ActionSpec(op="cease_fire")],
         ),
     ]
 
     result = compile_behaviors(laydown)
 
-    assert result.fragment == ""
-    assert any("unsupported trigger" in error for error in result.errors)
+    assert result.errors == [], result.errors
+    assert "on_message" in result.fragment
+    assert "internal_link tactic_remote" in result.fragment
+    assert "under_attack" in result.fragment
+    assert "had_track" in result.fragment
 
 
 def test_compile_checks_duplicate_ids_and_equipment_preconditions():

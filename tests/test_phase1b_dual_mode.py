@@ -372,7 +372,7 @@ def test_phase1b_tactic_blueprint_customer_preserves_slot_names(
     )
     assert report["mode"] == "tactic"
     assert report["format"] == "blueprint"
-    assert report["behavior_layer"] == "L1_macro"
+    assert report["behavior_layer"] == "L2_atomic"
     assert report["fallback_to_laydown"] is False
     run_dir = tmp_path / "runs" / "p1b-tactic-bp"
     assert (run_dir / "behavior.txt").is_file()

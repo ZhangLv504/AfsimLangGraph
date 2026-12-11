@@ -35,7 +35,6 @@ from afsim_lg.laydown.build import deploy
 from afsim_lg.laydown.render import resolve_routes, wave_gaps
 from afsim_lg.laydown.roles import role_by_name
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
-from afsim_lg.router import detect_mode
 
 
 def _load_gold(path: Path) -> list[dict]:
@@ -125,11 +124,14 @@ def _evaluate_case(case: dict, run_id: str) -> dict:
     mode = "laydown"
     try:
         spec, _ = extract_requirement_spec(case["requirement"])
-        mode, _ = detect_mode(spec)
+        has_behavior = bool(spec.controlled_tactics) or any(
+            item.kind == "behavior" for item in spec.residual
+        )
+        mode = "tactic" if has_behavior else "laydown"
         report = deploy(
             case["requirement"],
             run_id=run_id,
-            with_behavior=mode != "laydown",
+            mode=mode,
         )
         laydown = Laydown.model_validate(report["laydown"])
     except Exception as exc:  # noqa: BLE001 - 单例异常不能中断整批

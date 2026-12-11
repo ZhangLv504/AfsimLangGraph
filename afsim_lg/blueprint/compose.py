@@ -400,10 +400,12 @@ def _compose_legacy(
         event_names += ["SENSOR_TURNED_OFF", "SENSOR_TURNED_ON"]
     if any(
         rule.macro_key == "cooperative_engagement"
+        or getattr(getattr(rule, "trigger", None), "type", None) == "on_track_lost"
         for rule in getattr(laydown, "behaviors", [])
     ):
         event_names += [
             "SENSOR_TRACK_UPDATED",
+            "SENSOR_TRACK_DROPPED",
             "LOCAL_TRACK_INITIATED",
             "LOCAL_TRACK_UPDATED",
             "LOCAL_TRACK_DROPPED",

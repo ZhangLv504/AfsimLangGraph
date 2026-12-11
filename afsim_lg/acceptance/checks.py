@@ -315,12 +315,12 @@ def _selector_names(laydown, selector) -> tuple[set[str], str]:
         )
         return names or {selector}, ""
     kind = str(_behavior_field(selector, "kind", "") or "")
-    if kind in {"trigger_target", "nearest_hostile"}:
-        return set(), kind
     side = _behavior_field(selector, "side")
     platform_name = _behavior_field(selector, "platform_name") or _behavior_field(
         selector, "name"
     )
+    if kind in {"trigger_target", "nearest_hostile"} and not platform_name:
+        return set(), kind
     slot = _behavior_field(selector, "slot")
     names: set[str] = set()
     for platform in _behavior_field(laydown, "platforms", []) or []:
@@ -358,15 +358,25 @@ def _selector_names(laydown, selector) -> tuple[set[str], str]:
     return names, ""
 
 
-def _dynamic_targets(evt: EvtSummary | None, actors: set[str]) -> set[str]:
-    """动态目标来自本机探测，或本机收到的同 TrackId 共享航迹。"""
+def _dynamic_targets(
+    evt: EvtSummary | None,
+    actors: set[str],
+    *,
+    observers: set[str] | None = None,
+) -> set[str]:
+    """动态目标来自本机/观察者探测，或本机收到的同 TrackId 共享航迹。"""
     if evt is None:
         return set()
-    rows = list(evt.detections) + list(evt.detect_attempts)
-    targets = {row["target"] for row in rows if row.get("actor") in actors}
+    watchers = set(actors) | (observers or set())
+    rows = (
+        list(evt.detections)
+        + list(evt.detect_attempts)
+        + list(getattr(evt, "sensor_detections", []) or [])
+    )
+    targets = {row["target"] for row in rows if row.get("actor") in watchers and row.get("target")}
     track_targets = {
         row.get("track_id"): row.get("target")
-        for row in evt.detections
+        for row in (list(evt.detections) + list(getattr(evt, "sensor_detections", []) or []))
         if row.get("track_id")
     }
     for message in evt.messages:
@@ -453,12 +463,13 @@ def _engage_target_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
 
     expected: list[set[str]] = []
     trigger = _behavior_field(rule, "trigger")
+    observer_names, _ = _selector_names(laydown, _behavior_field(trigger, "observer"))
     for action in actions:
         targets, dynamic = _selector_names(
             laydown, _behavior_field(action, "target") or _behavior_field(trigger, "target")
         )
         if dynamic:
-            targets = _dynamic_targets(evt, actors)
+            targets = _dynamic_targets(evt, actors, observers=observer_names)
         expected.append(targets)
     allowed = set().union(*expected) if expected else set()
     actor_fires = [row for row in evt.fires if row.get("actor") in actors]
@@ -1810,11 +1821,165 @@ def _escort_guard_check(
     return _check("行为护航", ok, detail)
 
 
+_ATOMIC_ACTION_RE = re.compile(
+    r"ATOMIC_ACTION\s+([\d.]+)\s+actor=(\S+)\s+rule=([A-Za-z0-9_]+)\s+op=([A-Za-z0-9_]+)"
+)
+
+
+def _atomic_action_events(mission_output: str) -> list[dict]:
+    events: list[dict] = []
+    for match in _ATOMIC_ACTION_RE.finditer(mission_output or ""):
+        events.append(
+            {
+                "time": float(match.group(1)),
+                "actor": match.group(2),
+                "rule": match.group(3),
+                "op": match.group(4),
+            }
+        )
+    return events
+
+
+def _atomic_rule_checks(
+    laydown,
+    rule,
+    evt: EvtSummary | None,
+    files_text: str,
+    air_samples: dict[str, list[dict]] | None,
+    mission_output: str,
+) -> list[dict]:
+    """L2 原子积木规则验收：按行为动作逐项核对真引擎输出或事件证据。"""
+    if _behavior_field(rule, "macro_key") is not None:
+        return []
+    label = _rule_label(rule)
+    rule_id = str(_behavior_field(rule, "id", "") or "")
+    actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
+    if dynamic_actor or not actors:
+        return [_check("行为原子", False, f"{label}：证据不足，无法解析 actor")]
+    actions = _behavior_field(rule, "actions", []) or []
+    trigger = _behavior_field(rule, "trigger")
+    trigger_type = str(_behavior_field(trigger, "type", "") or "")
+    atomic_events = _atomic_action_events(mission_output)
+    checks: list[dict] = []
+
+    for action in actions:
+        op = str(_behavior_field(action, "op", "") or "")
+        if op in {"sensor_on", "sensor_off"} and evt is not None:
+            sensor = str(_behavior_field(action, "sensor") or "radar")
+            desired = "on" if op == "sensor_on" else "off"
+            matched = [
+                row
+                for row in evt.sensor_events
+                if row.get("actor") in actors
+                and row.get("sensor") == sensor
+                and row.get("state") == desired
+            ]
+            checks.append(
+                _check(
+                    "行为原子",
+                    bool(matched),
+                    f"{label}：{op}({sensor}) "
+                    + (f"在 {matched[0]['time']:g}s 生效" if matched else "未观察到传感器状态变更事件"),
+                )
+            )
+        elif op == "jam_on" and evt is not None:
+            matched = [row for row in evt.jammings if row.get("jammer") in actors]
+            checks.append(
+                _check(
+                    "行为原子",
+                    bool(matched),
+                    f"{label}：jam_on "
+                    + (f"已触发干扰（{len(matched)} 次）" if matched else "未观察到 JAMMING_ATTEMPT 事件"),
+                )
+            )
+        elif op in {"send_message", "assign_task"}:
+            target_sel = _behavior_field(action, "target")
+            if target_sel is not None and evt is not None:
+                recipients, _ = _selector_names(laydown, target_sel)
+                tx = [
+                    row
+                    for row in evt.messages
+                    if row.get("actor") in actors and row.get("direction") == "tx"
+                ]
+                rx = [
+                    row
+                    for row in evt.messages
+                    if row.get("actor") in recipients and row.get("direction") == "rx"
+                ]
+                ok = bool(tx and rx)
+                checks.append(
+                    _check(
+                        "行为原子",
+                        ok,
+                        f"{label}：{op} tx={len(tx)} rx={len(rx)}"
+                        if ok
+                        else f"{label}：{op} 通联未闭合（tx={len(tx)}, rx={len(rx)}）",
+                    )
+                )
+            elif op == "assign_task":
+                hits = [
+                    row
+                    for row in atomic_events
+                    if row["actor"] in actors and row["rule"] == rule_id and row["op"] == "assign_task"
+                ]
+                checks.append(
+                    _check(
+                        "行为原子",
+                        bool(hits),
+                        f"{label}：assign_task 已执行" if hits else f"{label}：未观察到 assign_task 执行证据",
+                    )
+                )
+        elif op in {"jam_off", "cease_fire", "maneuver_evade", "set_speed_profile", "maneuver_orbit"} or (
+            op == "set_altitude_profile" and trigger_type != "on_start"
+        ):
+            hits = [
+                row
+                for row in atomic_events
+                if row["actor"] in actors and row["rule"] == rule_id and row["op"] == op
+            ]
+            if op == "cease_fire" and hits and evt is not None:
+                t_cease = hits[0]["time"]
+                late_fires = [
+                    row
+                    for row in evt.fires
+                    if row.get("actor") in actors and float(row.get("time", 0.0)) > t_cease + 1.0
+                ]
+                ok = not late_fires
+                detail = (
+                    f"{label}：cease_fire 在 {t_cease:g}s 生效且之后无发射"
+                    if ok
+                    else f"{label}：cease_fire 在 {t_cease:g}s 触发后仍发射 {len(late_fires)} 次"
+                )
+                checks.append(_check("行为原子", ok, detail))
+                continue
+            ok = bool(hits)
+            if not ok and op == "maneuver_evade" and air_samples:
+                # 若遥测样本显示大角度转向，也可作为机动证据
+                for actor in actors:
+                    rows = _air_samples_by_name(air_samples, actor)
+                    if len(rows) >= 2 and any(
+                        _heading_change_deg(rows[0], r) >= 45.0 for r in rows[1:]
+                    ):
+                        ok = True
+                        break
+            checks.append(
+                _check(
+                    "行为原子",
+                    ok,
+                    f"{label}：{op} 已在仿真中执行（{len(hits)} 次）"
+                    if ok
+                    else f"{label}：未观察到 {op} 执行证据（ATOMIC_ACTION 缺失）",
+                )
+            )
+    return checks
+
+
 def evaluate_behaviors(
     laydown,
     evt: EvtSummary | None,
     files_text: str,
     air_samples: dict[str, list[dict]] | None = None,
+    mission_output: str = "",
 ) -> list[dict]:
     """按行为 IR 与最终工程、evt 做确定性因果验收。
 
@@ -1835,6 +2000,7 @@ def evaluate_behaviors(
             _message_report_check(laydown, rule, evt),
             _escort_guard_check(laydown, rule, evt, air_samples),
             *_wingman_cover_checks(laydown, rule, evt, air_samples),
+            *_atomic_rule_checks(laydown, rule, evt, files_text, air_samples, mission_output),
         ):
             if check is not None:
                 checks.append(check)

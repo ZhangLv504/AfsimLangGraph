@@ -109,7 +109,7 @@ def test_whitelist_accepts_documented_platform_methods():
 
 
 def test_behavior_prompt_uses_documented_comm_api():
-    assert 'PLATFORM.Comm("comm")' in BEHAVIOR_SYSTEM
+    assert 'PLATFORM.Comm("datalink")' in BEHAVIOR_SYSTEM
     assert "tx.SendMessage(msg, rx)" in BEHAVIOR_SYSTEM
     assert "不要编辑接收平台" in BEHAVIOR_SYSTEM
     assert "禁止使用 SendData" in BEHAVIOR_SYSTEM

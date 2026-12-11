@@ -284,3 +284,115 @@ def test_phase1a_fatal_log_and_inert_run_fail_deliverable(monkeypatch, tmp_path:
     inert_report = build.deploy(requirement, run_id="p1a-inert", mode="laydown")
     assert inert_report["deliverable"] is False
     assert inert_report["status"] == "failed"
+
+
+
+def _transport_payload() -> dict:
+    return {
+        "scenario": "凭空运输机",
+        "duration_sec": 120,
+        "platforms": [
+            {
+                "name": "red_transport",
+                "side": "red",
+                "domain": "air",
+                "role": "transport",
+                "count": 1,
+                "route": [
+                    {"lat": 30.0, "lon": 120.0, "alt_m": 6000, "speed_kts": 350}
+                ],
+            }
+        ],
+    }
+
+
+def _transport_laydown():
+    from afsim_lg.laydown.fallback_synth import SYNTH_NOTE
+    from afsim_lg.laydown.schema import Laydown
+
+    laydown = Laydown.model_validate(_transport_payload())
+    laydown.auto_notes.append(SYNTH_NOTE)
+    return laydown
+
+
+def test_phase1a_model_hallucinated_entity_is_not_deliverable(monkeypatch, tmp_path: Path):
+    """正常模型路径：原文无实体时模型凭空返回运输机，不得进仿真更不得交付。"""
+    for mode in ("laydown", "tactic"):
+        gateway = FakeGateway(structured=[_transport_payload() for _ in range(3)])
+        _patch_runtime(monkeypatch, tmp_path, gateway)
+        run_id = f"p1a-hallucinated-{mode}"
+
+        report = build.deploy("今天天气真不错", run_id=run_id, mode=mode)
+
+        assert gateway.structured_calls, "应真实走到模型解析路径"
+        assert report["deliverable"] is False
+        assert report["status"] == "failed"
+        assert report["error_code"] == "PARSE_FAILED"
+        assert "原文没有可部署实体依据" in report["fail_reason"]
+        assert report["laydown"]["platforms"] == []
+        assert not (tmp_path / "runs" / run_id / "main.txt").exists()
+        assert not (tmp_path / "runs" / run_id / "output" / "events.evt").exists()
+
+    # 仅点名阵营但无任何单位时：deploy 在 Spec 抽取阶段即拦截，parse_laydown 直调同样拦截
+    for mode in ("laydown", "tactic"):
+        gateway = FakeGateway(structured=[_transport_payload() for _ in range(3)])
+        _patch_runtime(monkeypatch, tmp_path, gateway)
+        run_id = f"p1a-side-only-{mode}"
+
+        side_only_report = build.deploy("红方今天天气真不错", run_id=run_id, mode=mode)
+
+        assert side_only_report["deliverable"] is False
+        assert side_only_report["status"] == "failed"
+        assert side_only_report["error_code"] == "SPEC_EXTRACTION_FAILED"
+        assert not (tmp_path / "runs" / run_id / "main.txt").exists()
+        assert not (tmp_path / "runs" / run_id / "output" / "events.evt").exists()
+
+
+def test_phase1a_fallback_hallucinated_entity_is_not_deliverable(monkeypatch, tmp_path: Path):
+    """兜底路径：合成器若产出无原文依据的平台，同样必须被拦截。"""
+    from afsim_lg.laydown import fallback_synth
+
+    spec, error = extract_requirement_spec("今天天气真不错")
+    assert error == ""
+    # 真实合成器：无单位事实时拒绝合成
+    assert fallback_synth.synthesize_laydown("今天天气真不错", spec) == (None, [])
+
+    # 假设合成器出错编出平台：parse 兜底与 deploy 兜底两处都要拒收
+    monkeypatch.setattr(
+        fallback_synth, "synthesize_laydown", lambda requirement, spec: (_transport_laydown(), [])
+    )
+    laydown, parse_err = parse_laydown(
+        "今天天气真不错",
+        gateway=_FailingGateway(LLMError("down")),
+        spec=spec,
+        allow_fallback=True,
+    )
+    assert laydown.platforms == []
+    assert parse_err
+
+    _patch_runtime(monkeypatch, tmp_path, _FailingGateway(TimeoutError("down")))
+    report = build.deploy("今天天气真不错", run_id="p1a-synth-hallucinated", mode="laydown")
+    assert report["deliverable"] is False
+    assert report["status"] == "failed"
+    assert not (tmp_path / "runs" / "p1a-synth-hallucinated" / "main.txt").exists()
+
+
+def test_phase1a_grounding_accepts_entities_named_in_requirement():
+    """有原文依据的同一运输机平台照常通过语义检查（避免误杀）。"""
+    from afsim_lg.laydown.parse import _semantic_problem
+
+    requirement = "红方 1 架运输机在 30 度北 120 度东空域飞行，仿真 120 秒"
+    spec, error = extract_requirement_spec(requirement)
+    assert error == ""
+    assert _semantic_problem(_transport_laydown(), requirement, spec=spec) == ""
+    # 只有 spec、无 spec（修复链路调用口径）两种调用都要拦住无依据平台
+    weather_spec, _ = extract_requirement_spec("今天天气真不错")
+    assert "原文没有可部署实体依据" in _semantic_problem(
+        _transport_laydown(), "今天天气真不错", spec=weather_spec
+    )
+    assert "原文没有可部署实体依据" in _semantic_problem(_transport_laydown(), "今天天气真不错")
+    side_only_spec, _ = extract_requirement_spec("红方今天天气真不错")
+    assert "原文没有可部署实体依据" in _semantic_problem(
+        _transport_laydown(), "红方今天天气真不错", spec=side_only_spec
+    )
+    assert "原文没有可部署实体依据" in _semantic_problem(_transport_laydown(), "红方今天天气真不错")
