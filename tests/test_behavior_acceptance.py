@@ -475,6 +475,32 @@ def test_dynamic_sead_accepts_detection_before_jamming_and_high_jn():
     ]
 
 
+def test_atomic_jam_on_is_not_subject_to_sead_esm_causality():
+    """原子 jam_on（macro_key=None）只按 JAMMING_ATTEMPT 事件验收（行为原子），
+    不套 dynamic_sead 的 ESM 截获因果链——原子干扰平台未必配 ESM，
+    套用 SEAD 要求会让合法原子干扰永远无法通过（L2/E2 真模型实测）。"""
+    atomic_rule = rule(
+        rule_id="atomic_jam",
+        macro=None,
+        trigger_type="on_interval",
+        actions=[
+            SimpleNamespace(op="jam_on", weapon="jammer", bandwidth_mhz=None, target=None)
+        ],
+    )
+    evt = EvtSummary(
+        platform_sides={"red_fighter": "red", "blue_fighter": "blue"},
+        jammings=[
+            {"time": 12.0, "jammer": "red_fighter", "victim": "blue_fighter", "js_db": 15.0}
+        ],
+    )
+
+    checks = evaluate_behaviors(laydown_with(atomic_rule), evt, "")
+
+    assert not any(check["name"] == "行为干扰" for check in checks)
+    atomic = [check for check in checks if check["name"] == "行为原子"]
+    assert atomic and all(check["ok"] for check in atomic), checks
+
+
 @pytest.mark.parametrize(
     ("detections", "jammings", "fragment"),
     [

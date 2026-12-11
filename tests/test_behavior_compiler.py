@@ -744,6 +744,44 @@ def test_compile_cooperative_engagement_rejects_same_actor_and_observer():
     assert any("唯一且不同" in error for error in result.errors)
 
 
+def test_compile_rejects_contradictory_toggle_actions_in_one_trigger():
+    """同触发 jam_on+jam_off（或 sensor_on+sensor_off）按序执行只会自相抵消，
+    编译期直接拒绝，不浪费真引擎与修复轮次（L2/E2 实测：干扰尝试 0 次）。"""
+    laydown = make_laydown()
+    laydown.platforms[0].equipment.append("jammer")
+    laydown.behaviors = [
+        BehaviorRule(
+            id="jam_toggle",
+            source_quote="开关干扰",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_interval", interval_sec=10.0),
+            actions=[
+                ActionSpec(op="jam_on", weapon="jammer"),
+                ActionSpec(op="jam_off", weapon="jammer"),
+            ],
+        ),
+        BehaviorRule(
+            id="radar_toggle",
+            source_quote="开关雷达",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_interval", interval_sec=10.0),
+            actions=[
+                ActionSpec(op="sensor_on", sensor="radar"),
+                ActionSpec(op="sensor_off", sensor="radar"),
+            ],
+        ),
+    ]
+
+    result = compile_behaviors(laydown)
+
+    assert result.fragment == ""
+    assert any("jam_on 与 jam_off 不能在同一触发下同时执行" in error for error in result.errors)
+    assert any(
+        "sensor_on 与 sensor_off 不能在同一触发下同时执行" in error
+        for error in result.errors
+    )
+
+
 def test_cooperative_fallback_and_payload_add_required_equipment():
     requirement = "蓝方A射B导攻击红方目标，仿真 90 秒"
     laydown = make_cooperative_laydown()

@@ -1298,13 +1298,12 @@ def _formation_holding_check(
 
 
 def _dynamic_sead_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
-    if _behavior_field(rule, "macro_key") == "detect_jam_fire":
+    # ESM→干扰因果链只对 dynamic_sead_jamming 宏成立；原子 jam_on（macro_key=None）
+    # 由 _atomic_rule_checks 按 JAMMING_ATTEMPT 事件验收。原子干扰平台未必配 ESM，
+    # 若在此套用 SEAD 截获要求，合法的原子 jam_on 将永远无法通过。
+    if _behavior_field(rule, "macro_key") != "dynamic_sead_jamming":
         return None
     actions = _behavior_field(rule, "actions", []) or []
-    if _behavior_field(rule, "macro_key") != "dynamic_sead_jamming" and not any(
-        _behavior_field(action, "op") == "jam_on" for action in actions
-    ):
-        return None
     label = _rule_label(rule)
     actors, _ = _selector_names(laydown, _behavior_field(rule, "actor"))
     if evt is None:

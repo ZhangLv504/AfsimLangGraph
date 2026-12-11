@@ -3092,6 +3092,23 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
                 problems.append(f"{prefix}: detect_jam_fire 必须标为 exact")
             if not any(action.op == "engage_target" for action in actions):
                 problems.append(f"{prefix}: detect_jam_fire 必须包含 engage_target 动作")
+    # 同一触发下先开后关（或先关后开）只会自相抵消：编译器按固定顺序执行
+    # once_lines，jam_on+jam_off 同规则永远等不到干扰事件，纯属浪费一轮真引擎。
+    action_ops = [action.op for action in actions]
+    if "jam_on" in action_ops and "jam_off" in action_ops:
+        problems.append(f"{prefix}: jam_on 与 jam_off 不能在同一触发下同时执行")
+    if rule.macro_key is None:
+        # sensor_on+sensor_off 同理；emcon_ingress 宏的 off/on 配对由初态关断逻辑
+        # 专门处理（off 是初态标记、触发时 on），不在此拦截。
+        toggled: dict[str, set[str]] = {}
+        for action in actions:
+            if action.op in {"sensor_on", "sensor_off"}:
+                toggled.setdefault(action.sensor or "radar", set()).add(action.op)
+        for sensor_name, ops in toggled.items():
+            if ops == {"sensor_on", "sensor_off"}:
+                problems.append(
+                    f"{prefix}: {sensor_name} 的 sensor_on 与 sensor_off 不能在同一触发下同时执行"
+                )
     for action in actions:
         if action.op not in SUPPORTED_ACTIONS:
             problems.append(
