@@ -80,6 +80,23 @@ class TaskSnapshot(BaseModel):
     created_at: str = ""
 
 
+class DevicePropertyOut(BaseModel):
+    """单个设备参数：名与渲染文本中的值（无值参数 value 为空串）。"""
+
+    name: str
+    value: str = ""
+
+
+class DeviceOut(BaseModel):
+    """平台挂载设备：槽位、种类、类型与参数表（兵力树展开用）。"""
+
+    slot: str
+    kind: str
+    type: str = ""
+    base_type: str = ""
+    properties: list[DevicePropertyOut] = Field(default_factory=list)
+
+
 class PlatformOut(BaseModel):
     """平台明细行。"""
 
@@ -99,6 +116,10 @@ class PlatformOut(BaseModel):
     equipment: list[Any] = Field(default_factory=list)
     route: dict[str, Any] = Field(default_factory=dict)
     orbit: dict[str, Any] | None = None
+    # 挂载设备（由运行产物解析）：devices 为代表实例口径，devices_by_instance
+    # 覆盖实例级 edit 块的差异（如行为处理器只挂在某个实例上）。
+    devices: list[DeviceOut] = Field(default_factory=list)
+    devices_by_instance: dict[str, list[DeviceOut]] = Field(default_factory=dict)
 
 
 class CheckOut(BaseModel):

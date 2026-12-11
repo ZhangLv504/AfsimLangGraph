@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Platform } from '@/api/types'
+import type { Platform, PlatformDevice } from '@/api/types'
 import { displayBaseName, displayInstanceName, instanceNames } from '@/utils/platform'
+import DeviceList from '@/components/DeviceList.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
@@ -51,13 +52,37 @@ function select(platform: Platform): void {
   ui.rightTab = 'detail'
   ui.rightOpen = true
   scene.focus(platform.name)
+  // 单实例声明行本身就是实例：点击同时展开其挂载设备子树
+  if (platform.count <= 1) toggleInstance(platform.name)
 }
 
-/** 实例行：选中并飞行定位到该实例（声明行在多实例时没有对应地图实体）。 */
+/** 实例行：选中并飞行定位到该实例（声明行在多实例时没有对应地图实体），
+ * 同时展开/收起该实例的挂载设备子树。 */
 function selectInstance(name: string): void {
   ui.rightTab = 'detail'
   ui.rightOpen = true
   scene.focus(name)
+  toggleInstance(name)
+}
+
+// 设备子树展开状态按实例/设备键独立记忆，切换方案不串扰（键含实例名）
+const expandedInstances = ref<Record<string, boolean>>({})
+const expandedDevices = ref<Record<string, boolean>>({})
+
+function toggleInstance(name: string): void {
+  expandedInstances.value = { ...expandedInstances.value, [name]: !expandedInstances.value[name] }
+}
+
+function toggleDevice(key: string): void {
+  expandedDevices.value = { ...expandedDevices.value, [key]: !expandedDevices.value[key] }
+}
+
+function devicesFor(platform: Platform, instanceName: string): PlatformDevice[] {
+  return platform.devices_by_instance?.[instanceName] ?? platform.devices ?? []
+}
+
+function hasDevices(platform: Platform, instanceName: string): boolean {
+  return devicesFor(platform, instanceName).length > 0
 }
 
 function isDeclarationActive(platform: Platform): boolean {
@@ -100,21 +125,41 @@ function isDeclarationActive(platform: Platform): boolean {
               :class="{ active: isDeclarationActive(platform) }"
               @click="select(platform)"
             >
+              <span v-if="platform.count <= 1" class="chev">{{ expandedInstances[platform.name] ? '▾' : '▸' }}</span>
               <span class="dot sm" :style="{ background: group.color }"></span>
               <span class="name" :title="platform.name">{{ displayBaseName(platform) }}</span>
               <span v-if="platform.count > 1" class="count">×{{ platform.count }}</span>
               <span class="model muted">{{ platform.model || platform.role }}</span>
             </div>
+            <DeviceList
+              v-if="platform.count <= 1 && expandedInstances[platform.name]"
+              :devices="devicesFor(platform, platform.name)"
+              :instance-key="platform.name"
+              :expanded="expandedDevices"
+              @toggle="toggleDevice"
+            />
             <ul v-if="platform.count > 1" class="instances">
               <li
                 v-for="instance in instanceNames(platform)"
                 :key="instance"
-                class="item instance"
-                :class="{ active: scene.selected === instance }"
-                @click="selectInstance(instance)"
+                class="entry"
               >
-                <span class="dot sm" :style="{ background: group.color }"></span>
-                <span class="name mono" :title="instance">{{ displayInstanceName(platform, instance) }}</span>
+                <div
+                  class="item instance"
+                  :class="{ active: scene.selected === instance }"
+                  @click="selectInstance(instance)"
+                >
+                  <span v-if="hasDevices(platform, instance)" class="chev">{{ expandedInstances[instance] ? '▾' : '▸' }}</span>
+                  <span class="dot sm" :style="{ background: group.color }"></span>
+                  <span class="name mono" :title="instance">{{ displayInstanceName(platform, instance) }}</span>
+                </div>
+                <DeviceList
+                  v-if="expandedInstances[instance]"
+                  :devices="devicesFor(platform, instance)"
+                  :instance-key="instance"
+                  :expanded="expandedDevices"
+                  @toggle="toggleDevice"
+                />
               </li>
             </ul>
           </li>
@@ -191,6 +236,14 @@ function isDeclarationActive(platform: Platform): boolean {
 .item.active {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.4);
+}
+
+.chev {
+  color: var(--muted);
+  font-size: 10px;
+  width: 10px;
+  text-align: center;
+  flex: none;
 }
 
 .dot.sm {

@@ -28,6 +28,7 @@ from afsim_lg.db.repository import (
 )
 from afsim_lg.db.sync import sync_runs
 from afsim_lg.viz.czml import build_czml
+from afsim_lg.web.devices import parse_run_devices
 from afsim_lg.web.schemas import (
     ArtifactOut,
     DeleteResultOut,
@@ -159,9 +160,87 @@ def sync_workspace(
     return SyncResultOut(**stats)
 
 
+# 装备类别 → 设备种类（产物解析缺失时的兜底口径：只有类别没有参数）
+_EQUIPMENT_KIND = {
+    "radar": "sensor",
+    "eoir": "sensor",
+    "esm": "sensor",
+    "comm": "comm",
+    "jammer": "weapon",
+    "aam": "weapon",
+    "sam": "weapon",
+    "arm": "weapon",
+    "tbm": "weapon",
+    "gun": "weapon",
+    "artillery": "weapon",
+    "rocket": "weapon",
+    "mortar": "weapon",
+    "spaa": "weapon",
+    "atgm": "weapon",
+    "shooter": "processor",
+    "track_proc": "processor",
+}
+
+
+def _fallback_devices(equipment: object) -> list[dict]:
+    devices: list[dict] = []
+    if not isinstance(equipment, list):
+        return devices
+    for item in equipment:
+        if isinstance(item, dict):
+            family = str(item.get("family") or "")
+            slot = str(item.get("slot") or family)
+            params = item.get("params") if isinstance(item.get("params"), dict) else {}
+            properties = [
+                {"name": str(k), "value": "" if v is None else str(v)}
+                for k, v in params.items()
+            ]
+            devices.append(
+                {
+                    "slot": slot,
+                    "kind": _EQUIPMENT_KIND.get(family, "equipment"),
+                    "type": str(item.get("variant") or ""),
+                    "base_type": "",
+                    "properties": properties,
+                }
+            )
+        elif isinstance(item, str) and item:
+            devices.append(
+                {
+                    "slot": item,
+                    "kind": _EQUIPMENT_KIND.get(item, "equipment"),
+                    "type": "",
+                    "base_type": "",
+                    "properties": [],
+                }
+            )
+    return devices
+
+
+def _attach_devices(request: Request, data: dict, run_dir: str) -> None:
+    """给详情的每个平台补挂载设备：优先运行产物解析，缺失时按装备类别兜底。"""
+    parsed: dict[str, list[dict]] = {}
+    if run_dir:
+        try:
+            parsed = parse_run_devices(_safe_run_dir(request, run_dir))
+        except Exception:  # noqa: BLE001 - 设备解析失败不阻断详情本身
+            parsed = {}
+    for platform in data.get("platforms") or []:
+        name = str(platform.get("name") or "")
+        count = int(platform.get("count") or 1)
+        names = [name] if count <= 1 else [f"{name}_{i}" for i in range(1, count + 1)]
+        by_instance = {n: parsed[n] for n in names if n in parsed}
+        platform["devices_by_instance"] = by_instance
+        if by_instance:
+            platform["devices"] = next(iter(by_instance.values()))
+        else:
+            platform["devices"] = _fallback_devices(platform.get("equipment"))
+
+
 @router.get("/api/scenarios/{scenario_id}", response_model=ScenarioDetailOut)
 def scenario_detail_route(
     scenario_id: int,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> ScenarioDetailOut:
     """方案完整元数据：摘要、平台、检查项、事件分布与两份快照。"""
@@ -172,6 +251,7 @@ def scenario_detail_route(
         list_checks(session, scenario.id),
         event_type_counts(session, scenario.id),
     )
+    _attach_devices(request, data, str(getattr(scenario, "run_dir", "") or ""))
     return ScenarioDetailOut(**data)
 
 

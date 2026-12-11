@@ -26,6 +26,7 @@
 
 ## 最近变更
 
+- 2026-12-12　兵力树设备展开（`feat(web)`）：点击平台实例展开其挂载设备子树（mover/传感器/武器/处理器/通信，含 edit platform 行为块追加的实例级设备），点击设备再展开参数名值表（子块以点路径拍平如 `transmitter.power`）；数据由后端从运行产物解析（蓝图组件引用回溯 components 定义），产物缺失时按装备类别兜底。浏览器实测：红方战斗机雷达的探测距离/功率/频率等参数正确呈现。
 - 2026-12-12　B/S 工作台走查修复（`fix(web)`）：服务启动时数据库初始化失败被写入 `app.state.db_error` 后，健康检查与方案接口永久信任该缓存返回 503——即使数据库随后恢复、且任务入库已成功（scenario 205），前端仍选不中方案、兵力树为空。现 `recovering_schema_error` 限流重试初始化，健康与方案接口在恢复后自动放行；浏览器实测历史方案加载、新建生成自动打开、兵力树/地图/验收面板均正常，新增自愈回归测试 1 项。
 - 2026-12-12　L2/L3 真模型补测（6 条非固定宏需求，真 Ollama `qwen2.5-coder-7b` + 真 `mission.exe`）：`maneuver_evade`/`maneuver_orbit` 两条 L2 首轮通过（`deliverable=true`，`status=degraded` 仅因能力近似披露）；`on_track_lost` 停火、`on_message_received` 联动、L3 自由脚本三条行为验收未过、修复无效后正确懒回退交付纯态势（验收如实拦截 LLM 抽取错误：停火规则 actor 阵营颠倒、联动规则误用僚机掩护宏、修复片段含非法命令）；严格模式（`fallback_to_laydown=False`）正确返回 `failed`/`BEHAVIOR_STRICT_FAILED` 不交付。修复两处确定性缺陷：原子 `jam_on` 不再误套 SEAD 的 ESM 因果验收（改由行为原子按干扰事件验收）、同触发 `jam_on+jam_off` / `sensor_on+sensor_off` 编译期拒绝（复跑 E2 转入 L3 且真实干扰 348 次）。验证：相关套件 220 passed，新增回归测试 2 项。
 - 2026-12-12　文档统一归档：已跟踪文档（106 文件）用 `git mv` 迁入 `架构及其文档/` 五类目录，新建 `DOC_INDEX.md` 与本文件，修正现行文档相对链接并跑 `lint-imports` 确认无影响（`cf43f6be`）。

@@ -215,6 +215,57 @@ def test_sync_list_detail_and_czml(client: TestClient):
     assert not any(item["id"].startswith("evt-") for item in plain)
 
 
+def test_detail_devices_parsed_from_run_artifacts(client: TestClient, runs_dir: Path):
+    """详情接口把运行产物里的挂载设备与参数解析进 platforms[].devices，
+    供兵力树按 实例→设备→参数 逐级展开（数据库只存装备类别不够）。"""
+    from afsim_lg.web.devices import parse_run_devices
+
+    run_dir = runs_dir / "laydown-api-1"
+    (run_dir / "main.txt").write_text(
+        "platform_type RED_AIR_X WSF_PLATFORM\n"
+        "   mover WSF_AIR_MOVER\n"
+        "   end_mover\n"
+        "   sensor radar WSF_RADAR_SENSOR\n"
+        "      frame_time 4 sec\n"
+        "      maximum_range 150 nm\n"
+        "      transmitter\n"
+        "         power 200 kw\n"
+        "         frequency 9000 mhz\n"
+        "      end_transmitter\n"
+        "   end_sensor\n"
+        "   comm datalink BASIC_COMM\n"
+        "      group_join RED_NET\n"
+        "   end_comm\n"
+        "end_platform_type\n"
+        "platform red_fighter_1 RED_AIR_X\n"
+        "end_platform\n"
+        "platform blue_awacs RED_AIR_X\n"
+        "end_platform\n",
+        encoding="utf-8",
+    )
+    (run_dir / "globals.txt").write_text(
+        "comm BASIC_COMM WSF_COMM_TRANSCEIVER\nend_comm\n", encoding="utf-8"
+    )
+
+    parsed = parse_run_devices(run_dir)
+    assert [d["slot"] for d in parsed["red_fighter_1"]] == ["mover", "radar", "datalink"]
+    radar_props = {p["name"]: p["value"] for p in parsed["red_fighter_1"][1]["properties"]}
+    assert radar_props["transmitter.power"] == "200 kw"
+    assert radar_props["maximum_range"] == "150 nm"
+    datalink = parsed["red_fighter_1"][2]
+    assert datalink["base_type"] == "WSF_COMM_TRANSCEIVER"
+
+    client.post("/api/scenarios/sync-workspace", json={"limit": 10})
+    listing = client.get("/api/scenarios", params={"keyword": "laydown-api-1"}).json()
+    scenario_id = listing["items"][0]["id"]
+    detail = client.get(f"/api/scenarios/{scenario_id}").json()
+    red = next(p for p in detail["platforms"] if p["name"] == "red_fighter")
+    assert [d["slot"] for d in red["devices"]] == ["mover", "radar", "datalink"]
+    assert red["devices_by_instance"]["red_fighter_1"][1]["type"] == "WSF_RADAR_SENSOR"
+    blue = next(p for p in detail["platforms"] if p["name"] == "blue_awacs")
+    assert [d["slot"] for d in blue["devices"]] == ["mover", "radar", "datalink"]
+
+
 def test_events_pagination_and_filters(client: TestClient):
     client.post("/api/scenarios/sync-workspace", json={"limit": 10})
     scenario_id = client.get("/api/scenarios").json()["items"][0]["id"]

@@ -38,6 +38,19 @@ export interface PlatformEquipment {
   params?: Record<string, unknown>
 }
 
+export interface DeviceProperty {
+  name: string
+  value: string
+}
+
+export interface PlatformDevice {
+  slot: string
+  kind: string
+  type: string
+  base_type: string
+  properties: DeviceProperty[]
+}
+
 export interface Platform {
   name: string
   side: string
@@ -53,6 +66,8 @@ export interface Platform {
   alt_m: number | null
   heading_deg: number | null
   equipment: Array<PlatformEquipment | string>
+  devices: PlatformDevice[]
+  devices_by_instance?: Record<string, PlatformDevice[]>
   route: {
     waypoints?: Waypoint[]
     wave_count?: number
