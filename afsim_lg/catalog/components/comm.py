@@ -26,7 +26,7 @@ register(
             Parameter("commander", False, kind="bool"),
         ),
         builder=_build,
-        evidence=("Doc/历史/阶段25-蓝图链路.md", "Doc/历史/阶段32-固定站点补齐.md"),
+        evidence=("架构及其文档/05-历史与归档/历史/阶段25-蓝图链路.md", "架构及其文档/05-历史与归档/历史/阶段32-固定站点补齐.md"),
         support_level="supported",
         acceptance=("MESSAGE_TRANSMITTED", "MESSAGE_RECEIVED"),
     ),

@@ -11,7 +11,7 @@
 | 模板渲染 | `afsim_lg/laydown/build_ir/`（`common` / `globals` / `platforms` / `weapons` / `sensors` / `space` / `iads`；`render.py` 只剩 `render` / `build_ir` / `_render_legacy` 并兼容导出 `type_name` / `to_dms`；`AFSIM_RENDER=ir` 默认） |
 | 契约定义 | `afsim_lg/contract.py`（`ScenarioContract` / `PlatformSpec` / `Expectation`） |
 | 检查与证据 | `afsim_lg/acceptance/checks.py`（`evaluate`）+ `function_checks.py` / `requirement_checks.py` / `geometry_checks.py` / `sequence_checks.py` / `iads_checks.py`（`spec_utils.py` 提供 spec 口径工具）；`AFSIM_CHECKS=spec` 默认，`legacy` 回退 `acceptance_legacy/` |
-| 命令行 | `afsim_lg/cli.py`（11 个子命令，详见 `使用流程.md` §6） |
+| 命令行 | `afsim_lg/cli.py`（11 个子命令，详见 `架构及其文档/02-使用与运维/使用流程.md` §6） |
 
 ---
 

@@ -88,7 +88,7 @@ register(
             Parameter("initially_on", True, kind="bool"),
         ),
         builder=_build,
-        evidence=("Doc/历史/阶段25-蓝图链路.md", "Doc/历史/阶段26-交战门限与解析健壮性.md"),
+        evidence=("架构及其文档/05-历史与归档/历史/阶段25-蓝图链路.md", "架构及其文档/05-历史与归档/历史/阶段26-交战门限与解析健壮性.md"),
         support_level="supported",
         acceptance=("SENSOR_DETECTION_ATTEMPT", "SENSOR_TRACK_INITIATED"),
         description=(

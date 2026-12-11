@@ -29,7 +29,7 @@ register(
         domains=("air", "ground", "surface", "subsurface"),
         parameters=(Parameter("mast_height_m", 0.0, minimum=0, maximum=200),),
         builder=_build,
-        evidence=("Doc/历史/阶段25-蓝图链路.md", "Doc/历史/阶段32-固定站点补齐.md"),
+        evidence=("架构及其文档/05-历史与归档/历史/阶段25-蓝图链路.md", "架构及其文档/05-历史与归档/历史/阶段32-固定站点补齐.md"),
         support_level="supported",
         acceptance=("SENSOR_DETECTION_ATTEMPT", "SENSOR_TRACK_INITIATED"),
     ),

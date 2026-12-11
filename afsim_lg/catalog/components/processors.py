@@ -99,7 +99,7 @@ register(
             Parameter("fire_gap_sec", None, minimum=0, nullable=True),
         ),
         builder=_shooter,
-        evidence=("Doc/历史/阶段25-蓝图链路.md", "Doc/历史/阶段23-导弹命中与离轴包线.md"),
+        evidence=("架构及其文档/05-历史与归档/历史/阶段25-蓝图链路.md", "架构及其文档/05-历史与归档/历史/阶段23-导弹命中与离轴包线.md"),
         support_level="supported",
         acceptance=("WEAPON_FIRED", "WEAPON_HIT"),
     )
@@ -115,7 +115,7 @@ register(
             Parameter("reporting", False, kind="bool"),
         ),
         builder=_track_proc,
-        evidence=("Doc/历史/阶段25-蓝图链路.md", "Doc/历史/阶段32-固定站点补齐.md"),
+        evidence=("架构及其文档/05-历史与归档/历史/阶段25-蓝图链路.md", "架构及其文档/05-历史与归档/历史/阶段32-固定站点补齐.md"),
         support_level="supported",
         acceptance=("SENSOR_TRACK_INITIATED", "MESSAGE_TRANSMITTED"),
     )

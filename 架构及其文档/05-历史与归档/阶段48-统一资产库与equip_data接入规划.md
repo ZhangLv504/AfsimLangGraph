@@ -59,7 +59,7 @@ flowchart LR
 |---|---|
 | `afsim_lg/assets/curated_overlay.json` | 人工审校主力型号覆盖表（现 61 型，B3 晋升后 `curated_bound_to_corpus: 56`；首批 19 型、显式绑定 14 个 `corpus_id`、5 型直升机为 `null` 属历史口径） |
 | `afsim_lg/assets/models.py` | 冻结数据结构：`PlatformProfile`、`SensorSpec`、`OrbitSpec`、`Resolution`（纯标准库） |
-| `afsim_lg/assets/compiler.py` | 离线校验与编译合并逻辑；产出 `data/catalog/platforms.compiled.json`（平台档案条数口径待统一：本文曾记 2,160、`测试想定.md` 记 2,099、`equip_data/manifest.json` 推导为 2,155；以 `scripts/compile_catalog.py --check` 实测为准） |
+| `afsim_lg/assets/compiler.py` | 离线校验与编译合并逻辑；产出 `data/catalog/platforms.compiled.json`（平台档案条数口径待统一：本文曾记 2,160、`架构及其文档/03-需求与能力边界/测试想定.md` 记 2,099、`equip_data/manifest.json` 推导为 2,155；以 `scripts/compile_catalog.py --check` 实测为准） |
 | `afsim_lg/assets/catalog.py` | `PlatformCatalog` 索引、严格抗误报 `resolve()` 与 `default_catalog()` 单例 |
 | `afsim_lg/assets/render_bridge.py` | 独立 CLI（`asset` / `asset-batch`）与离线指纹基线桥接，透明输出 `AdapterReport` |
 | `scripts/compile_catalog.py` | 离线编译与 `--check` 校验入口 |
@@ -68,7 +68,7 @@ flowchart LR
 
 ## 3. 分期切片与进度登记（B0–B3）
 
-| Slice | 状态 | 提交 | 实测验收基线（当时口径；当前基线见 `Doc/阶段47-架构演进路线（交接版）.md` §0.3） |
+| Slice | 状态 | 提交 | 实测验收基线（当时口径；当前基线见 `架构及其文档/05-历史与归档/阶段47-架构演进路线（交接版）.md` §0.3） |
 |---|---|---|---|
 | **B0：统一资产库 + 离线编译器 + 独立 CLI** | **已完成** | `256704c8` | `compile_catalog --check` 通过（2,160 条平台、排除 1,093 条武器）；`test_asset_catalog` **7 passed**；`asset-batch --per-role 3` **99/99** 0 IR 错误；L2 24/24；幂等 936/936；`import-linter` 4 kept；全量离线 pytest **928 passed** |
 | **B1：主线 `model_mention` 抽取 + 确定性资产链接** | **已完成** | `999be925` | `test_asset_linking`（8 项）+ `test_rules_no_raw_text` + `test_laydown_v2` + `test_model_gateway` + `test_laydown` **339 passed**；L2 24/24；幂等 936/936；`import-linter` 4 kept；全量离线 pytest **936 passed**（1 deselected） |

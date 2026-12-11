@@ -3,8 +3,8 @@
 from afsim_lg.catalog.registry import ComponentBuild, ComponentDef, Parameter, register
 
 _EVIDENCE = (
-    "Doc/历史/阶段47-R9-IADS-P0-探针.md",
-    "Doc/历史/阶段58-IADS非无人机目标扩容.md",
+    "架构及其文档/05-历史与归档/历史/阶段47-R9-IADS-P0-探针.md",
+    "架构及其文档/05-历史与归档/历史/阶段58-IADS非无人机目标扩容.md",
 )
 
 
