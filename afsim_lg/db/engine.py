@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -26,6 +27,10 @@ from afsim_lg.db.models import Base
 _LOCK = threading.Lock()
 _ENGINES: dict[str, Engine] = {}
 _FACTORIES: dict[str, sessionmaker] = {}
+# 启动初始化失败的最近一次自愈重试时刻（monotonic）：数据库宕机期间每个请求
+# 都重跑 init_schema 会放大连接风暴，5 秒内最多重试一次。
+_LAST_INIT_FAIL: dict[str, float] = {}
+INIT_RETRY_INTERVAL_SEC = 5.0
 
 
 def configured_url(url: str | None = None) -> str:
@@ -179,6 +184,33 @@ def init_schema(url: str | None = None, *, create_database: bool = True) -> bool
         return False
     Base.metadata.create_all(engine)
     return True
+
+
+def recovering_schema_error(url: str | None, cached_error: str) -> str:
+    """启动期初始化失败的自愈：缓存错误存在时限流重试 init_schema。
+
+    服务启动时数据库未就绪（MySQL 尚未启动）会把失败写进 app.state.db_error；
+    若接口层永久信任这份缓存，数据库恢复后方案检索仍永远 503。故每个请求
+    入口都先经这里尝试恢复：成功返回空串（调用方清掉缓存），失败返回新错误。
+    无缓存错误时直接返回空串，不重复初始化（startup 已保证建表完成）。
+    """
+    if not cached_error:
+        return ""
+    target = configured_url(url)
+    if not target:
+        return "未配置数据库：请设置 AFSIM_DB_URL 或创建 code/db-config.json"
+    now = time.monotonic()
+    with _LOCK:
+        if now - _LAST_INIT_FAIL.get(target, 0.0) < INIT_RETRY_INTERVAL_SEC:
+            return cached_error
+        _LAST_INIT_FAIL[target] = now
+    try:
+        init_schema(target)
+    except Exception as exc:  # noqa: BLE001 - 自愈失败仍转成错误文本供接口层 503
+        return f"数据库初始化失败：{type(exc).__name__}: {exc}"
+    with _LOCK:
+        _LAST_INIT_FAIL.pop(target, None)
+    return ""
 
 
 def probe(url: str | None = None) -> tuple[bool, str]:

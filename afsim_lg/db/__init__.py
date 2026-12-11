@@ -12,6 +12,7 @@ from afsim_lg.db.engine import (
     get_session_factory,
     init_schema,
     probe,
+    recovering_schema_error,
     session_scope,
 )
 from afsim_lg.db.models import (
@@ -68,6 +69,7 @@ __all__ = [
     "patch_scenario",
     "payload_from_run",
     "probe",
+    "recovering_schema_error",
     "save_task",
     "scan_runs",
     "scenario_detail",

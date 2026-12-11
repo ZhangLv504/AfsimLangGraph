@@ -146,6 +146,49 @@ def test_health_and_metadata(client: TestClient):
     assert meta["side_colors"]["red"] == "#ef4444"
 
 
+def test_db_startup_error_recovers_without_restart(
+    tmp_path: Path, runs_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """开机初始化失败写下的 db_error 不能永久锁死接口。
+
+    真实故障：服务启动时 MySQL 未就绪 → db_error 被写进 app.state；
+    之后任务入库其实成功（走直连 session_scope），但健康检查与方案详情
+    永远拿缓存错误返回 503，前端选不中方案、兵力树为空。
+    数据库恢复后首次请求应限流自愈（清掉 db_error 并放行）。
+    """
+    import afsim_lg.db.engine as engine_mod
+    import afsim_lg.web.app as app_mod
+
+    def _boom(url=None):
+        raise RuntimeError("仅模拟数据库不可用")
+
+    monkeypatch.setattr(app_mod, "init_schema", _boom)
+    app = create_app(
+        db_url=f"sqlite:///{(tmp_path / 'recover.db').as_posix()}",
+        runs_dir=runs_dir,
+        max_workers=1,
+    )
+    assert "仅模拟数据库不可用" in app.state.db_error
+
+    real_init = engine_mod.init_schema
+    monkeypatch.setattr(engine_mod, "init_schema", _boom)
+    try:
+        with TestClient(app) as test_client:
+            assert test_client.get("/api/scenarios").status_code == 503
+            assert test_client.get("/api/health").json()["checks"]["database"]["ok"] is False
+
+            # 数据库恢复：放行限流窗口，下一次请求应自愈清错
+            monkeypatch.setattr(engine_mod, "init_schema", real_init)
+            engine_mod._LAST_INIT_FAIL.clear()
+            health = test_client.get("/api/health").json()
+            assert health["checks"]["database"]["ok"] is True
+            assert app.state.db_error == ""
+            assert test_client.get("/api/scenarios").status_code == 200
+    finally:
+        engine_mod._LAST_INIT_FAIL.clear()
+        dispose_all()
+
+
 def test_sync_list_detail_and_czml(client: TestClient):
     synced = client.post("/api/scenarios/sync-workspace", json={"limit": 10}).json()
     assert synced["imported"] == 2 and synced["failed"] == 0

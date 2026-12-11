@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
-from afsim_lg.db.engine import configured_url, session_scope
+from afsim_lg.db.engine import configured_url, recovering_schema_error, session_scope
 from afsim_lg.db.repository import (
     MAX_EVENTS,
     delete_scenario,
@@ -73,6 +73,10 @@ def get_session(request: Request) -> Iterator[Session]:
             detail="未配置数据库：请设置 AFSIM_DB_URL 或创建 code/db-config.json",
         )
     error = getattr(request.app.state, "db_error", "")
+    if error:
+        # 启动期失败不能锁死后续请求：限流重试初始化，恢复后立即放行（见 engine）。
+        error = recovering_schema_error(url, error)
+        request.app.state.db_error = error
     if error:
         raise HTTPException(status_code=503, detail=error)
     with session_scope(url) as session:

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 
 from afsim_lg import __version__, ui_data
 from afsim_lg.config import cesium_token, get_settings
-from afsim_lg.db.engine import configured_url, probe
+from afsim_lg.db.engine import configured_url, probe, recovering_schema_error
 from afsim_lg.viz.czml import DEFAULT_EPOCH
 from afsim_lg.viz.icons import (
     EVENT_COLORS,
@@ -60,10 +60,16 @@ def health(request: Request) -> HealthOut:
     """服务健康检查：数据库、mission.exe 与 Ollama 三项独立上报。"""
     settings = get_settings()
     url = configured_url(getattr(request.app.state, "db_url", None))
-    db_ok, db_detail = probe(url) if url else (False, "未配置数据库")
+    # 启动期失败的缓存错误先限流自愈：数据库恢复后健康状态应随之转绿，
+    # 不能永远拿开机那一刻的失败覆盖实时探针结果。
     schema_error = getattr(request.app.state, "db_error", "")
     if schema_error:
+        schema_error = recovering_schema_error(url, schema_error)
+        request.app.state.db_error = schema_error
+    if schema_error:
         db_ok, db_detail = False, schema_error
+    else:
+        db_ok, db_detail = probe(url) if url else (False, "未配置数据库")
     mission_ok = settings.mission_exe.is_file()
     ollama_ok, ollama_detail = _check_ollama()
     checks = {
