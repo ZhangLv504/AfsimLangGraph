@@ -28,7 +28,7 @@ BEHAVIOR_SYSTEM = """你在已有 AFSIM 工程上追加行为逻辑。平台和�
 
 只输出若干 `edit platform <平台名>` 块，不要输出任何其他内容：
 
-edit platform red_fighter
+edit platform <清单中的实例名>
    add processor mission_mgr WSF_SCRIPT_PROCESSOR
       script_variables
          bool fired = false;
@@ -52,7 +52,8 @@ end_platform
 
 硬性约束：
 - 平台名必须与清单完全一致：清单里写 `red_fighter` 就只能写 `red_fighter`，不要自行加 `_1` 之类的序号；清单里带序号的（如 `red_fighter_1`）才是可编辑实例。
-- 平台名必须是下面清单里的名字，不能新增平台，也不能编辑未列出的平台。
+- 清单中以 ` / ` 并列的多个名字是同一声明的多个实例：必须逐个用带序号的实例名（如 `red_fighter_1`、`red_fighter_2`）分别写 edit 块；声明基名（如 `red_fighter`）不是合法实例名，写它会被校验直接拒绝。
+- edit 块内（脚本区外）只允许 `add`/`edit`/`delete` 引入组件与组件配置命令；禁止写裸设备名行（如单独一行 `radar`）或 `set ...` 之类伪命令——一律按 Unknown command 在落盘前拦截。
 - 传感器/武器/通信槽位名必须严格使用下方清单列出的名称（如 `PLATFORM.Sensor("radar")`、`PLATFORM.Weapon("aam")`、`PLATFORM.Comm("datalink")`），禁止编造未挂载的槽位名。
 - edit 块内新增组件必须写 `add processor` / `add sensor` / `add weapon` / `add comm`；
   写 `processor xxx WSF_...` 会被引擎当成引用已存在组件而报 Unknown processor。
@@ -254,6 +255,82 @@ def _slot_problems(text: str, laydown: Laydown) -> list[str]:
     return sorted(set(problems))
 
 
+# 脚本区起始 token：区内是 WSF 脚本语法，不按 AFSIM 配置命令校验
+_SCRIPT_STARTERS = frozenset(
+    {"script", "execute", "on_update", "on_message", "on_initialize", "script_variables"}
+)
+# 设备槽位/组件种类词：出现在配置区首位且无 add/edit 前缀即裸命令（如模型写出光杆 `radar`）
+_BARE_SLOT_WORDS = frozenset(
+    {"sensor", "processor", "comm", "weapon", "mover", "datalink", "track_proc", "shooter"}
+    | set(_SENSOR_SLOTS)
+    | set(_WEAPON_SLOTS)
+)
+
+
+def _bare_command_problems(text: str) -> list[str]:
+    """拦截 edit platform 块内（脚本区外）的裸命令。
+
+    真实故障（L3 修复轮）：模型产出光杆 `radar` 一行，槽位/方法校验全过，
+    却在 mission.exe 以 `Unknown command: radar` 浪费一整轮。edit 块顶层
+    只允许 add/edit/delete 引入组件；子块内以设备槽位词开头的裸行同理拦截。
+    脚本区（script/on_update/on_message/script_variables 等）内的自由脚本
+    不在此列，仍由 PLATFORM 方法白名单与类型校验把关。
+    """
+    problems: list[str] = []
+    in_edit = False
+    depth = 0
+    script_end: str | None = None
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith(("#", "//")):
+            continue
+        tok = stripped.split()[0].rstrip(";")
+        if script_end is not None:
+            if tok == script_end:
+                script_end = None
+            continue
+        if tok in _SCRIPT_STARTERS or stripped.startswith("script "):
+            script_end = "end_script" if tok == "script" else f"end_{tok}"
+            continue
+        if tok == "edit" and len(stripped.split()) > 1 and stripped.split()[1] == "platform":
+            in_edit = True
+            depth = 0
+            continue
+        if not in_edit:
+            continue
+        if tok == "end_platform":
+            in_edit = False
+            depth = 0
+            continue
+        if tok in {"add", "edit"}:
+            second = stripped.split()[1] if len(stripped.split()) > 1 else ""
+            if second not in {"mover", "comm", "sensor", "processor", "weapon", "fuel"}:
+                problems.append(
+                    f"{tok} {second}（行 {lineno}，add/edit 后须跟 mover/comm/sensor/processor/weapon 之一）"
+                )
+                continue
+        if depth == 0:
+            if tok in {"add", "edit"}:
+                depth = 1
+            elif tok == "delete":
+                pass
+            else:
+                problems.append(
+                    f"{tok}（行 {lineno}，edit platform 顶层须用 add/edit 引入组件）"
+                )
+            continue
+        if tok.startswith("end_"):
+            depth = max(0, depth - 1)
+            continue
+        if tok in _BARE_SLOT_WORDS:
+            problems.append(
+                f"{tok}（行 {lineno}，疑似裸设备名命令，须写 add {tok} 或完整配置命令）"
+            )
+        elif tok in {"transmitter", "receiver"}:
+            depth += 1
+    return problems[:3]
+
+
 def check_fragment(text: str, laydown: Laydown) -> str:
     """校验行为片段是否只动已知平台、真实槽位且没有重写整个工程。
 
@@ -295,6 +372,9 @@ def check_fragment(text: str, laydown: Laydown) -> str:
     slot_errs = _slot_problems(text, laydown)
     if slot_errs:
         return "引用了不存在的设备槽位：" + "；".join(slot_errs)
+    bare_errs = _bare_command_problems(text)
+    if bare_errs:
+        return "片段含裸命令（引擎会报 Unknown command）：" + "；".join(bare_errs)
     return ""
 
 

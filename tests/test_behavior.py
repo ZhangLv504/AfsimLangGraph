@@ -57,6 +57,53 @@ def test_fragment_rejects_nonexistent_api():
     assert "不存在的方法" in check_fragment(fragment, make_laydown())
 
 
+def test_fragment_rejects_bare_device_commands():
+    """edit 块内光杆设备名（模型写出 `radar` 一行）要在落盘前被拦下：
+    否则槽位校验全过、到 mission.exe 才报 Unknown command 白耗一轮。"""
+    inside_block = (
+        "edit platform red_fighter\n"
+        "   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      update_interval 1 sec\n"
+        "      radar\n"
+        "   end_processor\n"
+        "end_platform"
+    )
+    problem = check_fragment(inside_block, make_laydown())
+    assert "裸命令" in problem and "radar" in problem
+
+    top_level = (
+        "edit platform red_fighter\n"
+        "   radar WSF_RADAR_SENSOR\n"
+        "end_platform"
+    )
+    problem = check_fragment(top_level, make_laydown())
+    assert "裸命令" in problem and "radar" in problem
+
+    bad_add = (
+        "edit platform red_fighter\n"
+        "   add banana b WSF_SCRIPT_PROCESSOR\n"
+        "   end_processor\n"
+        "end_platform"
+    )
+    problem = check_fragment(bad_add, make_laydown())
+    assert "后须跟 mover" in problem
+
+
+def test_fragment_valid_add_and_script_region_passes():
+    """合法 add 组件 + on_update 脚本区内的 Sensor 调用不被裸命令检查误伤。"""
+    fragment = (
+        "edit platform red_fighter\n"
+        "   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      update_interval 1 sec\n"
+        "      on_update\n"
+        "         if (PLATFORM.Sensor(\"radar\").IsValid()) { }\n"
+        "      end_on_update\n"
+        "   end_processor\n"
+        "end_platform"
+    )
+    assert check_fragment(fragment, make_laydown()) == ""
+
+
 def test_merge_puts_fragment_before_event_output():
     """行为片段要插在 event_output 之前，保持输出段在文件尾部。"""
     main = "platform red_fighter T\n   side red\nend_platform\n\nevent_output\n   file x.evt\nend_event_output\nend_time 60 sec\n"

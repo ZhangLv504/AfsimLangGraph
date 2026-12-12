@@ -1119,6 +1119,89 @@ def _declaration_map(laydown: Laydown) -> dict[str, PlatformSpec]:
     }
 
 
+def _clause_subject_side(requirement: str, span_start: int) -> str | None:
+    """推断引文子句的原文主语阵营；子句内引文前已有阵营词（可能是宾语）则不猜。
+
+    只处理「子句内引文前无阵营词、主语在上一子句句首」的确定性情形：
+    取上一非空子句的首个阵营词。无上一子句或上一子句无阵营词时返回 None（跳过校核）。
+    """
+    from afsim_lg.domain.requirement.raw import SIDE_TERMS
+
+    clauses = [(m.start(), m.end()) for m in re.finditer(r"[^。；;\n]+", requirement)]
+    idx = next(
+        (i for i, (s, e) in enumerate(clauses) if s <= span_start < e), None
+    )
+    if idx is None:
+        return None
+    side_by_word = dict(SIDE_TERMS)
+    pattern = re.compile("|".join(re.escape(term) for term in sorted(side_by_word, key=len, reverse=True)))
+    start, _end = clauses[idx]
+    if pattern.search(requirement, start, span_start):
+        return None
+    for prev in range(idx - 1, -1, -1):
+        match = pattern.search(requirement, clauses[prev][0], clauses[prev][1])
+        if match:
+            return side_by_word[match.group(0)]
+        if clauses[prev][0] > 0:
+            # 只回溯紧邻的上一子句，避免隔句借主语
+            return None
+    return None
+
+
+def _correct_actor_side(rule: BehaviorRule, requirement: str, span_start: int) -> None:
+    """actor 为 side 选择器且与原文主语阵营不一致时确定性纠偏（只翻 side 字段）。"""
+    if rule.actor.kind != "side":
+        return
+    subject = _clause_subject_side(requirement, span_start)
+    if subject is not None and rule.actor.side != subject:
+        rule.actor.side = subject  # type: ignore[assignment]
+
+
+def _is_wingman_instance(laydown: Laydown, instance: str) -> bool:
+    decl = _declaration_map(laydown).get(instance)
+    if decl is None:
+        return False
+    names = _instance_names(decl)
+    roles = _default_roles(decl)
+    if instance not in names:
+        return False
+    idx = names.index(instance)
+    return idx < len(roles) and roles[idx] == "wingman"
+
+
+def _wingman_actor_problem(
+    rule: BehaviorRule, laydown: Laydown, actor_names: list[str]
+) -> str | None:
+    """僚机协同宏的 actor 必须唯一绑定 wingman（与验收 _wingman_pair 同口径）；
+    原子 share_track 只拒 actor 完全不在长僚槽位内（leader 发起共享是合法方向，
+    如 B 用例的雷达站/防空营无任何 member_roles，恒过不了长僚航迹链验收）。"""
+    if rule.macro_key == "wingman_cover":
+        if len(actor_names) != 1 or not _is_wingman_instance(laydown, actor_names[0]):
+            return (
+                f"{rule.id}: wingman_cover 的 actor 必须唯一绑定 wingman 槽位实例"
+            )
+        return None
+    ops = {action.op for action in _expanded_actions(rule)}
+    if "share_track" not in ops:
+        return None
+    decl_map = _declaration_map(laydown)
+    actor_roles: set[str] = set()
+    for name in actor_names:
+        decl = decl_map.get(name)
+        if decl is None:
+            continue
+        names = _instance_names(decl)
+        roles = _default_roles(decl)
+        if name in names and names.index(name) < len(roles):
+            actor_roles.add(roles[names.index(name)])
+    if not (actor_roles & {"leader", "wingman"}):
+        return (
+            f"{rule.id}: share_track 的 actor 必须在长僚槽位内"
+            "（leader/wingman），地面站台类平台不得套用僚机航迹链"
+        )
+    return None
+
+
 def _default_roles(platform: PlatformSpec) -> list[str]:
     roles = list(platform.member_roles)
     if not roles and platform.domain == "air" and len(_instance_names(platform)) == 2:
@@ -1251,7 +1334,7 @@ def _payload_problem(
 
         seen: set[str] = set()
         for rule in payload.behaviors:
-            _source_span(requirement, rule.source_quote)
+            span = _source_span(requirement, rule.source_quote)
             quote_problem = _macro_quote_problem(rule)
             if quote_problem is not None:
                 raise ValueError(quote_problem)
@@ -1260,8 +1343,22 @@ def _payload_problem(
             if rule.id in seen:
                 raise ValueError(f"行为 id 重复：{rule.id}")
             seen.add(rule.id)
+            # actor 阵营确定性校核：side 选择器先按原文主语纠偏，再校验解析结果。
+            # group/slot 指向他方平台时不猜测改绑，直接报错回灌重抽（或走 L3 兜底）。
+            _correct_actor_side(rule, requirement, span[0])
             actors = _actor_names(rule.actor, laydown)
             actor_set = set(actors)
+            subject_side = _clause_subject_side(requirement, span[0])
+            if subject_side is not None:
+                decl_map = _declaration_map(laydown)
+                actor_sides = {
+                    decl_map[name].side for name in actors if name in decl_map
+                }
+                if actor_sides != {subject_side}:
+                    raise ValueError(
+                        f"{rule.id}: actor 阵营与原文主语（{subject_side}）不一致："
+                        f"{sorted(actor_sides)}，不得把本方动作记到他方平台上"
+                    )
             if rule.trigger.observer is not None:
                 _validate_selector(
                     rule.trigger.observer,
@@ -1369,6 +1466,9 @@ def _payload_problem(
                     raise ValueError(
                         f"{rule.id}: escort_guard 的 maneuver_escort 必须指定 protect"
                     )
+            wingman_problem = _wingman_actor_problem(rule, laydown, actors)
+            if wingman_problem is not None:
+                raise ValueError(wingman_problem)
             for action in rule.actions:
                 if action.op == "send_message":
                     if action.target is None:
@@ -2990,6 +3090,9 @@ def _rule_problems(rule: BehaviorRule, laydown: Laydown) -> list[str]:
     except ValueError as exc:
         return [f"{prefix}: {exc}"]
     actor_set = set(actor_names)
+    wingman_problem = _wingman_actor_problem(rule, laydown, actor_names)
+    if wingman_problem is not None:
+        problems.append(f"{prefix}: {wingman_problem}")
     if rule.trigger.type not in SUPPORTED_TRIGGERS:
         problems.append(
             f"{prefix}: unsupported trigger {rule.trigger.type!r}；当前只支持 "

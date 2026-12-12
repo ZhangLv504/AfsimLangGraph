@@ -23,6 +23,7 @@ from afsim_lg.laydown.behavior_compiler import (
     behavior_controls,
     compile_behaviors,
     has_controlled_behavior,
+    parse_atomic_behaviors,
     parse_behaviors,
 )
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
@@ -780,6 +781,132 @@ def test_compile_rejects_contradictory_toggle_actions_in_one_trigger():
         "sensor_on 与 sensor_off 不能在同一触发下同时执行" in error
         for error in result.errors
     )
+
+
+def test_apply_payload_corrects_side_actor_to_clause_subject():
+    """停火规则 actor 阵营颠倒（side=blue 而原文主语是红方）时确定性纠偏为 red。"""
+    laydown = make_laydown()
+    requirement = (
+        "红方 2 架战斗机在 30 度北 120 度东巡逻，蓝方 2 架战斗机在附近接近。"
+        "红方战斗机雷达锁定蓝方目标后开火；一旦航迹丢失立即停火并脱离交战，仿真 240 秒。"
+    )
+    payload = BehaviorSpecPayload(
+        behaviors=[
+            BehaviorRule(
+                id="atomic_track_lost_1",
+                source_quote="一旦航迹丢失立即停火并脱离交战",
+                actor=Selector(kind="side", side="blue"),
+                trigger=TriggerSpec(
+                    type="on_track_lost",
+                    target=Selector(kind="nearest_hostile", side="blue"),
+                ),
+                actions=[ActionSpec(op="cease_fire")],
+            )
+        ]
+    )
+
+    apply_behavior_payload(laydown, payload, requirement)
+
+    assert payload.behaviors[0].actor.side == "red"
+
+
+def test_apply_payload_rejects_group_actor_on_wrong_side():
+    """group 选择器指向他方平台时不猜测改绑，直接报错回灌重抽。"""
+    laydown = make_laydown()
+    requirement = (
+        "红方 2 架战斗机在 30 度北 120 度东巡逻，蓝方 2 架战斗机在附近接近。"
+        "红方战斗机雷达锁定蓝方目标后开火；一旦航迹丢失立即停火并脱离交战，仿真 240 秒。"
+    )
+    payload = BehaviorSpecPayload(
+        behaviors=[
+            BehaviorRule(
+                id="atomic_track_lost_1",
+                source_quote="一旦航迹丢失立即停火并脱离交战",
+                actor=Selector(kind="group", platform_name="blue_fighter"),
+                trigger=TriggerSpec(
+                    type="on_track_lost",
+                    target=Selector(kind="nearest_hostile", side="blue"),
+                ),
+                actions=[ActionSpec(op="cease_fire")],
+            )
+        ]
+    )
+
+    with pytest.raises(ValueError, match="原文主语"):
+        apply_behavior_payload(laydown, payload, requirement)
+
+
+def test_compile_rejects_share_track_and_wingman_without_wingman_slot():
+    """share_track/wingman_cover 的 actor 不是唯一 wingman 时编译期先拦，
+    不把注定过不了长僚航迹链验收的规则送进真引擎（B 用例根因）。"""
+    laydown = make_laydown()
+    # 无长僚槽位的单实例平台（类比 B 用例的雷达站/防空营）才触发 share_track 拒绝；
+    # 双机声明默认带 leader/wingman 槽位、leader 发起共享是合法方向，不在此拦。
+    laydown.platforms[0].count = 1
+    laydown.platforms[0].member_roles = []
+    laydown.behaviors = [
+        BehaviorRule(
+            id="link_share",
+            source_quote="把航迹发给SAM",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(type="on_message_received"),
+            actions=[ActionSpec(op="share_track")],
+        )
+    ]
+    result = compile_behaviors(laydown)
+    assert result.fragment == ""
+    assert any("wingman" in error for error in result.errors)
+
+    laydown2 = make_laydown()
+    laydown2.behaviors = [
+        BehaviorRule(
+            id="fake_wingman",
+            source_quote="僚机掩护",
+            actor=Selector(kind="group", platform_name="red_fighter"),
+            trigger=TriggerSpec(
+                type="on_track_received",
+                target=Selector(kind="nearest_hostile", side="blue"),
+            ),
+            macro_key="wingman_cover",
+            resolution="exact",
+        )
+    ]
+    result2 = compile_behaviors(laydown2)
+    assert any("wingman" in error for error in result2.errors)
+
+
+def test_atomic_payload_with_wingman_macro_rejected_then_deterministic_fallback():
+    """L2 抽取误返 wingman_cover 宏 + share_track 时两轮校验拒绝，最终落回
+    确定性兜底的 on_message_received 发射规则，而不是把宏误吞进编译。"""
+    laydown = make_laydown()
+    requirement = "红方战斗机在前方巡逻，一旦收到消息随即发射导弹拦截蓝方目标，仿真 240 秒。"
+    bad = {
+        "behaviors": [
+            {
+                "id": "link_share",
+                "source_quote": "一旦收到消息随即发射导弹拦截蓝方目标",
+                "actor": {"kind": "group", "platform_name": "red_fighter"},
+                "trigger": {"type": "on_message_received"},
+                "actions": [{"op": "share_track"}],
+                "macro_key": "wingman_cover",
+            }
+        ],
+        "altitude_profiles": [],
+        "unmapped_behaviors": [],
+    }
+    gateway = FakeGateway(structured=[bad, bad])
+
+    payload, error = parse_atomic_behaviors(requirement, laydown, gateway)
+
+    assert payload is not None, error
+    assert all(rule.macro_key is None for rule in payload.behaviors)
+    assert any(rule.trigger.type == "on_message_received" for rule in payload.behaviors)
+    validated = Laydown.model_validate(
+        {**laydown.model_dump(), "behaviors": [r.model_dump() for r in payload.behaviors]}
+    )
+    if "comm" not in validated.platforms[0].equipment:
+        validated.platforms[0].equipment.append("comm")
+    assert compile_behaviors(validated).errors == []
 
 
 def test_cooperative_fallback_and_payload_add_required_equipment():
