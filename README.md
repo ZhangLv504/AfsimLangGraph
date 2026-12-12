@@ -4,7 +4,7 @@
 
 - 主线入口：`afsim_lg.cli laydown` / `tactic`（`build` 为 tactic 别名）：正交双模式（纯态势必达 / 战术行为）× 双格式（单文件 / 三层蓝图）；行为优先受控编译，未映射行为显式近似兜底或懒回退纯态势
 - 唯一业务包：`afsim_lg/`
-- 当前基线：gold 148 条（supported 113 / unsupported 19 / approximated 11 / passed 5，2026-12-12 核对）；pytest 收集 1184 项（2026-12-12 实测），通过率需实跑，以 `架构及其文档/05-历史与归档/阶段47-架构演进路线（交接版）.md` §0.3 与 `tests/nlu/gold.json` 为准
+- 当前基线：gold 148 条（supported 113 / unsupported 19 / approximated 11 / passed 5，2026-12-12 核对）；pytest 收集 1354 项（2026-12-12 实测），通过率需实跑，以 `架构及其文档/05-历史与归档/阶段47-架构演进路线（交接版）.md` §0.3 与 `tests/nlu/gold.json` 为准
 - 运行时：`afsim2.9en/bin/mission.exe`（AFSIM 2.9.0，Windows）
 
 本文只做导航，不承载事实。事实以「权威」一档的文件和代码为准。项目文档总索引见 [架构及其文档/DOC_INDEX.md](架构及其文档/DOC_INDEX.md)，当前阶段与交接快照见 [架构及其文档/PROJECT_PROGRESS.md](架构及其文档/PROJECT_PROGRESS.md)。
@@ -31,7 +31,7 @@
 
 产物在 `workspace/runs/<run_id>/`：`main.txt`、`laydown.json`、`manifest.json`、`decisions.json`。
 
-其它子命令（共 10 个）：`laydown` / `tactic` / `blueprint` / `regress` / `validate` / `index` / `search` / `probe-missile` / `asset` / `asset-batch`。`index` / `search` 支持 `--backend fts|chroma`（默认 FTS5 + NumPy，Chroma 为显式回退）。
+其它子命令（共 11 个）：`laydown` / `tactic` / `blueprint` / `regress` / `validate` / `index` / `search` / `probe-missile` / `asset` / `asset-batch` / `export-summary`。`index` / `search` 支持 `--backend fts|chroma`（默认 FTS5 + NumPy，Chroma 为显式回退）。`export-summary <run_dir> [--out FILE]` 是只读导出器：不触发模型与仿真、不修改源运行目录，只把已有 `manifest.json` 与产物导出成运行摘要 JSON。
 
 B/S 工作台（可选扩展层，需 `pip install -e .[web]`；前端需 Node 18+）：
 

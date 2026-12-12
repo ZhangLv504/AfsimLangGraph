@@ -3,9 +3,9 @@
 ## 交接快照
 
 - **当前阶段**　双模式架构重塑已落地（`laydown` 纯态势必达 × `tactic` 战术行为，与 `single`/`blueprint` 输出格式正交），阶段 48 统一资产库 B0–B3 已完成；本文件建立时最新本地提交为 `9676a4cc`（#186 协同行为修复轮修复）。
-- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1 阶段（M1.1–M1.4）与 M2.1（模型网关统一迁移、诊断分类、调用留痕与契约测试）已完成，证据见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13。
-- **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（1,548 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
-- **下一步**　待用户选定下一阶段方向：按手册 §6.2 进入 M2.2（输出公共部分与导出边界）、§6.3 进入 M2.3（规则流水线审计），或按原阶段 47 后续能力顺序推进。
+- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1 阶段（M1.1–M1.4）、M2.1（模型网关统一迁移、诊断分类、调用留痕与契约测试）与 M2.2（输出基线对照、格式注册、产物路径安全与只读导出器）已完成，证据见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13。
+- **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（约 1,576 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
+- **下一步**　待用户选定下一阶段方向：按手册 §6.3 进入 M2.3（规则流水线只读依赖审计），或按原阶段 47 后续能力顺序推进。
 
 ## 里程碑
 
@@ -25,6 +25,8 @@
 - [ ] 后续能力（按阶段 47 交接版顺序，由用户选定）：定向攻击接近几何、R9 多营/新想定族（EMCON/目标已毁豁免口径已由 ENG-02 完成，见最近变更）
 
 ## 最近变更
+
+- 2026-12-12　M2.2 完成（`feat(output)`）：改造前先建立两种输出格式的基线对照（`tests/test_output_formats.py` 锁定文件树、逐文件 sha256/行数/字节数与跨格式同内容）；新增 `application/formats.py` 集中有效格式键，`requests.py`/`results.py`/`cli.py`/`web/schemas.py` 改用注册表，数据库读取侧历史投影保持独立，契约测试 `tests/test_format_registry.py` 10 项锁定 CLI choices、Web 字面量、`deploy()` 未知格式不建目录与 `web/src/api/types.ts` 联合类型；`afsim_ir/serialize_common.py` 统一两种序列化器的文件映射构造，未动 `_compose_legacy` 与渲染文本；新增 `application/artifacts.py` 为运行产物发布补路径安全校验（越出 run_dir、规范化重名、Windows 大小写冲突、文件与目录同名），先校验后写入；新增只读导出器 `application/export.py` 与 CLI `export-summary`，只读已有 manifest 与运行目录，覆盖空值、中文、v1 旧报告、未知字段与非有限数，拒绝写入源运行目录。验证：`lint-imports` 9/9、M2 离线集（含 4 个新测试文件）192 passed / 2 deselected、M1 定向集 110 passed、行为与核心集 458 passed、全仓收集 1354 项（engine 15 项）；未改 `web/src`，未跑全仓、engine 套件、真实 Ollama/MySQL 与浏览器。详见手册 §13.11。
 
 - 2026-12-12　M2.1 复核问题收口：结构校验失败统一为 `ModelSchemaError` 并回写调用留痕；新增 `AFSIM_MODEL_BUDGET_SEC` 使总时间预算在 CLI/Web 生效（默认不设上限）；调用留痕落盘 `model_calls.json`（manifest 不变）；第 9 条导入约束覆盖全部顶层模块；同步 `AFSIM_MODEL=fake` 与导入约束条数文档口径。验证：网关契约 60 passed、M1 定向集 110 passed、M2 离线集 85 passed / 2 deselected、行为与核心集 458 passed、`lint-imports` 9/9、全仓收集 1307 项。详见手册 §13.10。
 - 2026-12-12　M2.1 完成：统一模型诊断异常分类（`ports/model.py`）、`llm.py` 零重试与凭据/请求脱敏、`OllamaGateway`/`get_gateway` 支持按请求独立 `Settings` 与 `AFSIM_MODEL=fake` 离线后端、迁移 `_repair_laydown`/`parse_contract`/`GenerationService` 全部阶段至 `ModelGateway` 注入并记录 `ModelCallRecord`；[pyproject.toml](../pyproject.toml) 新增第 9 条禁直连 `afsim_lg.llm` 契约（`lint-imports` 9/9 通过）。验证：`test_model_gateway_contract.py + test_model_gateway.py` 51 passed、M1 定向集 110 passed、§10.3 M1/M2 离线集（`-m "not engine"`）136 passed / 2 deselected、行为与核心单测集（`-m "not engine"`）382 passed、全仓收集 1298 项（未跑全仓、`@pytest.mark.engine` 套件、真实 Ollama/外部服务/MySQL/浏览器）。详见手册 §13.9。
