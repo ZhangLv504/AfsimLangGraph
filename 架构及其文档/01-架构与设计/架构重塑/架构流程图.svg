@@ -1,0 +1,225 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1647.3519999999994 3141.285" width="1647.3519999999994" height="3141.285" style="--bg:#FFFFFF;--fg:#1E293B;--line:#64748B;--muted:#475569;--surface:#F8FAFC;--border:#CBD5E1;background:var(--bg)">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap');
+  text { font-family: 'Inter', system-ui, sans-serif; }
+  svg {
+    /* Derived from --bg and --fg (overridable via --line, --accent, etc.) */
+    --_text:          var(--fg);
+    --_text-sec:      var(--muted, color-mix(in srgb, var(--fg) 60%, var(--bg)));
+    --_text-muted:    var(--muted, color-mix(in srgb, var(--fg) 40%, var(--bg)));
+    --_text-faint:    color-mix(in srgb, var(--fg) 25%, var(--bg));
+    --_line:          var(--line, color-mix(in srgb, var(--fg) 50%, var(--bg)));
+    --_arrow:         var(--accent, color-mix(in srgb, var(--fg) 85%, var(--bg)));
+    --_node-fill:     var(--surface, color-mix(in srgb, var(--fg) 3%, var(--bg)));
+    --_node-stroke:   var(--border, color-mix(in srgb, var(--fg) 20%, var(--bg)));
+    --_group-fill:    var(--bg);
+    --_group-hdr:     color-mix(in srgb, var(--fg) 5%, var(--bg));
+    --_inner-stroke:  color-mix(in srgb, var(--fg) 12%, var(--bg));
+    --_key-badge:     color-mix(in srgb, var(--fg) 10%, var(--bg));
+  }
+</style>
+<defs>
+  <marker id="arrowhead" markerWidth="8" markerHeight="5" refX="7" refY="2.5" orient="auto">
+    <polygon points="0 0, 8 2.5, 0 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
+  </marker>
+  <marker id="arrowhead-start" markerWidth="8" markerHeight="5" refX="1" refY="2.5" orient="auto-start-reverse">
+    <polygon points="8 0, 0 2.5, 8 5" fill="var(--_arrow)" stroke="var(--_arrow)" stroke-width="0.75" stroke-linejoin="round" />
+  </marker>
+</defs>
+<g class="subgraph" data-id="STAGE_A" data-label="Stage A：纯态势必达底座（双模式共用，保证必出合法 Laydown）">
+  <rect x="58.72174999999987" y="130.9" width="740.406" height="821.0429999999999" rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <rect x="58.72174999999987" y="130.9" width="740.406" height="28" rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="70.72174999999987" y="144.9" font-size="12" font-weight="600" fill="var(--_text-sec)" dy="4.199999999999999">Stage A：纯态势必达底座（双模式共用，保证必出合法 Laydown）</text>
+</g>
+<g class="subgraph" data-id="STAGE_B" data-label="Stage B：三级战术行为增量层（仅 tactic 模式）">
+  <rect x="117.5" y="1233.1779999999999" width="1489.8519999999994" height="1154.2869999999998" rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <rect x="117.5" y="1233.1779999999999" width="1489.8519999999994" height="28" rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="129.5" y="1247.1779999999999" font-size="12" font-weight="600" fill="var(--_text-sec)" dy="4.199999999999999">Stage B：三级战术行为增量层（仅 tactic 模式）</text>
+</g>
+<g class="subgraph" data-id="STAGE_C" data-label="Stage C：工程装配 + 真引擎验证与自愈保底">
+  <rect x="179.36199999999982" y="2441.4649999999997" width="688.1655" height="659.82" rx="0" ry="0" fill="var(--_group-fill)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <rect x="179.36199999999982" y="2441.4649999999997" width="688.1655" height="28" rx="0" ry="0" fill="var(--_group-hdr)" stroke="var(--_node-stroke)" stroke-width="1" />
+  <text x="191.36199999999982" y="2455.4649999999997" font-size="12" font-weight="600" fill="var(--_text-sec)" dy="4.199999999999999">Stage C：工程装配 + 真引擎验证与自愈保底</text>
+</g>
+<polyline class="edge" data-from="CHECK_MODE" data-to="STAGE_C" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="laydown（纯态势必达）" points="450.9325833333332,1113.3888333333332 450.9325833333332,1146.878 106.5,1146.878 106.5,2429.4649999999997 351.4033749999998,2429.4649999999997 351.4033749999998,2441.4649999999997" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="IN" data-to="A1" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="472.42174999999986,76.9 472.42174999999986,174.9" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="A6" data-to="CHECK_MODE" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="472.4217499999998,935.9429999999999 472.42174999999986,1005.9429999999999" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="CHECK_MODE" data-to="B0" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="tactic（战术行为）" points="493.9109166666665,1113.3888333333334 493.9109166666665,1146.878 838.3434999999997,1146.878 838.3434999999998,1277.1779999999999" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B_OK" data-to="STAGE_C" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="649.3837499999997,2108.990333333333 649.3837499999997,2429.4649999999997 523.4447499999998,2429.4649999999997 523.4447499999998,2441.4649999999997" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B_STRIP" data-to="STAGE_C" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="895.2579583333331,2371.4649999999997 895.2579583333331,2429.4649999999997 695.4861249999997,2429.4649999999997 695.4861249999997,2441.4649999999997" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="A1" data-to="A2" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="472.4217499999998,211.8 472.4217499999998,259.8" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="A2" data-to="A3" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="472.4217499999998,296.70000000000005 472.4217499999998,344.70000000000005" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="A3" data-to="A4" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="472.4217499999998,381.6 472.4217499999998,429.6000000000001" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="A4" data-to="A6" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="是" points="517.1289166666666,653.1358333333334 517.1289166666666,709.843 608.3217499999998,709.843 608.3217499999998,863.0429999999999 507.81841666666645,863.0429999999999 507.81841666666645,899.0429999999999" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="A4" data-to="A5" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="否（模型损坏/超时/空平台）" points="427.7145833333331,653.1358333333333 427.7145833333331,709.843 336.5217499999998,709.843 336.5217499999998,814.1429999999999" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="A5" data-to="A6" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="336.5217499999998,851.0429999999999 336.5217499999998,863.0429999999999 437.02508333333316,863.0429999999999 437.02508333333316,899.0429999999999" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B0" data-to="B1" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="命中固定战术宏" points="823.3434999999997,1314.078 823.3434999999997,1326.078 334.538,1326.078 334.53799999999995,1430.378" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B0" data-to="B2" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="未命中宏但可拆解为触发×动作" points="838.3434999999997,1314.078 838.3434999999997,1430.378" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B0" data-to="B3" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="超出积木表达能力" points="853.3434999999997,1314.078 853.3434999999997,1326.078 1366.2314999999994,1326.078 1366.2314999999996,1430.378" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B1" data-to="B_CHECK" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="334.53799999999995,1467.278 334.53799999999995,1491.2779999999998 838.3434999999998,1491.2779999999998 838.3434999999998,1515.2779999999998" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B2" data-to="B_CHECK" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="838.3434999999997,1467.278 838.3434999999997,1491.2779999999998 838.3434999999998,1491.2779999999998 838.3434999999998,1515.2779999999998" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B3" data-to="B_CHECK" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="1366.2314999999996,1467.278 1366.2314999999996,1491.2779999999998 838.3434999999998,1491.2779999999998 838.3434999999998,1515.2779999999998" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B_CHECK" data-to="B_OK" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="通过" points="799.564333333333,1709.173833333333 799.564333333333,1759.953 635.3837499999997,1759.953 635.3837499999997,1981.4529999999997 615.2220833333331,1981.4529999999997 615.2220833333331,2072.090333333333" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B_CHECK" data-to="B_REP" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="失败" points="877.1226666666664,1709.1738333333333 877.1226666666664,1759.953 975.8874999999998,1759.953 975.8874999999998,1864.2529999999997" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B_REP" data-to="B_OK" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="修通" points="898.994833333333,1901.1529999999998 898.994833333333,1913.1529999999998 760.5226666666665,1913.1529999999998 760.5226666666665,1981.4529999999997 683.5454166666664,1981.4529999999997 683.5454166666664,2072.090333333333" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B_REP" data-to="B_FALL" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="仍失败" points="1052.7801666666664,1901.1529999999998 1052.7801666666664,2017.4529999999997" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B_FALL" data-to="B_STRIP" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="true（默认）" points="1019.3114999999998,2184.796333333333 1019.3114999999998,2230.265 895.2579583333331,2230.265 895.2579583333331,2334.5649999999996" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="B_FALL" data-to="FAIL_STRICT" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="false（严格）" points="1086.248833333333,2184.796333333333 1086.248833333333,2230.265 1229.0039583333332,2230.265 1229.0039583333332,2334.5649999999996" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="C1" data-to="C2" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="539.7099999999998,2522.365 539.7099999999998,2570.365" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="C2" data-to="C3" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="539.7099999999998,2607.265 539.7099999999998,2655.265" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="C3" data-to="C5" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="是" points="571.6966666666665,2815.1983333333333 571.6966666666665,2859.1849999999995 657.8259999999999,2859.1849999999995 657.8259999999999,3012.3849999999998 597.0896666666665,3012.3849999999998 597.0896666666665,3048.3849999999998" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="C3" data-to="C4" data-style="solid" data-arrow-start="false" data-arrow-end="true" data-label="否" points="507.72333333333324,2815.1983333333333 507.72333333333324,2859.1849999999995 421.5939999999998,2859.1849999999995 421.5939999999998,2963.4849999999997" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<polyline class="edge" data-from="C4" data-to="C5" data-style="solid" data-arrow-start="false" data-arrow-end="true" points="421.5939999999998,3000.3849999999998 421.5939999999998,3012.3849999999998 482.3303333333332,3012.3849999999998 482.3303333333332,3048.3849999999998" fill="none" stroke="var(--_line)" stroke-width="1" marker-end="url(#arrowhead)" />
+<g class="edge-label" data-from="CHECK_MODE" data-to="STAGE_C" data-label="laydown（纯态势必达）">
+  <rect x="36" y="1153.878" width="140.014" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="106.007" y="1169.028" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">laydown（纯态势必达）</text>
+</g>
+<g class="edge-label" data-from="CHECK_MODE" data-to="B0" data-label="tactic（战术行为）">
+  <rect x="781.3434999999997" y="1153.878" width="113.878" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="838.2824999999997" y="1169.028" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">tactic（战术行为）</text>
+</g>
+<g class="edge-label" data-from="A4" data-to="A6" data-label="是">
+  <rect x="593.3217499999997" y="740.843" width="29.53" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="608.0867499999997" y="755.9929999999999" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">是</text>
+</g>
+<g class="edge-label" data-from="A4" data-to="A5" data-label="否（模型损坏/超时/空平台）">
+  <rect x="253.02174999999983" y="740.843" width="166.15" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="336.0967499999998" y="755.9929999999999" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">否（模型损坏/超时/空平台）</text>
+</g>
+<g class="edge-label" data-from="B0" data-to="B1" data-label="命中固定战术宏">
+  <rect x="284.03799999999995" y="1357.0779999999997" width="100.81000000000002" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="334.443" y="1372.2279999999998" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">命中固定战术宏</text>
+</g>
+<g class="edge-label" data-from="B0" data-to="B2" data-label="未命中宏但可拆解为触发×动作">
+  <rect x="748.8434999999997" y="1357.0779999999997" width="178.03000000000003" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="837.8584999999997" y="1372.2279999999998" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">未命中宏但可拆解为触发×动作</text>
+</g>
+<g class="edge-label" data-from="B0" data-to="B3" data-label="超出积木表达能力">
+  <rect x="1309.7314999999994" y="1357.0779999999997" width="112.69000000000001" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="1366.0764999999994" y="1372.2279999999998" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">超出积木表达能力</text>
+</g>
+<g class="edge-label" data-from="B_CHECK" data-to="B_OK" data-label="通过">
+  <rect x="614.3837499999997" y="1867.5529999999997" width="41.41" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="635.0887499999998" y="1882.7029999999997" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">通过</text>
+</g>
+<g class="edge-label" data-from="B_CHECK" data-to="B_REP" data-label="失败">
+  <rect x="954.8874999999998" y="1790.9529999999997" width="41.41" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="975.5924999999999" y="1806.1029999999998" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">失败</text>
+</g>
+<g class="edge-label" data-from="B_REP" data-to="B_OK" data-label="修通">
+  <rect x="739.5226666666665" y="1944.1529999999998" width="41.41" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="760.2276666666666" y="1959.3029999999999" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">修通</text>
+</g>
+<g class="edge-label" data-from="B_REP" data-to="B_FALL" data-label="仍失败">
+  <rect x="1025.7801666666664" y="1944.1529999999998" width="53.29" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="1052.4251666666664" y="1959.3029999999999" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">仍失败</text>
+</g>
+<g class="edge-label" data-from="B_FALL" data-to="B_STRIP" data-label="true（默认）">
+  <rect x="852.7579583333331" y="2261.265" width="84.178" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="894.8469583333331" y="2276.415" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">true（默认）</text>
+</g>
+<g class="edge-label" data-from="B_FALL" data-to="FAIL_STRICT" data-label="false（严格）">
+  <rect x="1185.0039583333332" y="2261.265" width="87.74200000000002" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="1228.8749583333333" y="2276.415" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">false（严格）</text>
+</g>
+<g class="edge-label" data-from="C3" data-to="C5" data-label="是">
+  <rect x="642.8259999999999" y="2890.1849999999995" width="29.53" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="657.5909999999999" y="2905.3349999999996" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">是</text>
+</g>
+<g class="edge-label" data-from="C3" data-to="C4" data-label="否">
+  <rect x="406.5939999999998" y="2890.1849999999995" width="29.53" height="30.3" rx="2" ry="2" fill="var(--bg)" stroke="var(--_inner-stroke)" stroke-width="1" />
+  <text x="421.3589999999998" y="2905.3349999999996" text-anchor="middle" font-size="11" font-weight="400" fill="var(--_text-sec)" dy="3.8499999999999996">否</text>
+</g>
+<g class="node" data-id="IN" data-label="用户输入想定文本 + mode (laydown / tactic) + format (single / blueprint)" data-shape="rectangle">
+  <rect x="245.44874999999996" y="40" width="453.94599999999974" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="472.42174999999986" y="58.45" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">用户输入想定文本 + mode (laydown / tactic) + format (single / blueprint)</text>
+</g>
+<g class="node" data-id="CHECK_MODE" data-label="mode 是？" data-shape="diamond">
+  <polygon points="472.42174999999986,1005.943 536.8892499999998,1070.4105 472.42174999999986,1134.878 407.9542499999999,1070.4105" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="472.42174999999986" y="1070.4105" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">mode 是？</text>
+</g>
+<g class="node" data-id="A1" data-label="A1" data-shape="rectangle">
+  <rect x="442.4217499999998" y="174.9" width="60" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="472.4217499999998" y="193.35000000000002" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">A1</text>
+</g>
+<g class="node" data-id="A2" data-label="LLM 解析输出原始 JSON" data-shape="rectangle">
+  <rect x="372.53024999999985" y="259.8" width="199.78299999999996" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="472.42174999999986" y="278.25" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">LLM 解析输出原始 JSON</text>
+</g>
+<g class="node" data-id="A3" data-label="新增：Pre-Validation JSON 预清洗器（经纬度回绕/负速修正/残缺航路清理/非法枚举修复）" data-shape="rectangle">
+  <rect x="161.7157499999998" y="344.70000000000005" width="621.412" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="472.4217499999998" y="363.15000000000003" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">新增：Pre-Validation JSON 预清洗器（经纬度回绕/负速修正/残缺航路清理/非法枚举修复）</text>
+</g>
+<g class="node" data-id="A4" data-label="Pydantic 校验通过且平台非空？" data-shape="diamond">
+  <polygon points="472.42174999999986,429.6 606.5432499999998,563.7215 472.42174999999986,697.843 338.3002499999999,563.7215" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="472.42174999999986" y="563.7215" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">Pydantic 校验通过且平台非空？</text>
+</g>
+<g class="node" data-id="A6" data-label="40-Pass 确定性归一化管线" data-shape="rectangle">
+  <rect x="366.2317499999998" y="899.0429999999999" width="212.37999999999997" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="472.4217499999998" y="917.4929999999999" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">40-Pass 确定性归一化管线</text>
+</g>
+<g class="node" data-id="A5" data-label="新增：零 LLM 确定性兜底合成器（按 RequirementSpec 规则生成 Laydown）" data-shape="rectangle">
+  <rect x="74.72174999999987" y="814.1429999999999" width="523.5999999999999" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="336.5217499999998" y="832.593" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">新增：零 LLM 确定性兜底合成器（按 RequirementSpec 规则生成 Laydown）</text>
+</g>
+<g class="node" data-id="B0" data-label="B0" data-shape="rectangle">
+  <rect x="808.3434999999997" y="1277.1779999999999" width="60" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="838.3434999999997" y="1295.628" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">B0</text>
+</g>
+<g class="node" data-id="B1" data-label="L1 受控战术宏编译（12+ 宏，确定性编译，零语法错误）" data-shape="rectangle">
+  <rect x="133.5" y="1430.378" width="402.0759999999999" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="334.53799999999995" y="1448.828" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">L1 受控战术宏编译（12+ 宏，确定性编译，零语法错误）</text>
+</g>
+<g class="node" data-id="B2" data-label="L2 新增：原子行为积木编译（复用 tactics.py 9 Trigger × 16 Action，确定性编译）" data-shape="rectangle">
+  <rect x="563.5759999999999" y="1430.378" width="549.5349999999997" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="838.3434999999997" y="1448.828" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">L2 新增：原子行为积木编译（复用 tactics.py 9 Trigger × 16 Action，确定性编译）</text>
+</g>
+<g class="node" data-id="B3" data-label="L3 升级：RAG 范例 + LLM 自由脚本（edit platform + 白名单校验）" data-shape="rectangle">
+  <rect x="1141.1109999999996" y="1430.378" width="450.2409999999999" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="1366.2314999999996" y="1448.828" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">L3 升级：RAG 范例 + LLM 自由脚本（edit platform + 白名单校验）</text>
+</g>
+<g class="node" data-id="B_CHECK" data-label="行为编译/静态校验通过？" data-shape="diamond">
+  <polygon points="838.3434999999998,1515.2779999999998 954.6809999999998,1631.6154999999999 838.3434999999998,1747.953 722.0059999999999,1631.6154999999999" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="838.3434999999998" y="1631.6154999999999" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">行为编译/静态校验通过？</text>
+</g>
+<g class="node" data-id="B_OK" data-label="产出 behavior.txt 准备合入" data-shape="rectangle">
+  <rect x="546.8987499999998" y="2072.090333333333" width="204.97" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="649.3837499999998" y="2090.540333333333" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">产出 behavior.txt 准备合入</text>
+</g>
+<g class="node" data-id="B_REP" data-label="新增：行为专属修复闭环（喂入报错+平台槽位清单，最多 2 轮）" data-shape="rectangle">
+  <rect x="745.2094999999997" y="1864.2529999999997" width="461.35599999999994" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="975.8874999999997" y="1882.7029999999997" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">新增：行为专属修复闭环（喂入报错+平台槽位清单，最多 2 轮）</text>
+</g>
+<g class="node" data-id="B_FALL" data-label="fallback_to_laydown？" data-shape="diamond">
+  <polygon points="1052.7801666666664,2017.453 1153.1861666666664,2117.859 1052.7801666666664,2218.265 952.3741666666665,2117.859" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="1052.7801666666664" y="2117.859" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">fallback_to_laydown？</text>
+</g>
+<g class="node" data-id="B_STRIP" data-label="从原始底座懒回退重装（behavior_layer=degraded）" data-shape="rectangle">
+  <rect x="717.5614583333331" y="2334.5649999999996" width="355.393" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="895.2579583333331" y="2353.0149999999994" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">从原始底座懒回退重装（behavior_layer=degraded）</text>
+</g>
+<g class="node" data-id="FAIL_STRICT" data-label="返回 status = failed（仅行为失败）" data-shape="rectangle">
+  <rect x="1100.9544583333332" y="2334.5649999999996" width="256.099" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="1229.0039583333332" y="2353.0149999999994" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">返回 status = failed（仅行为失败）</text>
+</g>
+<g class="node" data-id="C1" data-label="按 format 装配：single（main.txt）或 blueprint（globals + components + main）+ 合入 behavior.txt" data-shape="rectangle">
+  <rect x="227.89249999999987" y="2485.4649999999997" width="623.6349999999999" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="539.7099999999998" y="2503.9149999999995" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">按 format 装配：single（main.txt）或 blueprint（globals + components + main）+ 合入 behavior.txt</text>
+</g>
+<g class="node" data-id="C2" data-label="afsim_ir 校验 + 静态检查 -&gt; mission.exe 仿真" data-shape="rectangle">
+  <rect x="385.72549999999984" y="2570.365" width="307.96899999999994" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="539.7099999999998" y="2588.8149999999996" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">afsim_ir 校验 + 静态检查 -&gt; mission.exe 仿真</text>
+</g>
+<g class="node" data-id="C3" data-label="mission.ok == True？" data-shape="diamond">
+  <polygon points="539.7099999999999,2655.265 635.67,2751.225 539.7099999999999,2847.185 443.74999999999994,2751.225" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="539.7099999999999" y="2751.225" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">mission.ok == True？</text>
+</g>
+<g class="node" data-id="C5" data-label="业务验收与证据汇总 -&gt; 输出 passed 或 degraded" data-shape="rectangle">
+  <rect x="367.57099999999986" y="3048.3849999999998" width="344.27799999999996" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="539.7099999999998" y="3066.8349999999996" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">业务验收与证据汇总 -&gt; 输出 passed 或 degraded</text>
+</g>
+<g class="node" data-id="C4" data-label="常规修复（最多 2 轮）-&gt; 仍失败按来源分流（底座修复 / 行为修复 / 懒回退）" data-shape="rectangle">
+  <rect x="195.36199999999982" y="2963.4849999999997" width="452.464" height="36.900000000000006" rx="0" ry="0" fill="var(--_node-fill)" stroke="var(--_node-stroke)" stroke-width="0.75" />
+  <text x="421.5939999999998" y="2981.9349999999995" text-anchor="middle" font-size="13" font-weight="500" fill="var(--_text)" dy="4.55">常规修复（最多 2 轮）-&gt; 仍失败按来源分流（底座修复 / 行为修复 / 懒回退）</text>
+</g>
+</svg>

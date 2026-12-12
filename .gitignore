@@ -19,3 +19,8 @@ otherUsefulProjs/
 # 前端工程依赖与构建产物
 /web/node_modules/
 /web/dist/
+
+# 本地 3D 模型资产：分发受限（见 models/distribution_notes.txt 的 IP/版权注记），不入库
+/models/
+# 架构图工具生成产物（可重新生成）
+.archify/
