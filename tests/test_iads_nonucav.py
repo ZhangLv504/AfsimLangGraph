@@ -192,6 +192,7 @@ def test_normalize_count_hint_note_idempotent():
     assert len(hint_notes) <= 1
 
 
+@pytest.mark.engine
 @pytest.mark.skipif(
     not (ROOT / "afsim2.9en" / "bin" / "mission.exe").exists(),
     reason="本机无 mission.exe，跳过真引擎 IADS 非 UCAV 验证",
@@ -212,6 +213,7 @@ def test_engine_bomber_full_chain(tmp_path):
     assert evt_text.count("WEAPON_FIRED") >= 1
 
 
+@pytest.mark.engine
 @pytest.mark.skipif(
     not (ROOT / "afsim2.9en" / "bin" / "mission.exe").exists(),
     reason="本机无 mission.exe，跳过真引擎 IADS 非 UCAV 验证",
@@ -233,6 +235,7 @@ def test_engine_generic_fighter_full_chain(tmp_path):
     assert evt_text.count("WEAPON_FIRED") >= 1
 
 
+@pytest.mark.engine
 @pytest.mark.skipif(
     not (ROOT / "afsim2.9en" / "bin" / "mission.exe").exists(),
     reason="本机无 mission.exe，跳过真引擎 IADS 非 UCAV 验证",

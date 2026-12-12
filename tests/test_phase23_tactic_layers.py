@@ -389,6 +389,7 @@ def test_l2_atomic_parse_fallback_and_acceptance_checks():
     assert any(c["name"] == "行为原子" and not c["ok"] for c in checks_fail)
 
 
+@pytest.mark.engine
 @pytest.mark.skipif(
     not get_settings().mission_exe.is_file(),
     reason="当前环境缺少 mission.exe",

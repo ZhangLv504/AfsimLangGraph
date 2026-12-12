@@ -303,6 +303,21 @@ def _event_rows(
     return rows[:MAX_EVENTS]
 
 
+def _manifest_run_id(manifest: dict, root: Path) -> str:
+    """校验报告中的 run_id 与运行目录名一致；缺失该字段时沿用目录名兼容极简旧报告。"""
+    expected = root.name or root.resolve().name
+    if "run_id" not in manifest:
+        return expected
+    raw = manifest["run_id"]
+    if not isinstance(raw, str) or not raw:
+        raise ValueError(f"manifest.run_id 必须是非空字符串：{raw!r}")
+    if raw != expected:
+        raise ValueError(
+            f"manifest.run_id（{raw!r}）与运行目录名（{expected!r}）不一致"
+        )
+    return raw
+
+
 def payload_from_run(
     run_dir: str | Path,
     *,
@@ -322,13 +337,15 @@ def payload_from_run(
         记录字典；缺少或无法解析 `manifest.json` 时返回 None。
 
     Raises:
-        ValueError: 报告版本未知或类型错误，不能用当前字段规则重建索引。
+        ValueError: 报告版本未知、类型错误或 `manifest.run_id` 与目录名不一致，
+            不能用当前字段规则重建索引。
     """
     root = Path(run_dir)
     manifest = _read_json(root / "manifest.json")
     if manifest is None:
         return None
     manifest_schema_version(manifest)
+    run_id = _manifest_run_id(manifest, root)
     laydown_payload = _read_json(root / "laydown.json") or manifest.get("laydown")
     laydown: Laydown | None = None
     if isinstance(laydown_payload, dict):
@@ -370,7 +387,7 @@ def payload_from_run(
     )
     chain_value = str(explicit_format or manifest.get("chain") or "laydown")
     return {
-        "run_id": str(manifest.get("run_id") or root.name),
+        "run_id": run_id,
         "title": _title_of(requirement) or root.name,
         "requirement_text": requirement,
         "chain": chain_value,

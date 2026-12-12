@@ -379,6 +379,7 @@ def test_phase1b_tactic_blueprint_customer_preserves_slot_names(
     assert "sensor radar TACTIC_CUST_RADAR" in (run_dir / "main.txt").read_text(encoding="utf-8")
 
 
+@pytest.mark.engine
 @pytest.mark.skipif(
     not get_settings().mission_exe.is_file(),
     reason="当前环境缺少 mission.exe",

@@ -434,3 +434,64 @@ def test_db_coexists_legacy_and_dual_mode_manifests(db_url: str, tmp_path: Path)
         assert bp_summary["format"] == "blueprint"
         assert bp_summary["behavior_layer"] == "L1_macro"
         assert bp_summary["status"] == "degraded"
+
+
+def test_mismatched_manifest_run_id_cannot_overwrite_existing_scenario(
+    db_url: str, tmp_path: Path
+):
+    """运行目录与报告 run_id 不一致或 run_id 非法时拒绝入库，防止覆盖历史方案。"""
+    root = tmp_path / "runs"
+    run_a = make_run(root, "run-a")
+    manifest_a = json.loads((run_a / "manifest.json").read_text(encoding="utf-8"))
+    manifest_a["status"] = "failed"
+    (run_a / "manifest.json").write_text(
+        json.dumps(manifest_a, ensure_ascii=False), encoding="utf-8"
+    )
+    with session_scope(db_url) as session:
+        assert sync_runs(session, root)["imported"] == 1
+        row_a = get_scenario(session, run_id="run-a")
+        assert row_a is not None
+        assert row_a.status == "failed"
+        assert Path(row_a.run_dir) == run_a
+
+    # 运行 B 的扩展元数据把 run_id 覆写为 run-a，状态写成 passed
+    run_b = make_run(root, "run-b")
+    manifest_b = json.loads((run_b / "manifest.json").read_text(encoding="utf-8"))
+    manifest_b["run_id"] = "run-a"
+    manifest_b["status"] = "passed"
+    (run_b / "manifest.json").write_text(
+        json.dumps(manifest_b, ensure_ascii=False), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="run_id"):
+        payload_from_run(run_b)
+
+    with session_scope(db_url) as session:
+        stats = sync_runs(session, root)
+        assert stats["failed"] == 1
+        assert stats["imported"] == 0
+        assert any("run-b" in msg and "run_id" in msg for msg in stats["errors"])
+        kept_a = get_scenario(session, run_id="run-a")
+        assert kept_a is not None
+        assert kept_a.status == "failed"
+        assert Path(kept_a.run_dir) == run_a
+        assert get_scenario(session, run_id="run-b") is None
+
+    # 显式写出非法 run_id（None / 空串 / 非字符串）同样拒绝
+    for bad_val in (None, "", 123):
+        bad_dir = make_run(tmp_path / "bad-cases", f"bad-{type(bad_val).__name__}")
+        bad_manifest = json.loads((bad_dir / "manifest.json").read_text(encoding="utf-8"))
+        bad_manifest["run_id"] = bad_val
+        (bad_dir / "manifest.json").write_text(
+            json.dumps(bad_manifest, ensure_ascii=False), encoding="utf-8"
+        )
+        with pytest.raises(ValueError, match="run_id"):
+            payload_from_run(bad_dir)
+
+    # 极简历史 manifest 缺少 run_id 键时仍沿用目录名兼容导入
+    legacy_dir = tmp_path / "legacy-runs" / "legacy-no-id"
+    (legacy_dir / "output").mkdir(parents=True)
+    (legacy_dir / "manifest.json").write_text('{"status":"failed"}', encoding="utf-8")
+    legacy_payload = payload_from_run(legacy_dir)
+    assert legacy_payload is not None
+    assert legacy_payload["run_id"] == "legacy-no-id"

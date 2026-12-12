@@ -292,6 +292,7 @@ def test_render_shared_type_label_still_gets_telemetry():
     assert "holding_telem" in type_block
 
 
+@pytest.mark.engine
 @pytest.mark.skipif(
     not (ROOT / "afsim2.9en" / "bin" / "mission.exe").exists(),
     reason="本机无 mission.exe，跳过 deploy 主链路动态保持验证",
@@ -318,6 +319,7 @@ def test_deploy_pure_laydown_runs_holding_check(tmp_path, monkeypatch):
     assert holding_checks[0]["ok"] is True, holding_checks[0]["detail"]
 
 
+@pytest.mark.engine
 @pytest.mark.skipif(
     not (ROOT / "afsim2.9en" / "bin" / "mission.exe").exists(),
     reason="本机无 mission.exe，跳过真引擎动态保持验证",
