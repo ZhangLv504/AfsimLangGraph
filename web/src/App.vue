@@ -45,16 +45,18 @@ watch(
   },
 )
 
-// 任务完成 → 刷新列表并直接打开新方案
+// 失败报告也会入库，只有确认可交付时才自动切换当前方案。
 watch(
   () => task.scenarioId,
   async (id) => {
     if (!id) return
+    await scenario.loadList()
+    if (id !== task.scenarioId || task.deliverable !== true) return
+    const detail = await scenario.select(id)
+    if (!detail || id !== task.scenarioId) return
     ui.leftTab = 'force'
     ui.rightTab = 'detail'
-    await scenario.loadList()
-    await scenario.select(id)
-    ui.notify('新方案已入库并加载三维态势')
+    ui.notify(task.message)
   },
 )
 

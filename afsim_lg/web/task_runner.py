@@ -24,7 +24,7 @@ from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
 from afsim_lg.laydown.build import deploy, new_run_id
-from afsim_lg.web.schemas import GenerateRequest
+from afsim_lg.web.schemas import GenerateRequest, SaveStatus
 
 # 阶段顺序即进度单调的来源；done/error 是终态
 STAGE_PROGRESS: dict[str, int] = {
@@ -44,7 +44,7 @@ STAGE_MESSAGES: dict[str, str] = {
     "rendering": "渲染 AFSIM 工程文件",
     "simulating": "mission.exe 仿真执行中",
     "evaluating": "汇总验收证据与仿真事件",
-    "done": "已入库，可加载三维态势",
+    "done": "任务完成",
     "error": "任务失败",
 }
 # 轮询间隔：太密会拖慢仿真的磁盘 IO，太疏则进度迟滞
@@ -53,6 +53,40 @@ WATCH_INTERVAL_SEC = 0.4
 
 def _now_text() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+@dataclass(frozen=True)
+class SaveOutcome:
+    """方案事务的最终结果。只有可读取的报告才可提示补同步。"""
+
+    status: SaveStatus
+    scenario_id: int | None = None
+    can_sync: bool = False
+
+    def __post_init__(self) -> None:
+        if self.status == "saved":
+            if self.scenario_id is None or self.scenario_id <= 0:
+                raise ValueError("入库成功需要有效的方案 ID")
+        elif self.scenario_id is not None:
+            raise ValueError("未入库不能关联方案 ID")
+
+    def message(self) -> str:
+        """返回可供用户操作的保存提示，不暴露连接参数。"""
+        if self.status == "saved":
+            return "报告已入库"
+        if self.status == "disabled":
+            return "未启用数据库，报告未入库"
+        if self.can_sync:
+            return "报告未入库，数据库恢复后可点击「同步本地库」"
+        return "报告未入库，请检查运行目录"
+
+
+def _result_message(status: str | None, deliverable: bool | None) -> str:
+    if deliverable is True:
+        return "已降级交付" if status == "degraded" else "已交付"
+    if status == "unsupported":
+        return "请求超出支持范围，未交付"
+    return "未交付" if deliverable is False else "任务完成，交付结果未知"
 
 
 @dataclass
@@ -72,6 +106,9 @@ class TaskState:
     error: str | None = None
     scenario_id: int | None = None
     db_saved: bool = False
+    result_status: str | None = None
+    deliverable: bool | None = None
+    save_status: SaveStatus | None = None
     finished: bool = False
     created_at: str = field(default_factory=_now_text)
     events: list[dict] = field(default_factory=list)
@@ -83,12 +120,13 @@ class TaskState:
         message: str | None = None,
         *,
         error: str | None = None,
-        scenario_id: int | None = None,
         force: bool = False,
     ) -> dict:
         """推进阶段并记录一条事件；进度只增不减（除非 force）。"""
-        target = STAGE_PROGRESS.get(stage, self.progress)
         with self.lock:
+            if self.finished:
+                return {}
+            target = STAGE_PROGRESS.get(stage, self.progress)
             if not force:
                 # 观察线程可能比主线程晚一拍，回退阶段只会让用户困惑
                 if target < self.progress and stage not in {"error", "done"}:
@@ -100,8 +138,6 @@ class TaskState:
             if error is not None:
                 self.error = error
                 self.finished = True
-            if scenario_id is not None:
-                self.scenario_id = scenario_id
             if stage in {"done", "error"}:
                 self.finished = True
             # 观察线程每 0.4 秒都会重推同一阶段：状态未变时不重复入队
@@ -111,25 +147,49 @@ class TaskState:
                 and self.events[-1]["message"] == self.message
             ):
                 return {}
-            event = {
-                "task_id": self.task_id,
-                "stage": self.stage,
-                "progress": self.progress,
-                "message": self.message,
-                "run_id": self.run_id,
-                "scenario_id": self.scenario_id,
-                "error": self.error,
-                "timestamp": _now_text(),
-            }
-            self.events.append(event)
-            return event
+            return self._publish_locked()
+
+    def _fields_locked(self) -> dict:
+        return {
+            "task_id": self.task_id,
+            "stage": self.stage,
+            "progress": self.progress,
+            "message": self.message,
+            "run_id": self.run_id,
+            "scenario_id": self.scenario_id,
+            "error": self.error,
+            "db_saved": self.db_saved,
+            "save_status": self.save_status,
+            "result_status": self.result_status,
+            "deliverable": self.deliverable,
+        }
+
+    def _publish_locked(self) -> dict:
+        event = {**self._fields_locked(), "timestamp": _now_text()}
+        self.events.append(event)
+        return event
 
     def finish(self, scenario_id: int | None, db_saved: bool) -> None:
-        """任务成功收尾。"""
+        """兼容只有入库标志的旧调用，交付结论保留为未知。"""
+        saved = db_saved and scenario_id is not None and scenario_id > 0
+        self.complete({}, SaveOutcome("saved", scenario_id) if saved else SaveOutcome("failed"))
+
+    def complete(self, report: dict, outcome: SaveOutcome) -> None:
+        """一次性发布报告、保存状态与终态事件，避免快照和 SSE 读到不同结果。"""
         with self.lock:
-            self.scenario_id = scenario_id
-            self.db_saved = db_saved
-        self.push("done", STAGE_MESSAGES["done"], scenario_id=scenario_id, force=True)
+            if self.finished:
+                return
+            self.result_status = report.get("status")
+            value = report.get("deliverable")
+            self.deliverable = value if isinstance(value, bool) else None
+            self.scenario_id = outcome.scenario_id
+            self.save_status = outcome.status
+            self.db_saved = outcome.status == "saved"
+            self.message = f"{_result_message(self.result_status, self.deliverable)}，{outcome.message()}"
+            self.stage = "done"
+            self.progress = STAGE_PROGRESS["done"]
+            self.finished = True
+            self._publish_locked()
 
     def snapshot(self, since: int = 0) -> tuple[list[dict], bool]:
         """取 `since` 之后的事件与是否已结束。"""
@@ -139,19 +199,12 @@ class TaskState:
     def as_dict(self) -> dict:
         with self.lock:
             return {
-                "task_id": self.task_id,
+                **self._fields_locked(),
                 "requirement": self.requirement,
                 "chain": self.chain,
                 "mode": self.mode,
-                "run_id": self.run_id,
                 "format": self.format,
                 "fallback_to_laydown": self.fallback_to_laydown,
-                "stage": self.stage,
-                "progress": self.progress,
-                "message": self.message,
-                "error": self.error,
-                "scenario_id": self.scenario_id,
-                "db_saved": self.db_saved,
                 "finished": self.finished,
                 "created_at": self.created_at,
             }
@@ -173,7 +226,8 @@ class _RunWatcher:
 
     def stop(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=2.0)
+        if self._thread.is_alive():
+            self._thread.join(timeout=2.0)
 
     def _loop(self) -> None:
         while not self._stop.wait(WATCH_INTERVAL_SEC):
@@ -275,17 +329,19 @@ class TaskRegistry:
             state.push("parsing", STAGE_MESSAGES["parsing"])
             watcher.start()
             report = self._deploy(request, state.run_id)
+            if not isinstance(report, dict) or not isinstance(report.get("status"), str):
+                raise ValueError("未返回有效的生成报告")
         except Exception as exc:  # noqa: BLE001 - 任意异常都要转成任务错误事件
             watcher.stop()
-            message = f"{type(exc).__name__}: {exc}"
+            message = f"执行中断，交付结果未知（{type(exc).__name__}）"
             state.push("error", message, error=message, force=True)
             self._persist_task(state)
             return
         watcher.stop()
         state.push("evaluating", STAGE_MESSAGES["evaluating"])
-        scenario_id, saved = self._persist_scenario(state)
-        state.finish(scenario_id, saved)
-        self._persist_task(state, scenario_id=scenario_id)
+        outcome = self._persist_scenario(state)
+        state.complete(report, outcome)
+        self._persist_task(state)
 
     def _deploy(self, request: GenerateRequest, run_id: str) -> dict:
         """按正交 mode × format 分派生成；与 CLI/GUI 保持同一调用口径。"""
@@ -306,35 +362,24 @@ class TaskRegistry:
         )
 
     # -- 入库 ------------------------------------------------------------- #
-    def _persist_scenario(self, state: TaskState) -> tuple[int | None, bool]:
-        """把运行目录写入数据库；数据库不可用不影响任务成功。"""
+    def _persist_scenario(self, state: TaskState) -> SaveOutcome:
+        """只有事务已提交且获得有效 ID 时，方案才可被前端打开。"""
         if not self.db_url:
-            return None, False
+            return SaveOutcome("disabled")
         run_dir = self.runs_dir / state.run_id
+        payload = None
         try:
+            payload = payload_from_run(run_dir, mode=state.mode, output_format=state.format)
+            if payload is None:
+                return SaveOutcome("failed")
             with session_scope(self.db_url) as session:
-                payload = payload_from_run(
-                    run_dir,
-                    mode=state.mode,
-                    output_format=state.format,
-                )
-                if payload is None:
-                    return None, False
                 scenario = upsert_scenario(session, payload)
-                return int(scenario.id), True
-        except Exception as exc:  # noqa: BLE001 - 入库失败只提示，不回滚任务
-            state.push(
-                "evaluating",
-                f"数据库写入失败（三维态势仍可从目录加载）：{type(exc).__name__}: {exc}",
-            )
-            return None, False
+                outcome = SaveOutcome("saved", int(scenario.id))
+            return outcome
+        except Exception:  # noqa: BLE001 - 保存失败不改变生成报告的交付结论
+            return SaveOutcome("failed", can_sync=payload is not None)
 
-    def _persist_task(
-        self,
-        state: TaskState,
-        *,
-        scenario_id: int | None = None,
-    ) -> None:
+    def _persist_task(self, state: TaskState) -> None:
         """任务行落库；失败静默，内存任务表始终可用。"""
         if not self.db_url:
             return
@@ -346,7 +391,7 @@ class TaskRegistry:
                     stage=state.stage,
                     progress=state.progress,
                     message=state.message,
-                    scenario_id=scenario_id if scenario_id is not None else state.scenario_id,
+                    scenario_id=state.scenario_id,
                     error_message=state.error,
                 )
         except Exception:  # noqa: BLE001 - 任务表只是审计副本

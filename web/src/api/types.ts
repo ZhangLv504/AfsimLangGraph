@@ -143,7 +143,16 @@ export interface TaskCreated {
   stage: string
 }
 
-export interface TaskEvent {
+export type SaveStatus = 'saved' | 'disabled' | 'failed'
+
+interface TaskResultFields {
+  result_status?: string | null
+  deliverable?: boolean | null
+  save_status?: SaveStatus | null
+  db_saved?: boolean
+}
+
+export interface TaskEvent extends TaskResultFields {
   task_id: string
   stage: string
   progress: number
@@ -154,7 +163,7 @@ export interface TaskEvent {
   timestamp: string
 }
 
-export interface TaskSnapshot {
+export interface TaskSnapshot extends TaskResultFields {
   task_id: string
   requirement: string
   chain: string

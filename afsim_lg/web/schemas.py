@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Mode = Literal["laydown", "tactic"]
 OutputFormat = Literal["single", "blueprint"]
+SaveStatus = Literal["saved", "disabled", "failed"]
 
 
 class GenerateRequest(BaseModel):
@@ -47,7 +48,17 @@ class TaskCreated(BaseModel):
     stage: str = "queued"
 
 
-class TaskEvent(BaseModel):
+class TaskResultFields(BaseModel):
+    """执行阶段、报告结论、数据库保存状态各自独立。"""
+
+    result_status: str | None = None
+    deliverable: bool | None = None
+    save_status: SaveStatus | None = None
+    db_saved: bool = False
+    scenario_id: int | None = None
+
+
+class TaskEvent(TaskResultFields):
     """SSE / 轮询共用的事件载荷。"""
 
     task_id: str
@@ -55,12 +66,11 @@ class TaskEvent(BaseModel):
     progress: int
     message: str = ""
     run_id: str | None = None
-    scenario_id: int | None = None
     error: str | None = None
     timestamp: str = ""
 
 
-class TaskSnapshot(BaseModel):
+class TaskSnapshot(TaskResultFields):
     """任务当前状态的完整快照。"""
 
     task_id: str
@@ -74,8 +84,6 @@ class TaskSnapshot(BaseModel):
     progress: int
     message: str = ""
     error: str | None = None
-    scenario_id: int | None = None
-    db_saved: bool = False
     finished: bool = False
     created_at: str = ""
 

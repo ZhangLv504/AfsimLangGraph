@@ -27,6 +27,15 @@ const samples = [
 
 const canSubmit = computed(() => requirement.value.trim().length > 0 && !task.running)
 const stageIndex = computed(() => STAGE_ORDER.indexOf(task.stage))
+const deliveryLabel = computed(() => {
+  if (task.deliverable == null) return '未知'
+  if (!task.deliverable) return task.resultStatus === 'unsupported' ? '不支持' : '未交付'
+  return task.resultStatus === 'degraded' ? '降级交付' : '已交付'
+})
+const saveLabel = computed(() => {
+  if (!task.saveStatus) return task.stage === 'error' ? '未确认' : '未入库'
+  return { saved: '已入库', failed: '入库失败', disabled: '未启用' }[task.saveStatus]
+})
 
 async function submit(): Promise<void> {
   if (!canSubmit.value) return
@@ -42,9 +51,11 @@ async function submit(): Promise<void> {
 
 async function openResult(): Promise<void> {
   if (!task.scenarioId) return
-  ui.leftTab = 'force'
-  ui.rightTab = 'detail'
-  await scenario.select(task.scenarioId)
+  const detail = await scenario.select(task.scenarioId)
+  if (!detail) return
+  ui.rightOpen = true
+  ui.rightTab = detail.deliverable ? 'detail' : 'checks'
+  if (detail.deliverable) ui.leftTab = 'force'
 }
 </script>
 
@@ -140,7 +151,12 @@ async function openResult(): Promise<void> {
         </span>
       </div>
 
-      <p class="message" :class="{ error: task.stage === 'error' }">
+      <dl v-if="task.finished" class="outcomes">
+        <div><dt>执行</dt><dd>{{ task.stage === 'error' ? '中断' : '完成' }}</dd></div>
+        <div><dt>交付</dt><dd>{{ deliveryLabel }}</dd></div>
+        <div><dt>数据库</dt><dd>{{ saveLabel }}</dd></div>
+      </dl>
+      <p role="status" class="message" :class="{ error: task.error }">
         {{ task.error || task.message || '等待服务端事件' }}
       </p>
 
@@ -150,9 +166,10 @@ async function openResult(): Promise<void> {
         style="width: 100%"
         @click="openResult"
       >
-        查看方案与三维态势
+        {{ task.deliverable === true ? '查看方案与三维态势' : '查看报告' }}
       </button>
     </div>
+    <p v-else-if="task.error" class="message error" role="alert">{{ task.error }}</p>
   </div>
 </template>
 
@@ -277,6 +294,24 @@ async function openResult(): Promise<void> {
   background: var(--danger);
   border-color: var(--danger);
   color: #fff;
+}
+
+.outcomes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 10px 0;
+  padding: 8px 0;
+  border-block: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.outcomes dt {
+  color: var(--muted);
+}
+
+.outcomes dd {
+  margin: 3px 0 0;
+  font-weight: 600;
 }
 
 .message {
