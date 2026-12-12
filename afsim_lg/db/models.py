@@ -1,12 +1,13 @@
 """B/S 工作台的 MySQL 持久层 ORM 模型（SQLAlchemy 2.0）。
 
-设计口径见 `架构及其文档/01-架构与设计/BS架构与Cesium三维可视化规划.md` 第 5 节：五张核心表，
+运行索引的五张表见《BS架构与Cesium三维可视化规划》第 5 节，文档表见长期手册 §7。
 方案主表持有 `laydown_json` / `manifest_json` 两份轻量快照，明细表按平台、
 检查项与关键事件拆开，便于按阵营、域、状态与时间检索。
 
 **类型与方言**
-- 主键与相关外键在 MySQL 上建 `BIGINT UNSIGNED`，在 SQLite（单测替身）上降级为
+- 运行索引的主键与相关外键在 MySQL 上建 `BIGINT UNSIGNED`，在 SQLite（单测替身）上降级为
   `INTEGER`，否则 SQLite 不会把 `BIGINT PRIMARY KEY` 当成 rowid 自增。
+- 文档和修订使用 UUID，独立于已有运行编号。
 - 时间戳统一存**朴素 UTC**：MySQL 用 `DATETIME(3)`，SQLite 用 `DATETIME`；
   由 ORM 侧写入，避免 `CURRENT_TIMESTAMP(3)` 在两种方言上语法不一致。
 - `JSON` 在 MySQL 8 为原生 JSON 列，SQLite 走 JSON1，结构一致。
@@ -15,6 +16,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from uuid import UUID
 
 from sqlalchemy import (
     JSON,
@@ -22,12 +24,15 @@ from sqlalchemy import (
     DateTime,
     Double,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     MetaData,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
+    event,
 )
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -60,6 +65,75 @@ class Base(DeclarativeBase):
             "pk": "pk_%(table_name)s",
         }
     )
+
+
+class Project(Base):
+    """M3.1 只使用本地默认项目，第一次创建文档时才写入。"""
+
+    __tablename__ = "projects"
+    __table_args__ = MYSQL_TABLE_ARGS
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(TS_TYPE, default=utcnow)
+
+
+class Document(Base):
+    """仅头指针和锁版本可变。首个修订写入前，事务内短暂允许空指针。"""
+
+    __tablename__ = "documents"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["id", "head_revision_id"],
+            ["document_revisions.document_id", "document_revisions.id"],
+            name="fk_documents_head", use_alter=True,
+        ),
+        MYSQL_TABLE_ARGS,
+    )
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    head_revision_id: Mapped[UUID | None] = mapped_column(Uuid)
+    lock_version: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(TS_TYPE, default=utcnow)
+
+
+class DocumentRevision(Base):
+    """不可变全文快照。父版本和恢复来源均必须属于本文档。"""
+
+    __tablename__ = "document_revisions"
+    __table_args__ = (
+        UniqueConstraint("document_id", "id"),
+        UniqueConstraint("document_id", "revision_no"),
+        UniqueConstraint("operation_id"),
+        ForeignKeyConstraint(
+            ["document_id", "parent_revision_id"],
+            ["document_revisions.document_id", "document_revisions.id"],
+            name="fk_revisions_parent",
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "restored_from_id"],
+            ["document_revisions.document_id", "document_revisions.id"],
+            name="fk_revisions_restore",
+        ),
+        MYSQL_TABLE_ARGS,
+    )
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    document_id: Mapped[UUID] = mapped_column(ForeignKey("documents.id"))
+    revision_no: Mapped[int] = mapped_column(Integer)
+    parent_revision_id: Mapped[UUID | None] = mapped_column(Uuid)
+    restored_from_id: Mapped[UUID | None] = mapped_column(Uuid)
+    operation_id: Mapped[UUID] = mapped_column(Uuid)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    schema_version: Mapped[int] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    author: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(TS_TYPE, default=utcnow)
+
+
+@event.listens_for(DocumentRevision, "before_update")
+@event.listens_for(DocumentRevision, "before_delete")
+def _reject_revision_change(_mapper, _connection, _target) -> None:
+    raise ValueError("文档修订不可原地修改或删除")
 
 
 class Scenario(Base):

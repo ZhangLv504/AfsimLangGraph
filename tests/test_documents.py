@@ -1,0 +1,267 @@
+"""M3.1 仅用临时 SQLite 和离线 MySQL DDL，覆盖修订及旧运行隔离。"""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import UUID, uuid4
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("sqlalchemy")
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_mock_engine, inspect, select, text, update
+from sqlalchemy.exc import IntegrityError
+
+from afsim_lg.db.engine import dispose_all, get_engine, init_schema, session_scope
+from afsim_lg.db.models import Base, Document, DocumentRevision, Scenario
+from afsim_lg.web.app import create_app
+
+
+@pytest.fixture
+def url(tmp_path, request):
+    if getattr(request, "param", "file") == "memory":
+        yield "sqlite:///:memory:"
+    else:
+        yield f"sqlite:///{(tmp_path / 'docs.db').as_posix()}"
+    dispose_all()
+
+
+@pytest.fixture
+def client(url, tmp_path):
+    with TestClient(create_app(db_url=url, runs_dir=tmp_path / "runs")) as api:
+        assert not api.app.state.db_error
+        yield api
+
+
+def _request(title="初稿", base=None):
+    body = {
+        "operation_id": str(uuid4()),
+        "fields": {
+            "title": title,
+            "description": "说明",
+            "tags": ["测试", " 测试 "],
+            "notes": "第一行\n第二行",
+        },
+    }
+    if base:
+        body["base_revision_id"] = base["revision_id"]
+    return body
+
+
+def _create(client, title="初稿"):
+    response = client.post("/api/documents", json=_request(title))
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_revision_lifecycle_stale_writer_reapply_restore_and_late_retry(client):
+    request = _request()
+    first = client.post("/api/documents", json=request).json()
+    path = "/api/documents/" + first["document_id"]
+    assert first["snapshot"]["tags"] == ["测试"]
+    assert first["snapshot"]["requirement_text"] is None
+    assert first["revision_no"] == 1 and first["parent_revision_id"] is None
+    assert first["schema_version"] == 1 and len(first["content_hash"]) == 64
+
+    save = _request("甲", first)
+    second = client.post(path + "/revisions", json=save).json()
+    assert second["parent_revision_id"] == first["revision_id"]
+    other = _request("乙", first)
+    conflict = client.post(path + "/revisions", json=other)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["current"] == second
+    third = client.post(path + "/revisions", json=_request("乙", second)).json()
+    restore = {
+        "operation_id": str(uuid4()),
+        "base_revision_id": third["revision_id"],
+        "source_revision_id": first["revision_id"],
+    }
+    fourth = client.post(path + "/restore", json=restore).json()
+    assert fourth["snapshot"] == first["snapshot"]
+    assert fourth["content_hash"] == first["content_hash"] != second["content_hash"]
+    assert fourth["restored_from_id"] == first["revision_id"]
+    assert fourth["parent_revision_id"] == third["revision_id"]
+    assert fourth["revision_id"] != first["revision_id"]
+    assert client.post("/api/documents", json=request).json() == first
+    assert client.post(path + "/revisions", json=save).json() == second
+    assert client.post(path + "/restore", json=restore).json() == fourth
+    assert client.get(path).json() == fourth
+    assert client.get(path + "/revisions/" + first["revision_id"]).json() == first
+    assert client.get("/api/documents").json() == [fourth]
+    assert [x["revision_no"] for x in client.get(path + "/revisions").json()] == [4, 3, 2, 1]
+    assert client.get(path + "/revisions?offset=1&limit=1").json() == [third]
+
+
+def test_reusing_operation_for_different_content_is_conflict(client):
+    body = _request()
+    first = client.post("/api/documents", json=body).json()
+    body["fields"]["notes"] = "不同内容"
+    assert client.post("/api/documents", json=body).status_code == 409
+    assert client.get("/api/documents").json() == [first]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"requirement_text": "原始输入不可编辑"},
+        {"author": "other"},
+        {"title": "   "},
+        {"title": "x" * 201},
+        {"tags": [" "]},
+        {"notes": None},
+    ],
+)
+def test_metadata_whitelist(client, invalid):
+    req = _request()
+    req["fields"].update(invalid)
+    assert client.post("/api/documents", json=req).status_code == 422
+    assert client.get("/api/documents").json() == []
+
+
+def test_reject_cross_document_source_base_and_read(client, url):
+    a, b = _create(client), _create(client)
+    path = "/api/documents/" + a["document_id"]
+    assert client.get(path + "/revisions/" + b["revision_id"]).status_code == 404
+    assert client.post(path + "/revisions", json=_request("跨文档", b)).status_code == 404
+    restore = dict(
+        operation_id=str(uuid4()),
+        base_revision_id=a["revision_id"],
+        source_revision_id=b["revision_id"],
+    )
+    assert client.post(path + "/restore", json=restore).status_code == 404
+    with pytest.raises(IntegrityError), session_scope(url) as session:
+        session.execute(
+            update(Document)
+            .where(Document.id == UUID(a["document_id"]))
+            .values(head_revision_id=UUID(b["revision_id"]))
+        )
+    assert client.get(path).json() == a
+
+
+@pytest.mark.parametrize("url", ["file", "memory"], indirect=True)
+@pytest.mark.parametrize("same_request", [True, False])
+def test_two_parallel_clients(client, same_request):
+    first = _create(client)
+    path = "/api/documents/" + first["document_id"] + "/revisions"
+    a = _request("甲", first)
+    b = a if same_request else _request("乙", first)
+    barrier = Barrier(2)
+
+    def submit(body):
+        barrier.wait(timeout=10)
+        return client.post(path, json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(submit, (a, b)))
+    assert sorted(r.status_code for r in results) == ([201, 201] if same_request else [201, 409])
+    versions = client.get(path).json()
+    assert len(versions) == 2
+    for result in results:
+        value = result.json()
+        assert (value if result.status_code == 201 else value["detail"]["current"]) == versions[0]
+
+
+def test_concurrent_creation_replays_one_operation(client):
+    body = _request()
+    gate = Barrier(2)
+
+    def create(_):
+        gate.wait(timeout=10)
+        return client.post("/api/documents", json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(create, range(2))
+    assert a.status_code == b.status_code == 201
+    assert a.json() == b.json()
+    assert client.get("/api/documents").json() == [a.json()]
+
+
+def test_revision_immutable_and_failed_head_update_rolls_back(client, url):
+    first = _create(client)
+    path = "/api/documents/" + first["document_id"]
+    with pytest.raises(ValueError, match="不可"), session_scope(url) as session:
+        session.scalar(select(DocumentRevision)).snapshot = {}
+    with pytest.raises(ValueError, match="不可"), session_scope(url) as session:
+        session.delete(session.scalar(select(DocumentRevision)))
+    with session_scope(url) as session:
+        session.execute(
+            text(
+                """
+            CREATE TRIGGER fail_head BEFORE UPDATE ON documents
+            BEGIN SELECT RAISE(ABORT, 'test failure'); END
+        """
+            )
+        )
+    req = _request("重试", first)
+    response = client.post(path + "/revisions", json=req)
+    assert response.status_code == 503 and "test failure" not in response.text
+    assert client.get(path + "/revisions").json() == [first]
+    with session_scope(url) as session:
+        session.execute(text("DROP TRIGGER fail_head"))
+    assert client.post(path + "/revisions", json=req).json()["revision_no"] == 2
+
+
+def test_schema_upgrade_is_additive_and_editing_preserves_legacy_data(url, tmp_path):
+    engine = get_engine(url)
+    legacy = [table for table in Base.metadata.tables.values() if table.name.startswith("scenario")]
+    Base.metadata.create_all(engine, tables=legacy)
+    with session_scope(url) as session:
+        session.add(Scenario(run_id="old", title="旧标题", tags="旧标签", is_favorite=True))
+    assert init_schema(url) and init_schema(url)
+    assert {"projects", "documents", "document_revisions"} <= set(inspect(engine).get_table_names())
+    runs = tmp_path / "runs"
+    with TestClient(create_app(db_url=url, runs_dir=runs)) as api:
+        assert api.get("/api/documents").json() == []
+        first = _create(api)
+        assert api.patch("/api/scenarios/1", json={"title": "新显示名"}).status_code == 200
+        assert api.get("/api/documents/" + first["document_id"]).json() == first
+    with session_scope(url) as session:
+        old = session.scalar(select(Scenario))
+        assert (old.title, old.tags, old.is_favorite) == ("新显示名", "旧标签", True)
+    assert not list(runs.rglob("*"))
+
+
+def test_database_disabled_rejects_writes_and_keeps_metadata(tmp_path):
+    with TestClient(create_app(db_url="", runs_dir=tmp_path)) as api:
+        assert api.post("/api/documents", json=_request()).status_code == 503
+        assert api.get("/api/documents").status_code == 503
+        assert api.get("/api/catalog/meta").status_code == 200
+
+
+def test_restart_retains_head_and_replay_after_startup_recovery(url, tmp_path, monkeypatch):
+    import afsim_lg.web.app as app_module
+
+    create = _request()
+    with TestClient(create_app(db_url=url, runs_dir=tmp_path)) as api:
+        first = api.post("/api/documents", json=create).json()
+        path = "/api/documents/" + first["document_id"]
+        save = _request("新版", first)
+        second = api.post(path + "/revisions", json=save).json()
+    dispose_all()
+
+    def fail_startup(_url):
+        raise RuntimeError("模拟服务启动时数据库离线")
+
+    monkeypatch.setattr(app_module, "init_schema", fail_startup)
+    app = create_app(db_url=url, runs_dir=tmp_path)
+    assert app.state.db_error
+    with TestClient(app) as api:
+        assert api.get(path).json() == second
+        assert not app.state.db_error
+        assert api.post("/api/documents", json=create).json() == first
+        assert api.post(path + "/revisions", json=save).json() == second
+        assert api.get(path + "/revisions").json() == [second, first]
+
+
+def test_mysql_schema_compiles_without_connecting():
+    statements = []
+    engine = create_mock_engine(
+        "mysql+pymysql://",
+        lambda sql, *_args, **_kw: statements.append(str(sql.compile(dialect=engine.dialect))),
+    )
+    Base.metadata.create_all(engine)
+    ddl = "\n".join(statements)
+    assert "CREATE TABLE document_revisions" in ddl
+    assert "ALTER TABLE documents ADD CONSTRAINT fk_documents_head" in ddl
+    assert "fk_revisions_parent" in ddl and "fk_revisions_restore" in ddl

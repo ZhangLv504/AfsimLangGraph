@@ -23,6 +23,7 @@ from afsim_lg import __version__
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, dispose_all, init_schema
 from afsim_lg.web.routers import config as config_router
+from afsim_lg.web.routers import documents as documents_router
 from afsim_lg.web.routers import scenarios as scenarios_router
 from afsim_lg.web.routers import tasks as tasks_router
 from afsim_lg.web.task_runner import TaskRegistry
@@ -120,6 +121,7 @@ def create_app(
     )
 
     app.include_router(config_router.router)
+    app.include_router(documents_router.router)
     app.include_router(scenarios_router.router)
     app.include_router(tasks_router.router)
 

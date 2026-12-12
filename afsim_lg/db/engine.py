@@ -2,7 +2,7 @@
 
 对外只暴露三件事：
 - `configured_url()`：从配置层取 DSN，未配置时返回空串；
-- `init_schema()`：MySQL 上先 `CREATE DATABASE`，再建五张表（幂等）；
+- `init_schema()`：MySQL 上先 `CREATE DATABASE`，再补齐缺少的表（幂等）；
 - `session_scope()`：一次事务的会话上下文，异常自动回滚。
 
 未配置数据库时所有函数都退化成「返回 None / 空串」，绝不抛异常——CLI、GUI
