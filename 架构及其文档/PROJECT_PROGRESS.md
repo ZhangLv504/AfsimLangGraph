@@ -3,9 +3,9 @@
 ## 交接快照
 
 - **当前阶段**　双模式架构重塑已落地（`laydown` 纯态势必达 × `tactic` 战术行为，与 `single`/`blueprint` 输出格式正交），阶段 48 统一资产库 B0–B3 已完成；本文件建立时最新本地提交为 `9676a4cc`（#186 协同行为修复轮修复）。
-- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1 阶段（M1.1–M1.4）、M2.1（模型网关统一迁移、诊断分类、调用留痕与契约测试）与 M2.2（输出基线对照、格式注册、产物路径安全与只读导出器）已完成，证据见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13。
+- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1 阶段（M1.1–M1.4）与 M2 阶段（M2.1 模型网关统一迁移、M2.2 输出格式注册与只读导出、M2.3 规则流水线只读依赖表与静态/动态审计）已全部完成，证据见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13。
 - **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（约 1,576 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
-- **下一步**　待用户选定下一阶段方向：按手册 §6.3 进入 M2.3（规则流水线只读依赖审计），或按原阶段 47 后续能力顺序推进。
+- **下一步**　待用户选定下一阶段方向：按手册 §7 进入 M3（持续编辑与修订模型）、按 §8.1 进入 M4.1（应用事件取代文件轮询），或按原阶段 47 后续能力顺序推进。
 
 ## 里程碑
 
@@ -25,6 +25,8 @@
 - [ ] 后续能力（按阶段 47 交接版顺序，由用户选定）：定向攻击接近几何、R9 多营/新想定族（EMCON/目标已毁豁免口径已由 ENG-02 完成，见最近变更）
 
 ## 最近变更
+
+- 2026-12-13　M2.3 完成（`feat(pipeline)`，M2 全部收口）：新增只读管线审计模块 [pipeline_audit.py](../afsim_lg/laydown/pipeline_audit.py) 与测试 [test_pipeline_audit.py](../tests/test_pipeline_audit.py)，保持 `PIPELINE` 40 个 Pass 顺序与领域规则逻辑零改动；导出可 JSON 序列化只读依赖表（含约束说明与测试引用）；`audit_pipeline_static()` 通过真实管线（0 错误、13 项已登记多写、15 项只写字段）并在合成夹具上覆盖各类违约；`audit_pipeline_dynamic()` 在 34 份 golden 样例上实跑捕获 4 个 Pass 存在 `writes` 漏标（`normalize_headings -> route/speed`、`avoid_formation_overlap -> relative`、`project_v2_entities -> missions`、`apply_formation_shape -> formation`），按 §6.3 锁定为只读提示基线；34 份 golden 样例确定性与含 `auto_notes` 幂等全通，7 组代表性未归一化样例确定性与功能字段幂等全通，空输入与纯空战不适用 Pass 无操作验证通过。验证：`lint-imports` 9/9、`tests/test_pipeline_audit.py` 7 passed、`tests/test_pipeline_audit.py + test_laydown.py + test_laydown_v2.py + test_requirement_spec.py + tests/golden` 390 passed、M1 定向集 110 passed、全仓收集 1380 项；未跑全仓、`@pytest.mark.engine` 套件、真实 Ollama/MySQL 与浏览器。详见手册 §13.13。
 
 - 2026-12-12　M2.2 复核问题收口（`fix(output)`）：导出器 `schema_version` 与 `contract.manifest_schema_version` 同口径（缺省按 1、显式 1/2 保留、非法或不支持取值归 `None` 且不崩溃）；`_KNOWN_MANIFEST_KEYS` 补入 `requirement_spec_summary`（shadow 字段不再误判为未知）；`formats.py` 新增 `BLUEPRINT_FORMAT` / `run_prefix` / `is_blueprint_format()` / `run_prefix_for()`，`generation.py`、`web/task_runner.py`、`ui_data.py` 的格式分派、目录前缀与 `FORMAT_LABELS` 统一走注册表；`artifacts.py` 路径边界改为严格 `resolved_root not in target.parents`，并补一条经 `run_attempt` 接线的越界产物集成测试；导出器 `degradations` / `default_fallbacks` 仅接受列表，`model_calls` 汇总新增 `failed` 与 `elapsed_sec`；`架构.md` §8 补充 `export-summary`。验证：`lint-imports` 9/9、M2.2 定向 + IR/蓝图/golden 122 passed、M1 定向集 110 passed、全仓收集 1373 项；未跑全仓、engine 套件、真实 Ollama/MySQL 与浏览器。详见手册 §13.12。
 
