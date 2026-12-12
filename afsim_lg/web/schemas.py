@@ -6,13 +6,25 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from afsim_lg.application.formats import (
+    OUTPUT_FORMAT_KEYS,
+    supports_customer_override,
+)
+
 Mode = Literal["laydown", "tactic"]
+# 有效格式键来自 application.formats；Literal 需要字面量，导入期即锁定两者一致
 OutputFormat = Literal["single", "blueprint"]
 SaveStatus = Literal["saved", "disabled", "failed"]
+
+if set(get_args(OutputFormat)) != set(OUTPUT_FORMAT_KEYS):
+    raise RuntimeError(
+        "web.schemas.OutputFormat 与 application.formats 注册表不一致："
+        f"{sorted(get_args(OutputFormat))} != {sorted(OUTPUT_FORMAT_KEYS)}"
+    )
 
 
 class GenerateRequest(BaseModel):
@@ -35,7 +47,7 @@ class GenerateRequest(BaseModel):
         if self.customer_override is not None:
             cleaned = self.customer_override.strip()
             self.customer_override = cleaned or None
-        if self.customer_override and self.format != "blueprint":
+        if self.customer_override and not supports_customer_override(self.format):
             raise ValueError("customer_override 仅在 format='blueprint' 时有效")
         return self
 

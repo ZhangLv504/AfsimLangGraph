@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from afsim_lg import SCHEMA_VERSION
+from afsim_lg.application.formats import format_from_chain
 from afsim_lg.issues import annotate_checks, issues_from_attempt
 from afsim_lg.laydown.normalize import _decisions
 from afsim_lg.ports.model import ModelCallRecord
@@ -82,10 +83,7 @@ class GenerationResult:
             )
             mode = str(report.get("mode", "laydown"))
             output_format = str(
-                report.get(
-                    "format",
-                    "blueprint" if report.get("chain") == "blueprint" else "single",
-                )
+                report.get("format", format_from_chain(report.get("chain")))
             )
         if outcome is not None:
             status = outcome.status

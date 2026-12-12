@@ -40,6 +40,7 @@ from afsim_lg.afsim.statics import (
     check_platform_types,
 )
 from afsim_lg.afsim_ir import validate_ir
+from afsim_lg.application.artifacts import publish_files
 from afsim_lg.application.manifest import publish_manifest
 from afsim_lg.application.requests import (
     GenerationRequest,
@@ -624,10 +625,8 @@ def run_attempt(
             problem = check_fragment(fragment, laydown)
             if problem:
                 compiler_errors.append(problem)
-    for name, text in files.items():
-        path = run_dir / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+    # 先整体校验路径安全，再落盘：非法产物名不会留下半份工程
+    publish_files(files, run_dir)
 
     if needs_low_alt_terrain(laydown):
         write_terrain_files(plan_terrain_spec(laydown, routes), run_dir)

@@ -7,6 +7,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 from afsim_lg.afsim.runner import check_env, run_mission
+from afsim_lg.application.formats import (
+    format_choices,
+    format_from_chain,
+    supports_customer_override,
+)
 from afsim_lg.application.generation import generate
 from afsim_lg.application.manifest import ManifestPublishError
 from afsim_lg.application.requests import GenerationRequest, resolve_customer_path
@@ -29,10 +34,7 @@ def _mission_dict(result) -> dict:
 
 def _laydown_summary(report: dict, explain: bool = False) -> dict:
     """把部署态报告压成 CLI 输出摘要，去掉整份部署与契约明细。"""
-    output_format = report.get(
-        "format",
-        "blueprint" if report.get("chain") == "blueprint" else "single",
-    )
+    output_format = report.get("format", format_from_chain(report.get("chain")))
     deliverable = bool(
         report.get(
             "deliverable",
@@ -87,7 +89,9 @@ def _run_generate(
 ) -> int:
     """执行正交双模式生成并输出统一摘要。"""
     raw_customer = getattr(args, "customer", None)
-    if raw_customer and raw_customer.strip() and output_format != "blueprint":
+    if raw_customer and raw_customer.strip() and not supports_customer_override(
+        output_format
+    ):
         print("配置错误：--customer 仅在 --format blueprint 时可用", file=sys.stderr)
         return 2
     customer = _resolve_customer_path(raw_customer)
@@ -146,6 +150,14 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("workdir")
     validate.add_argument("--input", default="main.txt")
     validate.add_argument("--timeout", type=float, default=600)
+
+    export_parser = sub.add_parser(
+        "export-summary", help="只读导出一次运行的摘要 JSON（不触发模型与仿真）"
+    )
+    export_parser.add_argument("run_dir", help="运行目录，相对路径按项目根解析")
+    export_parser.add_argument(
+        "--out", help="导出文件路径，相对路径按项目根解析；不得位于源运行目录内"
+    )
 
     index = sub.add_parser("index", help="切块两套技能语料并写入选定检索后端")
     index.add_argument("--rebuild", action="store_true")
@@ -206,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     laydown_parser.add_argument("--run-id")
     laydown_parser.add_argument(
         "--format",
-        choices=["single", "blueprint"],
+        choices=format_choices(),
         default="single",
         help="输出格式：single（单文件）或 blueprint（三层蓝图）",
     )
@@ -222,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
     tactic_parser.add_argument("--run-id")
     tactic_parser.add_argument(
         "--format",
-        choices=["single", "blueprint"],
+        choices=format_choices(),
         default="single",
         help="输出格式：single（单文件）或 blueprint（三层蓝图）",
     )
@@ -265,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("--run-id")
     build_parser.add_argument(
         "--format",
-        choices=["single", "blueprint"],
+        choices=format_choices(),
         default="single",
         help="输出格式：single（单文件）或 blueprint（三层蓝图）",
     )
@@ -290,6 +302,26 @@ def main(argv: list[str] | None = None) -> int:
         result = run_mission(args.workdir, args.input, timeout_sec=args.timeout)
         print(json.dumps(_mission_dict(result), indent=2, ensure_ascii=False))
         return 0 if result.ok else 1
+    if args.command == "export-summary":
+        from afsim_lg.application.export import ExportError, export_run_summary
+
+        project_root = get_settings().project_root
+        run_dir = Path(args.run_dir)
+        if not run_dir.is_absolute():
+            run_dir = project_root / run_dir
+        out = Path(args.out) if args.out else None
+        if out is not None and not out.is_absolute():
+            out = project_root / out
+        try:
+            summary = export_run_summary(run_dir, out)
+        except ExportError as exc:
+            print(f"导出失败：{exc}", file=sys.stderr)
+            return 1
+        except ValueError as exc:
+            print(f"配置错误：{exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "index":
         from afsim_lg.rag.provider import build_index
 

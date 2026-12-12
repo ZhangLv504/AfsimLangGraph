@@ -6,8 +6,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from afsim_lg.application.formats import (
+    OUTPUT_FORMAT_KEYS,
+    format_from_chain,
+    supports_customer_override,
+)
+
 VALID_MODES = ("laydown", "tactic")
-VALID_OUTPUT_FORMATS = ("single", "blueprint")
+# 有效格式键集中在 application.formats；此处保留旧名字供既有调用方引用
+VALID_OUTPUT_FORMATS = OUTPUT_FORMAT_KEYS
 VALID_SPEC_MODES = ("off", "shadow")
 
 
@@ -77,13 +84,11 @@ def resolve_request(
     if request.output_format is not None and request.output_format not in VALID_OUTPUT_FORMATS:
         raise ValueError(f"未知 output_format：{request.output_format}")
 
-    effective_format = request.output_format or (
-        "blueprint" if request.chain == "blueprint" else "single"
-    )
+    effective_format = request.output_format or format_from_chain(request.chain)
     customer_text = (
         str(request.customer_path).strip() if request.customer_path is not None else ""
     )
-    if customer_text and effective_format != "blueprint":
+    if customer_text and not supports_customer_override(effective_format):
         raise ValueError("customer_path 仅在 output_format='blueprint' 时有效")
 
     omit_behavior = request.mode == "laydown"
