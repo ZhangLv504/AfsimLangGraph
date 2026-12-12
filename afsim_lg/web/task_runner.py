@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from afsim_lg.application.runs import reserve_run_dir
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
@@ -231,7 +232,7 @@ class TaskRegistry:
         """登记任务并交给线程池；`run_id` 在此确定，便于前端提前展示目录名。"""
         task_id = uuid.uuid4().hex[:12]
         prefix = "blueprint" if request.format == "blueprint" else request.mode
-        run_id = self._unique_run_id(prefix)
+        run_id = reserve_run_dir(self.runs_dir, new_run_id(prefix)).name
         state = TaskState(
             task_id=task_id,
             requirement=request.requirement,
@@ -247,16 +248,6 @@ class TaskRegistry:
         state.push("queued", STAGE_MESSAGES["queued"])
         self._executor.submit(self._execute, state, request)
         return state
-
-    def _unique_run_id(self, prefix: str) -> str:
-        """`new_run_id` 精确到秒，同秒并发时补序号，避免两个任务写同一个目录。"""
-        base = new_run_id(prefix)
-        candidate = base
-        index = 2
-        while (self.runs_dir / candidate).exists():
-            candidate = f"{base}-{index}"
-            index += 1
-        return candidate
 
     # -- 执行 ------------------------------------------------------------- #
     def _execute(self, state: TaskState, request: GenerateRequest) -> None:
