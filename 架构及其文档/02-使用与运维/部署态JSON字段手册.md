@@ -8,10 +8,10 @@
 | --- | --- |
 | 部署结构定义 | `afsim_lg/laydown/schema.py` |
 | 解析与流程编排 | `afsim_lg/laydown/build.py`（`parse_laydown` / `_contract_of` / `deploy` / `_function_checks` / `_requirement_checks` / `_effect_checks` / `_behavior_checks`） |
-| 模板渲染 | `afsim_lg/laydown/build_ir/`（`common` / `globals` / `platforms` / `weapons` / `sensors` / `space` / `iads`；`render.py` 只剩 `render` / `build_ir` / `_render_legacy` 并兼容导出 `type_name` / `to_dms`；`AFSIM_RENDER=ir` 默认） |
+| 模板渲染 | `afsim_lg/laydown/build_ir/`（`common` / `globals` / `platforms` / `weapons` / `sensors` / `space` / `iads`；`render.py` 已降为兼容壳，只剩 `build_ir` / `render` 并兼容导出 `type_name` / `to_dms`；IR 渲染是唯一路径，无 legacy 回退） |
 | 契约定义 | `afsim_lg/contract.py`（`ScenarioContract` / `PlatformSpec` / `Expectation`） |
-| 检查与证据 | `afsim_lg/acceptance/checks.py`（`evaluate`）+ `function_checks.py` / `requirement_checks.py` / `geometry_checks.py` / `sequence_checks.py` / `iads_checks.py`（`spec_utils.py` 提供 spec 口径工具）；`AFSIM_CHECKS=spec` 默认，`legacy` 回退 `acceptance_legacy/` |
-| 命令行 | `afsim_lg/cli.py`（11 个子命令，详见 `架构及其文档/02-使用与运维/使用流程.md` §6） |
+| 检查与证据 | `afsim_lg/acceptance/checks.py`（`evaluate`）+ `function_checks.py` / `requirement_checks.py` / `geometry_checks.py` / `sequence_checks.py` / `iads_checks.py`（`spec_utils.py` 提供 spec 口径工具；需求检查以 `RequirementSpec` 为唯一信源，无 legacy 双口径） |
+| 命令行 | `afsim_lg/cli.py`（12 个子命令，详见 `架构及其文档/02-使用与运维/使用流程.md` §6） |
 
 ---
 
@@ -19,23 +19,25 @@
 
 ```
 自然语言需求
-   │  LAYDOWN_SYSTEM + json_mode，失败最多重试 3 次
+   │  capability.scan 三档判定 → extract_requirement_spec 抽取原文事实（全链路复用）
+   │  LAYDOWN_SYSTEM + json_mode，失败最多重试 3 次；耗尽时 fallback_synth 零 LLM 合成
    ▼
-① laydown.json      —— Laydown 结构（本文第 1 节）
+① laydown.json      —— Laydown 结构（本文第 1 节；40-Pass 归一化 + decisions.json 留痕）
    │  _contract_of() 确定性推导，不调用模型
    ▼
 ② contract          —— ScenarioContract.from_laydown() 确定性派生（第 2 节）
-   │  render() 确定性拼装，同一份 Laydown 永远同一份文本
+   │  tactic 模式先走 Stage B（L1 宏 → L2 原子积木 → L3 自由脚本）生成 behavior.txt 合入
+   │  build_ir()/compose() 确定性装配，同一份 Laydown 永远同一份文本
    ▼
-③ main.txt          —— AFSIM 工程（第 3 节的字段→构件映射）
+③ main.txt          —— AFSIM 工程（第 3 节的字段→构件映射；blueprint 另有 globals/components）
    │  mission.exe → output/events.evt → parse_evt()
    ▼
-④ checks / evidence —— 检查项与证据（第 4.3、4.4、4.5 节）
+④ checks / evidence —— 检查项与证据（第 4.3、4.4、4.5 节）；失败按来源分流修复/回退
    ▼
-⑤ manifest.json     —— 完整运行报告（第 4 节）；CLI 另打印摘要（第 5 节）
+⑤ manifest.json     —— 完整运行报告（第 4 节，含 mode/format/deliverable/behavior_layer/degradations）；CLI 另打印摘要（第 5 节）
 ```
 
-现行部署态链路只有 `build` / `laydown` 与独立命令 `blueprint` 两条；旧 `graph` / `run` 自由生成链路已在阶段 44 S1′ 删除。两条链路共用 `Laydown`、引擎与验收，区别只是工程装配方式。
+现行链路是正交双模式：生成模式 `laydown`（纯态势，行为词剥离披露）/ `tactic`（含行为层，`build` 为其别名）× 输出格式 `single`/`blueprint`（`blueprint` 子命令是后者的快捷入口，默认前者模式），再加不走 `deploy()` 的离线 `asset`/`asset-batch`；旧 `graph` / `run` 自由生成链路已在阶段 44 S1′ 删除。所有自然语言路径共用 `Laydown`、引擎与验收，区别只是是否叠加行为层与工程装配方式。
 
 ---
 
@@ -462,11 +464,16 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 | `schema_version` | `int` | 报告结构版本，当前为 `2`；读取旧报告时缺省按 `1` 处理，显式接受 `1` / `2` |
 | `run_id` | `str` | `laydown-YYYYMMDD-HHMMSS`，或 `--run-id` 指定 |
 | `requirement` | `str` | 用户原始自然语言需求 |
-| `status` | `str` | `passed` / `failed` / `unsupported`；`passed` 要求 `parse_error` 为空、`mission.ok` 且所有检查通过；硬拦与软拦均可为 `unsupported`，但硬拦不生成工程，软拦保留降级工程 |
+| `status` | `str` | `passed` / `degraded` / `unsupported` / `failed`；`passed` 要求 `parse_error` 为空、`mission.ok` 且所有检查通过；`degraded` 为已交付但存在明示降级（行为剥离/资产兜底/能力近似/行为层懒回退）；硬拦与软拦均可为 `unsupported`，但硬拦不生成工程，软拦保留降级工程 |
+| `mode` / `format` | `str` | 请求的生成模式（`laydown`/`tactic`）与输出格式（`single`/`blueprint`）快照；行为懒回退后 `mode` 仍记原始 `tactic` |
+| `deliverable` | `bool` | 是否有效交付：`mission.ok` 且静态/健康通过且满足本模式必需态势事实、非硬/软拦（CLI 退出码以它为准） |
+| `behavior_layer` | `str` | 实际生效行为层：`none` / `L1_macro` / `L2_atomic` / `L3_free` / `degraded`（回退纯态势后） |
+| `degradations` | `list[dict]` | 结构化降级披露（`code`/`stage`/`detail`/`source`）：行为略过、资产默认回退、能力近似、行为回退等 |
+| `error_code` | `str \| None` | 顶层失败码（如 `CAPABILITY_HARD_UNSUPPORTED`、`PARSE_FAILED`、`BEHAVIOR_STRICT_FAILED`），无则 `null` |
 | `parse_error` | `str` | 模型解析/语义校验最终失败时的错误文本；成功为 `""` |
 | `laydown` | `object` | 第 1 节的完整结构 |
 | `laydown_summary` | `object` | `schema_version` 与 `groups/networks/areas/missions` 数量，供 GUI 和审计快速读取 |
-| `behavior` | `object` | 行为通道审计：`mode`（controlled/legacy）、`resolution`、`edited_platforms`、`rules`、`altitude_profiles`、`macro_expansions`、`unmapped`；legacy 固定为 `resolution=approximated`；动态 SEAD 的宏展开 `parameters` 含 `frequency_source/bandwidth_mhz/bandwidth_source`；编译失败时有 `error` |
+| `behavior` | `object` | 行为通道审计：`mode`（`controlled`=L1 / `atomic`=L2 / `legacy`=L3 自由片段）、`layer`（`L1_macro`/`L2_atomic`/`L3_free`）、`resolution`、`edited_platforms`、`rules`、`altitude_profiles`、`macro_expansions`、`unmapped`；L3 固定 `resolution=approximated`；动态 SEAD 的宏展开 `parameters` 含 `frequency_source/bandwidth_mhz/bandwidth_source`；编译失败时有 `error` |
 | `behavior_residual` | `object` | 子句级残差审计：`clauses[]`（`text/span/kind/consumed/source`）与未映射数量 `unmapped`；legacy 直接使用 RequirementSpec 的行为残差，避免把普通部署小句误列为残差 |
 | `contract` | `object` | 第 2 节的契约 |
 | `mission` | `object` | 见 4.2 |
@@ -486,6 +493,8 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 | `elapsed_sec` | `float` | 墙钟耗时（保留 3 位） |
 | `errors` | `list[str]` | 从输出里抽出的错误行 |
 | `timed_out` | `bool` | 是否超时（默认 300 s） |
+| `environment_errors` | `list[str]` | 无 `file:line` 的环境类报错（不进入修复提示词）；`sim_end_sec` 为实际仿真结束时刻（判时长截断） |
+| `link_warnings` | `list[str]` | 构件引用无目标的链接告警（如 `internal_link` 指向不存在的处理器），进「构件链接」检查项 |
 
 静态类型检查未通过时**不会启动进程**，`mission` 只有两个键：`{"ok": false, "errors": [静态检查错误…]}`。
 
@@ -501,7 +510,7 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 
 ### 4.3 `checks[]` 与可能出现的检查项
 
-每项固定三键：`{"name": str, "ok": bool, "detail": str}`。
+每项以 `{"name": str, "ok": bool, "detail": str}` 为主体；失败项由 `annotate_checks` 双写稳定 `code + path`，并带 `severity`（`error`/`warning`），兜底类另有 `fallback` 标记——正是这些字段决定 `RetryPolicy` 的 repair/skip/abort 分流。
 
 由 `evaluate()` 按契约生成：
 
@@ -579,7 +588,7 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 | `行为协同` | 僚机掩护/航迹共享 | 长→僚消息 `Number/Type/TrackId` 配对，僚机发射不早于首次收航迹 |
 | `行为机动` | 僚机掩护/截击 | 触发后位移 >500 m 或航向变化 >5°，且与长机距离 ≤50 km |
 | `行为残差` | 存在未映射行为子句 | 恒 `false`，逐条列出原文与原因 |
-| `行为片段` | 旧自由片段通道 | 片段非空且编辑平台真实存在；受控通道另显示编辑平台清单 |
+| `行为片段` | L3 自由片段通道 | 片段非空且编辑平台真实存在；L1/L2 通道另显示编辑平台清单 |
 
 判定：`status = passed` 当且仅当 `parse_error` 为空 **且** `mission.ok` **且** 所有检查项 `ok`。
 
@@ -635,12 +644,18 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 
 ## 5. 第五层：CLI stdout 摘要（`afsim_lg cli laydown`）
 
-`print(json.dumps(summary, indent=2, ensure_ascii=False))`，退出码 `0`（passed）/ `1`（failed）。
+`print(json.dumps(summary, indent=2, ensure_ascii=False))`，退出码按 `deliverable`：真为 `0`、假为 `1`（配置错误为 `2`）。
 
 | 字段 | 说明 |
 | --- | --- |
 | `run_id` | 运行标识 |
-| `status` | `passed` / `failed` |
+| `status` | `passed` / `degraded` / `unsupported` / `failed` |
+| `deliverable` | 是否有效交付（同 4.1） |
+| `mode` / `format` | 请求的生成模式与输出格式 |
+| `behavior_layer` | 实际生效行为层（`none`/`L1_macro`/`L2_atomic`/`L3_free`/`degraded`） |
+| `degradations` | 结构化降级披露清单 |
+| `fail` / `fail_reason` | 三态标记（`0` 正常 / `-1` 默认兜底通过 / `1` 真失败）与原因文本 |
+| `default_fallbacks` | 角色/型号默认兜底原因汇总 |
 | `run_dir` | 运行目录 |
 | `parse_error` | 解析错误（同报告） |
 | `platforms` | **整数**：平台声明条数（注意不是实例数） |
@@ -655,9 +670,9 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 
 与 `manifest.json` 的差异只有四处：`platforms` 由数组压成计数、`sides` 由内部派生改为显式输出、`laydown`/`contract`/`requirement` 不打印（完整内容看报告）、`capabilities` 直接透传。
 
-### 5.1 GUI 审计展示
+### 5.1 B/S 工作台审计展示
 
-PySide6 窗口在“摘要 / 检查项”之外新增“战术行为”页签，直接展示 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 中既有信息，不在 UI 内重算结论。legacy 通道显示为 `approximated`，明确标注“自由片段仅为近似兜底”。摘要新增 `Schema / 实体`，读取 `laydown_summary` 展示 v2 版本和四类实体数量。第 3 梯队门禁显示 `dynamic_sead_jamming` 已准入为 `approximated`，并展示频率来源、带宽值与带宽来源；`cooperative_engagement` 已准入为 `exact`。
+原 PySide6 桌面端已移除归档；现审计展示在 B/S 工作台右侧面板（平台详情 / 验收检查 / 工程源码三页签），直接展示 `manifest` 中的 `behavior`、`behavior_residual`、`capabilities` 与 `checks` 既有信息，不在前端重算结论。L3 自由片段标 `approximated`（“自由片段仅为近似兜底”）。摘要读取 `laydown_summary` 展示 v2 版本和四类实体数量；第 3 梯队门禁显示 `dynamic_sead_jamming` 已准入为 `exact`（ESM 航迹测频、带宽来源在宏展开 `parameters` 中），`cooperative_engagement` 已准入为 `exact`。兵力树可逐级展开实例的挂载设备与参数（后端由运行产物解析，见 `afsim_lg/web/devices.py`）。
 
 ---
 

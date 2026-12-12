@@ -1,20 +1,20 @@
 # B/S 架构与 Cesium 三维可视化规划
 
-- 文档定位：现行规划文档（阶段 48 后的 B/S 工作台与三维态势可视化扩展）
-- 更新时间：2026-12-06
-- 相关基线：`afsim_lg/ui.py`、`afsim_lg/ui_data.py`、`afsim_lg/wizard_view.py`、`afsim_lg/laydown/schema.py`、`afsim_lg/afsim/evt.py`
-- 核心目标：在保留现有 CLI 与 PySide6 桌面工作台的基础上，建设基于 **Vue 3 + CesiumJS + FastAPI + MySQL (`afsim_bs_db`)** 的 B/S 三维想定工作台，使生成方案、航路轨道、传感器/火力包线、编组拓扑与仿真事件在浏览器三维地球中直观呈现并持久化管理。
+- 文档定位：现行规划文档（阶段 48 后的 B/S 工作台与三维态势可视化扩展；Phase 1/2 已落地、Phase 3 已完成 P3-1 与 P3-3）
+- 更新时间：2026-12-12
+- 相关基线：`afsim_lg/ui_data.py`、`afsim_lg/wizard_view.py`、`afsim_lg/laydown/schema.py`、`afsim_lg/afsim/evt.py`（原 PySide6 桌面端 `afsim_lg/ui.py` 已于 2026-12-11 移除归档至 `beifen/desktop-gui-20261211/`）
+- 核心目标：在保留现有 CLI 与正交双模式（`laydown`/`tactic` × `single`/`blueprint`）生成主线的基础上，建设基于 **Vue 3 + CesiumJS + FastAPI + MySQL (`afsim_bs_db`)** 的 B/S 三维想定工作台，使生成方案、航路轨道、传感器/火力包线、编组拓扑与仿真事件在浏览器三维地球中直观呈现并持久化管理。
 
 ---
 
 ## 1. 背景与目标
 
 ### 1.1 现状基础
-- 桌面端工作台（`afsim_lg/ui.py`）已完成升级：
+- 数据适配层（桌面端时期的遗产，现由 B/S 复用）：
   - `afsim_lg/ui_data.py` 抽离了只读数据适配层，枚举、标签、门禁状态、资产统计与决策留痕均从代码权威表推导；
   - `afsim_lg/wizard_view.py` 建立了 `ICON_SYNONYMS` 与 `ROLE_ICONS` 的两级 icon 映射规则（机型精确匹配 → 角色默认近似）；
-  - 后端已全面打通 `build`（自动路由）、`laydown`（单文件部署态）、`blueprint`（三层蓝图）、`asset`（统一资产库直出）以及 `mission.exe` 仿真与 `events.evt` 证据解析。
-- 现有局限：桌面端仅做文本/树状展示，缺乏三维地理空间态势呈现，且运行记录分散在本地 `workspace/runs/` 目录中，不便于按阵营、资产、状态进行检索、回放与协作。
+  - 核心链路已全面打通双模式（`laydown` 纯态势必达 / `tactic` 战术行为）× 双格式（`single`/`blueprint`）、`asset` 统一资产库直出以及 `mission.exe` 仿真与 `events.evt` 证据解析；生成任务完成后自动入库并打开三维态势。
+- 桌面端已于 2026-12-11 移除（快照归档至 `beifen/desktop-gui-20261211/`），界面收敛为 CLI + 本 B/S 工作台；背景局限（桌面端无三维呈现、运行记录分散不便检索）已由本工作台解决。
 
 ### 1.2 建设目标
 1. **B/S 化工作台**：浏览器访问即可提交自然语言想定、追踪执行进度、查阅多层验收与工程源码。
@@ -329,7 +329,7 @@ CREATE TABLE IF NOT EXISTS `scenario_tasks` (
 | `DELETE` | `/api/scenarios/{id}` | 删除数据库方案记录（可选参数 `delete_files=false` 默认保留磁盘产物） |
 | `GET` | `/api/scenarios/{id}/czml` | 返回或实时构建该方案的 CZML 数组（支持查询参数 `?include_events=true`） |
 | `GET` | `/api/scenarios/{id}/events` | 分页/按类型获取 `scenario_events`（供时间轴列表与事件跳转） |
-| `GET` | `/api/scenarios/{id}/artifacts/{filename}` | 只读预览运行目录产物（白名单限定：`main.txt`、`laydown.json`、`manifest.json`、`capabilities.json`、`mission_stdout.log`） |
+| `GET` | `/api/scenarios/{id}/artifacts/{filename}` | 只读预览运行目录产物（白名单见 `web/routers/scenarios.py` 的 `ARTIFACT_WHITELIST`，含 `main.txt`/`globals.txt`/`behavior.txt`/各 JSON/日志等 14 类） |
 | `POST` | `/api/scenarios/sync-workspace` | 扫描本地 `workspace/runs/` 并同步导入 `afsim_bs_db`，返回新增/跳过数量 |
 
 ### 7.2 并发与任务调度规范
@@ -404,6 +404,7 @@ CREATE TABLE IF NOT EXISTS `scenario_tasks` (
   - **P3-1 事件动画增强已落地**（交付清单第 1 项）：`viz/czml.py` 事件端点改为按事件时刻沿航路插值取位；FIRE 与同发射方/同目标/同交战编号的终端事件配对生成弹道弧线（球面插值，高度线性，不叠加人为抬升）+ 移动弹体点，配不到终端时退回瞬时连线；DETECTION/JAMMING 生成波束线 + 目标锁定标记（JAMMING 标记带 `js_db`）；BM_ASSIGNMENT 生成「指配节点→射手（虚线）→目标（实线）」两段链；KILL 生成持续到场景结束的残骸标记，平台包写 `destroyed_at_sec`，前端（`cesium/scenario.ts` 的 `collectDestroyed/applyDestroyed` + `stores/scene.ts`）在时钟越过该时刻时隐藏平台实体、拖动/切层时同步重算。验收：`tests/test_czml.py` 新增轨迹配对、残骸与毁伤属性、BM 两段链、时刻位置、干扰标记 5 组用例（连同更新旧口径断言），相关测试与前端 typecheck/构建全过。限制：卫星事件端点仍用初始落位（轨道逐时刻位置未接入事件端点）。
   - **P3-2 `.glb` 3D 模型已接入但默认关闭、资产已移除（2026-12-06）**（交付清单第 2 项）：曾用 `res/glb/simple/` 通用模型（av8→战斗机、a50→预警机、chinook→直升机、tank→装甲、fuel_truck→车辆、ground_radar→雷达、submarine→潜艇、carrier→航母/舰船、pentagon→指挥所）经 `scripts/import_res_models.py` 导入（包围盒归一化缩放 + 烘焙坐标系 + 补法线/材质），CZML 平台/卫星包支持 `model` 图形 + `billboard` 距离条件分段显示（`MODEL_NEAR_M=200km`）。源 glb 实测无 NORMAL 属性、无材质、极低面数（carrier 仅 10 个三角面），补法线后仍是粗糙白模，质量未达标；用户决定先不用，`res/` 与 `web/public/models/` 的 glb 及清单已全部移除，`build_czml(include_models=False)` 默认关闭只显示军标。导入脚本已移除：后续有达标模型时再添加导入脚本（模型放回 `res/glb/simple/`、按分类映射导入）并打开开关即可。此前的 .osgb 自转管线（`scripts/convert_osgb_models.py`，49 个可转、10 个 simple 模型索引越界待修）保留为备选来源。
   - **P3-3 对比/标签/聚簇已落地**（交付清单第 3 项）：标签编辑接通后端 `PATCH`（详情面板输入保存、列表搜索本就匹配标签）；多方案并排对比为第二个独立 Viewer（`components/CompareGlobe.vue`），时钟镜像主画布（同一仿真时刻对比）、相机独立、图层用默认可见性；实体聚簇在平台实体数 ≥80 时启用 Cesium 原生 clustering（通用军标 + 数量标签，拉近自动展开）。验收：浏览器实测标签写入/还原、双画布对比无错误、新生成 90 平台方案（红蓝各 45）触发聚簇且两组各显示为 45 数量簇（实测后该测试方案已删除）；连续切换多方案无 console 错误（未做正式的 10 连切内存测量）。限制：对比画布图层不跟随主画布开关（独立默认层）；聚簇只作用于平台军标，事件波束线不聚簇、关事件层后看簇更清楚。代码审查后的边界修复（同日）：对比加载加序号守卫（`isCurrentLoad` + `loadCzml` 的 `isCurrent` 回调，快速切方案/关闭面板时过期请求不覆盖新方案、不碰已销毁 Viewer）、`createWorldImageryAsync` 回调加 `viewer.isDestroyed()` 守卫、主画布切到对比中方案时对比侧自动换到第一个候选（下拉选项始终有效）、顶栏健康灯把 `checks.database.ok` 一起算（后端顶层 status 不含数据库）；浏览器实测快速连切三次停在最后选择、主画布切同方案时对比自动切换，均无 console 错误。
+  - **2026-12-12 进展登记**：① 数据库可用性自愈：服务启动时初始化失败不再永久锁死——健康检查与方案接口经 `recovering_schema_error` 限流重试 `init_schema`（5 秒一次），恢复后自动转绿/放行（此前任务已入库但方案详情/CZML 永久 503、兵力树为空，`0ecc8b9`）；② 兵力树设备展开：点击平台实例展开挂载设备子树（mover/传感器/武器/处理器/通信）、点击设备展开参数名值表，设备数据由后端 `afsim_lg/web/devices.py` 从运行产物解析（蓝图组件引用回溯 `components` 定义、实例级 `edit platform` 块按实例追加），浏览器实测雷达参数（探测距离/功率/频率等）正确呈现（`2a73002e`）；③ 原 PySide6 桌面 GUI 已移除归档（`beifen/desktop-gui-20261211/`），日常界面为 CLI + 本工作台。
 
 ---
 
