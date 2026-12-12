@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import select
@@ -22,9 +22,9 @@ from afsim_lg.db.repository import payload_from_run, upsert_scenario
 MAX_ERRORS = 10
 
 
-def _utc_naive(epoch_seconds: float) -> datetime:
-    """文件系统 mtime → 朴素 UTC，与数据库时间戳同一口径。"""
-    return datetime.fromtimestamp(epoch_seconds, timezone.utc).replace(tzinfo=None)
+def _utc_naive(epoch_ns: int) -> datetime:
+    """与 utcnow 一样截断到微秒，避免浮点秒向上舍入导致重复导入。"""
+    return datetime(1970, 1, 1) + timedelta(microseconds=epoch_ns // 1000)
 
 
 def scan_runs(runs_dir: str | Path, *, limit: int = 200) -> list[Path]:
@@ -40,7 +40,7 @@ def scan_runs(runs_dir: str | Path, *, limit: int = 200) -> list[Path]:
     root = Path(runs_dir)
     if not root.is_dir():
         return []
-    candidates: list[tuple[float, Path]] = []
+    candidates: list[tuple[int, Path]] = []
     for path in root.iterdir():
         if not path.is_dir():
             continue
@@ -48,7 +48,7 @@ def scan_runs(runs_dir: str | Path, *, limit: int = 200) -> list[Path]:
         if not manifest.is_file():
             continue
         try:
-            candidates.append((manifest.stat().st_mtime, path))
+            candidates.append((manifest.stat().st_mtime_ns, path))
         except OSError:
             continue
     candidates.sort(key=lambda item: item[0], reverse=True)
@@ -91,14 +91,13 @@ def sync_runs(
     for path in directories:
         manifest = path / "manifest.json"
         try:
-            mtime = manifest.stat().st_mtime
+            mtime_ns = manifest.stat().st_mtime_ns
         except OSError:
             stats["failed"] += 1
             continue
         previous = known.get(path.name)
         if not force and previous is not None:
-            # updated_at 存的是朴素 UTC，manifest mtime 是 epoch 秒，先统一再比较
-            if previous >= _utc_naive(mtime):
+            if previous >= _utc_naive(mtime_ns):
                 stats["skipped"] += 1
                 continue
         try:

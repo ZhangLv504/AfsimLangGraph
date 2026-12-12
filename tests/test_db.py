@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ from afsim_lg.db import (
     upsert_scenario,
 )
 from afsim_lg.db.engine import ensure_database, probe
+from afsim_lg.db.sync import _utc_naive
 
 LAYDOWN = {
     "schema_version": 2,
@@ -295,6 +297,12 @@ def test_unknown_manifest_version_does_not_replace_existing_index(db_url, tmp_pa
         assert stats["failed"] == 1 and stats["imported"] == 1
         assert "schema_version" in stats["errors"][0]
         assert get_scenario(session, run_id="legacy").manifest_json == json.loads(original)
+
+
+def test_manifest_mtime_truncates_submicroseconds_without_hiding_next_microsecond():
+    second = 1_704_067_200_000_000_000
+    assert _utc_naive(second + 900) == datetime(2024, 1, 1)
+    assert _utc_naive(second + 1000) == datetime(2024, 1, 1, microsecond=1)
 
 
 def test_sync_runs_is_idempotent_and_force_reimports(tmp_path: Path):
