@@ -368,29 +368,11 @@ CREATE TABLE IF NOT EXISTS `scenario_tasks` (
 
 ## 9. 分阶段实施路线与验收标准
 
-### Phase 1：数据库层 + CZML 引擎 + FastAPI 后端
-- **交付清单**：
-  1. `pyproject.toml` 新增 `[project.optional-dependencies] web = [...]`。
-  2. `afsim_lg/config.py` 扩展数据库配置与 Cesium Token 读取（支持 `AFSIM_*` 环境变量与 `code/` 回退，不破坏原有缓存测试）。
-  3. `afsim_lg/db/` 完成 ORM 建表、CRUD、以及 `workspace/runs/` 同步脚本/接口。
-  4. `afsim_lg/viz/` 完成 `Laydown + EvtSummary → CZML` 转换（覆盖多域平台、航路波次、轨道、雷达/射程圈、编组连线、事件脉冲）。
-  5. `afsim_lg/web/` 完成 FastAPI 路由与 SSE 任务流。
-  6. `tests/` 新增数据库（可用 SQLite 内存库做单测替身）、CZML 生成与 FastAPI `TestClient` 单元测试。
-- **验收标准**：
-  - `pytest` 全量单测通过（含原有测试与新增 `db`/`viz`/`web` 测试）；
-  - `import-linter` 架构契约检查全部通过；
-  - 对本地 MySQL `afsim_bs_db` 成功建表并完成 `sync-workspace` 历史数据入库；
-  - `GET /api/scenarios/{id}/czml` 返回合法 CZML JSON。
+### Phase 1：数据库层 + CZML 引擎 + FastAPI 后端（已落地）
+- `web` 可选依赖组、`afsim_lg/db/`（建库建表/CRUD/`sync-workspace` 同步）、`afsim_lg/viz/` CZML 引擎与 `afsim_lg/web/` FastAPI+SSE 任务流均已交付；`test_db.py`/`test_czml.py`/`test_web_api.py` tests 覆盖，import-linter 五契约 KEPT。数据库启动失败现由 `recovering_schema_error` 限流自愈（见 Phase 3 进展登记）。
 
-### Phase 2：Vue 3 + Cesium 前端 MVP 与前后端联调
-- **交付清单**：
-  1. 初始化 `web/`（Vue 3 + TypeScript + Vite + Pinia + CesiumJS + `vite-plugin-cesium`）。
-  2. 准备 2D 分阵营/分角色军标图标资源（`web/public/icons/`）。
-  3. 实现地球初始化（Token 注入 + 无 Token 离线降级）、图层控制、新建想定（SSE 进度）、历史方案列表、兵力树 `flyTo`、平台详情/验收/源码右侧面板。
-  4. 配置 FastAPI 生产构建静态托管（`web/dist/`）。
-- **验收标准**：
-  - 浏览器打开工作台可在三维地球正确渲染至少 3 类典型历史方案（空战巡逻、地面防空 IADS、卫星过顶）；
-  - 通过页面提交一条自然语言想定，完整走通「提交 → SSE 进度 → `mission.exe` 仿真 → 入库 `afsim_bs_db` → Cesium 地球自动展示」。
+### Phase 2：Vue 3 + Cesium 前端与联调（已落地）
+- `web/`（Vue3+TS+Vite+Pinia+Cesium）已交付：三维地球、在线/离线底图、图层控制、新建想定（SSE 进度）、历史检索、兵力树（含设备子树展开）、详情/验收/源码面板与并排对比；构建产物 `web/dist/` 由后端静态托管。浏览器实测走通「提交 → SSE → mission.exe → 入库 → 三维展示」。
 
 ### Phase 3：事件动画增强、3D 模型与大场景优化
 - **交付清单**：
