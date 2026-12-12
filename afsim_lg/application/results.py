@@ -56,25 +56,52 @@ class GenerationResult:
     report: dict
 
     @classmethod
-    def from_report(cls, report: dict) -> GenerationResult:
-        """从已构造或已发布的报告字典封装结果对象。"""
-        output_format = report.get(
-            "format",
-            "blueprint" if report.get("chain") == "blueprint" else "single",
-        )
-        deliverable = bool(
-            report.get(
-                "deliverable",
-                report.get("status") in {"passed", "degraded", "approximated"},
+    def from_report(
+        cls,
+        report: dict,
+        *,
+        context: ReportContext | None = None,
+        outcome: ReportOutcome | None = None,
+    ) -> GenerationResult:
+        """从已构造或已发布的报告字典封装结果对象，优先采用真实上下文与结论。"""
+        if context is not None:
+            run_id = context.run_id
+            run_dir = context.run_dir
+            mode = context.mode
+            output_format = context.output_format
+        else:
+            run_id = str(report.get("run_id", ""))
+            raw_run_dir = report.get("run_dir")
+            run_dir = (
+                Path(raw_run_dir)
+                if isinstance(raw_run_dir, (str, Path))
+                else Path()
             )
-        )
+            mode = str(report.get("mode", "laydown"))
+            output_format = str(
+                report.get(
+                    "format",
+                    "blueprint" if report.get("chain") == "blueprint" else "single",
+                )
+            )
+        if outcome is not None:
+            status = outcome.status
+            deliverable = bool(outcome.deliverable)
+        else:
+            status = str(report.get("status", ""))
+            deliverable = bool(
+                report.get(
+                    "deliverable",
+                    status in {"passed", "degraded", "approximated"},
+                )
+            )
         return cls(
-            run_id=str(report["run_id"]),
-            run_dir=Path(report["run_dir"]),
-            status=str(report["status"]),
+            run_id=run_id,
+            run_dir=run_dir,
+            status=status,
             deliverable=deliverable,
-            mode=str(report.get("mode", "laydown")),
-            output_format=str(output_format),
+            mode=mode,
+            output_format=output_format,
             report=report,
         )
 

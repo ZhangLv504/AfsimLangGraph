@@ -775,19 +775,24 @@ class GenerationService:
                 empty_laydown.model_dump_json(indent=1), encoding="utf-8"
             )
             _write_decisions(run_dir, empty_laydown)
+            outcome = ReportOutcome(
+                "failed",
+                "输入想定文本为空，无法提取部署实体",
+                error_code="EMPTY_INPUT",
+            )
             report = build_manifest(
                 context,
                 empty_laydown,
                 empty_cap.as_dict(),
-                ReportOutcome(
-                    "failed",
-                    "输入想定文本为空，无法提取部署实体",
-                    error_code="EMPTY_INPUT",
-                ),
+                outcome,
                 check=_check("输入校验", False, "输入想定文本为空"),
                 mission_error="输入想定文本为空",
             )
-            return GenerationResult.from_report(publish_manifest(run_dir, report))
+            return GenerationResult.from_report(
+                publish_manifest(run_dir, report),
+                context=context,
+                outcome=outcome,
+            )
 
         scan_fn = _dep(deps, "scan", scan)
         capability_spec = RequirementSpec(
@@ -809,29 +814,43 @@ class GenerationService:
                 laydown.model_dump_json(indent=1), encoding="utf-8"
             )
             _write_decisions(run_dir, laydown)
+            outcome = ReportOutcome(
+                "unsupported" if resolved.explicit_mode is not None else "failed",
+                f"能力边界不支持：{detail}",
+                error_code="CAPABILITY_HARD_UNSUPPORTED",
+            )
             report = build_manifest(
                 context,
                 laydown,
                 capability.as_dict(),
-                ReportOutcome(
-                    "unsupported" if resolved.explicit_mode is not None else "failed",
-                    f"能力边界不支持：{detail}",
-                    error_code="CAPABILITY_HARD_UNSUPPORTED",
-                ),
+                outcome,
                 check=_check("能力边界", False, detail),
             )
-            return GenerationResult.from_report(publish_manifest(run_dir, report))
+            return GenerationResult.from_report(
+                publish_manifest(run_dir, report),
+                context=context,
+                outcome=outcome,
+            )
 
         extract_fn = _dep(deps, "extract_requirement_spec", extract_requirement_spec)
         try:
             requirement_spec, spec_error = extract_fn(resolved.requirement)
         except Exception as exc:  # noqa: BLE001 - 抽取异常转成显式失败报告
+            err = f"{type(exc).__name__}: {exc}"
             return GenerationResult.from_report(
-                _spec_failure_report(context, f"{type(exc).__name__}: {exc}")
+                _spec_failure_report(context, err),
+                context=context,
+                outcome=ReportOutcome(
+                    "failed", err, error_code="SPEC_EXTRACTION_FAILED"
+                ),
             )
         if spec_error:
             return GenerationResult.from_report(
-                _spec_failure_report(context, spec_error)
+                _spec_failure_report(context, spec_error),
+                context=context,
+                outcome=ReportOutcome(
+                    "failed", spec_error, error_code="SPEC_EXTRACTION_FAILED"
+                ),
             )
 
         capability = scan_fn(requirement_spec)
@@ -901,19 +920,24 @@ class GenerationService:
             (run_dir / "laydown_error.txt").write_text(parse_error, encoding="utf-8")
 
         if parse_error and not laydown.platforms and not soft_unsupported:
+            outcome = ReportOutcome(
+                "failed",
+                parse_error,
+                error_code="PARSE_FAILED",
+                parse_error=parse_error,
+            )
             report = build_manifest(
                 context,
                 laydown,
                 capability.as_dict(),
-                ReportOutcome(
-                    "failed",
-                    parse_error,
-                    error_code="PARSE_FAILED",
-                    parse_error=parse_error,
-                ),
+                outcome,
                 spec_fields=spec_summary_field,
             )
-            return GenerationResult.from_report(publish_manifest(run_dir, report))
+            return GenerationResult.from_report(
+                publish_manifest(run_dir, report),
+                context=context,
+                outcome=outcome,
+            )
 
         degradations: list[dict] = degradations_from_laydown(laydown)
         base_laydown = laydown.model_copy(deep=True)
@@ -1354,21 +1378,23 @@ class GenerationService:
             error_code = "ENVIRONMENT_ERROR"
         elif not deliverable and strict_behavior_failed:
             error_code = "BEHAVIOR_STRICT_FAILED"
+        final_context = replace(context, mode=final_mode)
+        outcome = ReportOutcome(
+            status=status,
+            fail_reason=fail_reason,
+            error_code=error_code,
+            fail=fail_code,
+            deliverable=deliverable,
+            parse_error=parse_error,
+            behavior_layer=behavior_layer,
+            degradations=degradations,
+            default_fallbacks=fallbacks,
+        )
         report = build_manifest(
-            replace(context, mode=final_mode),
+            final_context,
             laydown,
             capability.as_dict(),
-            ReportOutcome(
-                status=status,
-                fail_reason=fail_reason,
-                error_code=error_code,
-                fail=fail_code,
-                deliverable=deliverable,
-                parse_error=parse_error,
-                behavior_layer=behavior_layer,
-                degradations=degradations,
-                default_fallbacks=fallbacks,
-            ),
+            outcome,
             attempt=attempt,
             repairs=repairs,
             behavior_residual=(
@@ -1379,7 +1405,11 @@ class GenerationService:
             spec_fields=spec_summary_field,
         )
         _write_decisions(run_dir, laydown)
-        return GenerationResult.from_report(publish_manifest(run_dir, report))
+        return GenerationResult.from_report(
+            publish_manifest(run_dir, report),
+            context=final_context,
+            outcome=outcome,
+        )
 
 
 def generate(

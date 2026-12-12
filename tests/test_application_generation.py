@@ -562,3 +562,124 @@ def test_cli_web_deploy_and_blueprint_entries_produce_equivalent_reports(
     if output_format == "blueprint":
         bp_report = deploy_blueprint(req_text, mode=mode)
         assert _normalize_report_for_compare(bp_report) == baseline
+
+
+def test_meta_override_preserves_real_result_context_and_legacy_report_dict(
+    tmp_path: Path, monkeypatch
+):
+    """P1 复现：旧 meta 覆写保留键（含 run_dir=None 或错误路径）时不能抛错或污染结果对象。"""
+    # 子场景 A：全部 5 条发布分支 + meta={"run_dir": None}
+    branches = [
+        ("meta-empty", "  ", "failed", False, _offline_deps(tmp_path)),
+        (
+            "meta-hard",
+            "红方 1 座空间站轨道巡逻，仿真 120 秒",
+            "unsupported",
+            False,
+            _offline_deps(tmp_path),
+        ),
+        (
+            "meta-spec",
+            "红方 1 架战斗机巡逻",
+            "failed",
+            False,
+            replace(
+                _offline_deps(tmp_path),
+                extract_requirement_spec=lambda _req: (
+                    _ for _ in ()
+                ).throw(RuntimeError("spec boom")),
+            ),
+        ),
+        (
+            "meta-parse",
+            "今天天气真不错",
+            "failed",
+            False,
+            _offline_deps(
+                tmp_path,
+                parse_override=lambda _req, *, spec: (Laydown(scenario="empty"), "parse boom"),
+            ),
+        ),
+        (
+            "meta-normal",
+            "红方 1 架战斗机和蓝方 1 架战斗机对向巡逻，仿真 120 秒",
+            "passed",
+            True,
+            _offline_deps(tmp_path),
+        ),
+    ]
+    for run_id, req_text, expected_status, expected_deliverable, deps in branches:
+        result = GenerationService(deps=deps).generate(
+            GenerationRequest(
+                requirement=req_text,
+                run_id=run_id,
+                mode="laydown",
+                meta={"run_dir": None},
+            )
+        )
+        expected_dir = tmp_path / "runs" / run_id
+        assert result.run_id == run_id
+        assert result.run_dir == expected_dir
+        assert (result.run_dir / "manifest.json").is_file()
+        assert result.status == expected_status
+        assert result.deliverable is expected_deliverable
+        assert result.mode == "laydown"
+        assert result.output_format == "single"
+        report = result.to_report_dict()
+        assert report["run_dir"] is None
+        assert json.loads((expected_dir / "manifest.json").read_text(encoding="utf-8")) == report
+
+    # 子场景 B：meta 覆写字符串路径与保留键，不得改变真实 GenerationResult 上下文
+    wrong_dir = tmp_path / "wrong-dir"
+    forged_meta = {
+        "run_dir": str(wrong_dir),
+        "run_id": "forged-id",
+        "status": "forged",
+        "deliverable": False,
+        "mode": "forged",
+        "format": "forged",
+    }
+    res_b = GenerationService(deps=_offline_deps(tmp_path)).generate(
+        GenerationRequest(
+            requirement="红方 1 架战斗机和蓝方 1 架战斗机对向巡逻，仿真 120 秒",
+            run_id="meta-string",
+            mode="laydown",
+            meta=forged_meta,
+        )
+    )
+    real_dir_b = tmp_path / "runs" / "meta-string"
+    assert res_b.run_id == "meta-string"
+    assert res_b.run_dir == real_dir_b
+    assert not wrong_dir.exists()
+    assert res_b.status == "passed"
+    assert res_b.deliverable is True
+    assert res_b.mode == "laydown"
+    assert res_b.output_format == "single"
+    rep_b = res_b.to_report_dict()
+    for key, val in forged_meta.items():
+        assert rep_b[key] == val
+    assert (real_dir_b / "manifest.json").is_file()
+
+    # 子场景 C：build.deploy(..., meta={"run_dir": None}) 兼容路径
+    compat_deps = _offline_deps(tmp_path / "compat")
+    monkeypatch.setattr(build, "get_settings", compat_deps.get_settings)
+    monkeypatch.setattr(build, "get_gateway", compat_deps.get_gateway)
+    monkeypatch.setattr(build, "chat", compat_deps.chat)
+    monkeypatch.setattr(build, "run_mission", compat_deps.run_mission)
+    monkeypatch.setattr(build, "find_evt", compat_deps.find_evt)
+    monkeypatch.setattr(build, "parse_evt", compat_deps.parse_evt)
+    compat_report = build.deploy(
+        "红方 1 架战斗机和蓝方 1 架战斗机对向巡逻，仿真 120 秒",
+        run_id="compat-meta-none",
+        mode="laydown",
+        meta={"run_dir": None},
+    )
+    assert compat_report["run_dir"] is None
+    assert (tmp_path / "compat" / "runs" / "compat-meta-none" / "manifest.json").is_file()
+
+    # 子场景 D：未传 context/outcome 时直接调用 GenerationResult.from_report 也不得抛 TypeError
+    direct = GenerationResult.from_report({"run_id": "x", "run_dir": None, "status": "failed"})
+    assert direct.run_id == "x"
+    assert direct.run_dir == Path()
+    assert direct.status == "failed"
+    assert direct.deliverable is False
