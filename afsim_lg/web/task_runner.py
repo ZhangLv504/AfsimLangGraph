@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from afsim_lg.application.manifest import ManifestPublishError
 from afsim_lg.application.runs import reserve_run_dir
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, session_scope
@@ -334,6 +335,8 @@ class TaskRegistry:
         except Exception as exc:  # noqa: BLE001 - 任意异常都要转成任务错误事件
             watcher.stop()
             message = f"执行中断，交付结果未知（{type(exc).__name__}）"
+            if isinstance(exc, ManifestPublishError):
+                message = "报告发布失败，交付结果未确认，请检查运行目录"
             state.push("error", message, error=message, force=True)
             self._persist_task(state)
             return

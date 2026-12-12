@@ -7,6 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from afsim_lg.afsim.runner import check_env, run_mission
+from afsim_lg.application.manifest import ManifestPublishError
 from afsim_lg.config import get_settings
 from afsim_lg.laydown.build import deploy
 from afsim_lg.missile_probe import run_probe
@@ -104,6 +105,9 @@ def _run_generate(
             customer_path=customer,
             fallback_to_laydown=not strict,
         )
+    except ManifestPublishError as exc:
+        print(f"报告发布失败：{exc}", file=sys.stderr)
+        return 1
     except ValueError as exc:
         print(f"配置错误：{exc}", file=sys.stderr)
         return 2

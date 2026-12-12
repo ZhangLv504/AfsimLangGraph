@@ -43,6 +43,10 @@ class ReportOutcome:
     default_fallbacks: list[str] = field(default_factory=list)
 
 
+def _laydown_summary(laydown: Laydown) -> dict:
+    return {"schema_version": laydown.schema_version, **laydown.entity_summary()}
+
+
 def _warnings_of(checks: list[dict]) -> list[dict]:
     """把检查项里的 `severity=warning` 抽成 manifest 级告警。
 
@@ -111,7 +115,7 @@ def build_manifest(
         "default_fallbacks": outcome.default_fallbacks,
         "parse_error": outcome.parse_error,
         "laydown": laydown.model_dump(),
-        "laydown_summary": {"schema_version": laydown.schema_version, **laydown.entity_summary()},
+        "laydown_summary": _laydown_summary(laydown),
         "decisions": _decisions(laydown),
         "behavior": attempt["behavior"] if attempt is not None else {},
         **({"behavior_residual": behavior_residual} if attempt is not None else {}),

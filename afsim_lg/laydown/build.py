@@ -13,6 +13,8 @@ import httpx
 
 from afsim_lg.application.manifest import publish_manifest
 from afsim_lg.application.results import ReportContext, ReportOutcome, build_manifest
+# 兼容仍从 build 导入报告摘要和告警函数的旧调用方。
+from afsim_lg.application.results import _laydown_summary, _warnings_of
 from afsim_lg.application.runs import reserve_run_dir
 from afsim_lg.afsim.evt import find_evt
 from afsim_lg.afsim.evt import parse_air_states

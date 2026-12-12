@@ -55,6 +55,12 @@ def run_case(tmp_path, monkeypatch):
                 pytest.fail("提前返回分支不应执行尝试")
             # 模拟渲染时原地追加的格式元数据。
             extra["components"] = ["example"]
+            if case == "timeout":
+                return {
+                    "passed": False, "mission": {"ok": False, "errors": [], "timed_out": True},
+                    "checks": [], "evidence": {}, "behavior": {},
+                    "contract": build._contract_of(layout),
+                }
             return {
                 "passed": True, "mission": {"ok": True, "errors": []},
                 "checks": [], "evidence": {"test": 1}, "behavior": {},
@@ -148,3 +154,15 @@ def test_existing_metadata_precedence(run_case, tmp_path):
     report = run_case("empty", meta={"fail_reason": "外部诊断"})
     assert report["fail_reason"] == "外部诊断"
     assert json.loads((tmp_path / "empty" / "manifest.json").read_text(encoding="utf-8")) == report
+
+
+def test_completed_failure_has_diagnostics_and_does_not_count_skipped_repairs(run_case):
+    """执行失败仍有收尾字段，跳过修复不能多算一次执行。"""
+    report = run_case("timeout")
+    assert report["status"] == "failed" and not report["deliverable"]
+    assert report["error_code"] == "ENVIRONMENT_ERROR"
+    assert report["attempts"] == 1
+    assert [item["status"] for item in report["repairs"]] == ["skipped"]
+    assert report["warnings"] == build._warnings_of(report["checks"]) == []
+    assert report["behavior_residual"] == {"clauses": [], "unmapped": 0}
+    assert report["issues"] and report["contract"]
