@@ -4,7 +4,7 @@
 数据库只是它的索引视图。因此：
 
 - 同一个 `run_id` 反复导入结果一致（幂等 upsert，明细整段替换）；
-- 任何一步解析失败都降级为「该字段留空」，不猜、不编造；
+- 先确认报告版本可读，未知版本拒绝导入。可选明细解析失败时留空；
 - 事件条数受 `MAX_EVENTS` 限制，与 `evt.MAX_DETAILS` 的口径一致，避免长时长
   想定把数据库单次写入撑爆。
 """
@@ -20,6 +20,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from afsim_lg.afsim.evt import EvtSummary, find_evt, parse_evt
+from afsim_lg.contract import manifest_schema_version
 from afsim_lg.db.models import (
     Scenario,
     ScenarioCheck,
@@ -318,12 +319,16 @@ def payload_from_run(
         tags: 初始标签。
 
     Returns:
-        记录字典；缺 `manifest.json` 或部署态损坏时返回 None。
+        记录字典；缺少或无法解析 `manifest.json` 时返回 None。
+
+    Raises:
+        ValueError: 报告版本未知或类型错误，不能用当前字段规则重建索引。
     """
     root = Path(run_dir)
     manifest = _read_json(root / "manifest.json")
     if manifest is None:
         return None
+    manifest_schema_version(manifest)
     laydown_payload = _read_json(root / "laydown.json") or manifest.get("laydown")
     laydown: Laydown | None = None
     if isinstance(laydown_payload, dict):
@@ -427,11 +432,15 @@ def upsert_scenario(
         select(Scenario).where(Scenario.run_id == run_id)
     ).scalar_one_or_none()
     if scenario is None:
-        scenario = Scenario(run_id=run_id)
+        # 只在首次导入时初始化可编辑字段。重建运行索引不能撤销用户的编辑。
+        scenario = Scenario(
+            run_id=run_id,
+            title=payload.get("title") or "",
+            tags=payload.get("tags") or "",
+        )
         session.add(scenario)
         session.flush()
     for field in (
-        "title",
         "requirement_text",
         "chain",
         "mode",
@@ -443,7 +452,6 @@ def upsert_scenario(
         "run_dir",
         "laydown_json",
         "manifest_json",
-        "tags",
     ):
         if field in payload and payload[field] is not None:
             setattr(scenario, field, payload[field])

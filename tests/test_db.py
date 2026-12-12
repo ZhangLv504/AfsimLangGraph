@@ -257,6 +257,46 @@ def test_patch_and_delete_cascade(db_url: str, tmp_path: Path):
         assert list_events(session, scenario_id)[1] == 0
 
 
+def test_resync_preserves_user_metadata_while_refreshing_report(db_url, tmp_path):
+    """重新导入目录只刷新运行信息，保留用户在工作台保存的元数据。"""
+    root = tmp_path / "runs"
+    folder = make_run(root, "review")
+    with session_scope(db_url) as session:
+        assert sync_runs(session, root)["imported"] == 1
+        scenario_id = get_scenario(session, run_id="review").id
+        patch_scenario(session, scenario_id, title="自定义标题", tags="草稿,复核", is_favorite=True)
+    path = folder / "manifest.json"
+    report = json.loads(path.read_text(encoding="utf-8"))
+    report.update(schema_version=2, status="failed", deliverable=False, attempts=3)
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with session_scope(db_url) as session:
+        assert sync_runs(session, root, force=True)["imported"] == 1
+        row = get_scenario(session, scenario_id)
+        assert (row.title, row.tags, row.is_favorite) == ("自定义标题", "草稿,复核", True)
+        assert row.status == "failed" and row.attempts == 3
+        assert row.manifest_json == report
+
+
+def test_unknown_manifest_version_does_not_replace_existing_index(db_url, tmp_path):
+    """不支持的版本显式报告失败，不能覆盖已入库的历史记录。"""
+    root = tmp_path / "runs"
+    folder = make_run(root, "legacy")
+    path = folder / "manifest.json"
+    original = path.read_bytes()
+    with session_scope(db_url) as session:
+        assert sync_runs(session, root)["imported"] == 1
+    assert path.read_bytes() == original
+    future = json.loads(original)
+    future.update(schema_version=999, status="failed")
+    path.write_text(json.dumps(future), encoding="utf-8")
+    make_run(root, "other")
+    with session_scope(db_url) as session:
+        stats = sync_runs(session, root, force=True)
+        assert stats["failed"] == 1 and stats["imported"] == 1
+        assert "schema_version" in stats["errors"][0]
+        assert get_scenario(session, run_id="legacy").manifest_json == json.loads(original)
+
+
 def test_sync_runs_is_idempotent_and_force_reimports(tmp_path: Path):
     runs_dir = tmp_path / "runs"
     make_run(runs_dir, "laydown-sync-1")
