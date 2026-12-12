@@ -1,5 +1,6 @@
 """工作区外部路径配置测试。"""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -39,6 +40,31 @@ def test_default_paths_keep_existing_layout():
     assert settings.runs_dir == settings.workspace_root / "runs"
     assert settings.rag_dir == PROJECT_ROOT / "data" / "rag"
     assert settings.chroma_dir == PROJECT_ROOT / "data" / "chroma"
+
+
+def test_auto_ids_share_allocator_but_explicit_id_is_preserved(tmp_path, monkeypatch, capsys):
+    """CLI 和蓝图入口同秒运行不复用自动目录，显式 ID 仍按原值处理。"""
+    from afsim_lg.blueprint import deploy_blueprint
+    from afsim_lg.laydown import build
+
+    monkeypatch.setenv("AFSIM_RUNS_DIR", str(tmp_path))
+    monkeypatch.setattr(build, "new_run_id", lambda prefix: f"{prefix}-20261212-010101")
+
+    def invoke(*options):
+        assert cli.main(["laydown", " ", *options]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["error_code"] == "EMPTY_INPUT"
+        return result["run_id"]
+
+    first = invoke("--format", "blueprint")
+    second = deploy_blueprint(" ", mode="laydown")["run_id"]
+    third = invoke("--format", "blueprint")
+    assert len({first, second, third}) == 3
+    for name in (first, second, third):
+        assert name.startswith("blueprint-20261212-010101")
+        assert (tmp_path / name / "manifest.json").is_file()
+    assert invoke("--run-id", "explicit") == "explicit"
+    assert invoke("--run-id", "explicit") == "explicit"
 
 
 def test_relative_paths_resolve_from_project_root(tmp_path, monkeypatch):

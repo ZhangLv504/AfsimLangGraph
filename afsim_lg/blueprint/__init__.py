@@ -21,7 +21,7 @@ from pathlib import Path
 from afsim_lg.blueprint.compose import Blueprint, compose
 from afsim_lg.blueprint.customer import CustomerComponent, load, preflight
 from afsim_lg.config import get_settings
-from afsim_lg.laydown.build import deploy, new_run_id
+from afsim_lg.laydown.build import deploy
 from afsim_lg.laydown.schema import Laydown
 
 class BlueprintRenderer:
@@ -120,7 +120,7 @@ def deploy_blueprint(
     meta: dict = {}
     return deploy(
         requirement,
-        run_id or new_run_id("blueprint"),
+        run_id,
         with_behavior=with_behavior,
         render_fn=BlueprintRenderer(overrides, meta, root_path),
         chain="blueprint",

@@ -197,6 +197,10 @@ class _RunWatcher:
             self.state.push("evaluating", STAGE_MESSAGES["evaluating"])
 
 
+class TaskSubmissionError(RuntimeError):
+    """运行目录分配或任务入队失败，错误摘要可直接提供给客户端。"""
+
+
 class TaskRegistry:
     """进程内任务表：提交、观测与优雅关闭。"""
 
@@ -232,13 +236,16 @@ class TaskRegistry:
         """登记任务并交给线程池；`run_id` 在此确定，便于前端提前展示目录名。"""
         task_id = uuid.uuid4().hex[:12]
         prefix = "blueprint" if request.format == "blueprint" else request.mode
-        run_id = reserve_run_dir(self.runs_dir, new_run_id(prefix)).name
+        try:
+            run_dir = reserve_run_dir(self.runs_dir, new_run_id(prefix))
+        except OSError as exc:
+            raise TaskSubmissionError("无法分配运行目录，请检查工作区或稍后重试") from exc
         state = TaskState(
             task_id=task_id,
             requirement=request.requirement,
             chain=request.format,
             mode=request.mode,
-            run_id=run_id,
+            run_id=run_dir.name,
             format=request.format,
             fallback_to_laydown=request.fallback_to_laydown,
         )
@@ -246,7 +253,18 @@ class TaskRegistry:
             self._tasks[task_id] = state
         self._persist_task(state)
         state.push("queued", STAGE_MESSAGES["queued"])
-        self._executor.submit(self._execute, state, request)
+        try:
+            self._executor.submit(self._execute, state, request)
+        except RuntimeError as exc:
+            message = "任务未能入队，请稍后重试"
+            state.push("error", message, error=message, force=True)
+            self._persist_task(state)
+            try:
+                # 只撤销这次的空目录占用，已有诊断文件时保留现场。
+                run_dir.rmdir()
+            except OSError:
+                pass
+            raise TaskSubmissionError(message) from exc
         return state
 
     # -- 执行 ------------------------------------------------------------- #
@@ -283,6 +301,7 @@ class TaskRegistry:
             mode=request.mode,
             output_format=request.format,
             customer_path=customer_path,
+            runs_dir=self.runs_dir,
             fallback_to_laydown=request.fallback_to_laydown,
         )
 

@@ -29,6 +29,7 @@ from afsim_lg.db.repository import (
 from afsim_lg.db.sync import sync_runs
 from afsim_lg.viz.czml import build_czml
 from afsim_lg.web.devices import parse_run_devices
+from afsim_lg.web.task_runner import TaskSubmissionError
 from afsim_lg.web.schemas import (
     ArtifactOut,
     DeleteResultOut,
@@ -104,7 +105,10 @@ def _safe_run_dir(request: Request, run_dir: str) -> Path:
 def generate(request: Request, payload: GenerateRequest) -> TaskCreated:
     """提交生成请求，返回任务号；进度通过 SSE 或轮询获取。"""
     registry = request.app.state.registry
-    state = registry.submit(payload)
+    try:
+        state = registry.submit(payload)
+    except TaskSubmissionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     # 回执固定报「已入队」：工作线程可能已经开始推进，回调执阶段会造成误读
     return TaskCreated(task_id=state.task_id, run_id=state.run_id, stage="queued")
 

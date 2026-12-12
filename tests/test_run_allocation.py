@@ -1,6 +1,7 @@
-"""运行目录隔离。所有任务仅在临时目录中排队。"""
+"""运行目录隔离，使用临时目录、离线输入和 SQLite。"""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
 
@@ -9,7 +10,12 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("sqlalchemy")
 
+from fastapi.testclient import TestClient
+
+from afsim_lg.application import runs
+from afsim_lg.laydown import build
 from afsim_lg.web import task_runner
+from afsim_lg.web.app import create_app
 from afsim_lg.web.schemas import GenerateRequest
 from afsim_lg.web.task_runner import TaskRegistry
 
@@ -93,3 +99,98 @@ def test_existing_report_survives_new_submission(queued_registry):
     assert allocated.is_dir()
     assert (previous / "manifest.json").read_bytes() == original
     assert not list(pending.iterdir())
+
+
+def test_custom_root_shared_by_writer_watcher_and_import(tmp_path, monkeypatch):
+    """A4 空白输入让真实部署入口落盘失败报告，无需模型或外部进程。"""
+    default = tmp_path / "default"
+    settings = replace(build.get_settings(), runs_dir=default)
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    watched = []
+    start = task_runner._RunWatcher.start
+
+    def capture(watcher):
+        watched.append(watcher.run_dir)
+        start(watcher)
+
+    monkeypatch.setattr(task_runner._RunWatcher, "start", capture)
+    root = tmp_path / "web"
+    app = create_app(db_url=f"sqlite:///{(tmp_path / 'web.db').as_posix()}", runs_dir=root)
+    with TestClient(app) as client:
+        receipt = client.post("/api/scenarios/generate", json={"requirement": " "}).json()
+        state = app.state.registry.get(receipt["task_id"])
+        assert task_runner.wait_for(state, timeout=10)
+        app.state.registry.shutdown(wait=True)
+        target = root / receipt["run_id"]
+        assert watched == [target]
+        assert not default.exists()
+        assert (target / "manifest.json").is_file()
+        assert state.db_saved and state.scenario_id
+        detail = client.get(f"/api/scenarios/{state.scenario_id}").json()
+        assert Path(detail["run_dir"]) == target
+        assert detail["manifest"]["error_code"] == "EMPTY_INPUT"
+        assert detail["manifest"]["run_id"] == target.name
+
+
+@pytest.mark.parametrize("reason", ["permission", "exhausted", "executor", "nonempty"])
+def test_failed_submission_has_no_orphan_queue(tmp_path, monkeypatch, reason):
+    """A5 分配失败或执行器关闭时拒绝提交，只清理本次空目录。"""
+    root = tmp_path / "runs"
+    root.mkdir()
+    app = create_app(db_url="", runs_dir=root)
+    registry = app.state.registry
+    base = f"laydown-{STAMP}"
+    monkeypatch.setattr(task_runner, "new_run_id", lambda prefix: base)
+    if reason == "permission":
+        mkdir = Path.mkdir
+
+        def denied(path, *args, **kwargs):
+            if path.parent == root:
+                assert path.name == base
+                raise PermissionError("private-path")
+            return mkdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", denied)
+    elif reason == "exhausted":
+        monkeypatch.setattr(runs, "MAX_RUN_CANDIDATES", 2)
+        (root / base).mkdir()
+        (root / (base + "-2")).mkdir()
+    else:
+        def reject(*args):
+            if reason == "nonempty":
+                (root / base / "diagnostic").write_bytes(b"keep")
+            raise RuntimeError("executor closed")
+
+        monkeypatch.setattr(registry._executor, "submit", reject)
+
+    with TestClient(app) as client:
+        response = client.post("/api/scenarios/generate", json={"requirement": "test"})
+        assert response.status_code == 503
+        assert "private-path" not in response.text
+        assert all(item["finished"] and item["stage"] == "error" for item in registry.list_tasks())
+    if reason == "exhausted":
+        assert {item.name for item in root.iterdir()} == {base, base + "-2"}
+    elif reason == "nonempty":
+        assert (root / base / "diagnostic").read_bytes() == b"keep"
+    else:
+        assert not list(root.iterdir())
+
+
+def test_sync_legacy_and_suffixed_run_ids(queued_registry, tmp_path):
+    """A6 老目录和冲突后分配的新目录均可重复同步。"""
+    registry = queued_registry()
+    root = registry.runs_dir
+    legacy = root / f"laydown-{STAMP}"
+    legacy.mkdir(parents=True)
+    state = registry.submit(GenerateRequest(requirement="new"))
+    for folder in (legacy, root / state.run_id):
+        (folder / "manifest.json").write_text('{"status":"failed"}', encoding="utf-8")
+    app = create_app(db_url=f"sqlite:///{(tmp_path / 'sync.db').as_posix()}", runs_dir=root)
+    with TestClient(app) as client:
+        for _ in range(2):
+            stats = client.post("/api/scenarios/sync-workspace").json()
+            assert stats["failed"] == 0
+            listing = client.get("/api/scenarios").json()
+            assert listing["total"] == 2
+            assert {row["run_id"] for row in listing["items"]} == {legacy.name, state.run_id}
+        assert stats["skipped"] == 2

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 import httpx
 from afsim_lg import SCHEMA_VERSION
+from afsim_lg.application.runs import reserve_run_dir
 from afsim_lg.afsim.evt import find_evt
 from afsim_lg.afsim.evt import parse_air_states
 from afsim_lg.afsim.evt import parse_evt
@@ -206,7 +207,7 @@ def _run_health_checks(laydown: Laydown, mission: dict, summary) -> list[dict]:
 
 
 def new_run_id(prefix: str = "laydown") -> str:
-    """生成按时间排序且不重复的运行标识。
+    """生成秒级运行标识候选，实际占用由 reserve_run_dir 完成。
 
     Args:
         prefix: 运行目录前缀，默认 `laydown`；蓝图链路传 `blueprint`。
@@ -842,6 +843,7 @@ def deploy(
     output_format: str | None = None,
     customer_path: str | Path | None = None,
     root: str | Path | None = None,
+    runs_dir: Path | None = None,
     fallback_to_laydown: bool = True,
 ) -> dict:
     """执行一次部署态生成与验收。
@@ -863,6 +865,7 @@ def deploy(
         output_format: 正交输出格式（`single` / `blueprint`）；默认按 `chain` 推导。
         customer_path: 客户组件覆盖表（JSON），仅 `output_format="blueprint"` 有效。
         root: 客户组件相对路径解析基准，默认工程根。
+        runs_dir: 调用方管理的运行根目录，默认读取配置。与客户组件基准无关。
         fallback_to_laydown: `tactic` 模式下行为失败时是否允许保底回退纯态势。
 
     Returns:
@@ -903,8 +906,14 @@ def deploy(
         if chain == "laydown":
             chain = "blueprint"
 
-    run_id = run_id or new_run_id("blueprint" if effective_format == "blueprint" else chain)
-    run_dir = settings.runs_dir / run_id
+    runs_root = runs_dir if runs_dir is not None else settings.runs_dir
+    if run_id:
+        # Web 已在入队前占用目录，显式传入的 CLI 标识也沿用原路径。
+        run_dir = runs_root / run_id
+    else:
+        prefix = "blueprint" if effective_format == "blueprint" else chain
+        run_dir = reserve_run_dir(runs_root, new_run_id(prefix))
+        run_id = run_dir.name
     (run_dir / "output").mkdir(parents=True, exist_ok=True)
     omit_behavior = mode == "laydown"
     if omit_behavior:
