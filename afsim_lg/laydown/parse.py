@@ -13,9 +13,12 @@ from afsim_lg.laydown.roles import catalog_text
 from afsim_lg.laydown.roles import role_mentioned
 from afsim_lg.domain.rules.equipment import _upgrade_declared_roles_spec
 from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
-from afsim_lg.llm import LLMError
-from afsim_lg.ports.model import ModelGateway
-from afsim_lg.ports.model import ModelOutputError
+from afsim_lg.ports.model import (
+    ModelError,
+    ModelGateway,
+    ModelOutputError,
+    NON_RETRYABLE_MODEL_ERRORS,
+)
 from afsim_lg.laydown.schema import Equipment, PlatformSpec
 from afsim_lg.domain.tactics import UnmappedBehavior
 from afsim_lg.laydown.schema import MAX_PLATFORM_COUNT
@@ -894,11 +897,8 @@ def parse_laydown(
                 retry_feedback = problem
                 truncated_retry = False
                 continue
-        except (LLMError, httpx.HTTPError, TimeoutError, ConnectionError, OSError) as exc:
-            error = f"{type(exc).__name__}: {exc}"[:500]
-            break
-        except (json.JSONDecodeError, ValueError) as exc:
-            # 模型 JSON/结构与 pydantic ValidationError 都按解析失败处理
+        except (ModelOutputError, json.JSONDecodeError) as exc:
+            # 模型输出截断或非 JSON，按解析失败进入重试提示
             error = str(exc)[:500]
             if isinstance(exc, ModelOutputError) and exc.truncated:
                 error += "（输出可能因达到上限被截断）"
@@ -908,7 +908,28 @@ def parse_laydown(
                     "明确列出的关键途经点不得省略，但严禁按等步长密铺坐标，不要输出多余字段。"
                 )
                 truncated_retry = True
-            elif any(tok in error for tok in (".lon", ".lat")) and (
+            else:
+                retry_feedback = error
+                truncated_retry = False
+            continue
+        except (
+            *NON_RETRYABLE_MODEL_ERRORS,
+            httpx.HTTPError,
+            TimeoutError,
+            ConnectionError,
+            OSError,
+        ) as exc:
+            detail = (
+                exc.safe_summary()
+                if isinstance(exc, ModelError)
+                else f"{type(exc).__name__}: {exc}"
+            )
+            error = detail[:500]
+            break
+        except ValueError as exc:
+            # pydantic ValidationError 与业务语义校验错误按解析失败重试
+            error = str(exc)[:500]
+            if any(tok in error for tok in (".lon", ".lat")) and (
                 "less_than_equal" in error or "greater_than_equal" in error
             ):
                 retry_feedback = (
@@ -951,11 +972,16 @@ def parse_laydown(
     return Laydown(scenario=requirement.strip()[:100]), error
 
 
-def _prepare_behaviors(requirement: str, laydown: Laydown):
+def _prepare_behaviors(
+    requirement: str,
+    laydown: Laydown,
+    *,
+    gateway: ModelGateway | None = None,
+):
     """Stage 2：抽取受控行为、残差审计并回填 Laydown。"""
     if laydown.behaviors or not has_controlled_behavior(requirement):
         return None, None, ""
-    payload, error = parse_behaviors(requirement, laydown)
+    payload, error = parse_behaviors(requirement, laydown, gateway=gateway)
     if error or payload is None:
         return None, None, error or "行为抽取未返回结果"
     apply_behavior_payload(laydown, payload, requirement)

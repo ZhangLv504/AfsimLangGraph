@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from afsim_lg import SCHEMA_VERSION
 from afsim_lg.issues import annotate_checks, issues_from_attempt
 from afsim_lg.laydown.normalize import _decisions
+from afsim_lg.ports.model import ModelCallRecord
 
 if TYPE_CHECKING:
     from afsim_lg.laydown.schema import Laydown
@@ -54,6 +55,7 @@ class GenerationResult:
     mode: str
     output_format: str
     report: dict
+    model_calls: tuple[ModelCallRecord, ...] = ()
 
     @classmethod
     def from_report(
@@ -62,6 +64,7 @@ class GenerationResult:
         *,
         context: ReportContext | None = None,
         outcome: ReportOutcome | None = None,
+        model_calls: tuple[ModelCallRecord, ...] = (),
     ) -> GenerationResult:
         """从已构造或已发布的报告字典封装结果对象，优先采用真实上下文与结论。"""
         if context is not None:
@@ -103,6 +106,7 @@ class GenerationResult:
             mode=mode,
             output_format=output_format,
             report=report,
+            model_calls=model_calls,
         )
 
     def to_report_dict(self) -> dict:

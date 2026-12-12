@@ -193,6 +193,12 @@ from afsim_lg.llm import LLMError, chat
 
 _ORIG_PARSE_LAYDOWN = parse_laydown
 _ORIG_REPAIR_LAYDOWN = _repair_laydown
+_ORIG_PREPARE_BEHAVIORS = _prepare_behaviors
+_ORIG_PARSE_ATOMIC_BEHAVIORS = parse_atomic_behaviors
+_ORIG_GENERATE_BEHAVIOR = generate_behavior
+_ORIG_REPAIR_BEHAVIOR = repair_behavior
+_ORIG_GET_GATEWAY = get_gateway
+_ORIG_CHAT = chat
 
 
 def _compat_deps() -> GenerationDeps:
@@ -200,17 +206,27 @@ def _compat_deps() -> GenerationDeps:
     return GenerationDeps(
         get_settings=get_settings,
         new_run_id=new_run_id,
-        get_gateway=get_gateway,
-        chat=chat,
+        get_gateway=None if get_gateway is _ORIG_GET_GATEWAY else get_gateway,
+        chat=None if chat is _ORIG_CHAT else chat,
         scan=scan,
         extract_requirement_spec=extract_requirement_spec,
         write_requirement_spec=write_requirement_spec,
         normalize=_normalize,
         parse_laydown=None if parse_laydown is _ORIG_PARSE_LAYDOWN else parse_laydown,
-        prepare_behaviors=_prepare_behaviors,
-        parse_atomic_behaviors=parse_atomic_behaviors,
-        generate_behavior=generate_behavior,
-        repair_behavior=repair_behavior,
+        prepare_behaviors=(
+            None if _prepare_behaviors is _ORIG_PREPARE_BEHAVIORS else _prepare_behaviors
+        ),
+        parse_atomic_behaviors=(
+            None
+            if parse_atomic_behaviors is _ORIG_PARSE_ATOMIC_BEHAVIORS
+            else parse_atomic_behaviors
+        ),
+        generate_behavior=(
+            None if generate_behavior is _ORIG_GENERATE_BEHAVIOR else generate_behavior
+        ),
+        repair_behavior=(
+            None if repair_behavior is _ORIG_REPAIR_BEHAVIOR else repair_behavior
+        ),
         repair_laydown=None if _repair_laydown is _ORIG_REPAIR_LAYDOWN else _repair_laydown,
         render=render,
         run_mission=run_mission,

@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from afsim_lg import SCHEMA_VERSION
-from afsim_lg.llm import chat
+from afsim_lg.ports.model import (
+    ModelError,
+    ModelGateway,
+    ModelOutputError,
+    NON_RETRYABLE_MODEL_ERRORS,
+)
 
 if TYPE_CHECKING:
     from afsim_lg.laydown.schema import Laydown
@@ -245,23 +250,46 @@ def fallback_contract(requirement: str, error: str) -> ScenarioContract:
     )
 
 
-def parse_contract(requirement: str) -> tuple[ScenarioContract, str]:
-    """调用模型把需求解析成契约，失败时重试一次再降级。
+def parse_contract(
+    requirement: str,
+    *,
+    gateway: ModelGateway | None = None,
+) -> tuple[ScenarioContract, str]:
+    """调用模型网关把需求解析成契约，失败时重试一次再降级。
 
     Args:
         requirement: 用户原始需求。
+        gateway: 可选模型网关；默认按配置选择。
 
     Returns:
         契约对象与错误信息；成功时错误为空字符串。
     """
+    try:
+        if gateway is None:
+            from afsim_lg.adapters.models import get_gateway
+
+            model = get_gateway()
+        else:
+            model = gateway
+    except ModelError as exc:
+        summary = exc.safe_summary()
+        return fallback_contract(requirement, summary), summary
+
     prompt = f"【用户想定】\n{requirement}"
     error = ""
     for _ in range(2):
         try:
             # 第二次把校验错误回传给模型，比原样重问更容易一次改对
-            raw = chat(CONTRACT_SYSTEM + (f"\n上一次校验失败：{error}" if error else ""), prompt, json_mode=True)
-            return ScenarioContract.model_validate(json.loads(raw)), ""
-        except (json.JSONDecodeError, ValueError) as exc:
+            raw = model.structured(
+                CONTRACT_SYSTEM + (f"\n上一次校验失败：{error}" if error else ""),
+                prompt,
+                schema=ScenarioContract,
+            )
+            return ScenarioContract.model_validate(raw), ""
+        except NON_RETRYABLE_MODEL_ERRORS as exc:
+            error = exc.safe_summary()
+            break
+        except (ModelOutputError, json.JSONDecodeError, ValueError) as exc:
             # pydantic 的 ValidationError 是 ValueError 子类，一并按解析失败处理
             error = str(exc)[:500]
     return fallback_contract(requirement, error), error

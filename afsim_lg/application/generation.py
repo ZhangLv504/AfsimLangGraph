@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -90,7 +91,12 @@ from afsim_lg.laydown.terrain import (
     plan_terrain_spec,
     write_terrain_files,
 )
-from afsim_lg.llm import LLMError, chat
+from afsim_lg.ports.model import (
+    InstrumentedGateway,
+    ModelCallRecorder,
+    ModelError,
+    ModelGateway,
+)
 
 # 时长截断容差：请求 120 s 却只跑到 30 s，说明引擎提前退出或 end_time 没生效。
 # 留 10% 余量吸收 AFSIM 自己的浮点收尾（实测 end_time 120 s 写成 120.001）。
@@ -103,7 +109,10 @@ class GenerationDeps:
 
     get_settings: Callable[[], Any] | None = None
     new_run_id: Callable[[str], str] | None = None
-    get_gateway: Callable[[], Any] | None = None
+    get_gateway: Callable[..., Any] | None = None
+    gateway: ModelGateway | None = None
+    behavior_gateway: ModelGateway | None = None
+    model_budget_sec: float | None = None
     chat: Callable[..., str] | None = None
     scan: Callable[[RequirementSpec], CapabilityReport] | None = None
     extract_requirement_spec: Callable[[str], tuple[RequirementSpec, str]] | None = None
@@ -135,6 +144,26 @@ def _dep(deps: GenerationDeps | None, name: str, default: Any) -> Any:
         return default
     value = getattr(deps, name)
     return default if value is None else value
+
+
+def _call_gateway_factory(
+    factory: Callable[..., ModelGateway],
+    *,
+    for_behavior: bool,
+    settings: Any,
+) -> ModelGateway:
+    """兼容旧零参/关键字替身与新配置感知工厂函数。"""
+    try:
+        params = inspect.signature(factory).parameters
+    except (ValueError, TypeError):
+        return factory()
+    has_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: dict[str, Any] = {}
+    if has_kw or "for_behavior" in params:
+        kwargs["for_behavior"] = for_behavior
+    if has_kw or "settings" in params:
+        kwargs["settings"] = settings
+    return factory(**kwargs)
 
 
 def _run_health_checks(laydown: Laydown, mission: dict, summary) -> list[dict]:
@@ -299,6 +328,7 @@ def _prepare_stage_b(
     omit_behavior: bool,
     base_static_errors: list[str] | None = None,
     deps: GenerationDeps | None = None,
+    gateway_for: Callable[[str, bool], ModelGateway] | None = None,
 ) -> tuple[ResidualAudit | None, str, str, str]:
     """Stage B 三级行为漏斗：L1 受控宏 → L2 9×16 原子积木 → L3 RAG 自由脚本。"""
     if omit_behavior or base_static_errors:
@@ -328,14 +358,32 @@ def _prepare_stage_b(
         is_l1 = any(rule.macro_key is not None for rule in laydown.behaviors)
         return None, "", "", ("L1_macro" if is_l1 else "L2_atomic")
 
-    generate_behavior_fn = _dep(deps, "generate_behavior", generate_behavior)
-    parse_atomic_fn = _dep(deps, "parse_atomic_behaviors", parse_atomic_behaviors)
-    prepare_behaviors_fn = _dep(deps, "prepare_behaviors", _prepare_behaviors)
+    custom_generate_behavior = deps.generate_behavior if deps is not None else None
+    custom_parse_atomic = deps.parse_atomic_behaviors if deps is not None else None
+    custom_prepare_behaviors = deps.prepare_behaviors if deps is not None else None
+
+    def _call_generate_behavior(req: str, cur: Laydown) -> tuple[str, str]:
+        if custom_generate_behavior is not None:
+            return custom_generate_behavior(req, cur)
+        if gateway_for is not None:
+            return generate_behavior(
+                req, cur, gateway=gateway_for("generate_behavior", True)
+            )
+        return generate_behavior(req, cur)
 
     if requirement_spec.controlled_tactics or has_controlled_behavior(requirement):
-        _payload, behavior_residual, behavior_error = prepare_behaviors_fn(
-            requirement, laydown
-        )
+        if custom_prepare_behaviors is not None:
+            _payload, behavior_residual, behavior_error = custom_prepare_behaviors(
+                requirement, laydown
+            )
+        elif gateway_for is not None:
+            _payload, behavior_residual, behavior_error = _prepare_behaviors(
+                requirement, laydown, gateway=gateway_for("prepare_behaviors", False)
+            )
+        else:
+            _payload, behavior_residual, behavior_error = _prepare_behaviors(
+                requirement, laydown
+            )
         if laydown.behaviors or any(p.altitude_profile for p in laydown.platforms):
             compiled = compile_behaviors(laydown)
             if not compiled.errors and not behavior_error:
@@ -346,7 +394,7 @@ def _prepare_stage_b(
                 return behavior_residual, "", "", ("L1_macro" if is_l1 else "L2_atomic")
             l1_err = "；".join(compiled.errors) or behavior_error
             if with_behavior:
-                frag, l3_err = generate_behavior_fn(requirement, laydown)
+                frag, l3_err = _call_generate_behavior(requirement, laydown)
                 if frag:
                     laydown.behaviors = []
                     laydown.unmapped_behaviors = []
@@ -357,7 +405,14 @@ def _prepare_stage_b(
             return behavior_residual, behavior_error, "", "L1_macro"
 
     if with_behavior and legacy_residual:
-        atomic_payload, atomic_err = parse_atomic_fn(requirement, laydown)
+        if custom_parse_atomic is not None:
+            atomic_payload, atomic_err = custom_parse_atomic(requirement, laydown)
+        elif gateway_for is not None:
+            atomic_payload, atomic_err = parse_atomic_behaviors(
+                requirement, laydown, gateway=gateway_for("parse_atomic_behaviors", False)
+            )
+        else:
+            atomic_payload, atomic_err = parse_atomic_behaviors(requirement, laydown)
         if atomic_payload is not None and atomic_payload.behaviors:
             try:
                 apply_behavior_payload(laydown, atomic_payload, requirement)
@@ -370,7 +425,7 @@ def _prepare_stage_b(
                 atomic_err = "；".join(compiled.errors)
                 laydown.behaviors = []
 
-        frag, l3_err = generate_behavior_fn(requirement, laydown)
+        frag, l3_err = _call_generate_behavior(requirement, laydown)
         if frag:
             return residual_audit, "", frag, "L3_free"
         return residual_audit, (l3_err or atomic_err or "未生成行为片段"), "", "L3_free"
@@ -469,6 +524,7 @@ def run_attempt(
     override_fragment: str | None = None,
     behavior_layer_hint: str = "",
     deps: GenerationDeps | None = None,
+    gateway_for: Callable[[str, bool], ModelGateway] | None = None,
 ) -> dict:
     """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。"""
     compiled = (
@@ -496,7 +552,7 @@ def run_attempt(
         legacy_channel = with_behavior and not controlled_channel and any(
             fact.kind == "behavior" for fact in requirement_spec.residual
         )
-    generate_behavior_fn = _dep(deps, "generate_behavior", generate_behavior)
+    custom_generate_behavior = deps.generate_behavior if deps is not None else None
     if override_fragment is not None:
         fragment = override_fragment
         layer_tag = behavior_layer_hint or "L3_free"
@@ -539,7 +595,14 @@ def run_attempt(
         }
     elif legacy_channel:
         if not behavior_error:
-            fragment, behavior_error = generate_behavior_fn(requirement, laydown)
+            if custom_generate_behavior is not None:
+                fragment, behavior_error = custom_generate_behavior(requirement, laydown)
+            elif gateway_for is not None:
+                fragment, behavior_error = generate_behavior(
+                    requirement, laydown, gateway=gateway_for("generate_behavior", True)
+                )
+            else:
+                fragment, behavior_error = generate_behavior(requirement, laydown)
         if fragment:
             behavior = {
                 "mode": "legacy",
@@ -763,6 +826,34 @@ class GenerationService:
             meta=resolved.meta,
         )
         spec_summary_field: dict = {}
+        recorder = ModelCallRecorder(
+            run_id=run_id,
+            budget_sec=deps.model_budget_sec if deps is not None else None,
+        )
+        base_gateways: dict[bool, ModelGateway] = {}
+
+        def _stage_gateway(stage: str, *, for_behavior: bool = False) -> ModelGateway:
+            if for_behavior not in base_gateways:
+                if for_behavior and deps is not None and deps.behavior_gateway is not None:
+                    raw = deps.behavior_gateway
+                elif deps is not None and deps.gateway is not None:
+                    raw = deps.gateway
+                else:
+                    factory = _dep(deps, "get_gateway", get_gateway)
+                    raw = _call_gateway_factory(
+                        factory, for_behavior=for_behavior, settings=settings
+                    )
+                base_gateways[for_behavior] = raw
+            purpose = "behavior" if for_behavior else "default"
+            return InstrumentedGateway(
+                base_gateways[for_behavior],
+                recorder,
+                stage=stage,
+                purpose=purpose,
+            )
+
+        def _gateway_for(stage: str, for_behavior: bool = False) -> ModelGateway:
+            return _stage_gateway(stage, for_behavior=for_behavior)
 
         if resolved.explicit_mode is not None and not resolved.requirement.strip():
             empty_laydown = Laydown(scenario="")
@@ -792,6 +883,7 @@ class GenerationService:
                 publish_manifest(run_dir, report),
                 context=context,
                 outcome=outcome,
+                model_calls=recorder.snapshot(),
             )
 
         scan_fn = _dep(deps, "scan", scan)
@@ -830,6 +922,7 @@ class GenerationService:
                 publish_manifest(run_dir, report),
                 context=context,
                 outcome=outcome,
+                model_calls=recorder.snapshot(),
             )
 
         extract_fn = _dep(deps, "extract_requirement_spec", extract_requirement_spec)
@@ -843,6 +936,7 @@ class GenerationService:
                 outcome=ReportOutcome(
                     "failed", err, error_code="SPEC_EXTRACTION_FAILED"
                 ),
+                model_calls=recorder.snapshot(),
             )
         if spec_error:
             return GenerationResult.from_report(
@@ -851,6 +945,7 @@ class GenerationService:
                 outcome=ReportOutcome(
                     "failed", spec_error, error_code="SPEC_EXTRACTION_FAILED"
                 ),
+                model_calls=recorder.snapshot(),
             )
 
         capability = scan_fn(requirement_spec)
@@ -882,14 +977,13 @@ class GenerationService:
                     pass
 
         normalize_fn = _dep(deps, "normalize", _normalize)
-        get_gateway_fn = _dep(deps, "get_gateway", get_gateway)
         custom_parse = deps.parse_laydown if deps is not None else None
         if custom_parse is not None:
             laydown, parse_error = custom_parse(resolved.requirement, spec=requirement_spec)
         else:
             laydown, parse_error = parse_laydown(
                 resolved.requirement,
-                gateway=get_gateway_fn(),
+                gateway=_stage_gateway("parse_laydown"),
                 spec=requirement_spec,
                 normalize_fn=normalize_fn,
             )
@@ -937,6 +1031,7 @@ class GenerationService:
                 publish_manifest(run_dir, report),
                 context=context,
                 outcome=outcome,
+                model_calls=recorder.snapshot(),
             )
 
         degradations: list[dict] = degradations_from_laydown(laydown)
@@ -979,6 +1074,7 @@ class GenerationService:
                 omit_behavior=resolved.omit_behavior,
                 base_static_errors=base_static_errors,
                 deps=deps,
+                gateway_for=_gateway_for,
             )
             if not parse_error and not resolved.omit_behavior
             else (None, "", "", "none")
@@ -1025,6 +1121,7 @@ class GenerationService:
                 req_spec,
                 s_err,
                 deps=deps,
+                gateway_for=_gateway_for,
                 **kw,
             )
 
@@ -1088,14 +1185,27 @@ class GenerationService:
                 current_fragment = attempt["files"].get("behavior.txt", "")
                 repair_base = laydown.model_copy(deep=True)
                 repair_base.unmapped_behaviors = []
-                repair_behavior_fn = _dep(deps, "repair_behavior", repair_behavior)
+                custom_repair_behavior = (
+                    deps.repair_behavior if deps is not None else None
+                )
                 for round_no in range(1, BEHAVIOR_REPAIR_BUDGET + 1):
                     if attempt["passed"]:
                         break
                     brief = _failure_brief(attempt)
-                    fixed_frag, beh_rep_err = repair_behavior_fn(
-                        resolved.requirement, repair_base, current_fragment, brief
-                    )
+                    if custom_repair_behavior is not None:
+                        fixed_frag, beh_rep_err = custom_repair_behavior(
+                            resolved.requirement, repair_base, current_fragment, brief
+                        )
+                    else:
+                        fixed_frag, beh_rep_err = repair_behavior(
+                            resolved.requirement,
+                            repair_base,
+                            current_fragment,
+                            brief,
+                            gateway=_stage_gateway(
+                                "repair_behavior", for_behavior=True
+                            ),
+                        )
                     if not fixed_frag:
                         repairs.append(
                             {
@@ -1184,7 +1294,7 @@ class GenerationService:
                     else:
                         strict_behavior_failed = True
             else:
-                chat_fn = _dep(deps, "chat", chat)
+                legacy_chat = deps.chat if deps is not None else None
                 custom_repair = deps.repair_laydown if deps is not None else None
                 for round_no in range(1, REPAIR_BUDGET + 1):
                     if attempt["passed"]:
@@ -1212,6 +1322,16 @@ class GenerationService:
                                 issues=issues,
                                 spec=requirement_spec,
                             )
+                        elif legacy_chat is not None:
+                            fixed, repair_error, patch = _repair_laydown(
+                                resolved.requirement,
+                                laydown,
+                                brief,
+                                issues=issues,
+                                spec=requirement_spec,
+                                chat_fn=legacy_chat,
+                                normalize_fn=normalize_fn,
+                            )
                         else:
                             fixed, repair_error, patch = _repair_laydown(
                                 resolved.requirement,
@@ -1219,19 +1339,24 @@ class GenerationService:
                                 brief,
                                 issues=issues,
                                 spec=requirement_spec,
-                                chat_fn=chat_fn,
+                                gateway=_stage_gateway("repair_laydown"),
                                 normalize_fn=normalize_fn,
                             )
                     except (
-                        LLMError,
+                        ModelError,
                         httpx.HTTPError,
                         TimeoutError,
                         ConnectionError,
                         OSError,
                     ) as exc:
+                        detail = (
+                            exc.safe_summary()
+                            if isinstance(exc, ModelError)
+                            else f"{type(exc).__name__}: {exc}"
+                        )
                         fixed, repair_error, patch = (
                             None,
-                            f"修复模型不可用：{type(exc).__name__}: {exc}",
+                            f"修复模型不可用：{detail}",
                             [],
                         )
                     if fixed is None:
@@ -1261,6 +1386,7 @@ class GenerationService:
                             with_behavior=resolved.with_behavior,
                             omit_behavior=resolved.omit_behavior,
                             deps=deps,
+                            gateway_for=_gateway_for,
                         )
                         if not resolved.omit_behavior
                         else (None, "", "", "none")
@@ -1409,6 +1535,7 @@ class GenerationService:
             publish_manifest(run_dir, report),
             context=final_context,
             outcome=outcome,
+            model_calls=recorder.snapshot(),
         )
 
 

@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from afsim_lg.ports.model import (
+    ModelEmptyResponseError,
     ModelGateway,
     ModelOutputError,
     ModelProfile,
@@ -57,10 +58,14 @@ class FakeGateway:
         if isinstance(response, BaseModel):
             return response.model_dump()
         if isinstance(response, str):
+            if not response.strip():
+                raise ModelEmptyResponseError("empty response from model")
             return decode_json_object(response)
         if isinstance(response, dict):
             return response
-        raise response
+        if isinstance(response, BaseException):
+            raise response
+        raise ModelOutputError("top-level JSON value must be an object")
 
     def text(
         self,
@@ -89,4 +94,6 @@ class FakeGateway:
             raise response
         if not isinstance(response, str):
             raise ModelOutputError("FakeGateway text response must be a string")
+        if not response.strip():
+            raise ModelEmptyResponseError("empty response from model")
         return response

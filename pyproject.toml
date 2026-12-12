@@ -85,3 +85,20 @@ name = "解析与修复模块不得反向依赖 build"
 type = "forbidden"
 source_modules = ["afsim_lg.laydown.parse", "afsim_lg.laydown.repair"]
 forbidden_modules = ["afsim_lg.laydown.build"]
+
+[[tool.importlinter.contracts]]
+name = "非模型适配器与兼容层不得直接依赖底层 llm 传输封装"
+type = "forbidden"
+source_modules = [
+    "afsim_lg.application",
+    "afsim_lg.contract",
+    "afsim_lg.domain",
+    "afsim_lg.laydown.parse",
+    "afsim_lg.laydown.repair",
+    "afsim_lg.laydown.behavior",
+    "afsim_lg.laydown.behavior_compiler",
+]
+forbidden_modules = ["afsim_lg.llm"]
+ignore_imports = [
+    "afsim_lg.adapters.models.ollama -> afsim_lg.llm",
+]

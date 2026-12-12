@@ -19,7 +19,7 @@ from afsim_lg.laydown.script_api import (
 from afsim_lg.laydown.build_ir.common import FIRE_ITEMS
 from afsim_lg.laydown.render import instance_names
 from afsim_lg.laydown.schema import Laydown
-from afsim_lg.ports.model import ModelGateway
+from afsim_lg.ports.model import ModelGateway, NON_RETRYABLE_MODEL_ERRORS
 
 _SENSOR_SLOTS = ("radar", "eoir", "esm")
 _WEAPON_SLOTS = tuple(FIRE_ITEMS) + ("jammer", "artillery", "mortar", "rocket")
@@ -428,6 +428,8 @@ def generate_behavior(
                 BEHAVIOR_SYSTEM + (f"\n上一次校验失败：{error}" if error else ""),
                 prompt,
             )
+        except NON_RETRYABLE_MODEL_ERRORS as exc:
+            return "", exc.safe_summary()
         except Exception as exc:  # noqa: BLE001 - 生成失败按重试处理
             error = str(exc)[:300]
             continue

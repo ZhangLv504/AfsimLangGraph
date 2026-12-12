@@ -452,6 +452,7 @@ def test_cli_web_deploy_and_blueprint_entries_produce_equivalent_reports(
     import afsim_lg.afsim.evt as evt_mod
     import afsim_lg.afsim.runner as runner_mod
     import afsim_lg.application.generation as gen_mod
+    import afsim_lg.llm as llm_mod
     from afsim_lg.llm import LLMError
     from afsim_lg.web.schemas import GenerateRequest
     from afsim_lg.web.task_runner import TaskRegistry
@@ -504,7 +505,7 @@ def test_cli_web_deploy_and_blueprint_entries_produce_equivalent_reports(
     monkeypatch.setattr(build, "get_gateway", make_gateway)
     monkeypatch.setattr(models_mod, "get_gateway", make_gateway)
     monkeypatch.setattr(
-        gen_mod,
+        llm_mod,
         "chat",
         lambda *a, **kw: (_ for _ in ()).throw(LLMError("offline test: chat disabled")),
     )

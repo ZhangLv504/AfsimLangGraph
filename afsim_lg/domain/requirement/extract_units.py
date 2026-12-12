@@ -2,7 +2,6 @@
 
 import re
 
-from afsim_lg.adapters.models import get_gateway
 from afsim_lg.assets import default_catalog
 from afsim_lg.domain.requirement.common import role_at, side_ref, source_ref
 from afsim_lg.domain.requirement.model import (

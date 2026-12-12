@@ -1,20 +1,35 @@
 """部署结构修复：失败摘要、块级补丁与整份重写。"""
 
-from afsim_lg.domain.requirement import RequirementSpec
-from afsim_lg.issues import issue_prompt
-from afsim_lg.issues import Issue
 import json
-from afsim_lg.laydown.schema import PLATFORM_FIELDS, export_v1_subset
-from afsim_lg.laydown.schema import Laydown
-from afsim_lg.issues import patch_context
-from afsim_lg.issues import issues_from_attempt
-from afsim_lg.issues import retry_policy
-from afsim_lg.laydown.parse import LAYDOWN_SYSTEM
-from afsim_lg.laydown.parse import _sanitize_payload
-from afsim_lg.laydown.parse import _merge_duplicate_names
-from afsim_lg.laydown.parse import _semantic_problem
+from pydantic import BaseModel, ConfigDict
+
+from afsim_lg.adapters.models import get_gateway
+from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.issues import Issue, issue_prompt, issues_from_attempt, patch_context, retry_policy
 from afsim_lg.laydown.normalize import _normalize
-from afsim_lg.llm import chat
+from afsim_lg.laydown.parse import (
+    LAYDOWN_SYSTEM,
+    _merge_duplicate_names,
+    _sanitize_payload,
+    _semantic_problem,
+)
+from afsim_lg.laydown.schema import PLATFORM_FIELDS, Laydown, export_v1_subset
+from afsim_lg.ports.model import (
+    ModelError,
+    ModelGateway,
+    ModelOutputError,
+    NON_RETRYABLE_MODEL_ERRORS,
+)
+
+
+class _RepairPatchPayload(BaseModel):
+    """部署块级补丁结构化网关校验模型。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    laydown: dict | None = None
+    ops: list[dict] | None = None
+    remove: list[str] | None = None
 
 
 REPAIR_LAYDOWN_SYSTEM = LAYDOWN_SYSTEM + """
@@ -208,6 +223,7 @@ def _repair_laydown(
     issues: list[Issue] | None = None,
     *,
     spec: RequirementSpec,
+    gateway: ModelGateway | None = None,
     chat_fn=None,
     normalize_fn=None,
 ) -> tuple[Laydown | None, str, list[dict]]:
@@ -219,13 +235,14 @@ def _repair_laydown(
         brief: `_failure_brief` 生成的失败说明。
         issues: 稳定错误码与路径；提供时 patch 提示词只携带相关字段。
         spec: 与首次解析相同的需求事实，供修复后的归一化复用。
-        chat_fn: 可选模型对话函数；默认使用 `afsim_lg.llm.chat`。
+        gateway: 可选模型网关；默认按配置选择。
+        chat_fn: 仅用于兼容历史 `build.chat` 替换的旧文本函数。
         normalize_fn: 可选归一化函数；默认使用 `afsim_lg.laydown.normalize._normalize`。
 
     Returns:
         (修正后的结构或 None, 跳过原因, 补丁内容)；补丁为空表示走了整份重写。
     """
-    call_chat = chat_fn or chat
+    model = None if chat_fn is not None else (gateway or get_gateway())
     normalize = normalize_fn or _normalize
 
     issue_list = issues or []
@@ -244,8 +261,15 @@ def _repair_laydown(
         f"【失败原因】\n{brief}"
     )
     try:
-        patch = json.loads(call_chat(REPAIR_PATCH_SYSTEM, patch_prompt, json_mode=True))
-    except (json.JSONDecodeError, ValueError):
+        if chat_fn is not None:
+            patch = json.loads(chat_fn(REPAIR_PATCH_SYSTEM, patch_prompt, json_mode=True))
+        else:
+            patch = model.structured(
+                REPAIR_PATCH_SYSTEM, patch_prompt, schema=_RepairPatchPayload
+            )
+    except NON_RETRYABLE_MODEL_ERRORS:
+        raise
+    except (ModelOutputError, json.JSONDecodeError, ValueError):
         patch = None
     if patch is not None:
         fixed, patch_error = _apply_patch(laydown, patch)
@@ -260,9 +284,18 @@ def _repair_laydown(
         patch_error = "补丁不是合法 JSON"
     # 补丁不成（模型没按格式给、指向不存在的平台、改完仍不合法）就退回整份重写
     try:
-        raw = call_chat(REPAIR_LAYDOWN_SYSTEM, full_prompt, json_mode=True)
-        fixed = Laydown.model_validate(_sanitize_payload(json.loads(raw)))
-    except (json.JSONDecodeError, ValueError) as exc:
+        if chat_fn is not None:
+            raw_payload = json.loads(
+                chat_fn(REPAIR_LAYDOWN_SYSTEM, full_prompt, json_mode=True)
+            )
+        else:
+            raw_payload = model.structured(
+                REPAIR_LAYDOWN_SYSTEM, full_prompt, schema=Laydown
+            )
+        fixed = Laydown.model_validate(_sanitize_payload(raw_payload))
+    except NON_RETRYABLE_MODEL_ERRORS:
+        raise
+    except (ModelOutputError, json.JSONDecodeError, ValueError) as exc:
         return None, f"补丁失败（{patch_error}），整份重写也不合法：{str(exc)[:200]}", []
     _merge_duplicate_names(fixed, requirement)
     problem = _semantic_problem(fixed, requirement)
@@ -321,6 +354,8 @@ def repair_behavior(
     )
     try:
         raw = model.text(REPAIR_BEHAVIOR_SYSTEM, prompt)
+    except ModelError as exc:
+        return "", f"行为修复模型不可用：{exc.safe_summary()}"
     except Exception as exc:  # noqa: BLE001
         return "", f"行为修复模型不可用：{type(exc).__name__}: {exc}"
     fixed = _strip_code_fence(raw)

@@ -37,7 +37,7 @@ from afsim_lg.laydown.platforms import MODELS, _alias_regex, model_by_key
 from afsim_lg.laydown.roles import ROLES, role_by_key
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 from afsim_lg.laydown.build_ir.common import default_fire_range_km
-from afsim_lg.ports.model import ModelGateway
+from afsim_lg.ports.model import ModelGateway, NON_RETRYABLE_MODEL_ERRORS
 
 FIRE_EQUIPMENT = ("aam", "sam", "gun", "spaa", "atgm", "arm", "tbm")
 SUPPORTED_TRIGGERS = frozenset(
@@ -1818,6 +1818,9 @@ def parse_atomic_behaviors(
             if problem is None and payload.behaviors:
                 return payload, ""
             error = problem or "未抽取到原子行为规则"
+        except NON_RETRYABLE_MODEL_ERRORS as exc:
+            error = exc.safe_summary()
+            break
         except Exception as exc:  # noqa: BLE001
             error = f"{type(exc).__name__}: {exc}"[:500]
     fallback = _atomic_fallback_payload(requirement, laydown)
@@ -1864,6 +1867,9 @@ def parse_behaviors(
             if problem is None:
                 return payload, ""
             error = problem
+        except NON_RETRYABLE_MODEL_ERRORS as exc:
+            error = exc.safe_summary()
+            break
         except Exception as exc:  # noqa: BLE001 - 网关/JSON/IR 校验统一进入独立重试
             error = f"{type(exc).__name__}: {exc}"[:500]
     fallback = _fallback_payload(requirement, laydown)

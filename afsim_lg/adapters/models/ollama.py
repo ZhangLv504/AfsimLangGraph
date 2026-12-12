@@ -1,9 +1,12 @@
 """Ollama 模型网关适配器。"""
 
+from __future__ import annotations
+
 from typing import Any
 
 from pydantic import BaseModel
 
+from afsim_lg.config import Settings
 from afsim_lg.llm import chat
 from afsim_lg.ports.model import ModelGateway, ModelProfile, decode_json_object
 
@@ -11,9 +14,16 @@ from afsim_lg.ports.model import ModelGateway, ModelProfile, decode_json_object
 class OllamaGateway:
     """按模型能力选择 JSON Schema 或普通 JSON 模式。"""
 
-    def __init__(self, profile: ModelProfile, *, model: str | None = None):
+    def __init__(
+        self,
+        profile: ModelProfile,
+        *,
+        model: str | None = None,
+        settings: Settings | None = None,
+    ):
         self._profile = profile
         self._model = model
+        self._settings = settings
 
     @property
     def profile(self) -> ModelProfile:
@@ -46,6 +56,8 @@ class OllamaGateway:
         }
         if self._model:
             kwargs["model"] = self._model
+        if self._settings is not None:
+            kwargs["settings"] = self._settings
         raw = chat(system, user, **kwargs)
         return decode_json_object(raw)
 
@@ -67,4 +79,6 @@ class OllamaGateway:
         }
         if self._model:
             kwargs["model"] = self._model
+        if self._settings is not None:
+            kwargs["settings"] = self._settings
         return chat(system, user, **kwargs)
