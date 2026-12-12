@@ -530,4 +530,53 @@ def render_blueprint(
     return compose(laydown, overrides, root).files
 
 
-__all__ = ["Blueprint", "compose", "render_blueprint"]
+class BlueprintRenderer:
+    """可调用的三层渲染器，同时把组件清单写回报告的 meta。"""
+
+    def __init__(
+        self,
+        overrides: dict[str, CustomerComponent],
+        meta: dict,
+        root: Path | None = None,
+    ) -> None:
+        self.overrides = overrides
+        self.meta = meta
+        self.root = root
+
+    def __call__(self, laydown: Laydown) -> dict[str, str]:
+        blueprint = compose(laydown, self.overrides, self.root)
+        self.meta["components"] = list(blueprint.components)
+        self.meta["customer"] = blueprint.overrides
+        return blueprint.files
+
+
+def _patch_checks(checks: list[dict], overrides: dict[str, CustomerComponent]) -> list[dict]:
+    """客户组件接管雷达后，把“探测距离”从数值比对降级为说明。"""
+    if not overrides:
+        return checks
+    patch_radar = "radar" in overrides
+    patched: list[dict] = []
+    for check in checks:
+        if patch_radar and check["name"] == "探测距离":
+            item = overrides["radar"]
+            patched.append(
+                {
+                    "name": "探测距离",
+                    "ok": True,
+                    "detail": (
+                        f"客户组件 {item.type_name} 接管雷达，未校验数值"
+                        f"（原检查：{check['detail']}）"
+                    ),
+                }
+            )
+            continue
+        patched.append(check)
+    detail = "；".join(
+        f"{slot} → {item.type_name}" + (f"（派生自 {item.base}）" if item.base else "")
+        for slot, item in sorted(overrides.items())
+    )
+    patched.append({"name": "客户组件", "ok": True, "detail": detail})
+    return patched
+
+
+__all__ = ["Blueprint", "BlueprintRenderer", "_patch_checks", "compose", "render_blueprint"]

@@ -1,4 +1,8 @@
-"""部署态编排：解析、归一化、渲染、运行、验收与修复。"""
+"""部署态兼容入口与历史符号导出。
+
+实际编排与发布已迁入 `afsim_lg.application.generation`，本模块仅保留 `deploy()`
+的旧签名和返回契约，以及既有测试/脚本直接引用的规则、验收与辅助符号。
+"""
 
 # 现有测试与脚本仍从 build 引用规则函数，拆分后必须保留这些导出。
 import json
@@ -11,488 +15,217 @@ from typing import NamedTuple
 
 import httpx
 
-from afsim_lg.application.manifest import publish_manifest
-from afsim_lg.application.results import ReportContext, ReportOutcome, build_manifest
-# 兼容仍从 build 导入报告摘要和告警函数的旧调用方。
-from afsim_lg.application.results import _laydown_summary, _warnings_of
-from afsim_lg.application.runs import reserve_run_dir
-from afsim_lg.afsim.evt import find_evt
-from afsim_lg.afsim.evt import parse_air_states
-from afsim_lg.afsim.evt import parse_evt
-from afsim_lg.afsim.evt import parse_orbit_states
-from afsim_lg.afsim.runner import extract_link_warnings
-from afsim_lg.afsim.runner import run_mission
-from afsim_lg.afsim.statics import check_builtin_types
+from afsim_lg.acceptance.checks import _check
+from afsim_lg.acceptance.checks import _formation_holding_check, evaluate, evaluate_behaviors
+from afsim_lg.acceptance.function_checks import (
+    _chain_checks,
+    _effect_checks,
+    _function_checks,
+    _ground_fire_checks,
+    _indirect_checks,
+    _seeker_checks,
+    _tbm_checks,
+)
+from afsim_lg.acceptance.geometry_checks import _geometry_checks, _physical_checks
+from afsim_lg.acceptance.iads_checks import evaluate_iads_chain
+from afsim_lg.acceptance.requirement_checks import (
+    _equipment_checks,
+    _requirement_checks,
+    _speed_event_checks,
+)
+from afsim_lg.acceptance.sequence_checks import (
+    _behavior_checks,
+    _requirement_sequence,
+    _sequence_checks,
+)
+from afsim_lg.adapters.models import get_gateway
+from afsim_lg.afsim.evt import find_evt, parse_air_states, parse_evt, parse_orbit_states
+from afsim_lg.afsim.runner import extract_link_warnings, run_mission
+from afsim_lg.afsim.statics import (
+    check_builtin_types,
+    check_component_types,
+    check_instance_components,
+    check_platform_types,
+)
 from afsim_lg.afsim_ir import validate_ir
-from afsim_lg.afsim.statics import check_component_types
-from afsim_lg.afsim.statics import check_instance_components
-from afsim_lg.afsim.statics import check_platform_types
+from afsim_lg.application.generation import (
+    TRUNCATION_TOLERANCE,
+    GenerationDeps,
+    GenerationService,
+    _apply_capability_checks,
+    _capability_check,
+    _classify_failure_source,
+    _clear_behavior_artifacts,
+    _collect_default_fallbacks,
+    _contract_of,
+    _fail_summary,
+    _files_text,
+    _infer_behavior_layer,
+    _prepare_stage_b,
+    _run_health_checks,
+    _spec_failure_report,
+    _static_precheck_base,
+    run_attempt,
+)
+from afsim_lg.application.manifest import publish_manifest
+from afsim_lg.application.requests import GenerationRequest
+from afsim_lg.application.results import (
+    ReportContext,
+    ReportOutcome,
+    _laydown_summary,
+    _warnings_of,
+    build_manifest,
+)
+from afsim_lg.application.runs import new_run_id, reserve_run_dir
 from afsim_lg.config import get_settings
 from afsim_lg.contract import ScenarioContract
-from afsim_lg.acceptance.checks import evaluate
-from afsim_lg.acceptance.checks import _formation_holding_check, evaluate_behaviors
-from afsim_lg.acceptance.iads_checks import evaluate_iads_chain
-from afsim_lg.adapters.models import get_gateway
-from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spec
-from afsim_lg.domain.requirement import write_requirement_spec
+from afsim_lg.domain.requirement import (
+    RequirementSpec,
+    extract_requirement_spec,
+    write_requirement_spec,
+)
 from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
-from afsim_lg.issues import annotate_checks
-from afsim_lg.issues import issues_from_attempt
-from afsim_lg.issues import retry_policy
+from afsim_lg.domain.rules.equipment import (
+    _apply_fire_equipment,
+    _apply_indirect_range,
+    _apply_models,
+    _apply_negations,
+    _apply_roles,
+    _apply_weapon_params,
+    _fire_range_km,
+    _prune_equipment,
+    _resolve_arm_mix,
+    _resolve_indirect_mix,
+    _resolve_tbm_mix,
+    _upgrade_declared_roles,
+)
+from afsim_lg.domain.rules.geometry import (
+    NAVAL_ROLES,
+    _apply_declared_positions,
+    _apply_detour,
+    _apply_engagement_geometry,
+    _apply_explicit_heading,
+    _apply_formation_spacing,
+    _apply_ordinal_relative,
+    _apply_patrol,
+    _apply_requirement_geometry,
+    _apply_turns,
+    _avoid_formation_overlap,
+    _break_anchor_cycles,
+    _complete_declared_units,
+    _instance_points,
+    _normalize_anchors,
+    _normalize_headings,
+    _nudge_route_off_land,
+    _order_by_anchors,
+    _point_bearing,
+    _point_distance,
+    _prune_heading,
+    _separate_coincident,
+    _separation_targets,
+    _shift_scenario_to_water,
+)
+from afsim_lg.domain.rules.orbit import _apply_orbits
+from afsim_lg.domain.rules.organization import _apply_organization, _organization_plans
+from afsim_lg.domain.rules.quantities import (
+    _apply_commander_hint,
+    _apply_declared_counts,
+    _apply_declared_sides,
+    _declared_role_counts,
+    _declared_units,
+    _side_before,
+    _side_quantities,
+)
+from afsim_lg.domain.rules.timing import (
+    MACH_TO_KTS,
+    _apply_speed,
+    _apply_speed_events,
+    _apply_waves,
+    _speed_events,
+    _wave_plan,
+)
+from afsim_lg.issues import annotate_checks, issues_from_attempt, retry_policy
 from afsim_lg.laydown.behavior import check_fragment
 from afsim_lg.laydown.behavior import describe as describe_behavior
 from afsim_lg.laydown.behavior import generate_behavior
 from afsim_lg.laydown.behavior import merge as merge_behavior
-from afsim_lg.laydown.behavior_compiler import apply_behavior_payload
-from afsim_lg.laydown.behavior_compiler import compile_behaviors
-from afsim_lg.laydown.behavior_compiler import has_controlled_behavior
-from afsim_lg.laydown.behavior_compiler import parse_atomic_behaviors
-from afsim_lg.laydown.capability import CapabilityReport
-from afsim_lg.laydown.capability import ClauseSpan
-from afsim_lg.laydown.capability import ResidualAudit
-from afsim_lg.laydown.capability import audit_residual
-from afsim_lg.laydown.capability import scan
-from afsim_lg.laydown.render import render
-from afsim_lg.laydown.render import resolve_routes
-from afsim_lg.laydown.schema import Laydown
-from afsim_lg.domain.rules.quantities import _side_before
-from afsim_lg.domain.rules.quantities import _declared_role_counts
-from afsim_lg.domain.rules.quantities import _apply_declared_counts
-from afsim_lg.domain.rules.quantities import _apply_declared_sides
-from afsim_lg.domain.rules.quantities import _apply_commander_hint
-from afsim_lg.domain.rules.quantities import _declared_units
-from afsim_lg.domain.rules.quantities import _side_quantities
-from afsim_lg.domain.rules.geometry import _separation_targets
-from afsim_lg.domain.rules.geometry import _separate_coincident
-from afsim_lg.domain.rules.geometry import _normalize_anchors
-from afsim_lg.domain.rules.geometry import _order_by_anchors
-from afsim_lg.domain.rules.geometry import _complete_declared_units
-from afsim_lg.domain.rules.geometry import _apply_declared_positions
-from afsim_lg.domain.rules.geometry import _avoid_formation_overlap
-from afsim_lg.domain.rules.geometry import _apply_requirement_geometry
-from afsim_lg.domain.rules.geometry import _apply_turns
-from afsim_lg.domain.rules.geometry import _apply_patrol
-from afsim_lg.domain.rules.geometry import _apply_detour
-from afsim_lg.domain.rules.geometry import NAVAL_ROLES
-from afsim_lg.domain.rules.geometry import _nudge_route_off_land
-from afsim_lg.domain.rules.geometry import _shift_scenario_to_water
-from afsim_lg.domain.rules.geometry import _apply_engagement_geometry
-from afsim_lg.domain.rules.geometry import _apply_formation_spacing
-from afsim_lg.domain.rules.geometry import _point_distance
-from afsim_lg.domain.rules.geometry import _point_bearing
-from afsim_lg.domain.rules.geometry import _instance_points
-from afsim_lg.domain.rules.geometry import _prune_heading
-from afsim_lg.domain.rules.geometry import _apply_explicit_heading
-from afsim_lg.domain.rules.geometry import _normalize_headings
-from afsim_lg.domain.rules.geometry import _apply_ordinal_relative
-from afsim_lg.domain.rules.geometry import _break_anchor_cycles
-from afsim_lg.domain.rules.organization import _organization_plans
-from afsim_lg.domain.rules.organization import _apply_organization
-from afsim_lg.domain.rules.equipment import _fire_range_km
-from afsim_lg.domain.rules.equipment import _upgrade_declared_roles
-from afsim_lg.domain.rules.equipment import _apply_models
-from afsim_lg.domain.rules.equipment import _apply_roles
-from afsim_lg.domain.rules.equipment import _prune_equipment
-from afsim_lg.domain.rules.equipment import _resolve_indirect_mix
-from afsim_lg.domain.rules.equipment import _resolve_arm_mix
-from afsim_lg.domain.rules.equipment import _apply_fire_equipment
-from afsim_lg.domain.rules.equipment import _apply_weapon_params
-from afsim_lg.domain.rules.equipment import _apply_indirect_range
-from afsim_lg.domain.rules.equipment import _apply_negations
-from afsim_lg.domain.rules.equipment import _resolve_tbm_mix
-from afsim_lg.domain.rules.orbit import _apply_orbits
-from afsim_lg.domain.rules.timing import _wave_plan
-from afsim_lg.domain.rules.timing import _apply_waves
-from afsim_lg.domain.rules.timing import _apply_speed
-from afsim_lg.domain.rules.timing import MACH_TO_KTS
-from afsim_lg.domain.rules.timing import _speed_events
-from afsim_lg.domain.rules.timing import _apply_speed_events
-from afsim_lg.llm import LLMError, chat
-from afsim_lg.laydown.parse import LAYDOWN_SYSTEM
-from afsim_lg.laydown.parse import _sanitize_payload
-from afsim_lg.laydown.parse import _drop_unrequested_relative
-from afsim_lg.laydown.parse import _merge_sibling_declarations
-from afsim_lg.laydown.parse import _merge_duplicate_names
-from afsim_lg.laydown.parse import parse_laydown
-from afsim_lg.laydown.parse import _prepare_behaviors
-from afsim_lg.laydown.parse import _semantic_problem
-from afsim_lg.laydown.normalize import _normalize
-from afsim_lg.laydown.normalize import _write_decisions
+from afsim_lg.laydown.behavior_compiler import (
+    apply_behavior_payload,
+    compile_behaviors,
+    has_controlled_behavior,
+    parse_atomic_behaviors,
+)
+from afsim_lg.laydown.capability import (
+    CapabilityReport,
+    ClauseSpan,
+    ResidualAudit,
+    audit_residual,
+    scan,
+)
 from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.laydown.fallback_synth import degradations_from_laydown
-from afsim_lg.acceptance.requirement_checks import _requirement_checks
-from afsim_lg.acceptance.requirement_checks import _equipment_checks
-from afsim_lg.acceptance.requirement_checks import _speed_event_checks
-from afsim_lg.acceptance.geometry_checks import _geometry_checks
-from afsim_lg.acceptance.geometry_checks import _physical_checks
-from afsim_lg.acceptance.function_checks import _effect_checks
-from afsim_lg.acceptance.function_checks import _indirect_checks
-from afsim_lg.acceptance.function_checks import _tbm_checks
-from afsim_lg.acceptance.function_checks import _ground_fire_checks
-from afsim_lg.acceptance.function_checks import _function_checks
-from afsim_lg.acceptance.function_checks import _chain_checks
-from afsim_lg.acceptance.function_checks import _seeker_checks
-from afsim_lg.acceptance.sequence_checks import _behavior_checks
-from afsim_lg.acceptance.sequence_checks import _requirement_sequence
-from afsim_lg.acceptance.sequence_checks import _sequence_checks
-from afsim_lg.laydown.repair import BEHAVIOR_REPAIR_BUDGET
-from afsim_lg.laydown.repair import REPAIR_LAYDOWN_SYSTEM
-from afsim_lg.laydown.repair import REPAIR_PATCH_SYSTEM
-from afsim_lg.laydown.repair import REPAIR_BUDGET
-from afsim_lg.laydown.repair import _event_timeline
-from afsim_lg.laydown.repair import _failure_brief
-from afsim_lg.laydown.repair import _repair_worthy
-from afsim_lg.laydown.repair import _apply_patch
-from afsim_lg.laydown.repair import _repair_laydown
-from afsim_lg.laydown.repair import repair_behavior
-from afsim_lg.acceptance.checks import _check
+from afsim_lg.laydown.normalize import _normalize, _write_decisions
+from afsim_lg.laydown.parse import (
+    LAYDOWN_SYSTEM,
+    _drop_unrequested_relative,
+    _merge_duplicate_names,
+    _merge_sibling_declarations,
+    _prepare_behaviors,
+    _sanitize_payload,
+    _semantic_problem,
+    parse_laydown,
+)
+from afsim_lg.laydown.render import render, resolve_routes
+from afsim_lg.laydown.repair import (
+    BEHAVIOR_REPAIR_BUDGET,
+    REPAIR_BUDGET,
+    REPAIR_LAYDOWN_SYSTEM,
+    REPAIR_PATCH_SYSTEM,
+    _apply_patch,
+    _event_timeline,
+    _failure_brief,
+    _repair_laydown,
+    _repair_worthy,
+    repair_behavior,
+)
+from afsim_lg.laydown.schema import Laydown
+from afsim_lg.llm import LLMError, chat
 
-# 时长截断容差：请求 120 s 却只跑到 30 s，说明引擎提前退出或 end_time 没生效。
-# 留 10% 余量吸收 AFSIM 自己的浮点收尾（实测 end_time 120 s 写成 120.001）。
-TRUNCATION_TOLERANCE = 0.9
-
-
-def _run_health_checks(laydown: Laydown, mission: dict, summary) -> list[dict]:
-    """三条运行健康度兜底：空转、时长截断、环境错误。
-
-    它们不判断需求是否满足，只排除「引擎说成功、实际什么都没发生」这一类
-    假通过。每条都可能因缺少证据而跳过（没 evt、没 mission.log），**跳过
-    不等于通过**：检查项只在有证据时才出现。
-
-    Args:
-        laydown: 部署结构，取请求时长。
-        mission: 上一次 mission.exe 的结果摘要。
-        summary: evt 聚合结果；没有 evt 时为 None。
-
-    Returns:
-        追加到验收列表的检查项。
-    """
-    checks: list[dict] = []
-    if not mission.get("ok"):
-        # 引擎本身失败时报错与修复已由其他检查覆盖，这里不重复判失败
-        return checks
-
-    # 1. 空转：evt 存在但一条事件都没有
-    if summary is not None:
-        total = sum(summary.counts.values())
-        checks.append(
-            _check(
-                "运行空转",
-                total > 0,
-                f"事件总数 {total}"
-                if total
-                else "evt 里没有任何事件，仿真没有产生可观测活动",
-            )
-        )
-
-    # 2. 时长截断：请求 120 s、实际只跑 30 s
-    sim_end = mission.get("sim_end_sec")
-    requested = laydown.duration_sec
-    if sim_end is not None and requested:
-        ratio = sim_end / requested
-        checks.append(
-            _check(
-                "运行时长",
-                ratio >= TRUNCATION_TOLERANCE,
-                f"请求 {requested:g}s，实际 {sim_end:g}s（{ratio:.0%}）",
-            )
-        )
-
-    # 3. 环境错误：无 file:line 的报错不是想定缺陷，只留痕不判失败
-    environment = mission.get("environment_errors") or []
-    if environment:
-        checks.append(
-            _check(
-                "环境告警",
-                True,
-                "；".join(str(item)[:120] for item in environment[:4]),
-            )
-        )
-    return checks
+_ORIG_PARSE_LAYDOWN = parse_laydown
+_ORIG_REPAIR_LAYDOWN = _repair_laydown
 
 
-def new_run_id(prefix: str = "laydown") -> str:
-    """生成秒级运行标识候选，实际占用由 reserve_run_dir 完成。
-
-    Args:
-        prefix: 运行目录前缀，默认 `laydown`；蓝图链路传 `blueprint`。
-    """
-    return f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}"
-
-
-def _collect_default_fallbacks(laydown: Laydown, checks: list[dict]) -> list[str]:
-    """汇总角色/型号默认兜底原因并去重保序。"""
-    reasons: list[str] = []
-    for reason in getattr(laydown, "default_fallbacks", []) or []:
-        text = str(reason).strip()
-        if text and text not in reasons:
-            reasons.append(text)
-    for item in checks:
-        if item.get("fallback") and item.get("detail"):
-            text = str(item["detail"]).strip()
-            if text and text not in reasons:
-                reasons.append(text)
-    return reasons
-
-
-def _fail_summary(
-    status: str,
-    checks: list[dict],
-    fallbacks: list[str],
-    fallback_error: str = "",
-) -> tuple[int, str]:
-    """生成三态 fail 标记与原因：0=正常通过，-1=使用默认角色兜底通过，1=真实失败/不支持。"""
-    if status in {"failed", "unsupported"}:
-        failed_details = [
-            f"{item.get('name', '')}：{item.get('detail', '')}".strip("：")
-            for item in checks
-            if not item.get("ok") and item.get("severity", "error") != "warning"
-        ]
-        reason = fallback_error or "；".join(dict.fromkeys(failed_details)) or status
-        return 1, reason
-    if status in {"passed", "approximated", "degraded"} and fallbacks:
-        return -1, "；".join(fallbacks)
-    return 0, ""
-
-
-def _capability_check(
-    capability: CapabilityReport,
-    items: tuple | None = None,
-    name: str = "能力边界",
-) -> dict | None:
-    """能力边界检查：把命中的项拼成一条失败检查。
-
-    Args:
-        capability: 扫描结果。
-        items: 只报这个子集；不传时用全部命中项。
-        name: 检查项名称。软拦单独叫「能力边界（软拦）」，便于和硬拦区分。
-
-    Returns:
-        检查项；没有对应项时为 None。
-    """
-    chosen = capability.items if items is None else items
-    if not chosen:
-        return None
-    return _check(name, False, capability.detail(chosen))
-
-
-def _apply_capability_checks(
-    attempt: dict,
-    capability: CapabilityReport,
-    soft_unsupported: tuple,
-) -> None:
-    """将能力近似与软拦检查项附加到本次 attempt。"""
-    if capability.approximated:
-        attempt["checks"].append(
-            {
-                "name": "能力边界",
-                "ok": True,
-                "severity": "warning",
-                "detail": capability.detail(capability.approximated),
-            }
-        )
-    if soft_unsupported:
-        # 软拦同样保留工程，但结论只能是 unsupported：编制被摊平成若干平台，
-        # 态势能看，兵力关系不成立，不能算通过
-        check = _capability_check(capability, soft_unsupported, "能力边界（软拦）")
-        if check:
-            attempt["checks"].append(check)
-            attempt["passed"] = False
-
-
-def _files_text(files: dict[str, str]) -> str:
-    """把工程全部文件按写入顺序拼起来，供契约检查读取声明。
-
-    `evaluate` 检查的是“工程里有没有 end_time / 阵营 / 平台实例”，单文件链路
-    只有 main.txt，蓝图链路还要把 globals 与组件文件一起给它——否则拆分之后
-    的声明就“看不见”了。按 dict 插入顺序拼接，结果确定。
-
-    Args:
-        files: 文件名到内容的映射。
-
-    Returns:
-        合并后的工程文本。
-    """
-    return "\n".join(files.values())
-
-
-def _static_precheck_base(laydown: Laydown, render_fn=None) -> list[str]:
-    """底座毫秒级静态预检（IR + 内置类型 + 构件），不运行 mission.exe。"""
-    files = (render_fn or render)(laydown)
-    ir_errors = validate_ir(files.ir) if hasattr(files, "ir") else []
-    return (
-        ir_errors
-        + check_platform_types(files)
-        + check_component_types(files)
-        + check_builtin_types(files)
-        + check_instance_components(files)
+def _compat_deps() -> GenerationDeps:
+    """收集当前 build 模块上的符号，兼容历史 monkeypatch。"""
+    return GenerationDeps(
+        get_settings=get_settings,
+        new_run_id=new_run_id,
+        get_gateway=get_gateway,
+        chat=chat,
+        scan=scan,
+        extract_requirement_spec=extract_requirement_spec,
+        write_requirement_spec=write_requirement_spec,
+        normalize=_normalize,
+        parse_laydown=None if parse_laydown is _ORIG_PARSE_LAYDOWN else parse_laydown,
+        prepare_behaviors=_prepare_behaviors,
+        parse_atomic_behaviors=parse_atomic_behaviors,
+        generate_behavior=generate_behavior,
+        repair_behavior=repair_behavior,
+        repair_laydown=None if _repair_laydown is _ORIG_REPAIR_LAYDOWN else _repair_laydown,
+        render=render,
+        run_mission=run_mission,
+        find_evt=find_evt,
+        parse_evt=parse_evt,
+        evaluate=evaluate,
+        parse_orbit_states=parse_orbit_states,
+        parse_air_states=parse_air_states,
+        validate_ir=validate_ir,
+        check_platform_types=check_platform_types,
+        check_component_types=check_component_types,
+        check_builtin_types=check_builtin_types,
+        check_instance_components=check_instance_components,
+        attempt_fn=None if _attempt is _ORIG_ATTEMPT else _attempt,
     )
-
-
-def _infer_behavior_layer(attempt: dict) -> str:
-    behavior = attempt.get("behavior") or {}
-    if not isinstance(behavior, dict):
-        return "none"
-    explicit = str(behavior.get("layer") or "").strip()
-    if explicit:
-        return explicit
-    bmode = str(behavior.get("mode") or "")
-    if bmode == "controlled":
-        return "L1_macro"
-    if bmode == "atomic":
-        return "L2_atomic"
-    if bmode == "legacy":
-        return "L3_free"
-    return "none"
-
-
-def _prepare_stage_b(
-    requirement: str,
-    laydown: Laydown,
-    requirement_spec: RequirementSpec,
-    *,
-    with_behavior: bool,
-    omit_behavior: bool,
-    base_static_errors: list[str] | None = None,
-) -> tuple[ResidualAudit | None, str, str, str]:
-    """Stage B 三级行为漏斗：L1 受控宏 → L2 9×16 原子积木 → L3 RAG 自由脚本。
-
-    Returns:
-        `(behavior_residual, behavior_error, l3_fragment, attempted_layer)`
-    """
-    if omit_behavior or base_static_errors:
-        return None, "", "", "none"
-
-    legacy_residual = [
-        fact for fact in requirement_spec.residual if fact.kind == "behavior"
-    ]
-    residual_audit = (
-        ResidualAudit(
-            tuple(
-                ClauseSpan(
-                    text=fact.text,
-                    span=(fact.ref.start, fact.ref.end),
-                    kind=fact.kind,
-                    consumed=False,
-                    source="requirement_spec",
-                )
-                for fact in legacy_residual
-            )
-        )
-        if legacy_residual
-        else None
-    )
-
-    # 外部直接传入预填 behaviors 时，按是否含 macro_key 区分 L1 / L2
-    if laydown.behaviors:
-        is_l1 = any(rule.macro_key is not None for rule in laydown.behaviors)
-        return None, "", "", ("L1_macro" if is_l1 else "L2_atomic")
-
-    # L1：受控战术宏
-    if requirement_spec.controlled_tactics or has_controlled_behavior(requirement):
-        _payload, behavior_residual, behavior_error = _prepare_behaviors(
-            requirement, laydown
-        )
-        if laydown.behaviors or any(p.altitude_profile for p in laydown.platforms):
-            compiled = compile_behaviors(laydown)
-            if not compiled.errors and not behavior_error:
-                is_l1 = (
-                    not laydown.behaviors
-                    or any(rule.macro_key is not None for rule in laydown.behaviors)
-                )
-                return behavior_residual, "", "", ("L1_macro" if is_l1 else "L2_atomic")
-            l1_err = "；".join(compiled.errors) or behavior_error
-            if with_behavior:
-                frag, l3_err = generate_behavior(requirement, laydown)
-                if frag:
-                    laydown.behaviors = []
-                    laydown.unmapped_behaviors = []
-                    return behavior_residual, "", frag, "L3_free"
-                return behavior_residual, l1_err or l3_err, "", "L1_macro"
-            return behavior_residual, l1_err, "", "L1_macro"
-        if not with_behavior:
-            return behavior_residual, behavior_error, "", "L1_macro"
-
-    # L2：原子积木组合（仅在明确请求行为模式且存在未映射行为需求时触发）
-    if with_behavior and legacy_residual:
-        atomic_payload, atomic_err = parse_atomic_behaviors(requirement, laydown)
-        if atomic_payload is not None and atomic_payload.behaviors:
-            try:
-                apply_behavior_payload(laydown, atomic_payload, requirement)
-            except ValueError as exc:
-                atomic_err = str(exc)
-            else:
-                compiled = compile_behaviors(laydown)
-                if not compiled.errors:
-                    return residual_audit, "", "", "L2_atomic"
-                atomic_err = "；".join(compiled.errors)
-                laydown.behaviors = []
-
-        # L3：RAG 范例 + 槽位约束自由脚本
-        frag, l3_err = generate_behavior(requirement, laydown)
-        if frag:
-            return residual_audit, "", frag, "L3_free"
-        return residual_audit, (l3_err or atomic_err or "未生成行为片段"), "", "L3_free"
-
-    return None, "", "", "none"
-
-
-def _classify_failure_source(attempt: dict, behavior_active: bool) -> str:
-    """将联合验收失败归因到 environment / base / behavior。"""
-    mission = attempt.get("mission") or {}
-    if mission.get("timed_out"):
-        return "environment"
-    if not mission.get("ok") and mission.get("environment_errors"):
-        known = mission.get("errors") or []
-        env = set(mission.get("environment_errors") or [])
-        if known and all(item in env for item in known):
-            return "environment"
-
-    if not behavior_active:
-        return "base"
-
-    issues = issues_from_attempt(attempt)
-    codes = {issue.code for issue in issues}
-    base_codes = {
-        "EQUIPMENT_MISMATCH",
-        "ORGANIZATION_MISMATCH",
-        "REQUIREMENT_COUNT",
-        "REQUIREMENT_MISMATCH",
-        "GEOMETRY_MISMATCH",
-        "TIMING_MISMATCH",
-        "ORBIT_MISMATCH",
-    }
-    behavior_codes = {
-        "BEHAVIOR_COMPILER",
-        "BEHAVIOR_CAUSALITY",
-        "BEHAVIOR_FRAGMENT",
-    }
-    if codes & base_codes and not (codes & behavior_codes):
-        return "base"
-    if codes & behavior_codes:
-        return "behavior"
-    # 合入 behavior.txt 后 mission.exe 报错或行为检查失败，优先走行为修复与懒回退
-    return "behavior"
-
-
-def _clear_behavior_artifacts(run_dir: Path) -> None:
-    """懒回退重装纯态势前清理行为片段与旧轮运行证据，防止串扰。"""
-    beh = run_dir / "behavior.txt"
-    if beh.is_file():
-        beh.unlink()
-    out_dir = run_dir / "output"
-    if out_dir.is_dir():
-        for evt_file in out_dir.glob("*.evt"):
-            try:
-                evt_file.unlink()
-            except OSError:
-                pass
-    log_file = run_dir / "mission.log"
-    if log_file.is_file():
-        try:
-            log_file.unlink()
-        except OSError:
-            pass
 
 
 def _attempt(
@@ -510,260 +243,25 @@ def _attempt(
     override_fragment: str | None = None,
     behavior_layer_hint: str = "",
 ) -> dict:
-    """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。
-
-    Args:
-        laydown: 本次尝试的部署结构。
-        requirement: 用户原始需求。
-        run_dir: 运行目录。
-        with_behavior: 是否追加行为片段。
-        render_fn: 渲染函数，默认 `render`；蓝图链路传它的三层渲染器。签名
-            与 `render` 一致，返回文件名到内容的映射。
-        check_patch: 检查项后处理钩子，接收 checks 列表并返回新列表；蓝图链路
-            用它把“客户组件接管后不再成立的数值检查”降级为说明项。
-
-    Returns:
-        含 `files` / `behavior` / `mission` / `checks` / `evidence` /
-        `contract` / `passed` 的结果字典。
-    """
-    compiled = (
-        compile_behaviors(laydown)
-        if override_fragment is None
-        and (laydown.behaviors or any(p.altitude_profile for p in laydown.platforms))
-        else None
-    )
-    compiler_errors = ([behavior_error] if behavior_error else []) + (
-        compiled.errors if compiled is not None else []
-    )
-    files = (render_fn or render)(laydown)
-    # 验收与火力判定都要用换算后的绝对坐标，算一次复用
-    routes = resolve_routes(laydown)
-    fragment = ""
-    behavior: dict = {}
-    if omit_behavior:
-        controlled_channel = False
-        legacy_channel = False
-    elif requirement_spec is None:
-        controlled_channel = has_controlled_behavior(requirement)
-        legacy_channel = with_behavior and not controlled_channel
-    else:
-        controlled_channel = bool(requirement_spec.controlled_tactics)
-        legacy_channel = with_behavior and not controlled_channel and any(
-            fact.kind == "behavior" for fact in requirement_spec.residual
-        )
-    if override_fragment is not None:
-        fragment = override_fragment
-        layer_tag = behavior_layer_hint or "L3_free"
-        mode_tag = "controlled" if layer_tag == "L1_macro" else ("atomic" if layer_tag == "L2_atomic" else "legacy")
-        behavior = {
-            "mode": mode_tag,
-            "layer": layer_tag,
-            "resolution": "approximated" if layer_tag == "L3_free" else "exact",
-            **describe_behavior(laydown, fragment),
-        }
-    elif compiled is not None and not compiled.errors and not compiler_errors:
-        fragment = compiled.fragment
-        is_atomic = bool(laydown.behaviors) and all(
-            rule.macro_key is None for rule in laydown.behaviors
-        )
-        mode_tag = "atomic" if is_atomic else "controlled"
-        layer_tag = "L2_atomic" if is_atomic else "L1_macro"
-        behavior = {
-            "mode": mode_tag,
-            "layer": layer_tag,
-            "edited_platforms": list(compiled.edited_platforms),
-            "rules": [rule.model_dump() for rule in laydown.behaviors],
-            "altitude_profiles": [
-                {"platform": platform.name, "profile": platform.altitude_profile}
-                for platform in laydown.platforms
-                if platform.altitude_profile is not None
-            ],
-            "macro_expansions": list(compiled.macro_expansions),
-            "unmapped": [item.model_dump() for item in laydown.unmapped_behaviors],
-        }
-    elif controlled_channel:
-        behavior = {"mode": "controlled", "layer": "L1_macro", "error": "；".join(compiler_errors) or "未生成行为"}
-    elif legacy_channel:
-        if not behavior_error:
-            fragment, behavior_error = generate_behavior(requirement, laydown)
-        if fragment:
-            behavior = {
-                "mode": "legacy",
-                "layer": "L3_free",
-                "resolution": "approximated",
-                **describe_behavior(laydown, fragment),
-            }
-        else:
-            behavior = {
-                "mode": "legacy",
-                "layer": behavior_layer_hint or "L3_free",
-                "resolution": "approximated",
-                "error": behavior_error,
-            }
-    if fragment:
-        files["behavior.txt"] = fragment
-        files["main.txt"] = merge_behavior(files["main.txt"], fragment)
-        if compiled is not None or override_fragment is not None:
-            problem = check_fragment(fragment, laydown)
-            if problem:
-                compiler_errors.append(problem)
-    for name, text in files.items():
-        path = run_dir / name
-        # 蓝图链路会把组件放到 components/ 下，父目录必须先建出来
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-    from afsim_lg.laydown.terrain import (
-        needs_low_alt_terrain,
-        plan_terrain_spec,
-        write_terrain_files,
+    """兼容旧 `_attempt` 调用与 monkeypatch，内部委托 `application.generation.run_attempt`。"""
+    return run_attempt(
+        laydown,
+        requirement,
+        run_dir,
+        with_behavior,
+        render_fn,
+        check_patch,
+        behavior_error,
+        requirement_spec,
+        spec_error,
+        omit_behavior=omit_behavior,
+        override_fragment=override_fragment,
+        behavior_layer_hint=behavior_layer_hint,
+        deps=_compat_deps(),
     )
 
-    if needs_low_alt_terrain(laydown):
-        write_terrain_files(plan_terrain_spec(laydown, routes), run_dir)
 
-    ir_errors = validate_ir(files.ir) if hasattr(files, "ir") else []
-    static_errors = (
-        ir_errors
-        + check_platform_types(files)
-        + check_component_types(files)
-        + check_builtin_types(files)
-        + check_instance_components(files)
-    )
-    mission: dict = {"ok": False, "errors": static_errors + compiler_errors}
-    mission_output = ""
-    if not static_errors and not compiler_errors:
-        result = run_mission(run_dir, timeout_sec=300)
-        mission_output = result.output
-        mission = {
-            "ok": result.ok,
-            "exit_code": result.exit_code,
-            "elapsed_sec": round(result.elapsed_sec, 3),
-            "errors": result.errors,
-            # 环境错误不参与修复提示词，否则模型会去改本来正确的想定
-            "environment_errors": result.environment_errors,
-            "link_warnings": extract_link_warnings(result.output),
-            "timed_out": result.timed_out,
-            "sim_end_sec": result.sim_end_sec,
-        }
-        (run_dir / "mission_stdout.log").write_text(result.output, encoding="utf-8")
-
-    evt_path = find_evt(run_dir)
-    summary = parse_evt(evt_path) if evt_path else None
-    contract = _contract_of(laydown)
-    checks, evidence = evaluate(contract, _files_text(files), summary)
-    # 卫星与空中机动都依赖周期性遥测；evt 本身没有连续轨迹事件
-    evidence["orbit_samples"] = parse_orbit_states(mission_output)
-    evidence["air_samples"] = parse_air_states(mission_output)
-    # override_fragment（修复轮）跳过了编译，但 laydown.behaviors 里的 IR 仍在：
-    # 必须照常跑定向验收，否则 L1/L2 修复轮只凭“能加载”就通过、绕过因果检查。
-    # compiler_errors 已含 compiled.errors（见上方汇总），故只需判其为空。
-    if not compiler_errors and (compiled is not None or laydown.behaviors):
-        checks += evaluate_behaviors(
-            laydown,
-            summary,
-            _files_text(files),
-            evidence.get("air_samples"),
-            mission_output,
-        )
-    checks += evaluate_iads_chain(laydown, summary)
-    # 动态保持 AER 验收独立于行为编译：纯部署态（compiled=None）同样必须裁决
-    holding_check = _formation_holding_check(laydown, evidence.get("air_samples"))
-    if holding_check is not None:
-        checks.append(holding_check)
-    checks += _function_checks(laydown, evidence, routes, requirement)
-    checks += _seeker_checks(laydown, summary)
-    # 逐段检查都通过、链路却可能是断的：这里按同一阵营把四段串起来验收
-    checks += _chain_checks(laydown, evidence, routes, requirement)
-    checks += _physical_checks(laydown, routes)
-    checks += _effect_checks(requirement, laydown, evidence)
-    if requirement_spec is None:
-        raise ValueError("Spec 验收必须由 deploy 传入唯一 RequirementSpec")
-    checks += _requirement_checks(requirement_spec, laydown)
-    checks += _equipment_checks(requirement_spec, laydown)
-    checks += _geometry_checks(requirement_spec, laydown, routes)
-    if compiled is None and not laydown.behaviors and not omit_behavior:
-        checks += _sequence_checks(requirement_spec, summary, laydown)
-    checks += _speed_event_checks(requirement_spec, laydown)
-    # 链接告警不阻塞引擎，但会让传感/通信静默失效，必须当成验收项
-    link_warnings = mission.get("link_warnings") or []
-    checks.append(
-        _check(
-            "构件链接",
-            not link_warnings,
-            "；".join(link_warnings) if link_warnings else "构件引用都有目标",
-        )
-    )
-    checks += _run_health_checks(laydown, mission, summary)
-    if laydown.auto_notes:
-        checks.append(_check("结构归一化", True, "；".join(laydown.auto_notes)))
-    if compiler_errors:
-        checks.append(_check("行为编译", False, "；".join(compiler_errors)))
-    if laydown.unmapped_behaviors:
-        checks.append(
-            _check(
-                "行为残差",
-                False,
-                "；".join(
-                    f"{item.source_quote}（{item.reason}）"
-                    for item in laydown.unmapped_behaviors
-                ),
-            )
-        )
-    if fragment:
-        checks.append(
-            _check(
-                "行为片段",
-                True,
-                "编辑平台：" + "、".join(behavior.get("edited_platforms", [])),
-            )
-        )
-        if compiled is None and not laydown.behaviors:
-            checks += _behavior_checks(
-                fragment, files["main.txt"], evidence, requirement_spec
-            )
-    elif legacy_channel:
-        checks.append(
-            _check("行为片段", False, behavior.get("error", "未生成行为片段"))
-        )
-
-    if spec_error:
-        checks.append(_check("需求事实抽取", False, spec_error))
-    if check_patch is not None:
-        checks = check_patch(checks)
-    checks = annotate_checks(checks)
-    issues = issues_from_attempt({"checks": checks, "mission": mission})
-
-    return {
-        "files": files,
-        "behavior": behavior,
-        "mission": mission,
-        "checks": checks,
-        "issues": [issue.as_dict() for issue in issues],
-        "evidence": evidence,
-        "timeline": _event_timeline(summary),
-        "contract": contract,
-        "passed": mission["ok"] and all(check["ok"] for check in checks),
-    }
-
-
-def _contract_of(laydown: Laydown) -> ScenarioContract:
-    """从部署态事实源派生验收契约。"""
-    return ScenarioContract.from_laydown(laydown)
-
-
-def _spec_failure_report(context: ReportContext, error: str) -> dict:
-    """需求事实抽取失败时保留诊断，不继续部署。"""
-    report = build_manifest(
-        context,
-        Laydown(scenario=context.requirement.strip()[:100]),
-        {},
-        ReportOutcome("failed", error, error_code="SPEC_EXTRACTION_FAILED"),
-        check=_check("需求事实抽取", False, error),
-        mission_error=f"需求事实抽取失败：{error}",
-    )
-    (context.run_dir / "requirement_spec.error.txt").write_text(error, encoding="utf-8")
-    return publish_manifest(context.run_dir, report)
+_ORIG_ATTEMPT = _attempt
 
 
 def deploy(
@@ -807,574 +305,19 @@ def deploy(
     Returns:
         含状态、部署结构、检查项与证据的摘要字典。
     """
-    settings = get_settings()
-    if settings.requirement_spec_mode not in {"off", "shadow"}:
-        raise ValueError(f"未知 AFSIM_REQUIREMENT_SPEC：{settings.requirement_spec_mode}")
-    if mode is not None and mode not in {"laydown", "tactic"}:
-        raise ValueError(f"未知 mode：{mode}")
-    if output_format is not None and output_format not in {"single", "blueprint"}:
-        raise ValueError(f"未知 output_format：{output_format}")
-    effective_format = output_format or ("blueprint" if chain == "blueprint" else "single")
-    customer_text = str(customer_path).strip() if customer_path is not None else ""
-    if customer_text and effective_format != "blueprint":
-        raise ValueError("customer_path 仅在 output_format='blueprint' 时有效")
-
-    extra = meta if meta is not None else {}
-    if effective_format == "blueprint" and render_fn is None:
-        from afsim_lg.blueprint import BlueprintRenderer, _patch_checks
-        from afsim_lg.blueprint.customer import load as load_customer
-        from afsim_lg.blueprint.customer import preflight as preflight_customer
-
-        root_path = Path(root) if root is not None else settings.project_root
-        if customer_text:
-            resolved_customer = Path(customer_text)
-            if not resolved_customer.is_absolute():
-                resolved_customer = root_path / resolved_customer
-            overrides = load_customer(resolved_customer)
-        else:
-            overrides = {}
-        problems = preflight_customer(overrides, root_path)
-        if problems:
-            raise ValueError("；".join(problems))
-        render_fn = BlueprintRenderer(overrides, extra, root_path)
-        if check_patch is None:
-            check_patch = lambda checks: _patch_checks(checks, overrides)
-        if chain == "laydown":
-            chain = "blueprint"
-
-    runs_root = runs_dir if runs_dir is not None else settings.runs_dir
-    if run_id:
-        # Web 已在入队前占用目录，显式传入的 CLI 标识也沿用原路径。
-        run_dir = runs_root / run_id
-    else:
-        prefix = "blueprint" if effective_format == "blueprint" else chain
-        run_dir = reserve_run_dir(runs_root, new_run_id(prefix))
-        run_id = run_dir.name
-    (run_dir / "output").mkdir(parents=True, exist_ok=True)
-    omit_behavior = mode == "laydown"
-    if omit_behavior:
-        with_behavior = False
-    elif mode == "tactic":
-        with_behavior = True
-    effective_mode = mode if mode is not None else ("tactic" if with_behavior else "laydown")
-    context = ReportContext(
-        run_id=run_id,
-        run_dir=run_dir,
+    request = GenerationRequest(
         requirement=requirement,
+        run_id=run_id,
+        with_behavior=with_behavior,
+        render_fn=render_fn,
         chain=chain,
-        mode=effective_mode,
-        output_format=effective_format,
+        meta=meta,
+        check_patch=check_patch,
+        mode=mode,
+        output_format=output_format,
+        customer_path=customer_path,
+        root=root,
+        runs_dir=runs_dir,
         fallback_to_laydown=fallback_to_laydown,
-        meta=extra,
     )
-    spec_summary_field: dict = {}
-
-    if mode is not None and not requirement.strip():
-        empty_laydown = Laydown(scenario="")
-        empty_cap = CapabilityReport()
-        (run_dir / "capabilities.json").write_text(
-            json.dumps(empty_cap.as_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        (run_dir / "laydown.json").write_text(
-            empty_laydown.model_dump_json(indent=1), encoding="utf-8"
-        )
-        _write_decisions(run_dir, empty_laydown)
-        report = build_manifest(
-            context,
-            empty_laydown,
-            empty_cap.as_dict(),
-            ReportOutcome("failed", "输入想定文本为空，无法提取部署实体", error_code="EMPTY_INPUT"),
-            check=_check("输入校验", False, "输入想定文本为空"),
-            mission_error="输入想定文本为空",
-        )
-        return publish_manifest(run_dir, report)
-
-    capability_spec = RequirementSpec(
-        raw=requirement,
-        capability_flags=extract_capability_flags(requirement),
-    )
-    capability = scan(capability_spec)
-    (run_dir / "capabilities.json").write_text(
-        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    hard_unsupported = capability.hard
-    soft_unsupported = capability.soft
-
-    if hard_unsupported:
-        # 能力硬拦先于 Spec 抽取：空间站等边界外需求可能没有可抽取单位，
-        # 但报告必须保留 unsupported 理由，不能被“需求事实抽取失败”覆盖。
-        detail = capability.detail(hard_unsupported)
-        laydown = Laydown(scenario=requirement.strip()[:100])
-        (run_dir / "laydown.json").write_text(
-            laydown.model_dump_json(indent=1), encoding="utf-8"
-        )
-        _write_decisions(run_dir, laydown)
-        report = build_manifest(
-            context,
-            laydown,
-            capability.as_dict(),
-            ReportOutcome(
-                "unsupported" if mode is not None else "failed",
-                f"能力边界不支持：{detail}",
-                error_code="CAPABILITY_HARD_UNSUPPORTED",
-            ),
-            check=_check("能力边界", False, detail),
-        )
-        return publish_manifest(run_dir, report)
-
-    # 非硬拦需求每次 deploy 只抽取一次 Spec，并让全链路复用。
-    try:
-        requirement_spec, spec_error = extract_requirement_spec(requirement)
-    except Exception as exc:  # noqa: BLE001 - 抽取异常转成显式失败报告
-        return _spec_failure_report(context, f"{type(exc).__name__}: {exc}")
-    if spec_error:
-        return _spec_failure_report(context, spec_error)
-
-    capability = scan(requirement_spec)
-    legacy_residual = [
-        fact for fact in requirement_spec.residual if fact.kind == "behavior"
-    ]
-    legacy_fallback = (
-        with_behavior and not requirement_spec.controlled_tactics and bool(legacy_residual)
-    )
-    (run_dir / "capabilities.json").write_text(
-        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    soft_unsupported = capability.soft
-    if settings.requirement_spec_mode == "shadow":
-        try:
-            spec_summary_field = {"requirement_spec_summary": requirement_spec.summary()}
-            write_requirement_spec(requirement_spec, run_dir / "requirement_spec.json")
-        except Exception as exc:  # noqa: BLE001 - 影子写盘失败不能阻断主线
-            try:
-                (run_dir / "requirement_spec.error.txt").write_text(
-                    f"{type(exc).__name__}: {exc}", encoding="utf-8"
-                )
-            except OSError:
-                pass
-
-    laydown, parse_error = parse_laydown(requirement, spec=requirement_spec)
-    if (
-        mode in {"laydown", "tactic"}
-        and parse_error
-        and not laydown.platforms
-        and not soft_unsupported
-    ):
-        from afsim_lg.domain.rules.geometry import _complete_declared_units_spec
-        from afsim_lg.domain.rules.quantities import _apply_declared_counts_spec
-        from afsim_lg.laydown.fallback_synth import synthesize_laydown
-
-        synth, _ = synthesize_laydown(requirement, requirement_spec)
-        if synth is not None:
-            _complete_declared_units_spec(synth, requirement_spec)
-            _apply_declared_counts_spec(synth, requirement_spec)
-            if not _semantic_problem(synth, requirement, spec=requirement_spec):
-                _normalize(synth, requirement_spec)
-                laydown, parse_error = synth, ""
-    (run_dir / "laydown.json").write_text(
-        laydown.model_dump_json(indent=1), encoding="utf-8"
-    )
-    _write_decisions(run_dir, laydown)
-    if parse_error:
-        (run_dir / "laydown_error.txt").write_text(parse_error, encoding="utf-8")
-
-    if parse_error and not laydown.platforms and not soft_unsupported:
-        # 解析彻底失败时不要拿空工程去跑，直接如实报错。
-        # 软拦例外：需求本身就是不支持的编制，空工程正是“降级产物”，
-        # 该继续走到渲染，让报告带 status=unsupported 而不是 failed。
-        report = build_manifest(
-            context,
-            laydown,
-            capability.as_dict(),
-            ReportOutcome("failed", parse_error, error_code="PARSE_FAILED", parse_error=parse_error),
-            spec_fields=spec_summary_field,
-        )
-        return publish_manifest(run_dir, report)
-
-    degradations: list[dict] = degradations_from_laydown(laydown)
-    base_laydown = laydown.model_copy(deep=True)
-    if omit_behavior:
-        for fact in requirement_spec.controlled_tactics:
-            degradations.append(
-                {
-                    "code": "BEHAVIOR_OMITTED_IN_LAYDOWN",
-                    "stage": "mode_gate",
-                    "detail": f"纯态势模式已略过受控战术描述：{fact.alias or fact.key}",
-                    "source": "requirement_spec",
-                }
-            )
-        for fact in legacy_residual:
-            degradations.append(
-                {
-                    "code": "BEHAVIOR_OMITTED_IN_LAYDOWN",
-                    "stage": "mode_gate",
-                    "detail": f"纯态势模式已略过行为描述：{fact.text}",
-                    "source": "requirement_spec",
-                }
-            )
-
-    base_static_errors: list[str] = []
-    if not parse_error and not omit_behavior and with_behavior and not soft_unsupported:
-        base_static_errors = _static_precheck_base(base_laydown, render_fn)
-
-    behavior_residual, behavior_error, l3_fragment, attempted_layer = (
-        _prepare_stage_b(
-            requirement,
-            laydown,
-            requirement_spec,
-            with_behavior=with_behavior,
-            omit_behavior=omit_behavior,
-            base_static_errors=base_static_errors,
-        )
-        if not parse_error and not omit_behavior
-        else (None, "", "", "none")
-    )
-    (run_dir / "laydown.json").write_text(
-        laydown.model_dump_json(indent=1), encoding="utf-8"
-    )
-    _write_decisions(run_dir, laydown)
-
-    attempt_kwargs: dict = {"omit_behavior": True} if omit_behavior else {}
-    if l3_fragment:
-        attempt_kwargs["override_fragment"] = l3_fragment
-        attempt_kwargs["behavior_layer_hint"] = attempted_layer
-    elif attempted_layer != "none":
-        attempt_kwargs["behavior_layer_hint"] = attempted_layer
-    attempt = _attempt(
-        laydown,
-        requirement,
-        run_dir,
-        with_behavior,
-        render_fn,
-        check_patch,
-        behavior_error,
-        requirement_spec,
-        spec_error,
-        **attempt_kwargs,
-    )
-    if legacy_fallback and not omit_behavior and behavior_residual is not None and not laydown.behaviors:
-        attempt["behavior"]["resolution"] = "approximated"
-        attempt["behavior"]["unmapped"] = [
-            clause.as_dict() for clause in behavior_residual.unmapped
-        ]
-    _apply_capability_checks(attempt, capability, soft_unsupported)
-    behavior_active = (
-        not omit_behavior
-        and (attempted_layer != "none" or bool(attempt.get("behavior")) or bool(laydown.behaviors))
-    )
-    repairs: list[dict] = []
-    failure_source = ""
-    fallback_triggered = False
-    strict_behavior_failed = False
-
-    if not soft_unsupported and not spec_error and not parse_error and not attempt["passed"]:
-        failure_source = _classify_failure_source(attempt, behavior_active)
-        if failure_source == "environment":
-            repairs.append(
-                {
-                    "attempt": 1,
-                    "scope": "environment",
-                    "reason": _failure_brief(attempt),
-                    "status": "skipped",
-                    "error": "检测到环境或引擎超时错误，不触发修复或纯态势回退",
-                }
-            )
-        elif failure_source == "behavior":
-            current_fragment = attempt["files"].get("behavior.txt", "")
-            # 保留 behaviors IR：override_fragment 只替换文本、不触发重编译，
-            # 但渲染侧靠 IR 发射协同类全局定义（COOP_COMM/COOP_MISSILE）、武器置换、
-            # 雷达关断与事件开关。清掉 IR 会让修复片段引用未定义的 COOP_COMM，
-            # 每轮修复都以同样的 mission FATAL 收场（#186 实测）。
-            repair_base = laydown.model_copy(deep=True)
-            repair_base.unmapped_behaviors = []
-            for round_no in range(1, BEHAVIOR_REPAIR_BUDGET + 1):
-                if attempt["passed"]:
-                    break
-                brief = _failure_brief(attempt)
-                fixed_frag, beh_rep_err = repair_behavior(
-                    requirement, repair_base, current_fragment, brief
-                )
-                if not fixed_frag:
-                    repairs.append(
-                        {
-                            "attempt": round_no,
-                            "scope": "behavior",
-                            "reason": brief,
-                            "status": "skipped",
-                            "error": beh_rep_err,
-                        }
-                    )
-                    break
-                if fixed_frag.strip() == current_fragment.strip():
-                    # 修复模型原样返回旧片段时再跑一轮只会得到同样结果
-                    repairs.append(
-                        {
-                            "attempt": round_no,
-                            "scope": "behavior",
-                            "reason": brief,
-                            "status": "skipped",
-                            "error": "修复模型返回与上一轮完全相同的行为片段，不再重复运行",
-                        }
-                    )
-                    break
-                (run_dir / f"behavior.attempt{round_no}.txt").write_text(
-                    current_fragment, encoding="utf-8"
-                )
-                current_fragment = fixed_frag
-                # 专属修复不动底座，基于 repair_base（保留前置槽位与 behaviors IR）重新渲染干净 main.txt 并合入修复片段
-                laydown = repair_base.model_copy(deep=True)
-                attempt = _attempt(
-                    laydown,
-                    requirement,
-                    run_dir,
-                    with_behavior,
-                    render_fn,
-                    check_patch,
-                    "",
-                    requirement_spec,
-                    spec_error,
-                    override_fragment=fixed_frag,
-                    behavior_layer_hint=attempted_layer if attempted_layer != "none" else "L3_free",
-                )
-                _apply_capability_checks(attempt, capability, soft_unsupported)
-                repairs.append(
-                    {
-                        "attempt": round_no,
-                        "scope": "behavior",
-                        "reason": brief,
-                        "status": "retried",
-                        "passed": attempt["passed"],
-                        "mission_errors": attempt["mission"]["errors"][:5],
-                    }
-                )
-            if not attempt["passed"]:
-                if fallback_to_laydown and mode == "tactic":
-                    fallback_triggered = True
-                    _clear_behavior_artifacts(run_dir)
-                    laydown = base_laydown.model_copy(deep=True)
-                    (run_dir / "laydown.json").write_text(
-                        laydown.model_dump_json(indent=1), encoding="utf-8"
-                    )
-                    _write_decisions(run_dir, laydown)
-                    attempt = _attempt(
-                        laydown,
-                        requirement,
-                        run_dir,
-                        False,
-                        render_fn,
-                        check_patch,
-                        "",
-                        requirement_spec,
-                        spec_error,
-                        omit_behavior=True,
-                    )
-                    _apply_capability_checks(attempt, capability, soft_unsupported)
-                    degradations.append(
-                        {
-                            "code": "BEHAVIOR_FALLBACK_TO_LAYDOWN",
-                            "stage": "behavior_fallback",
-                            "detail": (
-                                f"行为层（{attempted_layer}）未通过验收，已从原始纯态势底座重新装配同格式工程并验证交付"
-                            ),
-                            "source": attempted_layer,
-                        }
-                    )
-                else:
-                    strict_behavior_failed = True
-        else:
-            # 底座错误：走原有 Laydown 结构修复循环
-            for round_no in range(1, REPAIR_BUDGET + 1):
-                if attempt["passed"]:
-                    break
-                issues = issues_from_attempt(attempt)
-                policy = retry_policy(issues, bool(attempt["mission"].get("ok")))
-                if policy.action != "repair":
-                    repairs.append(
-                        {
-                            "attempt": round_no,
-                            "scope": "base",
-                            "reason": _failure_brief(attempt),
-                            "status": "skipped",
-                            "error": policy.reason,
-                        }
-                    )
-                    break
-                brief = _failure_brief(attempt)
-                try:
-                    fixed, repair_error, patch = _repair_laydown(
-                        requirement, laydown, brief, issues=issues, spec=requirement_spec
-                    )
-                except (LLMError, httpx.HTTPError, TimeoutError, ConnectionError, OSError) as exc:
-                    fixed, repair_error, patch = (
-                        None,
-                        f"修复模型不可用：{type(exc).__name__}: {exc}",
-                        [],
-                    )
-                if fixed is None:
-                    repairs.append(
-                        {
-                            "attempt": round_no,
-                            "scope": "base",
-                            "reason": brief,
-                            "status": "skipped",
-                            "error": repair_error,
-                        }
-                    )
-                    break
-                (run_dir / f"laydown.attempt{round_no}.json").write_text(
-                    laydown.model_dump_json(indent=1), encoding="utf-8"
-                )
-                (run_dir / f"main.attempt{round_no}.txt").write_text(
-                    attempt["files"]["main.txt"], encoding="utf-8"
-                )
-                laydown = fixed
-                base_laydown = laydown.model_copy(deep=True)
-                behavior_residual, behavior_error, l3_fragment, attempted_layer = (
-                    _prepare_stage_b(
-                        requirement,
-                        laydown,
-                        requirement_spec,
-                        with_behavior=with_behavior,
-                        omit_behavior=omit_behavior,
-                    )
-                    if not omit_behavior
-                    else (None, "", "", "none")
-                )
-                (run_dir / "laydown.json").write_text(
-                    laydown.model_dump_json(indent=1), encoding="utf-8"
-                )
-                _write_decisions(run_dir, laydown)
-                round_kwargs = {"omit_behavior": True} if omit_behavior else {}
-                if l3_fragment:
-                    round_kwargs["override_fragment"] = l3_fragment
-                    round_kwargs["behavior_layer_hint"] = attempted_layer
-                elif attempted_layer != "none":
-                    round_kwargs["behavior_layer_hint"] = attempted_layer
-                attempt = _attempt(
-                    laydown,
-                    requirement,
-                    run_dir,
-                    with_behavior,
-                    render_fn,
-                    check_patch,
-                    behavior_error,
-                    requirement_spec,
-                    spec_error,
-                    **round_kwargs,
-                )
-                if legacy_fallback and not omit_behavior and behavior_residual is not None and not laydown.behaviors:
-                    attempt["behavior"]["resolution"] = "approximated"
-                    attempt["behavior"]["unmapped"] = [
-                        clause.as_dict() for clause in behavior_residual.unmapped
-                    ]
-                _apply_capability_checks(attempt, capability, soft_unsupported)
-                repairs.append(
-                    {
-                        "attempt": round_no,
-                        "scope": "base",
-                        "reason": brief,
-                        "status": "retried",
-                        "passed": attempt["passed"],
-                        "patch": patch,
-                        "mission_errors": attempt["mission"]["errors"][:5],
-                    }
-                )
-
-    fallbacks = _collect_default_fallbacks(laydown, attempt["checks"])
-    if fallbacks and not any(item.get("fallback") for item in attempt["checks"]):
-        attempt["checks"].append(
-            {
-                "name": "默认角色兜底",
-                "ok": True,
-                "severity": "warning",
-                "fallback": True,
-                "detail": "；".join(fallbacks),
-            }
-        )
-
-    for item in capability.approximated:
-        degradations.append(
-            {
-                "code": "CAPABILITY_APPROXIMATED",
-                "stage": "capability",
-                "detail": f"{item.text}（{item.reason}）",
-                "source": "capability",
-            }
-        )
-    for reason in fallbacks:
-        degradations.append(
-            {
-                "code": "DEFAULT_FALLBACK",
-                "stage": "normalize",
-                "detail": reason,
-                "source": "laydown",
-            }
-        )
-
-    mission_ok = bool(attempt["mission"].get("ok"))
-    passed = not parse_error and attempt["passed"]
-    deliverable = bool(passed and not soft_unsupported and mission_ok)
-    behavior_layer = (
-        "degraded"
-        if fallback_triggered
-        else _infer_behavior_layer(attempt)
-    )
-    final_mode = (
-        mode if mode is not None else ("tactic" if behavior_layer != "none" else "laydown")
-    )
-    if soft_unsupported:
-        # 软拦的工程照常产出，但结论必须如实记 unsupported；这是唯一一个
-        # status 与 mission 可以不一致的状态：mission 跑通只说明语法成立
-        status = "unsupported"
-    elif mode is not None:
-        if deliverable and (degradations or capability.approximated):
-            status = "degraded"
-        elif deliverable:
-            status = "passed"
-        else:
-            status = "failed"
-    elif passed and capability.approximated:
-        # 兼容未传 mode 时的历史调用口径：存在能力近似时记为 approximated
-        status = "approximated"
-    else:
-        status = "passed" if passed else "failed"
-    fail_code, fail_reason = _fail_summary(
-        status,
-        attempt["checks"],
-        fallbacks,
-        parse_error or behavior_error,
-    )
-    error_code = None
-    if not deliverable and failure_source == "environment":
-        error_code = "ENVIRONMENT_ERROR"
-    elif not deliverable and strict_behavior_failed:
-        error_code = "BEHAVIOR_STRICT_FAILED"
-    report = build_manifest(
-        replace(context, mode=final_mode),
-        laydown,
-        capability.as_dict(),
-        ReportOutcome(
-            status=status,
-            fail_reason=fail_reason,
-            error_code=error_code,
-            fail=fail_code,
-            deliverable=deliverable,
-            parse_error=parse_error,
-            behavior_layer=behavior_layer,
-            degradations=degradations,
-            default_fallbacks=fallbacks,
-        ),
-        attempt=attempt,
-        repairs=repairs,
-        behavior_residual=(
-            behavior_residual.as_dict()
-            if behavior_residual is not None
-            else {"clauses": [], "unmapped": 0}
-        ),
-        spec_fields=spec_summary_field,
-    )
-    _write_decisions(run_dir, laydown)
-    return publish_manifest(run_dir, report)
+    return GenerationService(deps=_compat_deps()).generate(request).to_report_dict()

@@ -67,3 +67,21 @@ source_modules = [
     "afsim_lg.blueprint",
 ]
 forbidden_modules = ["afsim_lg.db", "afsim_lg.viz", "afsim_lg.web"]
+
+[[tool.importlinter.contracts]]
+name = "应用服务不得依赖 B/S 与存储实现"
+type = "forbidden"
+source_modules = ["afsim_lg.application"]
+forbidden_modules = ["afsim_lg.web", "afsim_lg.db", "afsim_lg.viz"]
+
+[[tool.importlinter.contracts]]
+name = "应用服务不得反向依赖 build 兼容入口"
+type = "forbidden"
+source_modules = ["afsim_lg.application"]
+forbidden_modules = ["afsim_lg.laydown.build"]
+
+[[tool.importlinter.contracts]]
+name = "解析与修复模块不得反向依赖 build"
+type = "forbidden"
+source_modules = ["afsim_lg.laydown.parse", "afsim_lg.laydown.repair"]
+forbidden_modules = ["afsim_lg.laydown.build"]

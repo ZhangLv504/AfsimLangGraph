@@ -43,6 +43,46 @@ class ReportOutcome:
     default_fallbacks: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class GenerationResult:
+    """应用层生成结果，保留与既有字典契约等价的报告投影。"""
+
+    run_id: str
+    run_dir: Path
+    status: str
+    deliverable: bool
+    mode: str
+    output_format: str
+    report: dict
+
+    @classmethod
+    def from_report(cls, report: dict) -> GenerationResult:
+        """从已构造或已发布的报告字典封装结果对象。"""
+        output_format = report.get(
+            "format",
+            "blueprint" if report.get("chain") == "blueprint" else "single",
+        )
+        deliverable = bool(
+            report.get(
+                "deliverable",
+                report.get("status") in {"passed", "degraded", "approximated"},
+            )
+        )
+        return cls(
+            run_id=str(report["run_id"]),
+            run_dir=Path(report["run_dir"]),
+            status=str(report["status"]),
+            deliverable=deliverable,
+            mode=str(report.get("mode", "laydown")),
+            output_format=str(output_format),
+            report=report,
+        )
+
+    def to_report_dict(self) -> dict:
+        """返回兼容旧调用方的报告字典。"""
+        return self.report
+
+
 def _laydown_summary(laydown: Laydown) -> dict:
     return {"schema_version": laydown.schema_version, **laydown.entity_summary()}
 

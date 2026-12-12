@@ -18,69 +18,9 @@ report = deploy_blueprint("红方 2 架歼-20 ... 蓝方 2 架 F-35A ...")
 
 from pathlib import Path
 
-from afsim_lg.blueprint.compose import Blueprint, compose
+from afsim_lg.blueprint.compose import Blueprint, BlueprintRenderer, _patch_checks, compose
 from afsim_lg.blueprint.customer import CustomerComponent, load, preflight
 from afsim_lg.config import get_settings
-from afsim_lg.laydown.build import deploy
-from afsim_lg.laydown.schema import Laydown
-
-class BlueprintRenderer:
-    """可调用的三层渲染器，同时把组件清单写回报告的 meta。
-
-    `deploy` 只认 `(Laydown) -> dict[文件名, 内容]`，但报告需要知道用了哪些
-    组件、哪些槽位被客户接管。用一个可调用对象把统计信息挂在调用方传入的
-    字典上，比让 `deploy` 感知蓝图概念更干净。
-    """
-
-    def __init__(
-        self,
-        overrides: dict[str, CustomerComponent],
-        meta: dict,
-        root: Path | None = None,
-    ) -> None:
-        self.overrides = overrides
-        self.meta = meta
-        self.root = root
-
-    def __call__(self, laydown: Laydown) -> dict[str, str]:
-        blueprint = compose(laydown, self.overrides, self.root)
-        self.meta["components"] = list(blueprint.components)
-        self.meta["customer"] = blueprint.overrides
-        return blueprint.files
-
-
-def _patch_checks(checks: list[dict], overrides: dict[str, CustomerComponent]) -> list[dict]:
-    """客户组件接管雷达后，把“探测距离”从数值比对降级为说明。
-
-    客户雷达的探测性能我们并不知道（也不该替客户声明）。继续拿需求的公里数
-    去比 `radar_range_km`，等于用一个我们自己编的数字否掉客户的装备；而
-    「雷达探测」这条仍然有效——它验的是“客户雷达真的在出航迹”。
-    """
-    if not overrides:
-        return checks
-    patch_radar = "radar" in overrides
-    patched: list[dict] = []
-    for check in checks:
-        if patch_radar and check["name"] == "探测距离":
-            item = overrides["radar"]
-            patched.append(
-                {
-                    "name": "探测距离",
-                    "ok": True,
-                    "detail": (
-                        f"客户组件 {item.type_name} 接管雷达，未校验数值"
-                        f"（原检查：{check['detail']}）"
-                    ),
-                }
-            )
-            continue
-        patched.append(check)
-    detail = "；".join(
-        f"{slot} → {item.type_name}" + (f"（派生自 {item.base}）" if item.base else "")
-        for slot, item in sorted(overrides.items())
-    )
-    patched.append({"name": "客户组件", "ok": True, "detail": detail})
-    return patched
 
 
 def deploy_blueprint(
@@ -111,6 +51,9 @@ def deploy_blueprint(
     Raises:
         ValueError: 覆盖表结构错误、客户文件缺失、派生基类型不存在。
     """
+    from afsim_lg.application.generation import generate
+    from afsim_lg.application.requests import GenerationRequest
+
     root_path = Path(root) if root is not None else get_settings().project_root
     overrides = load(customer_path) if customer_path else {}
     problems = preflight(overrides, root_path)
@@ -118,9 +61,9 @@ def deploy_blueprint(
         # 配置问题重试也不会好，直接带着明确原因早退，别浪费 mission 与修复轮
         raise ValueError("；".join(problems))
     meta: dict = {}
-    return deploy(
-        requirement,
-        run_id,
+    request = GenerationRequest(
+        requirement=requirement,
+        run_id=run_id,
         with_behavior=with_behavior,
         render_fn=BlueprintRenderer(overrides, meta, root_path),
         chain="blueprint",
@@ -130,6 +73,7 @@ def deploy_blueprint(
         output_format="blueprint",
         fallback_to_laydown=fallback_to_laydown,
     )
+    return generate(request).to_report_dict()
 
 
 __all__ = ["Blueprint", "BlueprintRenderer", "compose", "deploy_blueprint"]

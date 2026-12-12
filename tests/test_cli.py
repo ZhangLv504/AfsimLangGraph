@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from afsim_lg import cli
+from afsim_lg.application.results import GenerationResult
 from afsim_lg.cli import _laydown_summary
 from afsim_lg.config import get_settings
 
@@ -54,45 +55,39 @@ def test_cli_laydown_tactic_build_and_blueprint_orthogonal_routing(
     settings = replace(get_settings(), project_root=tmp_path)
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
 
-    def fake_deploy(
-        requirement,
-        run_id=None,
-        *,
-        mode=None,
-        output_format=None,
-        customer_path=None,
-        fallback_to_laydown=True,
-    ):
+    def fake_generate(request):
         calls.append(
             {
-                "requirement": requirement,
-                "run_id": run_id,
-                "mode": mode,
-                "output_format": output_format,
-                "customer_path": customer_path,
-                "fallback_to_laydown": fallback_to_laydown,
+                "requirement": request.requirement,
+                "run_id": request.run_id,
+                "mode": request.mode,
+                "output_format": request.output_format,
+                "customer_path": request.customer_path,
+                "fallback_to_laydown": request.fallback_to_laydown,
             }
         )
-        return {
-            "run_id": run_id or "cli-run",
-            "status": "degraded" if mode == "laydown" else "passed",
-            "deliverable": True,
-            "mode": mode,
-            "format": output_format,
-            "behavior_layer": "none" if mode == "laydown" else "L1_macro",
-            "degradations": [{"code": "BEHAVIOR_OMITTED_IN_LAYDOWN"}]
-            if mode == "laydown"
-            else [],
-            "run_dir": str(tmp_path),
-            "parse_error": "",
-            "laydown": {"platforms": []},
-            "mission": {"ok": True},
-            "checks": [],
-            "evidence": {},
-            "capabilities": {},
-        }
+        return GenerationResult.from_report(
+            {
+                "run_id": request.run_id or "cli-run",
+                "status": "degraded" if request.mode == "laydown" else "passed",
+                "deliverable": True,
+                "mode": request.mode,
+                "format": request.output_format,
+                "behavior_layer": "none" if request.mode == "laydown" else "L1_macro",
+                "degradations": [{"code": "BEHAVIOR_OMITTED_IN_LAYDOWN"}]
+                if request.mode == "laydown"
+                else [],
+                "run_dir": str(tmp_path),
+                "parse_error": "",
+                "laydown": {"platforms": []},
+                "mission": {"ok": True},
+                "checks": [],
+                "evidence": {},
+                "capabilities": {},
+            }
+        )
 
-    monkeypatch.setattr(cli, "deploy", fake_deploy)
+    monkeypatch.setattr(cli, "generate", fake_generate)
 
     # 1. laydown --format blueprint --customer customer.json -> deliverable=True 返回 0（即使 status=degraded）
     rc = cli.main(
@@ -151,30 +146,32 @@ def test_cli_laydown_tactic_build_and_blueprint_orthogonal_routing(
 
 def test_cli_returns_1_when_not_deliverable_and_2_on_value_error(tmp_path, monkeypatch):
     def undeliverable(*args, **kwargs):
-        return {
-            "run_id": "cli-fail",
-            "status": "unsupported",
-            "deliverable": False,
-            "mode": "laydown",
-            "format": "single",
-            "behavior_layer": "none",
-            "degradations": [],
-            "run_dir": str(tmp_path),
-            "parse_error": "",
-            "laydown": {"platforms": []},
-            "mission": {"ok": False},
-            "checks": [],
-            "evidence": {},
-            "capabilities": {},
-        }
+        return GenerationResult.from_report(
+            {
+                "run_id": "cli-fail",
+                "status": "unsupported",
+                "deliverable": False,
+                "mode": "laydown",
+                "format": "single",
+                "behavior_layer": "none",
+                "degradations": [],
+                "run_dir": str(tmp_path),
+                "parse_error": "",
+                "laydown": {"platforms": []},
+                "mission": {"ok": False},
+                "checks": [],
+                "evidence": {},
+                "capabilities": {},
+            }
+        )
 
-    monkeypatch.setattr(cli, "deploy", undeliverable)
+    monkeypatch.setattr(cli, "generate", undeliverable)
     assert cli.main(["laydown", "空间站"]) == 1
 
     def bad_config(*args, **kwargs):
         raise ValueError("未知槽位")
 
-    monkeypatch.setattr(cli, "deploy", bad_config)
+    monkeypatch.setattr(cli, "generate", bad_config)
     assert cli.main(["blueprint", "红方巡逻", "--customer", "bad.json"]) == 2
 
 

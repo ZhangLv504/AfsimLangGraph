@@ -2367,12 +2367,11 @@ def test_repair_prompt_uses_issue_code_and_targeted_fields(monkeypatch):
         prompts.append(user)
         return '{"ops": [{"platform": "red_fighter", "set": {"count": 2}}]}'
 
-    monkeypatch.setattr(build, "chat", fake_chat)
     issues = [Issue("REQUIREMENT_COUNT", "platforms[*].count", "需求数量", "需求 2，部署 4")]
 
     requirement = "红方 2 架战斗机巡逻"
     fixed, error, patch = _repair_laydown(
-        requirement, laydown, "数量不符", issues=issues, spec=_spec(requirement)
+        requirement, laydown, "数量不符", issues=issues, spec=_spec(requirement), chat_fn=fake_chat
     )
 
     assert error == ""
@@ -2397,10 +2396,9 @@ def test_repair_laydown_prefers_patch(monkeypatch):
         calls.append(system[:8])
         return '{"ops": [{"platform": "red_fighter", "set": {"count": 2}}]}'
 
-    monkeypatch.setattr(build, "chat", fake_chat)
     requirement = "红方 2 架战斗机巡逻"
     fixed, error, patch = _repair_laydown(
-        requirement, laydown, "数量不足", spec=_spec(requirement)
+        requirement, laydown, "数量不足", spec=_spec(requirement), chat_fn=fake_chat
     )
     assert error == ""
     assert fixed.platforms[0].count == 2

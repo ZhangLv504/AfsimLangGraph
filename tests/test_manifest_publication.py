@@ -79,10 +79,9 @@ def test_publish_failure_preserves_previous_manifest(tmp_path, monkeypatch, exis
 def test_cli_publish_error_is_not_success_or_configuration_error(tmp_path, monkeypatch, capsys):
     """真实 CLI 空输入走提前返回，发布异常不能打印交付摘要。"""
     from dataclasses import replace
-    from afsim_lg.laydown import build
 
-    settings = replace(build.get_settings(), runs_dir=tmp_path)
-    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    settings = replace(cli.get_settings(), runs_dir=tmp_path)
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
     monkeypatch.setattr(Path, "replace", _deny_replace)
     assert cli.main(["laydown", " ", "--run-id", "demo"]) == 1
     captured = capsys.readouterr()

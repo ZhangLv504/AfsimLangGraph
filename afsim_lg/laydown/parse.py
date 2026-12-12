@@ -2,7 +2,9 @@
 
 from typing import get_args
 import httpx
+from afsim_lg.adapters.models import get_gateway
 from afsim_lg.assets.catalog import normalize as normalize_asset_text
+from afsim_lg.laydown.normalize import _normalize
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
 from afsim_lg.domain.requirement.extract_iads import extract_iads
@@ -820,6 +822,7 @@ def parse_laydown(
     gateway: ModelGateway | None = None,
     spec: RequirementSpec,
     allow_fallback: bool = False,
+    normalize_fn=None,
 ) -> tuple[Laydown, str]:
     """把自然语言解析成部署态，失败或兵力残缺时最多重试三次。
 
@@ -827,13 +830,12 @@ def parse_laydown(
         requirement: 用户原始需求。
         gateway: 可选模型网关；默认按配置选择。
         spec: 调用方已抽取的需求事实；仅归一化读取，模型提示与语义校验仍用原文。
+        allow_fallback: 解析彻底失败时是否允许确定性兜底合成。
+        normalize_fn: 可选归一化函数；默认使用 `afsim_lg.laydown.normalize._normalize`。
 
     Returns:
         部署态与错误信息；成功时错误为空字符串。
     """
-    # 保留既有调用方对 build.get_gateway / build._normalize 的替换点。
-    from afsim_lg.laydown import build
-
     prompt = f"【用户想定】\n{requirement}"
     explicit_waypoints = _has_explicit_waypoints(requirement, spec)
     base_system = (
@@ -842,7 +844,8 @@ def parse_laydown(
         else LAYDOWN_SYSTEM_SINGLE_POINT
     )
     request_schema: type[Laydown] = Laydown if explicit_waypoints else SinglePointLaydown
-    model = gateway or build.get_gateway()
+    model = gateway or get_gateway()
+    normalize = normalize_fn or _normalize
     error = ""
     retry_feedback = ""
     truncated_retry = False
@@ -922,7 +925,7 @@ def parse_laydown(
             last_laydown = laydown.model_copy(deep=True)
         problem = _semantic_problem(laydown, requirement, spec=spec)
         if not problem:
-            build._normalize(laydown, spec)
+            normalize(laydown, spec)
             return laydown, ""
         error = problem
         retry_feedback = problem
@@ -931,7 +934,7 @@ def parse_laydown(
         _complete_declared_units_spec(last_laydown, spec)
         _apply_declared_counts_spec(last_laydown, spec)
         if not _semantic_problem(last_laydown, requirement, spec=spec):
-            build._normalize(last_laydown, spec)
+            normalize(last_laydown, spec)
             return last_laydown, ""
     if allow_fallback:
         from afsim_lg.laydown.fallback_synth import synthesize_laydown
@@ -942,7 +945,7 @@ def parse_laydown(
             _apply_declared_counts_spec(synth, spec)
             problem = _semantic_problem(synth, requirement, spec=spec)
             if not problem:
-                build._normalize(synth, spec)
+                normalize(synth, spec)
                 return synth, ""
             error = error or problem
     return Laydown(scenario=requirement.strip()[:100]), error

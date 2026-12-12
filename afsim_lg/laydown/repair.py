@@ -14,6 +14,7 @@ from afsim_lg.laydown.parse import _sanitize_payload
 from afsim_lg.laydown.parse import _merge_duplicate_names
 from afsim_lg.laydown.parse import _semantic_problem
 from afsim_lg.laydown.normalize import _normalize
+from afsim_lg.llm import chat
 
 
 REPAIR_LAYDOWN_SYSTEM = LAYDOWN_SYSTEM + """
@@ -207,6 +208,8 @@ def _repair_laydown(
     issues: list[Issue] | None = None,
     *,
     spec: RequirementSpec,
+    chat_fn=None,
+    normalize_fn=None,
 ) -> tuple[Laydown | None, str, list[dict]]:
     """按失败原因修正部署结构：先试块级补丁，不成立再整份重写。
 
@@ -216,12 +219,14 @@ def _repair_laydown(
         brief: `_failure_brief` 生成的失败说明。
         issues: 稳定错误码与路径；提供时 patch 提示词只携带相关字段。
         spec: 与首次解析相同的需求事实，供修复后的归一化复用。
+        chat_fn: 可选模型对话函数；默认使用 `afsim_lg.llm.chat`。
+        normalize_fn: 可选归一化函数；默认使用 `afsim_lg.laydown.normalize._normalize`。
 
     Returns:
         (修正后的结构或 None, 跳过原因, 补丁内容)；补丁为空表示走了整份重写。
     """
-    # 保留既有测试与脚本对 build.chat 的替换点。
-    from afsim_lg.laydown import build
+    call_chat = chat_fn or chat
+    normalize = normalize_fn or _normalize
 
     issue_list = issues or []
     failure = issue_prompt(issue_list) if issue_list else brief
@@ -239,7 +244,7 @@ def _repair_laydown(
         f"【失败原因】\n{brief}"
     )
     try:
-        patch = json.loads(build.chat(REPAIR_PATCH_SYSTEM, patch_prompt, json_mode=True))
+        patch = json.loads(call_chat(REPAIR_PATCH_SYSTEM, patch_prompt, json_mode=True))
     except (json.JSONDecodeError, ValueError):
         patch = None
     if patch is not None:
@@ -248,14 +253,14 @@ def _repair_laydown(
             _merge_duplicate_names(fixed, requirement)
             problem = _semantic_problem(fixed, requirement)
             if not problem:
-                _normalize(fixed, spec)
+                normalize(fixed, spec)
                 return fixed, "", [patch]
             patch_error = f"补丁后仍有语义问题：{problem}"
     else:
         patch_error = "补丁不是合法 JSON"
     # 补丁不成（模型没按格式给、指向不存在的平台、改完仍不合法）就退回整份重写
     try:
-        raw = build.chat(REPAIR_LAYDOWN_SYSTEM, full_prompt, json_mode=True)
+        raw = call_chat(REPAIR_LAYDOWN_SYSTEM, full_prompt, json_mode=True)
         fixed = Laydown.model_validate(_sanitize_payload(json.loads(raw)))
     except (json.JSONDecodeError, ValueError) as exc:
         return None, f"补丁失败（{patch_error}），整份重写也不合法：{str(exc)[:200]}", []
@@ -263,7 +268,7 @@ def _repair_laydown(
     problem = _semantic_problem(fixed, requirement)
     if problem:
         return None, f"补丁失败（{patch_error}），整份重写仍有语义问题：{problem}", []
-    _normalize(fixed, spec)
+    normalize(fixed, spec)
     return fixed, "", []
 
 

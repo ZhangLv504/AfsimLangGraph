@@ -19,12 +19,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from afsim_lg.application.generation import GenerationService, generate
 from afsim_lg.application.manifest import ManifestPublishError
-from afsim_lg.application.runs import reserve_run_dir
+from afsim_lg.application.requests import GenerationRequest, resolve_customer_path
+from afsim_lg.application.runs import new_run_id, reserve_run_dir
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
-from afsim_lg.laydown.build import deploy, new_run_id
 from afsim_lg.web.schemas import GenerateRequest, SaveStatus
 
 # 阶段顺序即进度单调的来源；done/error 是终态
@@ -265,10 +266,12 @@ class TaskRegistry:
         max_workers: int = 1,
         db_url: str | None = None,
         runs_dir: Path | None = None,
+        generation_service: GenerationService | None = None,
     ) -> None:
         self.max_workers = max(1, int(max_workers))
         self.db_url = configured_url(db_url)
         self.runs_dir = Path(runs_dir) if runs_dir else get_settings().runs_dir
+        self._generation_service = generation_service
         self._executor = ThreadPoolExecutor(
             max_workers=self.max_workers, thread_name_prefix="afsim-web"
         )
@@ -347,22 +350,26 @@ class TaskRegistry:
         self._persist_task(state)
 
     def _deploy(self, request: GenerateRequest, run_id: str) -> dict:
-        """按正交 mode × format 分派生成；与 CLI/GUI 保持同一调用口径。"""
+        """按正交 mode × format 分派生成；与 CLI 保持同一应用服务口径。"""
+        settings = get_settings()
         customer_path: Path | None = None
         if request.format == "blueprint" and request.customer_override:
-            candidate = Path(request.customer_override)
-            if not candidate.is_absolute():
-                candidate = get_settings().project_root / candidate
-            customer_path = candidate
-        return deploy(
-            request.requirement,
-            run_id,
+            customer_path = resolve_customer_path(
+                request.customer_override, settings.project_root
+            )
+        app_request = GenerationRequest(
+            requirement=request.requirement,
+            run_id=run_id,
             mode=request.mode,
             output_format=request.format,
             customer_path=customer_path,
+            root=settings.project_root,
             runs_dir=self.runs_dir,
             fallback_to_laydown=request.fallback_to_laydown,
         )
+        if self._generation_service is not None:
+            return self._generation_service.generate(app_request).to_report_dict()
+        return generate(app_request).to_report_dict()
 
     # -- 入库 ------------------------------------------------------------- #
     def _persist_scenario(self, state: TaskState) -> SaveOutcome:

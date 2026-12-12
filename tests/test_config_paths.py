@@ -44,11 +44,11 @@ def test_default_paths_keep_existing_layout():
 
 def test_auto_ids_share_allocator_but_explicit_id_is_preserved(tmp_path, monkeypatch, capsys):
     """CLI 和蓝图入口同秒运行不复用自动目录，显式 ID 仍按原值处理。"""
+    from afsim_lg.application import runs
     from afsim_lg.blueprint import deploy_blueprint
-    from afsim_lg.laydown import build
 
     monkeypatch.setenv("AFSIM_RUNS_DIR", str(tmp_path))
-    monkeypatch.setattr(build, "new_run_id", lambda prefix: f"{prefix}-20261212-010101")
+    monkeypatch.setattr(runs, "new_run_id", lambda prefix: f"{prefix}-20261212-010101")
 
     def invoke(*options):
         assert cli.main(["laydown", " ", *options]) == 1

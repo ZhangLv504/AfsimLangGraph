@@ -7,11 +7,11 @@ from dataclasses import asdict
 from pathlib import Path
 
 from afsim_lg.afsim.runner import check_env, run_mission
+from afsim_lg.application.generation import generate
 from afsim_lg.application.manifest import ManifestPublishError
+from afsim_lg.application.requests import GenerationRequest, resolve_customer_path
 from afsim_lg.config import get_settings
-from afsim_lg.laydown.build import deploy
 from afsim_lg.missile_probe import run_probe
-from afsim_lg.regression import CASES, run_all
 
 
 def _mission_dict(result) -> dict:
@@ -75,12 +75,7 @@ def _laydown_summary(report: dict, explain: bool = False) -> dict:
 
 def _resolve_customer_path(raw: str | None) -> Path | None:
     """把客户组件覆盖表路径解析为绝对路径。"""
-    if not raw or not raw.strip():
-        return None
-    customer = Path(raw.strip())
-    if not customer.is_absolute():
-        customer = get_settings().project_root / customer
-    return customer
+    return resolve_customer_path(raw, get_settings().project_root)
 
 
 def _run_generate(
@@ -96,15 +91,20 @@ def _run_generate(
         print("配置错误：--customer 仅在 --format blueprint 时可用", file=sys.stderr)
         return 2
     customer = _resolve_customer_path(raw_customer)
+    settings = get_settings()
     try:
-        report = deploy(
-            args.requirement,
-            args.run_id,
-            mode=mode,
-            output_format=output_format,
-            customer_path=customer,
-            fallback_to_laydown=not strict,
-        )
+        report = generate(
+            GenerationRequest(
+                requirement=args.requirement,
+                run_id=args.run_id,
+                mode=mode,
+                output_format=output_format,
+                customer_path=customer,
+                root=settings.project_root,
+                runs_dir=settings.runs_dir,
+                fallback_to_laydown=not strict,
+            )
+        ).to_report_dict()
     except ManifestPublishError as exc:
         print(f"报告发布失败：{exc}", file=sys.stderr)
         return 1
@@ -317,6 +317,8 @@ def main(argv: list[str] | None = None) -> int:
             print()
         return 0
     if args.command == "regress":
+        from afsim_lg.regression import CASES, run_all
+
         known = {case["name"] for case in CASES}
         unknown = set(args.case_names or []) - known
         if unknown:
