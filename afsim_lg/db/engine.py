@@ -234,9 +234,10 @@ def probe(url: str | None = None) -> tuple[bool, str]:
 
 
 def dispose_all() -> None:
-    """释放所有引擎缓存（测试与进程退出用）。"""
+    """释放所有引擎缓存（测试与进程退出用），限流时间戳一并清掉防残留干扰下轮重试。"""
     with _LOCK:
         for engine in _ENGINES.values():
             engine.dispose()
         _ENGINES.clear()
         _FACTORIES.clear()
+        _LAST_INIT_FAIL.clear()
