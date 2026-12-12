@@ -265,14 +265,25 @@ _BARE_SLOT_WORDS = frozenset(
     | set(_SENSOR_SLOTS)
     | set(_WEAPON_SLOTS)
 )
+# edit platform 顶层可开启的组件 kind（add/edit 后白名单，仅 depth==0 校验）
+_EDITABLE_KINDS = frozenset({"mover", "comm", "sensor", "processor", "weapon", "fuel"})
+# edit platform 顶层合法块（裸写即开启，end_<名> 配对回落）
+_TOP_BLOCKS = frozenset({"route", "aux_data", "track_manager"})
+# edit platform 顶层单行平台属性（不开启块）
+_PLATFORM_ATTRS = frozenset({"commander", "command_chain", "side"})
 
 
 def _bare_command_problems(text: str) -> list[str]:
-    """拦截 edit platform 块内（脚本区外）的裸命令。
+    """拦截 edit platform 块内（脚本区外）的裸命令，按块深度配对判定。
 
     真实故障（L3 修复轮）：模型产出光杆 `radar` 一行，槽位/方法校验全过，
-    却在 mission.exe 以 `Unknown command: radar` 浪费一整轮。edit 块顶层
-    只允许 add/edit/delete 引入组件；子块内以设备槽位词开头的裸行同理拦截。
+    却在 mission.exe 以 `Unknown command: radar` 浪费一整轮。规则：
+    - 顶层（depth==0）：`add/edit` 后白名单 kind、`route`/`aux_data`/`track_manager`
+      等合法顶层块（进入即 depth+1）、`commander`/`command_chain` 等单行属性放行；
+      其余裸行（裸设备名、`set` 等伪命令）拦截；
+    - 子块内（depth>=1）：`add/edit` 不再查 kind 白名单——`edit transmitter` /
+      `edit receiver` / `edit mode` 等合法嵌套照常递增 depth，配对 `end_*` 回落；
+      裸槽位词行（如单独一行 `radar`）仍拦截。
     脚本区（script/on_update/on_message/script_variables 等）内的自由脚本
     不在此列，仍由 PLATFORM 方法白名单与类型校验把关。
     """
@@ -302,31 +313,41 @@ def _bare_command_problems(text: str) -> list[str]:
             in_edit = False
             depth = 0
             continue
-        if tok in {"add", "edit"}:
-            second = stripped.split()[1] if len(stripped.split()) > 1 else ""
-            if second not in {"mover", "comm", "sensor", "processor", "weapon", "fuel"}:
+        parts = stripped.split()
+        second = parts[1] if len(parts) > 1 else ""
+        if tok.startswith("end_"):
+            if depth > 0:
+                depth -= 1
+            else:
                 problems.append(
-                    f"{tok} {second}（行 {lineno}，add/edit 后须跟 mover/comm/sensor/processor/weapon 之一）"
+                    f"{tok}（行 {lineno}，edit platform 内无对应开启块）"
                 )
-                continue
+            continue
         if depth == 0:
             if tok in {"add", "edit"}:
+                if second in _EDITABLE_KINDS or second in _TOP_BLOCKS:
+                    depth = 1
+                else:
+                    problems.append(
+                        f"{tok} {second}（行 {lineno}，add/edit 后须跟 mover/comm/sensor/processor/weapon 之一）"
+                    )
+            elif tok in _TOP_BLOCKS:
                 depth = 1
-            elif tok == "delete":
+            elif tok in _PLATFORM_ATTRS or tok == "delete":
                 pass
             else:
                 problems.append(
-                    f"{tok}（行 {lineno}，edit platform 顶层须用 add/edit 引入组件）"
+                    f"{tok}（行 {lineno}，edit platform 顶层须用 add/edit 引入组件或 route/aux_data 等合法顶层块）"
                 )
             continue
-        if tok.startswith("end_"):
-            depth = max(0, depth - 1)
+        if tok in {"add", "edit"}:
+            depth += 1
             continue
         if tok in _BARE_SLOT_WORDS:
             problems.append(
                 f"{tok}（行 {lineno}，疑似裸设备名命令，须写 add {tok} 或完整配置命令）"
             )
-        elif tok in {"transmitter", "receiver"}:
+        elif tok in {"transmitter", "receiver", "mode"}:
             depth += 1
     return problems[:3]
 

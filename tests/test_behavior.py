@@ -104,6 +104,37 @@ def test_fragment_valid_add_and_script_region_passes():
     assert check_fragment(fragment, make_laydown()) == ""
 
 
+def test_fragment_allows_nested_edit_and_top_level_blocks():
+    """depth>=1 的合法嵌套 edit（transmitter/mode）不误报白名单，
+    顶层 route/aux_data 块与 commander 单行属性放行，深度配对回落正确。"""
+    nested = (
+        "edit platform red_fighter\n"
+        "   edit sensor radar\n"
+        "      edit transmitter\n"
+        "         power 200 kw\n"
+        "      end_transmitter\n"
+        "      edit mode default\n"
+        "         frame_time 4 sec\n"
+        "      end_mode\n"
+        "   end_sensor\n"
+        "end_platform"
+    )
+    assert check_fragment(nested, make_laydown()) == ""
+
+    top_blocks = (
+        "edit platform red_fighter\n"
+        "   route\n"
+        "      position 30:00:00.00n 120:00:00.00e altitude 8000 m msl\n"
+        "   end_route\n"
+        "   aux_data\n"
+        '      string note = "x"\n'
+        "   end_aux_data\n"
+        "   commander red_fighter\n"
+        "end_platform"
+    )
+    assert check_fragment(top_blocks, make_laydown()) == ""
+
+
 def test_merge_puts_fragment_before_event_output():
     """行为片段要插在 event_output 之前，保持输出段在文件尾部。"""
     main = "platform red_fighter T\n   side red\nend_platform\n\nevent_output\n   file x.evt\nend_event_output\nend_time 60 sec\n"

@@ -836,6 +836,71 @@ def test_apply_payload_rejects_group_actor_on_wrong_side():
         apply_behavior_payload(laydown, payload, requirement)
 
 
+def test_clause_subject_not_borrowed_when_quote_clause_names_side():
+    """引文子句句首即蓝方（含句内红方宾语）时不跨句借上一句主语：
+    合法蓝方规则（side 与 group 两种选择器）既不被篡改也不被拒绝。"""
+    requirement = "红方战斗机巡逻。蓝方干扰机发现红方雷达后立即开启电子干扰，仿真 180 秒。"
+    quote = "蓝方干扰机发现红方雷达后立即开启电子干扰"
+
+    def _payload(actor):
+        return BehaviorSpecPayload(
+            behaviors=[
+                BehaviorRule(
+                    id="blue_jam",
+                    source_quote=quote,
+                    actor=actor,
+                    trigger=TriggerSpec(
+                        type="on_detect",
+                        target=Selector(kind="nearest_hostile", side="red"),
+                    ),
+                    actions=[
+                        ActionSpec(
+                            op="engage_target",
+                            target=Selector(kind="nearest_hostile", side="red"),
+                        )
+                    ],
+                )
+            ]
+        )
+
+    laydown = make_laydown()
+    side_payload = _payload(Selector(kind="side", side="blue"))
+    apply_behavior_payload(laydown, side_payload, requirement)
+    assert side_payload.behaviors[0].actor.side == "blue"
+
+    laydown2 = make_laydown()
+    group_payload = _payload(Selector(kind="group", platform_name="blue_fighter"))
+    apply_behavior_payload(laydown2, group_payload, requirement)
+    assert group_payload.behaviors[0].actor.platform_name == "blue_fighter"
+
+
+def test_clause_subject_skipped_when_previous_clause_has_both_sides():
+    """上一子句是红蓝并列逗号句时主语不唯一，跳过校核：不误翻 actor 阵营。"""
+    laydown = make_laydown()
+    requirement = (
+        "红方 2 架战斗机巡逻，蓝方 2 架战斗机接近；"
+        "一旦航迹丢失立即停火并脱离交战，仿真 240 秒。"
+    )
+    payload = BehaviorSpecPayload(
+        behaviors=[
+            BehaviorRule(
+                id="atomic_track_lost_1",
+                source_quote="一旦航迹丢失立即停火并脱离交战",
+                actor=Selector(kind="side", side="blue"),
+                trigger=TriggerSpec(
+                    type="on_track_lost",
+                    target=Selector(kind="nearest_hostile", side="red"),
+                ),
+                actions=[ActionSpec(op="cease_fire")],
+            )
+        ]
+    )
+
+    apply_behavior_payload(laydown, payload, requirement)
+
+    assert payload.behaviors[0].actor.side == "blue"
+
+
 def test_compile_rejects_share_track_and_wingman_without_wingman_slot():
     """share_track/wingman_cover 的 actor 不是唯一 wingman 时编译期先拦，
     不把注定过不了长僚航迹链验收的规则送进真引擎（B 用例根因）。"""

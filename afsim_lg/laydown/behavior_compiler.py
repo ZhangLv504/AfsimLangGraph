@@ -1119,14 +1119,16 @@ def _declaration_map(laydown: Laydown) -> dict[str, PlatformSpec]:
     }
 
 
-def _clause_subject_side(requirement: str, span_start: int) -> str | None:
-    """推断引文子句的原文主语阵营；子句内引文前已有阵营词（可能是宾语）则不猜。
+def _clause_subject_side(requirement: str, span: tuple[int, int]) -> str | None:
+    """推断引文子句的原文主语阵营；无法唯一确定时返回 None（跳过校核，不干预）。
 
-    只处理「子句内引文前无阵营词、主语在上一子句句首」的确定性情形：
-    取上一非空子句的首个阵营词。无上一子句或上一子句无阵营词时返回 None（跳过校核）。
+    只处理「引文子句内（含 source_quote 内部）无阵营词、主语在上一子句分段句首」
+    的确定性情形：上一子句按逗号分段后，各分段句首阵营词去重恰好只有一个时采信；
+    上一子句分段主语有多个不同阵营（如「红方…巡逻，蓝方…接近」并列句）则不猜。
     """
     from afsim_lg.domain.requirement.raw import SIDE_TERMS
 
+    span_start, span_end = span
     clauses = [(m.start(), m.end()) for m in re.finditer(r"[^。；;\n]+", requirement)]
     idx = next(
         (i for i, (s, e) in enumerate(clauses) if s <= span_start < e), None
@@ -1136,23 +1138,24 @@ def _clause_subject_side(requirement: str, span_start: int) -> str | None:
     side_by_word = dict(SIDE_TERMS)
     pattern = re.compile("|".join(re.escape(term) for term in sorted(side_by_word, key=len, reverse=True)))
     start, _end = clauses[idx]
-    if pattern.search(requirement, start, span_start):
+    if pattern.search(requirement, start, span_end):
         return None
-    for prev in range(idx - 1, -1, -1):
-        match = pattern.search(requirement, clauses[prev][0], clauses[prev][1])
+    if idx == 0:
+        return None
+    prev_start, prev_end = clauses[idx - 1]
+    segment_sides: set[str] = set()
+    for segment in re.split(r"[，,；;]", requirement[prev_start:prev_end]):
+        match = pattern.match(segment.lstrip())
         if match:
-            return side_by_word[match.group(0)]
-        if clauses[prev][0] > 0:
-            # 只回溯紧邻的上一子句，避免隔句借主语
-            return None
-    return None
+            segment_sides.add(side_by_word[match.group(0)])
+    return segment_sides.pop() if len(segment_sides) == 1 else None
 
 
-def _correct_actor_side(rule: BehaviorRule, requirement: str, span_start: int) -> None:
+def _correct_actor_side(rule: BehaviorRule, requirement: str, span: tuple[int, int]) -> None:
     """actor 为 side 选择器且与原文主语阵营不一致时确定性纠偏（只翻 side 字段）。"""
     if rule.actor.kind != "side":
         return
-    subject = _clause_subject_side(requirement, span_start)
+    subject = _clause_subject_side(requirement, span)
     if subject is not None and rule.actor.side != subject:
         rule.actor.side = subject  # type: ignore[assignment]
 
@@ -1345,10 +1348,10 @@ def _payload_problem(
             seen.add(rule.id)
             # actor 阵营确定性校核：side 选择器先按原文主语纠偏，再校验解析结果。
             # group/slot 指向他方平台时不猜测改绑，直接报错回灌重抽（或走 L3 兜底）。
-            _correct_actor_side(rule, requirement, span[0])
+            _correct_actor_side(rule, requirement, span)
             actors = _actor_names(rule.actor, laydown)
             actor_set = set(actors)
-            subject_side = _clause_subject_side(requirement, span[0])
+            subject_side = _clause_subject_side(requirement, span)
             if subject_side is not None:
                 decl_map = _declaration_map(laydown)
                 actor_sides = {
