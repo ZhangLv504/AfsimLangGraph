@@ -22,7 +22,12 @@ class OutputFormatSpec:
     supports_customer_override: bool
     # 旧调用只传 chain 时，等价落到本格式的取值
     legacy_chain: str
+    # 运行目录前缀；空串表示沿用调用方给的模式名或链路名
+    run_prefix: str = ""
 
+
+# 注册表里的三层蓝图格式键；分派与目录前缀都从这里取，不再各处写字面量
+BLUEPRINT_FORMAT = "blueprint"
 
 OUTPUT_FORMATS: dict[str, OutputFormatSpec] = {
     "single": OutputFormatSpec(
@@ -31,13 +36,15 @@ OUTPUT_FORMATS: dict[str, OutputFormatSpec] = {
         description="自包含 main.txt",
         supports_customer_override=False,
         legacy_chain="laydown",
+        run_prefix="",
     ),
     "blueprint": OutputFormatSpec(
-        key="blueprint",
+        key=BLUEPRINT_FORMAT,
         label="三层蓝图（blueprint）",
         description="globals.txt + components/*.txt + main.txt",
         supports_customer_override=True,
         legacy_chain="blueprint",
+        run_prefix=BLUEPRINT_FORMAT,
     ),
 }
 
@@ -76,10 +83,29 @@ def format_from_chain(chain: object) -> str:
     仅用于新请求与新报告的缺省推导；历史记录可能含 `asset` 等取值，
     那些由数据库读取侧独立投影，不走本函数。
     """
-    return "blueprint" if str(chain or "").strip() == "blueprint" else DEFAULT_OUTPUT_FORMAT
+    return (
+        BLUEPRINT_FORMAT
+        if str(chain or "").strip() == BLUEPRINT_FORMAT
+        else DEFAULT_OUTPUT_FORMAT
+    )
 
 
 def supports_customer_override(key: object) -> bool:
     """该格式是否接受客户组件覆盖表；未注册格式按不接受处理。"""
     spec = OUTPUT_FORMATS.get(key) if isinstance(key, str) else None
     return bool(spec and spec.supports_customer_override)
+
+
+def is_blueprint_format(key: object) -> bool:
+    """是否为注册表中的三层蓝图格式；未注册取值一律为假。"""
+    spec = OUTPUT_FORMATS.get(key) if isinstance(key, str) else None
+    return bool(spec and spec.key == BLUEPRINT_FORMAT)
+
+
+def run_prefix_for(key: object, fallback: str) -> str:
+    """运行目录前缀：注册表声明了就用声明值，否则用调用方给的兜底。
+
+    单文件格式不声明前缀，沿用调用方的模式名或链路名，与既有目录命名一致。
+    """
+    spec = OUTPUT_FORMATS.get(key) if isinstance(key, str) else None
+    return spec.run_prefix if spec and spec.run_prefix else fallback

@@ -139,13 +139,53 @@ def test_v1_report_without_version_and_format_is_projected(tmp_path) -> None:
 
     summary = build_run_summary(run_dir)
 
-    assert summary["schema_version"] is None
+    # 缺 schema_version 与 contract.manifest_schema_version 同口径，按 v1 处理
+    assert summary["schema_version"] == 1
     assert summary["format"] == "blueprint"
     assert summary["deliverable"] is None
     assert summary["attempts"] == 0
     assert summary["checks"]["total"] == 0
     assert summary["issues"] == []
     assert summary["capabilities"]["unsupported"] == 0
+
+
+def test_explicit_null_schema_version_is_treated_as_v1(tmp_path) -> None:
+    run_dir = tmp_path / "null-version"
+    _write_run(run_dir, _v2_manifest(schema_version=None))
+
+    assert build_run_summary(run_dir)["schema_version"] == 1
+
+
+@pytest.mark.parametrize("bad", [True, False, "2", 0, -1, 99, 2.0, [2]])
+def test_illegal_or_unsupported_schema_version_is_none(tmp_path, bad) -> None:
+    run_dir = tmp_path / "bad-version"
+    _write_run(run_dir, _v2_manifest(schema_version=bad))
+
+    summary = build_run_summary(run_dir)
+
+    assert summary["schema_version"] is None
+    assert summary["format"] == "single"
+
+
+def test_known_schema_versions_are_preserved(tmp_path) -> None:
+    for version in (1, 2):
+        run_dir = tmp_path / f"version-{version}"
+        _write_run(run_dir, _v2_manifest(schema_version=version))
+        assert build_run_summary(run_dir)["schema_version"] == version
+
+
+def test_shadow_requirement_spec_summary_is_not_unknown(tmp_path) -> None:
+    run_dir = tmp_path / "shadow"
+    manifest = _v2_manifest(
+        requirement_spec_summary={"units": 2, "residual": 0},
+        components=["RADAR_200KM_9000MHZ"],
+        customer={"radar": {"type": "CUSTOMER_RADAR"}},
+    )
+    _write_run(run_dir, manifest)
+
+    summary = build_run_summary(run_dir)
+
+    assert summary["unknown_fields"] == []
 
 
 def test_empty_and_missing_fields_do_not_crash(tmp_path) -> None:
@@ -188,6 +228,58 @@ def test_non_finite_numbers_are_sanitized(tmp_path) -> None:
     json.dumps(summary, ensure_ascii=False, allow_nan=False)
 
 
+@pytest.mark.parametrize("bad", ["坏报告", 3, {"a": 1}, True])
+def test_non_list_degradations_and_fallbacks_fall_back_to_empty(tmp_path, bad) -> None:
+    run_dir = tmp_path / "bad-lists"
+    _write_run(run_dir, _v2_manifest(degradations=bad, default_fallbacks=bad))
+
+    summary = build_run_summary(run_dir)
+
+    assert summary["degradations"] == []
+    assert summary["default_fallbacks"] == []
+
+
+def test_model_calls_summary_counts_failures_and_elapsed(tmp_path) -> None:
+    run_dir = tmp_path / "model-calls"
+    calls = [
+        {"ok": True, "elapsed_sec": 1.23456},
+        {"ok": False, "elapsed_sec": 2.0, "error_category": "timeout"},
+        {"ok": True},
+        {"ok": True, "elapsed_sec": "慢"},
+        {"ok": True, "elapsed_sec": float("inf")},
+        "不是字典",
+    ]
+    _write_run(
+        run_dir,
+        _v2_manifest(),
+        files={"model_calls.json": json.dumps({"calls": calls}, ensure_ascii=False)},
+    )
+
+    summary = build_run_summary(run_dir)
+
+    assert summary["model_calls"] == {
+        "count": 6,
+        "failed": 1,
+        "elapsed_sec": 3.2346,
+    }
+    json.dumps(summary, ensure_ascii=False, allow_nan=False)
+
+
+def test_model_calls_with_non_list_calls_is_empty_summary(tmp_path) -> None:
+    run_dir = tmp_path / "model-calls-bad"
+    _write_run(
+        run_dir,
+        _v2_manifest(),
+        files={"model_calls.json": json.dumps({"calls": {"not": "a list"}})},
+    )
+
+    assert build_run_summary(run_dir)["model_calls"] == {
+        "count": 0,
+        "failed": 0,
+        "elapsed_sec": 0.0,
+    }
+
+
 def test_export_is_read_only_and_writes_outside_run_dir(tmp_path) -> None:
     run_dir = tmp_path / "laydown-readonly"
     _write_run(
@@ -204,7 +296,7 @@ def test_export_is_read_only_and_writes_outside_run_dir(tmp_path) -> None:
     assert out.is_file()
     written = json.loads(out.read_text(encoding="utf-8"))
     assert written == summary
-    assert written["model_calls"] == {"count": 3}
+    assert written["model_calls"] == {"count": 3, "failed": 0, "elapsed_sec": 0.0}
     assert written["requirement"].startswith("红方")
 
 

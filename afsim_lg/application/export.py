@@ -15,11 +15,15 @@ import math
 from pathlib import Path
 from typing import Any
 
+from afsim_lg import SCHEMA_VERSION
 from afsim_lg.application.formats import format_from_chain
 
 EXPORT_VERSION = 1
 MANIFEST_FILE = "manifest.json"
 MODEL_CALLS_FILE = "model_calls.json"
+
+# 与 contract.manifest_schema_version 同口径：缺省按 v1，只接受 1 与当前版本
+_SUPPORTED_SCHEMA_VERSIONS = frozenset({1, SCHEMA_VERSION})
 
 # v2 报告字段与仍在读取的历史字段；其余键一律进 unknown_fields
 _KNOWN_MANIFEST_KEYS = frozenset(
@@ -58,6 +62,8 @@ _KNOWN_MANIFEST_KEYS = frozenset(
         "components",
         "customer",
         "purity",
+        # AFSIM_REQUIREMENT_SPEC=shadow 时由 build_manifest 的 spec_fields 写入
+        "requirement_spec_summary",
     }
 )
 
@@ -92,6 +98,26 @@ def _optional_text(manifest: dict, key: str) -> str | None:
 def _count(manifest: dict, key: str) -> int:
     value = manifest.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _schema_version(manifest: dict) -> int | None:
+    """报告版本：缺省或 None 按 v1；显式已知版本保留；非法取值归为 None。
+
+    与 `contract.manifest_schema_version` 的口径一致，但只读导出器不抛错：
+    bool、字符串、0、未知版本号都记为 None，供审阅者识别坏报告。
+    """
+    if "schema_version" not in manifest or manifest["schema_version"] is None:
+        return 1
+    value = manifest["schema_version"]
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value in _SUPPORTED_SCHEMA_VERSIONS else None
+
+
+def _list_field(manifest: dict, key: str) -> list:
+    """只接受原始列表；坏报告里的字符串或数字兜底为空列表，不透出非列表类型。"""
+    value = manifest.get(key)
+    return _json_safe(value) if isinstance(value, list) else []
 
 
 def _checks_summary(manifest: dict) -> dict:
@@ -184,7 +210,27 @@ def _model_calls(run_dir: Path) -> dict | None:
     if not isinstance(payload, dict):
         return None
     calls = payload.get("calls")
-    return {"count": len(calls) if isinstance(calls, list) else 0}
+    if not isinstance(calls, list):
+        return {"count": 0, "failed": 0, "elapsed_sec": 0.0}
+
+    failed = 0
+    elapsed = 0.0
+    for item in calls:
+        if not isinstance(item, dict):
+            continue
+        if item.get("ok") is False:
+            failed += 1
+        value = item.get("elapsed_sec", 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            value = 0
+        elif not math.isfinite(float(value)):
+            value = 0
+        elapsed += float(value)
+    return {
+        "count": len(calls),
+        "failed": failed,
+        "elapsed_sec": round(elapsed, 4),
+    }
 
 
 def _unknown_fields(manifest: dict) -> list[dict]:
@@ -215,9 +261,7 @@ def build_run_summary(run_dir: Path | str) -> dict:
     if not isinstance(manifest, dict):
         raise ExportError(f"{MANIFEST_FILE} 不是 JSON 对象：{root}")
 
-    schema_version = manifest.get("schema_version")
-    if not isinstance(schema_version, int) or isinstance(schema_version, bool):
-        schema_version = None
+    schema_version = _schema_version(manifest)
 
     declared_format = _optional_text(manifest, "format")
     output_format = declared_format or format_from_chain(manifest.get("chain"))
@@ -242,8 +286,8 @@ def build_run_summary(run_dir: Path | str) -> dict:
         "parse_error": _text(manifest, "parse_error"),
         "attempts": _count(manifest, "attempts"),
         "behavior_layer": _optional_text(manifest, "behavior_layer"),
-        "degradations": _json_safe(manifest.get("degradations") or []),
-        "default_fallbacks": _json_safe(manifest.get("default_fallbacks") or []),
+        "degradations": _list_field(manifest, "degradations"),
+        "default_fallbacks": _list_field(manifest, "default_fallbacks"),
         "checks": _checks_summary(manifest),
         "issues": _issues_summary(manifest),
         "capabilities": _capabilities_summary(manifest),

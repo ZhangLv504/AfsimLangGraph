@@ -7,6 +7,8 @@ from afsim_lg.application.artifacts import (
     publish_files,
     validate_artifact_paths,
 )
+from afsim_lg.application.generation import run_attempt
+from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 
 def test_valid_paths_are_normalized_and_written(tmp_path) -> None:
@@ -106,3 +108,36 @@ def test_existing_artifacts_are_untouched_when_validation_fails(tmp_path) -> Non
 def test_non_string_names_are_rejected(tmp_path) -> None:
     with pytest.raises(ArtifactPathError):
         validate_artifact_paths({1: "x"}, tmp_path)
+
+
+def test_run_attempt_rejects_escaping_render_output_and_writes_nothing(tmp_path) -> None:
+    """经 run_attempt 接线：render_fn 产出越界路径时整轮失败且不留半份产物。"""
+    laydown = Laydown(
+        scenario="越界产物接线",
+        duration_sec=60.0,
+        platforms=[
+            PlatformSpec(
+                name="red_fighter",
+                side="red",
+                role="fighter",
+                equipment=["radar"],
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=8000, speed_kts=300)],
+            )
+        ],
+    )
+
+    def _escaping_render(_laydown):
+        return {"main.txt": "正文\n", "../escape.txt": "越界\n"}
+
+    with pytest.raises(ArtifactPathError):
+        run_attempt(
+            laydown,
+            "红方 1 架战机巡逻",
+            tmp_path,
+            False,
+            render_fn=_escaping_render,
+            omit_behavior=True,
+        )
+
+    assert list(tmp_path.iterdir()) == []
+    assert not (tmp_path.parent / "escape.txt").exists()

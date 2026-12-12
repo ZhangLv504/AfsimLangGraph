@@ -12,6 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from afsim_lg.application.formats import format_labels
+
 SIDE_ORDER = ("red", "blue", "green", "white")
 SIDE_LABELS = {"red": "红方", "blue": "蓝方", "green": "绿方", "white": "白方"}
 
@@ -77,10 +79,7 @@ HISTORICAL_MODE_LABELS = {
     "legacy": "行为兜底（历史 legacy）",
 }
 
-FORMAT_LABELS = {
-    "single": "单文件（single）",
-    "blueprint": "三层蓝图（blueprint）",
-}
+FORMAT_LABELS = format_labels()
 
 BEHAVIOR_LAYER_LABELS = {
     "none": "无行为（none）",

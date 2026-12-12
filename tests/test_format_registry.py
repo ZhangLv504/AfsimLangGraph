@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from afsim_lg import cli
 from afsim_lg.application.formats import (
+    BLUEPRINT_FORMAT,
     DEFAULT_OUTPUT_FORMAT,
     OUTPUT_FORMAT_KEYS,
     OUTPUT_FORMATS,
@@ -23,7 +24,9 @@ from afsim_lg.application.formats import (
     format_from_chain,
     format_labels,
     format_spec,
+    is_blueprint_format,
     is_output_format,
+    run_prefix_for,
     supports_customer_override,
 )
 from afsim_lg.application.requests import (
@@ -91,6 +94,21 @@ def test_customer_override_capability_matches_registry() -> None:
         assert OUTPUT_FORMATS[key].supports_customer_override == (
             supports_customer_override(key)
         )
+
+
+def test_blueprint_dispatch_and_run_prefix_come_from_registry() -> None:
+    assert is_blueprint_format(BLUEPRINT_FORMAT) is True
+    assert is_blueprint_format("single") is False
+    assert is_blueprint_format("asset") is False
+    assert is_blueprint_format(None) is False
+    assert OUTPUT_FORMATS[BLUEPRINT_FORMAT].key == BLUEPRINT_FORMAT
+
+    # 蓝图目录前缀固定为蓝图键；单文件沿用调用方的模式名或链路名
+    assert run_prefix_for("blueprint", "laydown") == "blueprint"
+    assert run_prefix_for("blueprint", "tactic") == "blueprint"
+    assert run_prefix_for("single", "laydown") == "laydown"
+    assert run_prefix_for("single", "tactic") == "tactic"
+    assert run_prefix_for("asset", "laydown") == "laydown"
 
 
 def test_resolve_request_accepts_registry_and_rejects_unknown() -> None:

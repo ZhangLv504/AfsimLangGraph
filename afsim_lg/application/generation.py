@@ -41,6 +41,7 @@ from afsim_lg.afsim.statics import (
 )
 from afsim_lg.afsim_ir import validate_ir
 from afsim_lg.application.artifacts import publish_files
+from afsim_lg.application.formats import is_blueprint_format, run_prefix_for
 from afsim_lg.application.manifest import publish_manifest
 from afsim_lg.application.requests import (
     GenerationRequest,
@@ -825,13 +826,13 @@ class GenerationService:
         render_fn = resolved.render_fn
         check_patch = resolved.check_patch
         chain = resolved.chain
-        if resolved.output_format == "blueprint" and render_fn is None:
+        if is_blueprint_format(resolved.output_format) and render_fn is None:
             render_fn, check_patch, chain = _blueprint_adapters(
                 resolved, settings.project_root
             )
 
         runs_root = resolved.runs_dir if resolved.runs_dir is not None else settings.runs_dir
-        prefix = "blueprint" if resolved.output_format == "blueprint" else chain
+        prefix = run_prefix_for(resolved.output_format, chain)
         run_ctx = prepare_run(
             runs_root,
             run_id=resolved.run_id,

@@ -63,7 +63,8 @@ def validate_artifact_paths(files: Mapping[str, str], run_dir: Path) -> tuple[st
         parts = _segments(name)
         relative = "/".join(parts)
         target = (root / relative).resolve()
-        if target != resolved_root and resolved_root not in target.parents:
+        # 单个文件目标不可能等于运行根目录本身，只接受严格位于根目录之内
+        if resolved_root not in target.parents:
             raise ArtifactPathError(f"产物越出运行目录：{name}")
 
         if relative in seen:

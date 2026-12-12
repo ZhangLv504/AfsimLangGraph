@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from afsim_lg.application.formats import run_prefix_for, supports_customer_override
 from afsim_lg.application.generation import GenerationService, generate
 from afsim_lg.application.manifest import ManifestPublishError
 from afsim_lg.application.requests import GenerationRequest, resolve_customer_path
@@ -293,7 +294,7 @@ class TaskRegistry:
     def submit(self, request: GenerateRequest) -> TaskState:
         """登记任务并交给线程池；`run_id` 在此确定，便于前端提前展示目录名。"""
         task_id = uuid.uuid4().hex[:12]
-        prefix = "blueprint" if request.format == "blueprint" else request.mode
+        prefix = run_prefix_for(request.format, request.mode)
         try:
             run_dir = reserve_run_dir(self.runs_dir, new_run_id(prefix))
         except OSError as exc:
@@ -353,7 +354,7 @@ class TaskRegistry:
         """按正交 mode × format 分派生成；与 CLI 保持同一应用服务口径。"""
         settings = get_settings()
         customer_path: Path | None = None
-        if request.format == "blueprint" and request.customer_override:
+        if supports_customer_override(request.format) and request.customer_override:
             customer_path = resolve_customer_path(
                 request.customer_override, settings.project_root
             )
