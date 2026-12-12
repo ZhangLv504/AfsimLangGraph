@@ -18,7 +18,6 @@ from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spe
 from afsim_lg.laydown.pipeline import (
     PASSES,
     SEED_FIELDS,
-    DecisionLog,
     Pass,
     _changed_paths,
     run_pass,
@@ -358,6 +357,7 @@ class DynamicAuditReport:
     known_undeclared_writes: tuple[UndeclaredWrite, ...] = ()
     new_undeclared_writes: tuple[UndeclaredWrite, ...] = ()
     resolved_known_undeclared: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    unverified_known_undeclared: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -373,6 +373,10 @@ class DynamicAuditReport:
             "resolved_known_undeclared": [
                 {"pass_name": pass_name, "mapped_fields": list(fields)}
                 for pass_name, fields in self.resolved_known_undeclared
+            ],
+            "unverified_known_undeclared": [
+                {"pass_name": pass_name, "mapped_fields": list(fields)}
+                for pass_name, fields in self.unverified_known_undeclared
             ],
             "observed_writes": {
                 key: list(value) for key, value in self.observed_writes.items()
@@ -582,6 +586,7 @@ def export_dependency_table(
         "field_writers": {key: list(value) for key, value in writers.items()},
         "multi_writers": [item.as_dict() for item in static.multi_writers],
         "write_only_fields": list(static.write_only_fields),
+        "static_audit": static.as_dict(),
     }
 
 
@@ -627,6 +632,7 @@ def _record_attr_paths(
     pass_name: str,
     pass_: Pass,
     observed: dict[str, set[str]],
+    declared_pairs: set[tuple[str, tuple[str, ...]]],
     undeclared: list[UndeclaredWrite],
 ) -> None:
     domain_changed_prefixes = {
@@ -637,9 +643,10 @@ def _record_attr_paths(
     }
     for path in paths:
         mapped = map_changed_path_to_fields(path)
-        for field_name in mapped:
-            if field_name in pass_.writes:
-                observed[pass_name].add(field_name)
+        declared = pass_.writes.intersection(mapped)
+        if declared:
+            declared_pairs.add((pass_name, mapped))
+            observed[pass_name].update(declared)
         if not _attr_path_covered(path, pass_, domain_changed_prefixes):
             undeclared.append(
                 UndeclaredWrite(
@@ -652,13 +659,27 @@ def _record_attr_paths(
             )
 
 
-def _unique_platforms_by_name(platforms: list[dict[str, Any]]) -> dict[str, tuple[int, dict[str, Any]]]:
-    counts = Counter(item.get("name") for item in platforms)
-    return {
-        item["name"]: (idx, item)
-        for idx, item in enumerate(platforms)
-        if isinstance(item.get("name"), str) and counts[item["name"]] == 1
-    }
+def _match_platforms(
+    before_objects: Sequence[object],
+    after_objects: Sequence[object],
+    before_names: list[str],
+    after_names: list[str],
+) -> dict[int, int]:
+    """返回新下标到旧下标的映射。先认同一对象，再按剩余的唯一名称匹配重建对象。"""
+    matches: dict[int, int] = {}
+    remaining = set(range(len(before_objects)))
+    for old_keys, new_keys in (
+        (list(map(id, before_objects)), list(map(id, after_objects))),
+        (before_names, after_names),
+    ):
+        old_counts = Counter(old_keys[i] for i in remaining)
+        new_counts = Counter(key for i, key in enumerate(new_keys) if i not in matches)
+        unique = {old_keys[i]: i for i in remaining if old_counts[old_keys[i]] == 1}
+        for idx, key in enumerate(new_keys):
+            if idx not in matches and new_counts[key] == 1 and key in unique:
+                matches[idx] = unique[key]
+                remaining.remove(unique[key])
+    return matches
 
 
 def _clone_spec(spec: RequirementSpec) -> RequirementSpec:
@@ -681,68 +702,54 @@ def audit_pipeline_dynamic(
     """在样例集合上逐 Pass 运行管线，对比实测变更路径与声明 writes。"""
     triggered: set[str] = set()
     observed: dict[str, set[str]] = {name: set() for name in passes}
+    declared_pairs: set[tuple[str, tuple[str, ...]]] = set()
     undeclared: list[UndeclaredWrite] = []
+    advisories: list[str] = []
 
     for case_name, source_laydown, spec in cases:
         work = source_laydown.model_copy(deep=True)
         work_spec = _clone_spec(spec)
         for name, pass_ in passes.items():
+            # 保存强引用，避免执行期间被删除的对象释放后 id 被新对象复用。
+            before_objects = tuple(work.platforms)
             before_dump = work.model_dump()
             entry = run_pass(work, work_spec, pass_)
-            if entry.changed_paths:
-                triggered.add(name)
             after_dump = work.model_dump()
 
             before_platforms = before_dump.get("platforms", [])
             after_platforms = after_dump.get("platforms", [])
-            before_names = [item.get("name") for item in before_platforms]
-            after_names = [item.get("name") for item in after_platforms]
-            structure_changed = before_names != after_names
-
-            if not structure_changed:
-                _record_attr_paths(
-                    entry.changed_paths,
-                    case_name=case_name,
-                    pass_name=name,
-                    pass_=pass_,
-                    observed=observed,
-                    undeclared=undeclared,
-                )
-                continue
-
-            # 列表结构（增删/重排/改名）单独归为 platforms；存活已有平台的属性变更仍逐项严检
-            if "platforms" in pass_.writes:
-                observed[name].add("platforms")
-            else:
-                undeclared.append(
-                    UndeclaredWrite(
-                        case_name=case_name,
-                        pass_name=name,
-                        path="platforms",
-                        mapped_fields=("platforms",),
-                        declared_writes=tuple(sorted(pass_.writes)),
+            before_names = [item["name"] for item in before_platforms]
+            after_names = [item["name"] for item in after_platforms]
+            paths = list(entry.changed_paths)
+            if before_names != after_names or any(
+                a is not b for a, b in zip(before_objects, work.platforms)
+            ):
+                matches = _match_platforms(before_objects, work.platforms, before_names, after_names)
+                if len(matches) < min(len(before_objects), len(work.platforms)):
+                    advisories.append(
+                        f"[匹配不确定] {case_name} / {name} 部分对象无法匹配，未核对其属性变更"
                     )
-                )
-
-            non_platform_paths = [
-                path for path in entry.changed_paths if not path.startswith("platforms")
-            ]
-            before_by_name = _unique_platforms_by_name(before_platforms)
-            after_by_name = _unique_platforms_by_name(after_platforms)
-            surviving_paths: list[str] = []
-            for pname, (after_idx, after_item) in after_by_name.items():
-                if pname in before_by_name:
-                    _, before_item = before_by_name[pname]
-                    surviving_paths.extend(
-                        _changed_paths(before_item, after_item, f"platforms[{after_idx}]")
+                paths = [path for path in paths if not path.startswith("platforms[")]
+                if before_names != after_names or any(i != j for i, j in matches.items()):
+                    paths.append("platforms")
+                for after_idx, before_idx in sorted(matches.items()):
+                    prefix = f"platforms[{after_idx}]"
+                    changes = _changed_paths(
+                        before_platforms[before_idx], after_platforms[after_idx], prefix
                     )
+                    # 改名已计作列表结构变化，其他属性仍须核对。
+                    paths.extend(path for path in changes if path != f"{prefix}.name")
+
+            if entry.changed_paths or paths:
+                triggered.add(name)
 
             _record_attr_paths(
-                non_platform_paths + surviving_paths,
+                paths,
                 case_name=case_name,
                 pass_name=name,
                 pass_=pass_,
                 observed=observed,
+                declared_pairs=declared_pairs,
                 undeclared=undeclared,
             )
 
@@ -761,9 +768,11 @@ def audit_pipeline_dynamic(
         item for item in undeclared if (item.pass_name, item.mapped_fields) not in known_set
     )
     observed_pairs = {(item.pass_name, item.mapped_fields) for item in undeclared}
-    resolved_known = tuple(sorted(known_set - observed_pairs))
+    # 必须实测到完整映射组合，不能用同一 Pass 的其他路径代替。
+    absent = known_set - observed_pairs
+    resolved_known = tuple(sorted(absent & declared_pairs))
+    unverified_known = tuple(sorted(absent - declared_pairs))
 
-    advisories: list[str] = []
     if new_findings:
         pairs = sorted({(item.pass_name, item.mapped_fields) for item in new_findings})
         advisories.extend(
@@ -778,9 +787,13 @@ def audit_pipeline_dynamic(
         )
     if resolved_known:
         advisories.extend(
-            f"[已收敛] 历史漏标 Pass {pass_name}({'/'.join(fields)}) 本次未触发"
+            f"[已收敛] Pass {pass_name}({'/'.join(fields)}) 实测写入已由声明覆盖"
             for pass_name, fields in resolved_known
         )
+    advisories.extend(
+        f"[未验证] Pass {pass_name}({'/'.join(fields)}) 缺少对应写入的覆盖证据"
+        for pass_name, fields in unverified_known
+    )
     if unobserved_map:
         advisories.append(
             f"当前样例集有 {len(unobserved_map)} 个 Pass 存在未触发的声明写字段"
@@ -796,6 +809,7 @@ def audit_pipeline_dynamic(
         known_undeclared_writes=known_findings,
         new_undeclared_writes=new_findings,
         resolved_known_undeclared=resolved_known,
+        unverified_known_undeclared=unverified_known,
     )
 
 

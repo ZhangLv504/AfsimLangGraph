@@ -4,7 +4,7 @@
 
 - 主线入口：`afsim_lg.cli laydown` / `tactic`（`build` 为 tactic 别名）：正交双模式（纯态势必达 / 战术行为）× 双格式（单文件 / 三层蓝图）；行为优先受控编译，未映射行为显式近似兜底或懒回退纯态势
 - 唯一业务包：`afsim_lg/`
-- 当前基线：gold 148 条（supported 113 / unsupported 19 / approximated 11 / passed 5，2026-12-12 核对）；pytest 收集 1385 项（2026-12-13 实测），通过率需实跑，以 `架构及其文档/05-历史与归档/阶段47-架构演进路线（交接版）.md` §0.3 与 `tests/nlu/gold.json` 为准
+- 当前基线：gold 148 条（supported 113 / unsupported 19 / approximated 11 / passed 5，2026-12-12 核对）；pytest 收集 1389 项（2026-12-13 实测），通过率需实跑，以 `架构及其文档/05-历史与归档/阶段47-架构演进路线（交接版）.md` §0.3 与 `tests/nlu/gold.json` 为准
 - 运行时：`afsim2.9en/bin/mission.exe`（AFSIM 2.9.0，Windows）
 
 本文只做导航，不承载事实。事实以「权威」一档的文件和代码为准。项目文档总索引见 [架构及其文档/DOC_INDEX.md](架构及其文档/DOC_INDEX.md)，当前阶段与交接快照见 [架构及其文档/PROJECT_PROGRESS.md](架构及其文档/PROJECT_PROGRESS.md)。

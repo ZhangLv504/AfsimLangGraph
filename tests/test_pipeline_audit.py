@@ -288,6 +288,17 @@ def test_static_audit_detects_multi_write_sequence_drift() -> None:
     assert any("序列漂移" in msg for msg in deleted_2_to_1.advisories)
 
 
+def test_export_preserves_static_drift_even_when_writers_drop_below_two() -> None:
+    known = {"count": KnownMultiWrite(("a", "b"), "有序写入")}
+    for passes in ({}, {"a": _synth_pass("a", writes=("count",), after=("missing",))}):
+        report = audit_pipeline_static(passes, known_multi_writes=known)
+        exported = export_dependency_table(passes, known_multi_writes=known)
+        assert exported["multi_writers"] == []
+        assert exported["static_audit"] == report.as_dict()
+        assert exported["static_audit"]["unclassified_multi_writers"][0]["status"] == "drifted"
+        assert exported["static_audit"]["ok"] == (not passes)
+
+
 def test_write_only_fields_uses_subsequent_readers_only() -> None:
     """P3-1：只写字段必须按严格后续读取关系判定，不能被更早读混淆。"""
     passes_without_late_reader = {
@@ -390,6 +401,41 @@ def test_dynamic_audit_distinguishes_platforms_structure_vs_existing_attrs() -> 
     assert both_report.observed_writes["p_both"] == ("platforms",)
 
 
+def test_structure_changes_track_renamed_and_duplicate_objects_by_identity() -> None:
+    def rename(target, _spec):
+        target.platforms[0].name = "renamed"
+        target.platforms[0].count += 1
+        target.platforms.reverse()
+
+    def duplicate(target, _spec):
+        target.platforms.insert(0, target.platforms[0].model_copy(deep=True))
+        target.platforms[1].count += 1
+
+    def rebuild(target, _spec):
+        target.platforms = [p.model_copy(deep=True) for p in reversed(target.platforms)]
+        target.platforms[1].count += 1
+
+    for edit in (rename, duplicate, rebuild):
+        report = audit_pipeline_dynamic(
+            [("case", _air_patrol_laydown(), _spec(""))],
+            passes={"edit": _synth_pass("edit", "STRUCT", writes=("platforms",), run=edit)},
+        )
+        assert report.observed_writes["edit"] == ("platforms",)
+        assert [item.path for item in report.undeclared_writes] == ["platforms[1].count"]
+
+
+def test_ambiguous_replacement_is_reported_without_guessing_an_attribute_diff() -> None:
+    def replace(target, _spec):
+        target.platforms[0] = target.platforms[0].model_copy(update={"name": "replacement"})
+
+    report = audit_pipeline_dynamic(
+        [("case", _air_patrol_laydown(), _spec(""))],
+        passes={"edit": _synth_pass("edit", "STRUCT", writes=("platforms",), run=replace)},
+    )
+    assert report.undeclared_writes == ()
+    assert any("无法匹配" in msg and "case" in msg and "edit" in msg for msg in report.advisories)
+
+
 def test_audit_and_checks_isolate_requirement_spec_deepcopy() -> None:
     """P2-3：audit_pipeline_dynamic / check_determinism / check_idempotency 均不得污染 spec。"""
     laydown = _air_patrol_laydown()
@@ -432,7 +478,7 @@ def test_dynamic_advisories_allow_debt_reduction_and_separate_new_findings() -> 
     def _mut_speed(laydown: Laydown, _spec) -> None:
         laydown.platforms[0].route[0].speed_kts = 500.0
 
-    # 1. 历史漏标减少（只出现 p_heading，p_legacy_gone 未触发）：无新增项，已收敛被记录
+    # 未运行的 Pass 没有修复证据。
     reduced = audit_pipeline_dynamic(
         [("reduced", _air_patrol_laydown(), spec)],
         passes={"p_heading": _synth_pass("p_heading", "IDENTITY", writes=("role",), run=_mut_heading)},
@@ -440,8 +486,9 @@ def test_dynamic_advisories_allow_debt_reduction_and_separate_new_findings() -> 
     )
     assert reduced.new_undeclared_writes == ()
     assert len(reduced.known_undeclared_writes) == 1
-    assert reduced.resolved_known_undeclared == (("p_legacy_gone", ("relative",)),)
-    assert any("[已收敛]" in msg for msg in reduced.advisories)
+    assert reduced.resolved_known_undeclared == ()
+    assert reduced.unverified_known_undeclared == (("p_legacy_gone", ("relative",)),)
+    assert any("[未验证]" in msg for msg in reduced.advisories)
 
     # 2. 出现不在 known 基线中的新增未声明写：new_undeclared_writes 准确捕获
     with_new = audit_pipeline_dynamic(
@@ -457,6 +504,28 @@ def test_dynamic_advisories_allow_debt_reduction_and_separate_new_findings() -> 
     }
     assert any("[新增提示]" in msg for msg in with_new.advisories)
     assert any("[历史漏标提示]" in msg for msg in with_new.advisories)
+
+
+def test_resolution_requires_observation_of_the_same_declared_mapping() -> None:
+    known = {("edit", ("count",)), ("edit", ("route",)), ("edit", ("speed", "route"))}
+    cases = [("case", _air_patrol_laydown(), _spec(""))]
+
+    def change(target, _spec):
+        target.platforms[0].count += 1
+        target.platforms[0].route[0].speed_kts = 100.0
+
+    passes = {"edit": _synth_pass("edit", writes=("count", "route"), run=change)}
+    for inputs, rules in (([], passes), (cases, {}), (cases, {"edit": _synth_pass("edit")})):
+        report = audit_pipeline_dynamic(inputs, passes=rules, known_undeclared=known)
+        assert report.resolved_known_undeclared == ()
+        assert set(report.unverified_known_undeclared) == known
+
+    report = audit_pipeline_dynamic(cases, passes=passes, known_undeclared=known)
+    assert report.resolved_known_undeclared == (("edit", ("count",)), ("edit", ("speed", "route")))
+    assert report.unverified_known_undeclared == (("edit", ("route",)),)
+    assert report.as_dict()["unverified_known_undeclared"] == [
+        {"pass_name": "edit", "mapped_fields": ["route"]}
+    ]
 
 
 def test_dynamic_audit_on_golden_cases_allows_reduction_and_blocks_new_undeclared() -> None:
