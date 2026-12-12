@@ -22,10 +22,11 @@
 - [x] L2/L3 真模型 + 真引擎补测：6 条非 12 固定宏战术需求（`on_track_lost`+停火、`on_message_received` 联动、`maneuver_evade`、`maneuver_orbit`、L3 自由脚本、严格模式各 1 条）已实测并记录汇总表现；原子 jam_on 误套 SEAD 因果验收、同触发矛盾开关动作两处确定性缺陷已修复并补单测
 - [x] B/S 工作台走查（`python -m afsim_lg.web.server --port 8000`）：发现启动期数据库初始化失败被永久锁死为 503（任务已入库但方案详情/CZML 永远不可用、兵力树为空），已修复为限流自愈并浏览器实测通过（历史方案加载、新建生成自动打开、兵力树与三维态势正常）；`git push` 由用户确认后执行
 - [x] 未跟踪文档归位入库（`979a79da`）：3 份测试想定实测报告已归入 `05-历史与归档/实测报告/` 并补现行口径对照注记；`经典装备.md` 已归入 `03-需求与能力边界/` 并补与机型目录的口径说明；`架构流程图.svg` 订正旧措辞后入库 `01-架构与设计/架构重塑/`；`models/`（分发受限）与 `.archify/` 工具产物不入库、已 gitignore，`code-workspace` 已入库
-- [ ] 后续能力（按阶段 47 交接版顺序，由用户选定）：Stage-2 行为抽取收敛、EMCON/目标已毁等豁免口径、定向攻击接近几何、R9 多营/新想定族
+- [ ] 后续能力（按阶段 47 交接版顺序，由用户选定）：定向攻击接近几何、R9 多营/新想定族（EMCON/目标已毁豁免口径已由 ENG-02 完成，见最近变更）
 
 ## 最近变更
 
+- 2026-12-12　ENG-02 零发射豁免补齐（`feat(acceptance)`）：行为验收新增两类确定性零发射豁免，与 ENG-01 同风格（`passed` + warning + 稳定 code，绝不静默跳过）——①目标已被友方他机提前击毁（`WEAPON_HIT` KILLED/DESTROYED 或 `kills` 证据、击毁者同边可确认、存活期内无进射程采样，`engagement_target_destroyed`）；②EMCON 静默期从未开机且有挂载/关机证据、0 次主动探测（`engagement_emcon_silent`）。四条交战/行为检查共用统一入口，存活期进圈未打、开机后进圈未打、无证据情形仍判 `failed`，不改变任何能力 `support_level`。新增 12 条单测（正反向）；lint-imports 5/5 KEPT；全量 pytest 1205 passed。详见 `05-历史与归档/历史/阶段47-ENG-02零发射豁免补齐.md`。未执行 `git push`。
 - 2026-12-12　Stage-2 收敛审查修复（`fix(tactic)`）：① `_clause_subject_side` 改传完整 span——引文子句至引用末尾已含阵营词时禁止跨句借主语，上一子句分段主语不唯一（红蓝并列）时跳过校核，避免误改误拒合法他方规则；② `_bare_command_problems` 改深度感知：组件 kind 白名单只查顶层，子块内 `edit transmitter/receiver/mode` 等合法嵌套正确递增/配对回落，顶层 `route`/`aux_data`/`track_manager` 块与 `commander`/`command_chain` 单行属性放行，裸设备名与 `set` 等伪命令仍拦截。新增 4 条单测；未跟踪文档待办已勾选完成（`979a79da` 归位结果），快照过时描述已移除。
 - 2026-12-12　Stage-2 行为抽取收敛（`fix(tactic)`）：① actor 阵营与子句主语确定性校核——side 选择器按上一子句主语纠偏、group/slot 指向他方直接报错回灌，`on_track_lost` 停火不再把红方动作记到蓝方（复测转 L3 首轮交付，attempts 2→1）；② `wingman_cover`/`share_track` actor 必须在长僚槽位内（宏强制唯一 wingman、原子 share_track 拒无槽位站台），跨平台消息联动不再被误吞进僚机链（复测 attempts 3→1、不再以 wingman 检查失败收场，L3 层仍受 LLM 槽位幻觉波动）；③ L3/`repair_behavior` 片段裸命令预检（edit 顶层裸设备名、`add` 后非组件 kind 在落盘前拦截，脚本区豁免），非法修复片段不再白跑引擎（E1 复测 attempts 1、修复轮预检跳过后回退交付）。新增 7 条确定性单测；lint-imports 5/5 KEPT，行为相关套件 542 passed。未改动支持等级声明。
 - 2026-12-12　冗余清理：删除与现行主文档重复的《项目生成模式详解》（StudyDoc）与仅含外链图片的《各种核心流程图》两篇；《架构轻量化与模型适配方案》删减为结论+现状对照+指针（原提案正文可从 git 历史取回）；《当前能力边界》删除 §6–§10 历史测量日志改为归档指针；B/S 规划 Phase 1/2 交付清单压缩为状态行；技术方案选型删除 LangGraph 历史论证小节。`05-历史与归档/` 未动。

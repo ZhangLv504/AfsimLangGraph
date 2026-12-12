@@ -448,7 +448,235 @@ def _engage_range_verdict(
     return "out_of_range", worst_min, max_range
 
 
-def _engage_target_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+def _instance_side(laydown, evt: EvtSummary | None, name: str) -> str:
+    """实例阵营：先取 evt 的 PLATFORM_ADDED 记录，缺失时回落部署声明。"""
+    side = _side_of(evt, name) if evt is not None else ""
+    if side:
+        return side
+    platform = _platform_of_instance(laydown, name)
+    if platform is None:
+        return ""
+    return str(_behavior_field(platform, "side", "") or "").lower()
+
+
+def _kill_evidence(evt: EvtSummary) -> dict[str, tuple[float, str]]:
+    """受害者到 (击毁时刻, 击毁者) 的证据表，只认 evt.py 的真实杀伤口径。
+
+    `hits` 里 Result 为 KILLED/DESTROYED 的记录带攻击者，与 `kills` 合并；
+    同一受害者优先取带击毁者的最早记录（PLATFORM_BROKEN 的 killer 为空）。
+    evt 不解析 PLATFORM_KILLED 文本事件，不在此另造口径。
+    """
+    candidates: dict[str, list[tuple[float, str]]] = {}
+    for hit in getattr(evt, "hits", []) or []:
+        if str(hit.get("result") or "").upper() in {"KILLED", "DESTROYED"} and hit.get("target"):
+            candidates.setdefault(str(hit["target"]), []).append(
+                (float(hit.get("time", 0.0) or 0.0), str(hit.get("actor") or ""))
+            )
+    for kill in getattr(evt, "kills", []) or []:
+        if kill.get("victim"):
+            candidates.setdefault(str(kill["victim"]), []).append(
+                (float(kill.get("time", 0.0) or 0.0), str(kill.get("killer") or ""))
+            )
+    evidence: dict[str, tuple[float, str]] = {}
+    for victim, rows in candidates.items():
+        named = [row for row in rows if row[1]]
+        evidence[victim] = min(named or rows)
+    return evidence
+
+
+def _target_destroyed_exemption(
+    laydown, evt: EvtSummary | None, actors: set[str], targets: set[str]
+) -> str | None:
+    """目标是否已被友方其他平台提前击毁；满足时返回证据片段，否则 None。
+
+    确定性口径（ENG-02）：每个目标都有 hits(KILLED/DESTROYED) 或 kills
+    证据；击毁者阵营可确认（evt 记录或部署声明）且与 actor 同边、不是
+    规则 actor 本身；且目标存活期内没有本方进过有效射程的探测采样。
+    进过圈却拒打时返回 None，仍由射程判据按“已进入射程但未发射”失败。
+    """
+    if evt is None or not actors or not targets:
+        return None
+    kills = _kill_evidence(evt)
+    actor_sides = {
+        side
+        for side in (_instance_side(laydown, evt, actor) for actor in sorted(actors))
+        if side
+    }
+    if not actor_sides:
+        # 无法证明击毁者与本方同边时不放行，避免把未知杀伤当成友方战果
+        return None
+    fragments: list[str] = []
+    for victim in sorted(targets):
+        evidence = kills.get(victim)
+        if evidence is None:
+            return None
+        kill_time, killer = evidence
+        if not killer or killer in actors:
+            return None
+        if _instance_side(laydown, evt, killer) not in actor_sides:
+            return None
+        fragments.append(f"{victim} 于 {kill_time:g}s 被 {killer} 击毁")
+    for actor in sorted(actors):
+        platform = _platform_of_instance(laydown, actor)
+        if platform is None:
+            continue
+        fire_range = _fire_range_km(platform)
+        for row in evt.detect_attempts:
+            target = row.get("target")
+            if (
+                row.get("actor") == actor
+                and target in targets
+                and row.get("range_km") is not None
+                and row["range_km"] <= fire_range
+                and float(row.get("time", 0.0) or 0.0) < kills[target][0]
+            ):
+                return None
+    return "；".join(fragments)
+
+
+def _emcon_silent_exemption(
+    laydown,
+    evt: EvtSummary | None,
+    files_text: str,
+    actors: set[str],
+    sensors: set[str],
+) -> str | None:
+    """EMCON 静默期是否足以解释零探测、零发射；满足时返回证据片段，否则 None。
+
+    只认覆盖同一 actor 的 `emcon_ingress` 规则：传感器须有挂载证据
+    （初始状态声明或开关机事件）、须有静默证据（初始 off 或关机事件，
+    且关机不晚于触发时刻）、仿真内从未开机且无该传感器主动探测。
+    已开机后零发射不豁免：静默期已经结束，进射程未打仍判失败。
+    ESM 等被动传感器尝试不算主动探测（与 `_emcon_check` 同口径）。
+    """
+    if evt is None or not actors:
+        return None
+    behaviors = _behavior_field(laydown, "behaviors", []) or []
+    emcon_rules = [
+        rule
+        for rule in behaviors
+        if _behavior_field(rule, "macro_key") == "emcon_ingress"
+    ]
+    if not emcon_rules:
+        return None
+    desired = {sensor for sensor in sensors if sensor} or {"radar"}
+    fragments: list[str] = []
+    for actor in sorted(actors):
+        fragment: str | None = None
+        for emcon_rule in sorted(emcon_rules, key=_rule_label):
+            rule_actors, dynamic = _selector_names(
+                laydown, _behavior_field(emcon_rule, "actor")
+            )
+            if dynamic or actor not in rule_actors:
+                continue
+            actions = _behavior_field(emcon_rule, "actions", []) or []
+            emcon_sensors = {
+                str(_behavior_field(action, "sensor"))
+                for action in actions
+                if _behavior_field(action, "op") in {"sensor_on", "sensor_off"}
+                and _behavior_field(action, "sensor")
+            } or {"radar"}
+            matched = desired & emcon_sensors
+            if not matched:
+                continue
+            sensor = sorted(matched)[0]
+            initial = _sensor_initial_state(files_text or "", {actor}, sensor)
+            events = [
+                row
+                for row in evt.sensor_events
+                if row.get("actor") == actor and row.get("sensor") == sensor
+            ]
+            off_events = [row for row in events if row.get("state") == "off"]
+            on_events = [row for row in events if row.get("state") == "on"]
+            if on_events:
+                continue
+            if initial is None and not events:
+                continue  # 无挂载与状态证据，不能把未挂载猜成静默
+            trigger_time = _behavior_trigger_time(laydown, emcon_rule, evt, rule_actors)
+            if initial is not True:
+                if not off_events:
+                    continue  # 未证明关机（初始 on 且无 TURNED_OFF）
+                if trigger_time is not None and min(
+                    float(row["time"]) for row in off_events
+                ) > trigger_time:
+                    continue  # 关机晚于触发，不能解释触发前的静默
+            attempts = [
+                row
+                for row in evt.detect_attempts
+                if row.get("actor") == actor
+                and (not row.get("sensor") or row.get("sensor") == sensor)
+            ]
+            if attempts:
+                continue
+            has_on_action = any(
+                _behavior_field(action, "op") == "sensor_on" for action in actions
+            )
+            if initial is True:
+                state_text = f"{sensor} 初始 off"
+            else:
+                first_off = min(float(row["time"]) for row in off_events)
+                state_text = f"{sensor} 于 {first_off:g}s 关机"
+            if has_on_action and trigger_time is not None:
+                fragment = (
+                    f"{actor} {state_text}，触发 {trigger_time:g}s 后仍未开机，"
+                    "0 次主动探测"
+                )
+            elif has_on_action:
+                fragment = f"{actor} {state_text}，仿真结束仍未开机，0 次主动探测"
+            else:
+                fragment = f"{actor} {state_text}，持续静默未开机，0 次主动探测"
+            break
+        if fragment is None:
+            return None
+        fragments.append(fragment)
+    return "；".join(fragments)
+
+
+def _engage_sensors(actions) -> set[str]:
+    """交战动作声明的传感器集合；未声明时按雷达口径（与开关机默认一致）。"""
+    sensors = {
+        str(sensor)
+        for action in actions or []
+        if (sensor := _behavior_field(action, "sensor"))
+    }
+    return sensors or {"radar"}
+
+
+def _zero_fire_exemption(
+    laydown,
+    evt: EvtSummary | None,
+    files_text: str,
+    actors: set[str],
+    targets: set[str],
+    sensors: set[str],
+) -> tuple[str, str] | None:
+    """零发射的确定性豁免入口：目标已毁优先，其次 EMCON 静默，都不满足返回 None。
+
+    两类豁免都只在零发射且证据完整时生效，不满足时调用方继续走原射程
+    判据（进圈未打失败、无采样证据不足），绝不静默放行。
+    """
+    destroyed = _target_destroyed_exemption(laydown, evt, actors, targets)
+    if destroyed:
+        return "engagement_target_destroyed", destroyed
+    emcon = _emcon_silent_exemption(laydown, evt, files_text, actors, sensors)
+    if emcon:
+        return "engagement_emcon_silent", emcon
+    return None
+
+
+def _zero_fire_exemption_check(name: str, label: str, exemption: tuple[str, str]) -> dict:
+    """把零发射豁免证据写成 passed + warning 检查项（与 ENG-01 同风格）。"""
+    code, evidence = exemption
+    if code == "engagement_target_destroyed":
+        detail = f"{label}：目标已提前被击毁（{evidence}，本方未发射）"
+    else:
+        detail = f"{label}：EMCON 静默期零发射（{evidence}）"
+    return _check(name, True, detail, severity="warning", code=code)
+
+
+def _engage_target_check(
+    laydown, rule, evt: EvtSummary | None, files_text: str = ""
+) -> dict | None:
     actions = [
         action
         for action in (_behavior_field(rule, "actions", []) or [])
@@ -474,6 +702,14 @@ def _engage_target_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     allowed = set().union(*expected) if expected else set()
     actor_fires = [row for row in evt.fires if row.get("actor") in actors]
     if not actor_fires:
+        if not allowed:
+            return _check("行为目标", False, f"{label}：证据不足，目标选择器未解析出实例")
+        exemption = _zero_fire_exemption(
+            laydown, evt, files_text, actors, allowed, _engage_sensors(actions)
+        )
+        if exemption and exemption[0] == "engagement_target_destroyed":
+            # 全部目标已被友方他机击毁时，他机那一发不是本规则越界发射
+            return _zero_fire_exemption_check("行为目标", label, exemption)
         wrong_actors = [row for row in evt.fires if row.get("target", "") in allowed]
         if wrong_actors:
             pairs = sorted(
@@ -484,8 +720,8 @@ def _engage_target_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
                 False,
                 f"{label}：存在越界发射（actor 不匹配）：" + "、".join(pairs),
             )
-        if not allowed:
-            return _check("行为目标", False, f"{label}：证据不足，目标选择器未解析出实例")
+        if exemption:
+            return _zero_fire_exemption_check("行为目标", label, exemption)
         # 零发射先分清“生成有 bug”与“物理进不了射程”：只有真实探测采样
         # 全程都在有效射程外，才允许判通过并挂 warning；有采样进过圈就仍判失败
         verdict, min_km, range_km = _engage_range_verdict(
@@ -534,13 +770,15 @@ def _engage_target_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     return _check("行为目标", ok, detail)
 
 
-def _counterattack_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+def _counterattack_check(
+    laydown, rule, evt: EvtSummary | None, files_text: str = ""
+) -> dict | None:
     macro = _behavior_field(rule, "macro_key")
     trigger = _behavior_field(rule, "trigger")
     initial = set(_behavior_field(rule, "initial_state", []) or [])
+    actions = _behavior_field(rule, "actions", []) or []
     has_engage = any(
-        _behavior_field(action, "op") == "engage_target"
-        for action in (_behavior_field(rule, "actions", []) or [])
+        _behavior_field(action, "op") == "engage_target" for action in actions
     )
     if macro in {"detect_jam_fire", "per_unit_salvo"}:
         return None
@@ -556,19 +794,37 @@ def _counterattack_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
         return _check("行为时序", False, f"{label}：证据不足，无法解析本方或缺少 evt")
     detections = [row for row in evt.detections if row.get("actor") in actors]
     fires = [row for row in evt.fires if row.get("actor") in actors]
-    if not detections:
-        return _check("行为时序", False, f"{label}：证据不足，本方没有首次探测记录")
-    if not fires:
+
+    def _resolved_targets() -> set[str]:
         # 触发器的 target 可能为空，真正的目标写在 engage_target 动作上
         target_selector = _behavior_field(trigger, "target")
         if target_selector is None:
-            for action in _behavior_field(rule, "actions", []) or []:
+            for action in actions:
                 if _behavior_field(action, "op") == "engage_target":
                     target_selector = _behavior_field(action, "target")
                     break
-        targets, dynamic = _selector_names(laydown, target_selector)
+        resolved, dynamic = _selector_names(laydown, target_selector)
         if dynamic:
-            targets = _dynamic_targets(evt, actors)
+            resolved = _dynamic_targets(evt, actors)
+        return resolved
+
+    if not detections:
+        # 静默关机无探测、或目标已被友方他机提前击毁时，零发射可豁免；
+        # 已有发射却无探测不是零发射场景，仍按证据不足失败（与 ENG-01 同原则）
+        if not fires:
+            exemption = _zero_fire_exemption(
+                laydown, evt, files_text, actors, _resolved_targets(), _engage_sensors(actions)
+            )
+            if exemption:
+                return _zero_fire_exemption_check("行为时序", label, exemption)
+        return _check("行为时序", False, f"{label}：证据不足，本方没有首次探测记录")
+    if not fires:
+        targets = _resolved_targets()
+        exemption = _zero_fire_exemption(
+            laydown, evt, files_text, actors, targets, _engage_sensors(actions)
+        )
+        if exemption:
+            return _zero_fire_exemption_check("行为时序", label, exemption)
         verdict, min_km, range_km = _engage_range_verdict(
             laydown, evt, actors, targets
         )
@@ -1650,7 +1906,9 @@ def _message_report_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     return _check("行为通联", ok, detail)
 
 
-def _detect_jam_fire_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+def _detect_jam_fire_check(
+    laydown, rule, evt: EvtSummary | None, files_text: str = ""
+) -> dict | None:
     """验收 detect_jam_fire：本方必须按探测→干扰→发射顺序执行。"""
     if _behavior_field(rule, "macro_key") != "detect_jam_fire":
         return None
@@ -1658,19 +1916,41 @@ def _detect_jam_fire_check(laydown, rule, evt: EvtSummary | None) -> dict | None
     actors, dynamic_actor = _selector_names(laydown, _behavior_field(rule, "actor"))
     if evt is None or dynamic_actor or not actors:
         return _check("行为时序", False, f"{label}：证据不足，无法解析本方或缺少 evt")
+    actions = _behavior_field(rule, "actions", []) or []
     detections = [row for row in evt.detections if row.get("actor") in actors]
     jammings = [row for row in evt.jammings if row.get("jammer") in actors]
     fires = [row for row in evt.fires if row.get("actor") in actors]
+
+    def _resolved_targets() -> set[str]:
+        trigger = _behavior_field(rule, "trigger")
+        target_selector = _behavior_field(trigger, "target")
+        if target_selector is None:
+            for action in actions:
+                if _behavior_field(action, "op") == "engage_target":
+                    target_selector = _behavior_field(action, "target")
+                    break
+        resolved, dynamic = _selector_names(laydown, target_selector)
+        if dynamic:
+            resolved = _dynamic_targets(evt, actors)
+        return resolved
+
     if not detections:
+        if not fires:
+            exemption = _zero_fire_exemption(
+                laydown, evt, files_text, actors, _resolved_targets(), _engage_sensors(actions)
+            )
+            if exemption:
+                return _zero_fire_exemption_check("行为时序", label, exemption)
         return _check("行为时序", False, f"{label}：证据不足，本方没有首次探测记录")
     if not jammings:
         return _check("行为时序", False, f"{label}：证据不足，本方没有干扰记录")
     if not fires:
-        trigger = _behavior_field(rule, "trigger")
-        target_sel = _behavior_field(trigger, "target")
-        targets, dynamic = _selector_names(laydown, target_sel)
-        if dynamic:
-            targets = _dynamic_targets(evt, actors)
+        targets = _resolved_targets()
+        exemption = _zero_fire_exemption(
+            laydown, evt, files_text, actors, targets, _engage_sensors(actions)
+        )
+        if exemption:
+            return _zero_fire_exemption_check("行为时序", label, exemption)
         verdict, min_km, range_km = _engage_range_verdict(laydown, evt, actors, targets)
         if verdict == "out_of_range":
             return _check(
@@ -1698,7 +1978,9 @@ def _detect_jam_fire_check(laydown, rule, evt: EvtSummary | None) -> dict | None
     return _check("行为时序", ok, detail)
 
 
-def _per_unit_salvo_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
+def _per_unit_salvo_check(
+    laydown, rule, evt: EvtSummary | None, files_text: str = ""
+) -> dict | None:
     """验收 per_unit_salvo：每架实例探测后各发射指定枚数，不得超发或漏发。"""
     if _behavior_field(rule, "macro_key") != "per_unit_salvo":
         return None
@@ -1714,14 +1996,32 @@ def _per_unit_salvo_check(laydown, rule, evt: EvtSummary | None) -> dict | None:
     expected_count = int(_behavior_field(engage_action, "count") or 1)
     detections = [row for row in evt.detections if row.get("actor") in actors]
     fires = [row for row in evt.fires if row.get("actor") in actors]
+
+    def _resolved_targets() -> set[str]:
+        trigger = _behavior_field(rule, "trigger")
+        target_selector = _behavior_field(trigger, "target")
+        if target_selector is None:
+            target_selector = _behavior_field(engage_action, "target")
+        resolved, dynamic = _selector_names(laydown, target_selector)
+        if dynamic:
+            resolved = _dynamic_targets(evt, actors)
+        return resolved
+
     if not detections:
+        if not fires:
+            exemption = _zero_fire_exemption(
+                laydown, evt, files_text, actors, _resolved_targets(), _engage_sensors(actions)
+            )
+            if exemption:
+                return _zero_fire_exemption_check("行为齐射", label, exemption)
         return _check("行为齐射", False, f"{label}：证据不足，本方没有探测记录")
     if not fires:
-        trigger = _behavior_field(rule, "trigger")
-        target_sel = _behavior_field(trigger, "target")
-        targets, dynamic = _selector_names(laydown, target_sel)
-        if dynamic:
-            targets = _dynamic_targets(evt, actors)
+        targets = _resolved_targets()
+        exemption = _zero_fire_exemption(
+            laydown, evt, files_text, actors, targets, _engage_sensors(actions)
+        )
+        if exemption:
+            return _zero_fire_exemption_check("行为齐射", label, exemption)
         verdict, min_km, range_km = _engage_range_verdict(laydown, evt, actors, targets)
         if verdict == "out_of_range":
             return _check(
@@ -1988,10 +2288,10 @@ def evaluate_behaviors(
     checks: list[dict] = []
     for rule in _behavior_field(laydown, "behaviors", []) or []:
         for check in (
-            _engage_target_check(laydown, rule, evt),
-            _counterattack_check(laydown, rule, evt),
-            _detect_jam_fire_check(laydown, rule, evt),
-            _per_unit_salvo_check(laydown, rule, evt),
+            _engage_target_check(laydown, rule, evt, files_text),
+            _counterattack_check(laydown, rule, evt, files_text),
+            _detect_jam_fire_check(laydown, rule, evt, files_text),
+            _per_unit_salvo_check(laydown, rule, evt, files_text),
             _emcon_check(laydown, rule, evt, files_text),
             _low_altitude_check(laydown, rule, files_text),
             _dynamic_sead_check(laydown, rule, evt),
