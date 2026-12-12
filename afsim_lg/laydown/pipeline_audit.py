@@ -6,20 +6,21 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 from afsim_lg.domain.requirement import RequirementSpec, extract_requirement_spec
 from afsim_lg.laydown.pipeline import (
     PASSES,
     SEED_FIELDS,
-    DecisionEntry,
     DecisionLog,
     Pass,
+    _changed_paths,
     run_pass,
     run_pipeline,
     validate_pipeline,
@@ -30,6 +31,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 _PLATFORM_PATH_RE = re.compile(r"^(platforms\[(\d+)\])(?:\.(.+))?$")
 _ATTR_PREFIX_RE = re.compile(r"^([^.\[]+)")
 _ROUTE_SPEED_RE = re.compile(r"^route\[\d+\]\.speed_kts$")
+
+MultiWriteStatus = Literal["matched", "unregistered", "drifted"]
 
 PASS_NOTES: dict[str, str] = {
     "apply_models": "唯一前导 IDENTITY Pass：按机型/资产确定角色、域、必备装备与默认航路。",
@@ -94,21 +97,122 @@ PASS_TEST_REFS: dict[str, tuple[str, ...]] = {
     "apply_iads_chain": ("tests/test_laydown.py", "tests/test_iads.py", "tests/test_iads_nonucav.py"),
 }
 
-KNOWN_MULTI_WRITES: dict[str, str] = {
-    "role": "机型先定角色，未命中机型再由角色词兜底，IADS 末段按需补建新节点角色。",
-    "model": "前导按资产/机型定型，IADS 末段仅对新建节点填补型号。",
-    "domain": "机型与角色两级依次校正平台所属域（仅在前导阶段变化）。",
-    "equipment": "机型/角色先给基线装备，再按裁剪、混编解析、火力补全与否定剔除逐级收敛，末段 IADS 为新增节点补配。",
-    "route": "位置、轨道、绝对坐标、编队避让、交战几何、海陆修正、航向/转弯/巡逻/绕飞与变速按序接力构造整条航路。",
-    "platforms": "依次由编制拆分、波次拆分与末段 IADS 缺项补建增删平台列表。",
-    "count": "编制拆分、需求数量校准与波次拆分依次落定每条平台实例数。",
-    "relative": "绝对坐标优先清除多余相对位置，随后需求几何与序数相对依次精化锚点偏移。",
-    "heading": "先清除冲突朝向，再由交战几何、显式方向与相对方位归一定向。",
-    "weapon": "先落显式武器射程/备弹，再由间接火力映射补射程，末段 IADS 设置防空武器参数。",
-    "speed": "先落全段巡航速度，再由变速事件拆出各航路点 speed_kts。",
-    "groups": "v2 实体投影先派生编组，IADS 末段追加防空联动编组。",
-    "networks": "v2 实体投影先派生通信/指挥网，IADS 末段追加防空雷达-发射链。",
+
+@dataclass(frozen=True)
+class KnownMultiWrite:
+    """已登记的多写字段契约：显式锁定预期写入者有序序列与分层理由。"""
+
+    writers: tuple[str, ...]
+    rationale: str
+
+
+KNOWN_MULTI_WRITES: dict[str, KnownMultiWrite] = {
+    "count": KnownMultiWrite(
+        writers=("apply_organization", "apply_declared_counts", "apply_waves"),
+        rationale="编制拆分、需求数量校准与波次拆分依次落定每条平台实例数。",
+    ),
+    "domain": KnownMultiWrite(
+        writers=("apply_models", "apply_roles"),
+        rationale="机型与角色两级依次校正平台所属域（仅在前导阶段变化）。",
+    ),
+    "equipment": KnownMultiWrite(
+        writers=(
+            "apply_models",
+            "apply_roles",
+            "prune_equipment",
+            "resolve_indirect_mix",
+            "resolve_arm_mix",
+            "resolve_tbm_mix",
+            "apply_fire_equipment",
+            "apply_negations",
+            "apply_iads_chain",
+        ),
+        rationale="机型/角色先给基线装备，再按裁剪、混编解析、火力补全与否定剔除逐级收敛，末段 IADS 为新增节点补配。",
+    ),
+    "groups": KnownMultiWrite(
+        writers=("project_v2_entities", "apply_iads_chain"),
+        rationale="v2 实体投影先派生编组，IADS 末段追加防空联动编组。",
+    ),
+    "heading": KnownMultiWrite(
+        writers=(
+            "prune_heading",
+            "apply_engagement_geometry",
+            "apply_explicit_heading",
+            "normalize_headings",
+        ),
+        rationale="先清除冲突朝向，再由交战几何、显式方向与相对方位归一定向。",
+    ),
+    "model": KnownMultiWrite(
+        writers=("apply_models", "apply_iads_chain"),
+        rationale="前导按资产/机型定型，IADS 末段仅对新建节点填补型号。",
+    ),
+    "networks": KnownMultiWrite(
+        writers=("project_v2_entities", "apply_iads_chain"),
+        rationale="v2 实体投影先派生通信/指挥网，IADS 末段追加防空雷达-发射链。",
+    ),
+    "platforms": KnownMultiWrite(
+        writers=("apply_organization", "apply_waves", "apply_iads_chain"),
+        rationale="依次由编制拆分、波次拆分与末段 IADS 缺项补建增删平台列表。",
+    ),
+    "relative": KnownMultiWrite(
+        writers=(
+            "apply_declared_positions",
+            "apply_requirement_geometry",
+            "apply_ordinal_relative",
+        ),
+        rationale="绝对坐标优先清除多余相对位置，随后需求几何与序数相对依次精化锚点偏移。",
+    ),
+    "role": KnownMultiWrite(
+        writers=("apply_models", "apply_roles", "apply_iads_chain"),
+        rationale="机型先定角色，未命中机型再由角色词兜底，IADS 末段按需补建新节点角色。",
+    ),
+    "route": KnownMultiWrite(
+        writers=(
+            "apply_models",
+            "apply_roles",
+            "fill_missing_positions",
+            "apply_orbits",
+            "apply_declared_positions",
+            "prune_heading",
+            "clean_routes",
+            "separate_coincident",
+            "apply_requirement_geometry",
+            "avoid_formation_overlap",
+            "apply_engagement_geometry",
+            "apply_ordinal_relative",
+            "shift_scenario_to_water",
+            "apply_explicit_heading",
+            "apply_turns",
+            "apply_patrol",
+            "apply_detour",
+            "nudge_route_off_land",
+            "apply_speed_events",
+            "apply_iads_chain",
+        ),
+        rationale="位置、轨道、绝对坐标、编队避让、交战几何、海陆修正、航向/转弯/巡逻/绕飞与变速按序接力构造整条航路。",
+    ),
+    "speed": KnownMultiWrite(
+        writers=("apply_speed", "apply_speed_events"),
+        rationale="先落全段巡航速度，再由变速事件拆出各航路点 speed_kts。",
+    ),
+    "weapon": KnownMultiWrite(
+        writers=("apply_weapon_params", "apply_indirect_range", "apply_iads_chain"),
+        rationale="先落显式武器射程/备弹，再由间接火力映射补射程，末段 IADS 设置防空武器参数。",
+    ),
 }
+
+# 34 份 golden 样例首次实测收敛的已知历史 Pass.writes 漏标提示基线；
+# 仅作只读提示分类（允许随后续补标减少，发现新增项时提示）。
+KNOWN_GOLDEN_UNDECLARED_WRITES: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
+    {
+        ("apply_formation_shape", ("formation",)),
+        ("apply_iads_chain", ("formation",)),
+        ("avoid_formation_overlap", ("relative",)),
+        ("normalize_headings", ("route",)),
+        ("normalize_headings", ("speed", "route")),
+        ("project_v2_entities", ("missions",)),
+    }
+)
 
 _PLATFORM_ATTR_TO_FIELDS: dict[str, tuple[str, ...]] = {
     "heading_deg": ("heading",),
@@ -180,6 +284,8 @@ class MultiWriteFinding:
     writers: tuple[str, ...]
     known: bool
     rationale: str = ""
+    expected_writers: tuple[str, ...] = ()
+    status: MultiWriteStatus = "matched"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -187,6 +293,8 @@ class MultiWriteFinding:
             "writers": list(self.writers),
             "known": self.known,
             "rationale": self.rationale,
+            "expected_writers": list(self.expected_writers),
+            "status": self.status,
         }
 
 
@@ -247,12 +355,25 @@ class DynamicAuditReport:
     observed_writes: dict[str, tuple[str, ...]]
     unobserved_writes: dict[str, tuple[str, ...]]
     advisories: tuple[str, ...]
+    known_undeclared_writes: tuple[UndeclaredWrite, ...] = ()
+    new_undeclared_writes: tuple[UndeclaredWrite, ...] = ()
+    resolved_known_undeclared: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "case_count": self.case_count,
             "triggered_passes": list(self.triggered_passes),
             "undeclared_writes": [item.as_dict() for item in self.undeclared_writes],
+            "known_undeclared_writes": [
+                item.as_dict() for item in self.known_undeclared_writes
+            ],
+            "new_undeclared_writes": [
+                item.as_dict() for item in self.new_undeclared_writes
+            ],
+            "resolved_known_undeclared": [
+                {"pass_name": pass_name, "mapped_fields": list(fields)}
+                for pass_name, fields in self.resolved_known_undeclared
+            ],
             "observed_writes": {
                 key: list(value) for key, value in self.observed_writes.items()
             },
@@ -321,7 +442,7 @@ def audit_pipeline_static(
     passes: Mapping[str, Pass] = PASSES,
     seed_fields: set[str] | frozenset[str] = SEED_FIELDS,
     *,
-    known_multi_writes: Mapping[str, str] = KNOWN_MULTI_WRITES,
+    known_multi_writes: Mapping[str, KnownMultiWrite] = KNOWN_MULTI_WRITES,
 ) -> StaticAuditReport:
     """对 Pass 声明做只读静态审计，区分硬违约与多写/只写提示。"""
     errors: list[str] = []
@@ -354,23 +475,78 @@ def audit_pipeline_static(
     for field_name, writers in writers_by_field.items():
         if len(writers) < 2:
             continue
-        known = field_name in known_multi_writes
-        finding = MultiWriteFinding(
-            field=field_name,
-            writers=writers,
-            known=known,
-            rationale=known_multi_writes.get(field_name, ""),
-        )
-        multi_writers.append(finding)
-        if not known:
+        expected = known_multi_writes.get(field_name)
+        if expected is None:
+            finding = MultiWriteFinding(
+                field=field_name,
+                writers=writers,
+                known=False,
+                status="unregistered",
+            )
+            multi_writers.append(finding)
             unclassified.append(finding)
             advisories.append(
                 f"未登记的多写字段 {field_name}：{' -> '.join(writers)}"
             )
+        elif writers != expected.writers:
+            finding = MultiWriteFinding(
+                field=field_name,
+                writers=writers,
+                known=False,
+                rationale=expected.rationale,
+                expected_writers=expected.writers,
+                status="drifted",
+            )
+            multi_writers.append(finding)
+            unclassified.append(finding)
+            advisories.append(
+                f"多写字段 {field_name} 写入者序列漂移："
+                f"实际({' -> '.join(writers)}) != 预期({' -> '.join(expected.writers)})"
+            )
+        else:
+            multi_writers.append(
+                MultiWriteFinding(
+                    field=field_name,
+                    writers=writers,
+                    known=True,
+                    rationale=expected.rationale,
+                    expected_writers=expected.writers,
+                    status="matched",
+                )
+            )
 
-    all_reads = {field_name for pass_ in passes.values() for field_name in pass_.reads}
+    # 已登记的多写字段若删减到不足 2 个写入者，同样属于序列漂移
+    for field_name, expected in sorted(known_multi_writes.items()):
+        actual = writers_by_field.get(field_name, ())
+        if len(actual) < 2:
+            finding = MultiWriteFinding(
+                field=field_name,
+                writers=actual,
+                known=False,
+                rationale=expected.rationale,
+                expected_writers=expected.writers,
+                status="drifted",
+            )
+            unclassified.append(finding)
+            actual_text = " -> ".join(actual) if actual else "<无>"
+            advisories.append(
+                f"多写字段 {field_name} 写入者序列漂移："
+                f"实际({actual_text}) != 预期({' -> '.join(expected.writers)})"
+            )
+
+    entries = build_dependency_table(passes)
+    consumed_by_subsequent_reader = {
+        field_name
+        for entry in entries
+        for field_name, readers in entry.downstream_readers.items()
+        if readers
+    }
     write_only = tuple(
-        sorted(field_name for field_name in writers_by_field if field_name not in all_reads)
+        sorted(
+            field_name
+            for field_name in writers_by_field
+            if field_name not in consumed_by_subsequent_reader
+        )
     )
     if write_only:
         advisories.append(f"只写未被后续 Pass 读取的字段：{'、'.join(write_only)}")
@@ -390,7 +566,7 @@ def export_dependency_table(
     *,
     notes: Mapping[str, str] = PASS_NOTES,
     test_refs: Mapping[str, tuple[str, ...]] = PASS_TEST_REFS,
-    known_multi_writes: Mapping[str, str] = KNOWN_MULTI_WRITES,
+    known_multi_writes: Mapping[str, KnownMultiWrite] = KNOWN_MULTI_WRITES,
 ) -> dict[str, Any]:
     """导出纯 JSON 可序列化的只读管线依赖表（不含非确定性字段）。"""
     entries = build_dependency_table(passes, notes=notes, test_refs=test_refs)
@@ -425,32 +601,82 @@ def map_changed_path_to_fields(path: str) -> tuple[str, ...]:
     return _PLATFORM_ATTR_TO_FIELDS.get(attr, (attr,))
 
 
-def _path_covered(
+def _attr_path_covered(
     path: str,
-    entry: DecisionEntry,
     pass_: Pass,
     domain_changed_prefixes: set[str],
 ) -> bool:
+    """判定单条非结构豁免路径是否被 Pass.writes 覆盖。"""
     mapped = map_changed_path_to_fields(path)
     if set(mapped) & pass_.writes:
         return True
     match = _PLATFORM_PATH_RE.match(path)
     if match is not None:
         prefix, _, rest = match.groups()
-        if "platforms" in pass_.writes:
-            return True
         if prefix in domain_changed_prefixes and "domain" in pass_.writes and rest:
             attr_match = _ATTR_PREFIX_RE.match(rest)
             if attr_match and attr_match.group(1) in _DOMAIN_DEFAULTS:
                 return True
-    del entry
     return False
+
+
+def _record_attr_paths(
+    paths: Sequence[str],
+    *,
+    case_name: str,
+    pass_name: str,
+    pass_: Pass,
+    observed: dict[str, set[str]],
+    undeclared: list[UndeclaredWrite],
+) -> None:
+    domain_changed_prefixes = {
+        match.group(1)
+        for path in paths
+        if (match := _PLATFORM_PATH_RE.match(path)) is not None
+        and match.group(3) == "domain"
+    }
+    for path in paths:
+        mapped = map_changed_path_to_fields(path)
+        for field_name in mapped:
+            if field_name in pass_.writes:
+                observed[pass_name].add(field_name)
+        if not _attr_path_covered(path, pass_, domain_changed_prefixes):
+            undeclared.append(
+                UndeclaredWrite(
+                    case_name=case_name,
+                    pass_name=pass_name,
+                    path=path,
+                    mapped_fields=mapped,
+                    declared_writes=tuple(sorted(pass_.writes)),
+                )
+            )
+
+
+def _unique_platforms_by_name(platforms: list[dict[str, Any]]) -> dict[str, tuple[int, dict[str, Any]]]:
+    counts = Counter(item.get("name") for item in platforms)
+    return {
+        item["name"]: (idx, item)
+        for idx, item in enumerate(platforms)
+        if isinstance(item.get("name"), str) and counts[item["name"]] == 1
+    }
+
+
+def _clone_spec(spec: RequirementSpec) -> RequirementSpec:
+    """对 RequirementSpec 做独立深拷贝，防止审计函数污染调用方入参。"""
+    return (
+        spec.model_copy(deep=True)
+        if hasattr(spec, "model_copy")
+        else copy.deepcopy(spec)
+    )
 
 
 def audit_pipeline_dynamic(
     cases: Sequence[tuple[str, Laydown, RequirementSpec]],
     *,
     passes: Mapping[str, Pass] = PASSES,
+    known_undeclared: Sequence[tuple[str, tuple[str, ...]]]
+    | set[tuple[str, tuple[str, ...]]]
+    | frozenset[tuple[str, tuple[str, ...]]] = (),
 ) -> DynamicAuditReport:
     """在样例集合上逐 Pass 运行管线，对比实测变更路径与声明 writes。"""
     triggered: set[str] = set()
@@ -459,51 +685,101 @@ def audit_pipeline_dynamic(
 
     for case_name, source_laydown, spec in cases:
         work = source_laydown.model_copy(deep=True)
+        work_spec = _clone_spec(spec)
         for name, pass_ in passes.items():
-            entry = run_pass(work, spec, pass_)
+            before_dump = work.model_dump()
+            entry = run_pass(work, work_spec, pass_)
             if entry.changed_paths:
                 triggered.add(name)
-            domain_changed_prefixes = {
-                match.group(1)
-                for path in entry.changed_paths
-                if (match := _PLATFORM_PATH_RE.match(path)) is not None
-                and match.group(3) == "domain"
-            }
-            for path in entry.changed_paths:
-                mapped = map_changed_path_to_fields(path)
-                for field_name in mapped:
-                    if field_name in pass_.writes:
-                        observed[name].add(field_name)
-                if path.startswith("platforms[") and "platforms" in pass_.writes:
-                    observed[name].add("platforms")
-                if not _path_covered(path, entry, pass_, domain_changed_prefixes):
-                    undeclared.append(
-                        UndeclaredWrite(
-                            case_name=case_name,
-                            pass_name=name,
-                            path=path,
-                            mapped_fields=mapped,
-                            declared_writes=tuple(sorted(pass_.writes)),
-                        )
+            after_dump = work.model_dump()
+
+            before_platforms = before_dump.get("platforms", [])
+            after_platforms = after_dump.get("platforms", [])
+            before_names = [item.get("name") for item in before_platforms]
+            after_names = [item.get("name") for item in after_platforms]
+            structure_changed = before_names != after_names
+
+            if not structure_changed:
+                _record_attr_paths(
+                    entry.changed_paths,
+                    case_name=case_name,
+                    pass_name=name,
+                    pass_=pass_,
+                    observed=observed,
+                    undeclared=undeclared,
+                )
+                continue
+
+            # 列表结构（增删/重排/改名）单独归为 platforms；存活已有平台的属性变更仍逐项严检
+            if "platforms" in pass_.writes:
+                observed[name].add("platforms")
+            else:
+                undeclared.append(
+                    UndeclaredWrite(
+                        case_name=case_name,
+                        pass_name=name,
+                        path="platforms",
+                        mapped_fields=("platforms",),
+                        declared_writes=tuple(sorted(pass_.writes)),
+                    )
+                )
+
+            non_platform_paths = [
+                path for path in entry.changed_paths if not path.startswith("platforms")
+            ]
+            before_by_name = _unique_platforms_by_name(before_platforms)
+            after_by_name = _unique_platforms_by_name(after_platforms)
+            surviving_paths: list[str] = []
+            for pname, (after_idx, after_item) in after_by_name.items():
+                if pname in before_by_name:
+                    _, before_item = before_by_name[pname]
+                    surviving_paths.extend(
+                        _changed_paths(before_item, after_item, f"platforms[{after_idx}]")
                     )
 
-    observed_map = {
-        name: tuple(sorted(observed[name]))
-        for name in passes
-    }
+            _record_attr_paths(
+                non_platform_paths + surviving_paths,
+                case_name=case_name,
+                pass_name=name,
+                pass_=pass_,
+                observed=observed,
+                undeclared=undeclared,
+            )
+
+    observed_map = {name: tuple(sorted(observed[name])) for name in passes}
     unobserved_map = {
         name: tuple(sorted(pass_.writes - observed[name]))
         for name, pass_ in passes.items()
         if pass_.writes - observed[name]
     }
+
+    known_set = set(known_undeclared)
+    known_findings = tuple(
+        item for item in undeclared if (item.pass_name, item.mapped_fields) in known_set
+    )
+    new_findings = tuple(
+        item for item in undeclared if (item.pass_name, item.mapped_fields) not in known_set
+    )
+    observed_pairs = {(item.pass_name, item.mapped_fields) for item in undeclared}
+    resolved_known = tuple(sorted(known_set - observed_pairs))
+
     advisories: list[str] = []
-    if undeclared:
-        pairs = sorted(
-            {(item.pass_name, item.mapped_fields) for item in undeclared}
-        )
+    if new_findings:
+        pairs = sorted({(item.pass_name, item.mapped_fields) for item in new_findings})
         advisories.extend(
-            f"Pass {pass_name} 改写了未声明字段 {'/'.join(fields)}"
+            f"[新增提示] Pass {pass_name} 改写了未声明字段 {'/'.join(fields)}"
             for pass_name, fields in pairs
+        )
+    if known_findings:
+        pairs = sorted({(item.pass_name, item.mapped_fields) for item in known_findings})
+        advisories.extend(
+            f"[历史漏标提示] Pass {pass_name} 改写了未声明字段 {'/'.join(fields)}"
+            for pass_name, fields in pairs
+        )
+    if resolved_known:
+        advisories.extend(
+            f"[已收敛] 历史漏标 Pass {pass_name}({'/'.join(fields)}) 本次未触发"
+            for pass_name, fields in resolved_known
         )
     if unobserved_map:
         advisories.append(
@@ -517,6 +793,9 @@ def audit_pipeline_dynamic(
         observed_writes=observed_map,
         unobserved_writes=unobserved_map,
         advisories=tuple(advisories),
+        known_undeclared_writes=known_findings,
+        new_undeclared_writes=new_findings,
+        resolved_known_undeclared=resolved_known,
     )
 
 
@@ -550,8 +829,8 @@ def check_determinism(laydown: Laydown, spec: RequirementSpec) -> list[str]:
     """独立深拷贝两份分别执行 run_pipeline，返回存在差异的顶层键或日志标志。"""
     first = laydown.model_copy(deep=True)
     second = laydown.model_copy(deep=True)
-    log_a = run_pipeline(first, spec)
-    log_b = run_pipeline(second, spec)
+    log_a = run_pipeline(first, _clone_spec(spec))
+    log_b = run_pipeline(second, _clone_spec(spec))
     state_a = canonical_laydown_state(first)
     state_b = canonical_laydown_state(second)
     diffs = sorted(
@@ -567,9 +846,9 @@ def check_idempotency(
 ) -> list[str]:
     """先跑一次 run_pipeline，再以输出为输入连跑第二次，返回发生变化的键列表。"""
     first = laydown.model_copy(deep=True)
-    run_pipeline(first, spec)
+    run_pipeline(first, _clone_spec(spec))
     second = first.model_copy(deep=True)
-    run_pipeline(second, spec)
+    run_pipeline(second, _clone_spec(spec))
     state_a = canonical_laydown_state(first, include_notes=include_notes)
     state_b = canonical_laydown_state(second, include_notes=include_notes)
     return sorted(

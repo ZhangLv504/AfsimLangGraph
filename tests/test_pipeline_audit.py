@@ -8,8 +8,10 @@ from pathlib import Path
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.laydown.pipeline import PIPELINE, PASSES, SEED_FIELDS, Pass, run_pipeline
 from afsim_lg.laydown.pipeline_audit import (
+    KNOWN_GOLDEN_UNDECLARED_WRITES,
     KNOWN_MULTI_WRITES,
     PASS_TEST_REFS,
+    KnownMultiWrite,
     audit_pipeline_dynamic,
     audit_pipeline_static,
     build_dependency_table,
@@ -22,16 +24,6 @@ from afsim_lg.laydown.pipeline_audit import (
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 ROOT = Path(__file__).resolve().parents[1]
-
-# 首次实测 34 份 golden 样例时暴露的 4 项 Pass.writes 漏标（§6.3 先作为只读提示观察，
-# 不在 M2.3 修改 pipeline.py 声明，若后续补全 writes 或新增漏标应同步更新此基线）。
-KNOWN_GOLDEN_UNDECLARED_PAIRS = {
-    ("apply_formation_shape", ("formation",)),
-    ("avoid_formation_overlap", ("relative",)),
-    ("normalize_headings", ("route",)),
-    ("normalize_headings", ("speed", "route")),
-    ("project_v2_entities", ("missions",)),
-}
 
 
 def _spec(requirement: str):
@@ -160,6 +152,18 @@ def _noop(_laydown: Laydown, _spec) -> None:
     return None
 
 
+def _synth_pass(
+    name: str,
+    kind: str = "FIELD",
+    *,
+    reads: tuple[str, ...] = (),
+    writes: tuple[str, ...] = ("route",),
+    after: tuple[str, ...] = (),
+    run=_noop,
+) -> Pass:
+    return Pass(name, kind, frozenset(reads), frozenset(writes), run, after)  # type: ignore[arg-type]
+
+
 def test_dependency_table_covers_pipeline_and_serializes_deterministically() -> None:
     table = build_dependency_table()
     assert len(table) == len(PIPELINE) == 40
@@ -188,22 +192,13 @@ def test_static_audit_passes_on_real_pipeline() -> None:
     assert report.errors == ()
     assert report.unclassified_multi_writers == ()
     assert {item.field for item in report.multi_writers} == set(KNOWN_MULTI_WRITES)
+    assert all(item.status == "matched" for item in report.multi_writers)
     payload = report.as_dict()
     assert payload["ok"] is True
     assert payload["errors"] == []
 
 
 def test_static_audit_detects_contract_violations_and_multi_writes() -> None:
-    def _synth_pass(
-        name: str,
-        kind: str = "FIELD",
-        *,
-        reads: tuple[str, ...] = (),
-        writes: tuple[str, ...] = ("route",),
-        after: tuple[str, ...] = (),
-    ) -> Pass:
-        return Pass(name, kind, frozenset(reads), frozenset(writes), _noop, after)  # type: ignore[arg-type]
-
     # 1. after 指向不存在、靠后、自身；IDENTITY 出现在非 IDENTITY 之后
     bad_order = {
         "first_struct": _synth_pass("first_struct", "STRUCT", writes=("route",)),
@@ -226,15 +221,100 @@ def test_static_audit_detects_contract_violations_and_multi_writes() -> None:
     assert any("writes 不能为空" in err for err in field_report.errors)
     assert any("unknown_seed" in err for err in field_report.errors)
 
-    # 3. 多写区分：已登记 vs 未登记（只进 advisories，不计入 errors）
+    # 3. 多写区分：已登记有序匹配 vs 未登记（只进 advisories，不计入 errors）
     multi = {
         "p1": _synth_pass("p1", "IDENTITY", writes=("route", "custom_slot")),
         "p2": _synth_pass("p2", "FIELD", writes=("route", "custom_slot"), after=("p1",)),
     }
-    multi_report = audit_pipeline_static(multi, frozenset(), known_multi_writes={"route": "已知接力"})
+    multi_report = audit_pipeline_static(
+        multi,
+        frozenset(),
+        known_multi_writes={"route": KnownMultiWrite(("p1", "p2"), "已知接力")},
+    )
     assert multi_report.ok is True
     assert [item.field for item in multi_report.unclassified_multi_writers] == ["custom_slot"]
+    assert multi_report.unclassified_multi_writers[0].status == "unregistered"
     assert any("custom_slot" in msg for msg in multi_report.advisories)
+
+
+def test_static_audit_detects_multi_write_sequence_drift() -> None:
+    """P2-1：校验预期写入者序列，新增、删除或顺序变化都必须被检出。"""
+    base_passes = {
+        "p1": _synth_pass("p1", "IDENTITY", writes=("route",)),
+        "p2": _synth_pass("p2", "FIELD", writes=("route",), after=("p1",)),
+    }
+    known = {"route": KnownMultiWrite(("p1", "p2"), "双阶段写航路")}
+
+    # 完全匹配
+    matched = audit_pipeline_static(base_passes, frozenset(), known_multi_writes=known)
+    assert matched.unclassified_multi_writers == ()
+    assert matched.multi_writers[0].status == "matched"
+    assert matched.multi_writers[0].known is True
+
+    # 新增写入者
+    added = {
+        **base_passes,
+        "p3": _synth_pass("p3", "FIELD", writes=("route",), after=("p2",)),
+    }
+    added_report = audit_pipeline_static(added, frozenset(), known_multi_writes=known)
+    assert len(added_report.unclassified_multi_writers) == 1
+    assert added_report.unclassified_multi_writers[0].status == "drifted"
+    assert added_report.unclassified_multi_writers[0].writers == ("p1", "p2", "p3")
+    assert added_report.unclassified_multi_writers[0].expected_writers == ("p1", "p2")
+
+    # 顺序交换
+    swapped = {
+        "p2": _synth_pass("p2", "IDENTITY", writes=("route",)),
+        "p1": _synth_pass("p1", "FIELD", writes=("route",), after=("p2",)),
+    }
+    swapped_report = audit_pipeline_static(swapped, frozenset(), known_multi_writes=known)
+    assert len(swapped_report.unclassified_multi_writers) == 1
+    assert swapped_report.unclassified_multi_writers[0].status == "drifted"
+    assert swapped_report.unclassified_multi_writers[0].writers == ("p2", "p1")
+
+    # 3 -> 2 删除写入者
+    three_known = {"route": KnownMultiWrite(("p1", "p2", "p3"), "三阶段写航路")}
+    deleted_3_to_2 = audit_pipeline_static(base_passes, frozenset(), known_multi_writes=three_known)
+    assert len(deleted_3_to_2.unclassified_multi_writers) == 1
+    assert deleted_3_to_2.unclassified_multi_writers[0].status == "drifted"
+
+    # 2 -> 1 删除写入者（不再是多写但仍须报出序列漂移）
+    only_one = {"p1": _synth_pass("p1", "IDENTITY", writes=("route",))}
+    deleted_2_to_1 = audit_pipeline_static(only_one, frozenset(), known_multi_writes=known)
+    assert deleted_2_to_1.multi_writers == ()
+    assert len(deleted_2_to_1.unclassified_multi_writers) == 1
+    assert deleted_2_to_1.unclassified_multi_writers[0].status == "drifted"
+    assert deleted_2_to_1.unclassified_multi_writers[0].writers == ("p1",)
+    assert any("序列漂移" in msg for msg in deleted_2_to_1.advisories)
+
+
+def test_write_only_fields_uses_subsequent_readers_only() -> None:
+    """P3-1：只写字段必须按严格后续读取关系判定，不能被更早读混淆。"""
+    passes_without_late_reader = {
+        "p1_early_read": _synth_pass("p1_early_read", "IDENTITY", reads=("x",), writes=("y",)),
+        "p2_write_x": _synth_pass("p2_write_x", "FIELD", reads=("y",), writes=("x",), after=("p1_early_read",)),
+        "p3_unrelated": _synth_pass("p3_unrelated", "FIELD", writes=("z",), after=("p2_write_x",)),
+    }
+    report_a = audit_pipeline_static(passes_without_late_reader, frozenset({"x"}))
+    assert "x" in report_a.write_only_fields
+    assert "z" in report_a.write_only_fields
+    assert "y" not in report_a.write_only_fields
+
+    passes_with_late_reader = {
+        **passes_without_late_reader,
+        "p4_late_read": _synth_pass("p4_late_read", "FIELD", reads=("x",), writes=("z",), after=("p3_unrelated",)),
+    }
+    report_b = audit_pipeline_static(
+        passes_with_late_reader,
+        frozenset({"x"}),
+        known_multi_writes={"z": KnownMultiWrite(("p3_unrelated", "p4_late_read"), "双写 z")},
+    )
+    assert "x" not in report_b.write_only_fields
+
+    # 真实管线中 speed 只被更早的 apply_patrol 读取、在末端写入后无后续读者
+    real_report = audit_pipeline_static()
+    assert "speed" in real_report.write_only_fields
+    assert len(real_report.write_only_fields) == 16
 
 
 def test_dynamic_audit_catches_undeclared_write_on_synthetic_fixture() -> None:
@@ -242,13 +322,7 @@ def test_dynamic_audit_catches_undeclared_write_on_synthetic_fixture() -> None:
         laydown.platforms[0].heading_deg = 90.0
 
     passes = {
-        "sneaky": Pass(
-            "sneaky",
-            "IDENTITY",
-            frozenset({"platforms"}),
-            frozenset({"role"}),
-            _mutating_heading,
-        )
+        "sneaky": _synth_pass("sneaky", "IDENTITY", reads=("platforms",), writes=("role",), run=_mutating_heading)
     }
     laydown = _air_patrol_laydown()
     spec = _spec("红方 1 架战斗机巡逻")
@@ -264,16 +338,136 @@ def test_dynamic_audit_catches_undeclared_write_on_synthetic_fixture() -> None:
     assert laydown.platforms[0].heading_deg is None
 
 
-def test_dynamic_audit_on_golden_cases_stays_within_known_advisories() -> None:
+def test_dynamic_audit_distinguishes_platforms_structure_vs_existing_attrs() -> None:
+    """P2-2：writes=('platforms',) 只豁免列表增删，不得豁免已有平台属性改动。"""
+    spec = _spec("红方 1 架战斗机巡逻")
+
+    def _add_platform_only(laydown: Laydown, _spec) -> None:
+        laydown.platforms.append(
+            PlatformSpec(
+                name="red_support",
+                side="red",
+                domain="air",
+                role="awacs",
+                count=1,
+                route=[Waypoint(lat=29.8, lon=119.8, alt_m=8000.0, speed_kts=380.0)],
+            )
+        )
+
+    def _mutate_existing_only(laydown: Laydown, _spec) -> None:
+        laydown.platforms[0].heading_deg = 45.0
+
+    def _add_and_mutate_existing(laydown: Laydown, _spec) -> None:
+        _add_platform_only(laydown, _spec)
+        laydown.platforms[0].heading_deg = 45.0
+
+    # 1. 仅新增平台：合法，platforms 计入 observed_writes，0 条未声明写
+    add_report = audit_pipeline_dynamic(
+        [("add", _air_patrol_laydown(), spec)],
+        passes={"p_add": _synth_pass("p_add", "STRUCT", writes=("platforms",), run=_add_platform_only)},
+    )
+    assert add_report.undeclared_writes == ()
+    assert add_report.observed_writes["p_add"] == ("platforms",)
+
+    # 2. 不改列表结构、只改已有平台属性：不得因 writes 含 platforms 而豁免
+    mutate_report = audit_pipeline_dynamic(
+        [("mutate", _air_patrol_laydown(), spec)],
+        passes={"p_mut": _synth_pass("p_mut", "STRUCT", writes=("platforms",), run=_mutate_existing_only)},
+    )
+    assert [(x.pass_name, x.mapped_fields) for x in mutate_report.undeclared_writes] == [
+        ("p_mut", ("heading",))
+    ]
+    assert "platforms" not in mutate_report.observed_writes["p_mut"]
+
+    # 3. 增删平台的同时修改存活已有平台属性：存活平台的未声明属性改动仍须被抓出
+    both_report = audit_pipeline_dynamic(
+        [("both", _air_patrol_laydown(), spec)],
+        passes={"p_both": _synth_pass("p_both", "STRUCT", writes=("platforms",), run=_add_and_mutate_existing)},
+    )
+    assert [(x.pass_name, x.mapped_fields) for x in both_report.undeclared_writes] == [
+        ("p_both", ("heading",))
+    ]
+    assert both_report.observed_writes["p_both"] == ("platforms",)
+
+
+def test_audit_and_checks_isolate_requirement_spec_deepcopy() -> None:
+    """P2-3：audit_pipeline_dynamic / check_determinism / check_idempotency 均不得污染 spec。"""
+    laydown = _air_patrol_laydown()
+    spec = _spec("红方 1 架战斗机巡逻，蓝方 1 架战斗机接近，仿真 180 秒")
+    assert spec.relations
+    before_laydown = laydown.model_dump()
+    before_spec = spec.model_dump()
+
+    def _mutate_spec_and_laydown(target_laydown: Laydown, target_spec) -> None:
+        target_spec.relations[0].value["mutated_marker"] = True
+        target_spec.units.clear()
+        target_laydown.platforms[0].heading_deg = 123.0
+
+    report = audit_pipeline_dynamic(
+        [("iso", laydown, spec)],
+        passes={"p": _synth_pass("p", "IDENTITY", writes=("heading",), run=_mutate_spec_and_laydown)},
+    )
+    assert report.undeclared_writes == ()
+    assert laydown.model_dump() == before_laydown
+    assert spec.model_dump() == before_spec
+
+    # 用自定义深拷贝 spec 跑确定性与幂等检查也不污染原对象
+    assert check_determinism(laydown, spec) == []
+    assert check_idempotency(laydown, spec, include_notes=False) == []
+    assert laydown.model_dump() == before_laydown
+    assert spec.model_dump() == before_spec
+
+
+def test_dynamic_advisories_allow_debt_reduction_and_separate_new_findings() -> None:
+    """P3-2：允许历史漏标减少，并严格区分已知历史提示与新增未声明写提示。"""
+    spec = _spec("红方 1 架战斗机巡逻")
+    known = {
+        ("p_heading", ("heading",)),
+        ("p_legacy_gone", ("relative",)),
+    }
+
+    def _mut_heading(laydown: Laydown, _spec) -> None:
+        laydown.platforms[0].heading_deg = 30.0
+
+    def _mut_speed(laydown: Laydown, _spec) -> None:
+        laydown.platforms[0].route[0].speed_kts = 500.0
+
+    # 1. 历史漏标减少（只出现 p_heading，p_legacy_gone 未触发）：无新增项，已收敛被记录
+    reduced = audit_pipeline_dynamic(
+        [("reduced", _air_patrol_laydown(), spec)],
+        passes={"p_heading": _synth_pass("p_heading", "IDENTITY", writes=("role",), run=_mut_heading)},
+        known_undeclared=known,
+    )
+    assert reduced.new_undeclared_writes == ()
+    assert len(reduced.known_undeclared_writes) == 1
+    assert reduced.resolved_known_undeclared == (("p_legacy_gone", ("relative",)),)
+    assert any("[已收敛]" in msg for msg in reduced.advisories)
+
+    # 2. 出现不在 known 基线中的新增未声明写：new_undeclared_writes 准确捕获
+    with_new = audit_pipeline_dynamic(
+        [("with_new", _air_patrol_laydown(), spec)],
+        passes={
+            "p_heading": _synth_pass("p_heading", "IDENTITY", writes=("role",), run=_mut_heading),
+            "p_speed": _synth_pass("p_speed", "FIELD", writes=("role",), run=_mut_speed, after=("p_heading",)),
+        },
+        known_undeclared=known,
+    )
+    assert {(x.pass_name, x.mapped_fields) for x in with_new.new_undeclared_writes} == {
+        ("p_speed", ("speed", "route"))
+    }
+    assert any("[新增提示]" in msg for msg in with_new.advisories)
+    assert any("[历史漏标提示]" in msg for msg in with_new.advisories)
+
+
+def test_dynamic_audit_on_golden_cases_allows_reduction_and_blocks_new_undeclared() -> None:
     cases = load_golden_cases()
     assert len(cases) == 34
 
-    report = audit_pipeline_dynamic(cases)
+    report = audit_pipeline_dynamic(cases, known_undeclared=KNOWN_GOLDEN_UNDECLARED_WRITES)
     assert report.case_count == 34
     assert len(report.triggered_passes) >= 10
-    observed_pairs = {(item.pass_name, item.mapped_fields) for item in report.undeclared_writes}
-    assert observed_pairs <= KNOWN_GOLDEN_UNDECLARED_PAIRS
-    assert observed_pairs == KNOWN_GOLDEN_UNDECLARED_PAIRS
+    # 仅阻断不在已知提示基线内的新增未声明写；历史漏标减少允许通过
+    assert report.new_undeclared_writes == ()
     assert map_changed_path_to_fields("platforms[0].route[1].speed_kts") == ("speed", "route")
     assert map_changed_path_to_fields("groups[0].members[0]") == ("groups",)
 
