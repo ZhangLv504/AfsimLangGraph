@@ -4,11 +4,15 @@
 import json
 import math
 import re
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
+
 import httpx
-from afsim_lg import SCHEMA_VERSION
+
+from afsim_lg.application.manifest import publish_manifest
+from afsim_lg.application.results import ReportContext, ReportOutcome, build_manifest
 from afsim_lg.application.runs import reserve_run_dir
 from afsim_lg.afsim.evt import find_evt
 from afsim_lg.afsim.evt import parse_air_states
@@ -111,7 +115,6 @@ from afsim_lg.laydown.parse import parse_laydown
 from afsim_lg.laydown.parse import _prepare_behaviors
 from afsim_lg.laydown.parse import _semantic_problem
 from afsim_lg.laydown.normalize import _normalize
-from afsim_lg.laydown.normalize import _decisions
 from afsim_lg.laydown.normalize import _write_decisions
 from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.laydown.fallback_synth import degradations_from_laydown
@@ -213,26 +216,6 @@ def new_run_id(prefix: str = "laydown") -> str:
         prefix: 运行目录前缀，默认 `laydown`；蓝图链路传 `blueprint`。
     """
     return f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}"
-
-
-def _warnings_of(checks: list[dict]) -> list[dict]:
-    """把检查项里的 `severity=warning` 抽成 manifest 级告警。
-
-    Args:
-        checks: 已汇总的检查项。
-
-    Returns:
-        形如 `{name, code, detail}` 的告警列表；没有告警时为空列表。
-    """
-    return [
-        {
-            "name": item.get("name", ""),
-            "code": item.get("code", ""),
-            "detail": item.get("detail", ""),
-        }
-        for item in checks
-        if item.get("severity") == "warning"
-    ]
 
 
 def _collect_default_fallbacks(laydown: Laydown, checks: list[dict]) -> list[str]:
@@ -767,67 +750,18 @@ def _contract_of(laydown: Laydown) -> ScenarioContract:
     return ScenarioContract.from_laydown(laydown)
 
 
-def _laydown_summary(laydown: Laydown) -> dict:
-    return {"schema_version": laydown.schema_version, **laydown.entity_summary()}
-
-
-def _spec_failure_report(
-    requirement: str,
-    run_id: str,
-    run_dir,
-    error: str,
-    *,
-    chain: str,
-    meta: dict | None,
-    mode: str = "laydown",
-    output_format: str = "single",
-    fallback_to_laydown: bool = True,
-) -> dict:
-    """需求事实抽取失败时显式终止，不拿空 Spec 或原文继续部署。"""
-    check = _check("需求事实抽取", False, error)
-    report = {
-        "schema_version": SCHEMA_VERSION,
-        "run_id": run_id,
-        "requirement": requirement,
-        "chain": chain,
-        "mode": mode,
-        "format": output_format,
-        "fallback_to_laydown": bool(fallback_to_laydown),
-        "deliverable": False,
-        "behavior_layer": "none",
-        "degradations": [],
-        "error_code": "SPEC_EXTRACTION_FAILED",
-        "status": "failed",
-        "fail": 1,
-        "fail_reason": error,
-        "default_fallbacks": [],
-        "parse_error": "",
-        "laydown": Laydown(scenario=requirement.strip()[:100]).model_dump(),
-        "laydown_summary": {
-            "schema_version": SCHEMA_VERSION, "groups": 0, "networks": 0,
-            "areas": 0, "missions": 0,
-        },
-        "decisions": {"version": 1, "passes": []},
-        "behavior": {},
-        "contract": {},
-        "mission": {"ok": False, "errors": [f"需求事实抽取失败：{error}"]},
-        "checks": annotate_checks([check]),
-        "issues": [
-            issue.as_dict()
-            for issue in issues_from_attempt({"checks": [check], "mission": {"ok": False, "errors": []}})
-        ],
-        "evidence": {},
-        "repairs": [],
-        "attempts": 0,
-        "capabilities": {},
-        "run_dir": str(run_dir),
-        **(meta if meta is not None else {}),
-    }
-    (run_dir / "requirement_spec.error.txt").write_text(error, encoding="utf-8")
-    (run_dir / "manifest.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+def _spec_failure_report(context: ReportContext, error: str) -> dict:
+    """需求事实抽取失败时保留诊断，不继续部署。"""
+    report = build_manifest(
+        context,
+        Laydown(scenario=context.requirement.strip()[:100]),
+        {},
+        ReportOutcome("failed", error, error_code="SPEC_EXTRACTION_FAILED"),
+        check=_check("需求事实抽取", False, error),
+        mission_error=f"需求事实抽取失败：{error}",
     )
-    return report
+    (context.run_dir / "requirement_spec.error.txt").write_text(error, encoding="utf-8")
+    return publish_manifest(context.run_dir, report)
 
 
 def deploy(
@@ -921,8 +855,17 @@ def deploy(
     elif mode == "tactic":
         with_behavior = True
     effective_mode = mode if mode is not None else ("tactic" if with_behavior else "laydown")
+    context = ReportContext(
+        run_id=run_id,
+        run_dir=run_dir,
+        requirement=requirement,
+        chain=chain,
+        mode=effective_mode,
+        output_format=effective_format,
+        fallback_to_laydown=fallback_to_laydown,
+        meta=extra,
+    )
     spec_summary_field: dict = {}
-    behavior: dict = {}
 
     if mode is not None and not requirement.strip():
         empty_laydown = Laydown(scenario="")
@@ -935,48 +878,15 @@ def deploy(
             empty_laydown.model_dump_json(indent=1), encoding="utf-8"
         )
         _write_decisions(run_dir, empty_laydown)
-        empty_check = _check("输入校验", False, "输入想定文本为空")
-        report = {
-            "schema_version": SCHEMA_VERSION,
-            "run_id": run_id,
-            "requirement": requirement,
-            "chain": chain,
-            "mode": effective_mode,
-            "format": effective_format,
-            "fallback_to_laydown": bool(fallback_to_laydown),
-            "deliverable": False,
-            "behavior_layer": "none",
-            "degradations": [],
-            "error_code": "EMPTY_INPUT",
-            "status": "failed",
-            "fail": 1,
-            "fail_reason": "输入想定文本为空，无法提取部署实体",
-            "default_fallbacks": [],
-            "parse_error": "",
-            "laydown": empty_laydown.model_dump(),
-            "laydown_summary": _laydown_summary(empty_laydown),
-            "decisions": _decisions(empty_laydown),
-            "behavior": behavior,
-            "contract": {},
-            "mission": {"ok": False, "errors": ["输入想定文本为空"]},
-            "checks": annotate_checks([empty_check]),
-            "issues": [
-                issue.as_dict()
-                for issue in issues_from_attempt(
-                    {"checks": [empty_check], "mission": {"ok": False, "errors": []}}
-                )
-            ],
-            "evidence": {},
-            "repairs": [],
-            "attempts": 0,
-            "capabilities": empty_cap.as_dict(),
-            "run_dir": str(run_dir),
-            **extra,
-        }
-        (run_dir / "manifest.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        report = build_manifest(
+            context,
+            empty_laydown,
+            empty_cap.as_dict(),
+            ReportOutcome("failed", "输入想定文本为空，无法提取部署实体", error_code="EMPTY_INPUT"),
+            check=_check("输入校验", False, "输入想定文本为空"),
+            mission_error="输入想定文本为空",
         )
-        return report
+        return publish_manifest(run_dir, report)
 
     capability_spec = RequirementSpec(
         raw=requirement,
@@ -999,78 +909,26 @@ def deploy(
             laydown.model_dump_json(indent=1), encoding="utf-8"
         )
         _write_decisions(run_dir, laydown)
-        report = {
-            "schema_version": SCHEMA_VERSION,
-            "run_id": run_id,
-            "requirement": requirement,
-            "chain": chain,
-            "mode": effective_mode,
-            "format": effective_format,
-            "fallback_to_laydown": bool(fallback_to_laydown),
-            "deliverable": False,
-            "behavior_layer": "none",
-            "degradations": [],
-            "error_code": "CAPABILITY_HARD_UNSUPPORTED",
-            "status": "unsupported" if mode is not None else "failed",
-            "fail": 1,
-            "fail_reason": f"能力边界不支持：{detail}",
-            "default_fallbacks": [],
-            "parse_error": "",
-            "laydown": laydown.model_dump(),
-            "laydown_summary": _laydown_summary(laydown),
-            "decisions": _decisions(laydown),
-            "behavior": behavior,
-            "contract": {},
-            "mission": {"ok": False, "errors": [f"能力边界不支持：{detail}"]},
-            "checks": annotate_checks([_check("能力边界", False, detail)]),
-            "issues": [
-                issue.as_dict()
-                for issue in issues_from_attempt(
-                    {
-                        "checks": [_check("能力边界", False, detail)],
-                        "mission": {"ok": False, "errors": []},
-                    }
-                )
-            ],
-            "evidence": {},
-            "repairs": [],
-            "attempts": 0,
-            "capabilities": capability.as_dict(),
-            "run_dir": str(run_dir),
-            **extra,
-        }
-        (run_dir / "manifest.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        report = build_manifest(
+            context,
+            laydown,
+            capability.as_dict(),
+            ReportOutcome(
+                "unsupported" if mode is not None else "failed",
+                f"能力边界不支持：{detail}",
+                error_code="CAPABILITY_HARD_UNSUPPORTED",
+            ),
+            check=_check("能力边界", False, detail),
         )
-        return report
+        return publish_manifest(run_dir, report)
 
     # 非硬拦需求每次 deploy 只抽取一次 Spec，并让全链路复用。
     try:
         requirement_spec, spec_error = extract_requirement_spec(requirement)
     except Exception as exc:  # noqa: BLE001 - 抽取异常转成显式失败报告
-        return _spec_failure_report(
-            requirement,
-            run_id,
-            run_dir,
-            f"{type(exc).__name__}: {exc}",
-            chain=chain,
-            meta=extra,
-            mode=effective_mode,
-            output_format=effective_format,
-            fallback_to_laydown=fallback_to_laydown,
-        )
+        return _spec_failure_report(context, f"{type(exc).__name__}: {exc}")
     if spec_error:
-        return _spec_failure_report(
-            requirement,
-            run_id,
-            run_dir,
-            spec_error,
-            chain=chain,
-            meta=extra,
-            mode=effective_mode,
-            output_format=effective_format,
-            fallback_to_laydown=fallback_to_laydown,
-        )
+        return _spec_failure_report(context, spec_error)
 
     capability = scan(requirement_spec)
     legacy_residual = [
@@ -1125,43 +983,14 @@ def deploy(
         # 解析彻底失败时不要拿空工程去跑，直接如实报错。
         # 软拦例外：需求本身就是不支持的编制，空工程正是“降级产物”，
         # 该继续走到渲染，让报告带 status=unsupported 而不是 failed。
-        report = {
-            "schema_version": SCHEMA_VERSION,
-            "run_id": run_id,
-            "requirement": requirement,
-            "chain": chain,
-            "mode": effective_mode,
-            "format": effective_format,
-            "fallback_to_laydown": bool(fallback_to_laydown),
-            "deliverable": False,
-            "behavior_layer": "none",
-            "degradations": [],
-            "error_code": "PARSE_FAILED",
-            "status": "failed",
-            "fail": 1,
-            "fail_reason": parse_error,
-            "default_fallbacks": [],
-            "parse_error": parse_error,
-            "laydown": laydown.model_dump(),
-            "laydown_summary": _laydown_summary(laydown),
-            "decisions": _decisions(laydown),
-            "behavior": behavior,
-            "contract": {},
-            "mission": {"ok": False, "errors": [parse_error]},
-            "checks": [],
-            "issues": [],
-            "evidence": {},
-            "repairs": [],
-            "attempts": 0,
-            "capabilities": capability.as_dict(),
-            "run_dir": str(run_dir),
-            **spec_summary_field,
-            **extra,
-        }
-        (run_dir / "manifest.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        report = build_manifest(
+            context,
+            laydown,
+            capability.as_dict(),
+            ReportOutcome("failed", parse_error, error_code="PARSE_FAILED", parse_error=parse_error),
+            spec_fields=spec_summary_field,
         )
-        return report
+        return publish_manifest(run_dir, report)
 
     degradations: list[dict] = degradations_from_laydown(laydown)
     base_laydown = laydown.model_copy(deep=True)
@@ -1516,56 +1345,34 @@ def deploy(
         fallbacks,
         parse_error or behavior_error,
     )
-    report = {
-        "schema_version": SCHEMA_VERSION,
-        "run_id": run_id,
-        "requirement": requirement,
-        "chain": chain,
-        "mode": final_mode,
-        "format": effective_format,
-        "fallback_to_laydown": bool(fallback_to_laydown),
-        "deliverable": deliverable,
-        "behavior_layer": behavior_layer,
-        "degradations": degradations,
-        **(
-            {"error_code": "ENVIRONMENT_ERROR"}
-            if not deliverable and failure_source == "environment"
-            else (
-                {"error_code": "BEHAVIOR_STRICT_FAILED"}
-                if not deliverable and strict_behavior_failed
-                else {}
-            )
+    error_code = None
+    if not deliverable and failure_source == "environment":
+        error_code = "ENVIRONMENT_ERROR"
+    elif not deliverable and strict_behavior_failed:
+        error_code = "BEHAVIOR_STRICT_FAILED"
+    report = build_manifest(
+        replace(context, mode=final_mode),
+        laydown,
+        capability.as_dict(),
+        ReportOutcome(
+            status=status,
+            fail_reason=fail_reason,
+            error_code=error_code,
+            fail=fail_code,
+            deliverable=deliverable,
+            parse_error=parse_error,
+            behavior_layer=behavior_layer,
+            degradations=degradations,
+            default_fallbacks=fallbacks,
         ),
-        "status": status,
-        "fail": fail_code,
-        "fail_reason": fail_reason,
-        "default_fallbacks": fallbacks,
-        "parse_error": parse_error,
-        "laydown": laydown.model_dump(),
-        "laydown_summary": _laydown_summary(laydown),
-        "decisions": _decisions(laydown),
-        "behavior": attempt["behavior"],
-        "behavior_residual": (
+        attempt=attempt,
+        repairs=repairs,
+        behavior_residual=(
             behavior_residual.as_dict()
             if behavior_residual is not None
             else {"clauses": [], "unmapped": 0}
         ),
-        "contract": attempt["contract"].model_dump(),
-        "mission": attempt["mission"],
-        "checks": attempt["checks"],
-        # 显式告警不阻断通过，但必须进 manifest 供 GUI/CLI/回归统计读取
-        "warnings": _warnings_of(attempt["checks"]),
-        "issues": [issue.as_dict() for issue in issues_from_attempt(attempt)],
-        "evidence": attempt["evidence"],
-        "repairs": repairs,
-        "attempts": 1 + sum(1 for item in repairs if item["status"] == "retried"),
-        "capabilities": capability.as_dict(),
-        "run_dir": str(run_dir),
-        **spec_summary_field,
-        **extra,
-    }
-    _write_decisions(run_dir, laydown)
-    (run_dir / "manifest.json").write_text(
-        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        spec_fields=spec_summary_field,
     )
-    return report
+    _write_decisions(run_dir, laydown)
+    return publish_manifest(run_dir, report)
