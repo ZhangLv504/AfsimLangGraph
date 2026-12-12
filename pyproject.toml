@@ -89,16 +89,35 @@ forbidden_modules = ["afsim_lg.laydown.build"]
 [[tool.importlinter.contracts]]
 name = "非模型适配器与兼容层不得直接依赖底层 llm 传输封装"
 type = "forbidden"
+# 除 adapters 与 llm 本身外的全部顶层模块；新增顶层模块时同步补到这里。
 source_modules = [
+    "afsim_lg.acceptance",
+    "afsim_lg.afsim",
+    "afsim_lg.afsim_ir",
     "afsim_lg.application",
+    "afsim_lg.assets",
+    "afsim_lg.blueprint",
+    "afsim_lg.catalog",
+    "afsim_lg.cli",
+    "afsim_lg.config",
+    "afsim_lg.constants",
     "afsim_lg.contract",
+    "afsim_lg.db",
     "afsim_lg.domain",
-    "afsim_lg.laydown.parse",
-    "afsim_lg.laydown.repair",
-    "afsim_lg.laydown.behavior",
-    "afsim_lg.laydown.behavior_compiler",
+    "afsim_lg.issues",
+    "afsim_lg.laydown",
+    "afsim_lg.missile_probe",
+    "afsim_lg.ports",
+    "afsim_lg.rag",
+    "afsim_lg.regression",
+    "afsim_lg.ui_data",
+    "afsim_lg.viz",
+    "afsim_lg.web",
+    "afsim_lg.wizard_view",
 ]
 forbidden_modules = ["afsim_lg.llm"]
 ignore_imports = [
     "afsim_lg.adapters.models.ollama -> afsim_lg.llm",
+    # build.py 是 M1.4 保留的兼容入口，仅重导出 chat/LLMError 供旧替身使用
+    "afsim_lg.laydown.build -> afsim_lg.llm",
 ]

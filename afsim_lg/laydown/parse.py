@@ -18,6 +18,7 @@ from afsim_lg.ports.model import (
     ModelGateway,
     ModelOutputError,
     NON_RETRYABLE_MODEL_ERRORS,
+    validate_structured,
 )
 from afsim_lg.laydown.schema import Equipment, PlatformSpec
 from afsim_lg.domain.tactics import UnmappedBehavior
@@ -866,8 +867,10 @@ def parse_laydown(
                 schema=request_schema,
                 temperature=0.3 if truncated_retry else 0.2,
             )
-            laydown = Laydown.model_validate(
-                _sanitize_payload(payload, requirement=requirement, spec=spec)
+            laydown = validate_structured(
+                Laydown,
+                _sanitize_payload(payload, requirement=requirement, spec=spec),
+                gateway=model,
             )
             # 需求没写探测距离时清掉模型自填的值，避免把默认参数当成需求
             if not RADAR_RANGE_RE.search(requirement):

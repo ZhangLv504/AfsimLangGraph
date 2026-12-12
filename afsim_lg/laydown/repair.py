@@ -19,6 +19,7 @@ from afsim_lg.ports.model import (
     ModelGateway,
     ModelOutputError,
     NON_RETRYABLE_MODEL_ERRORS,
+    validate_structured,
 )
 
 
@@ -292,7 +293,9 @@ def _repair_laydown(
             raw_payload = model.structured(
                 REPAIR_LAYDOWN_SYSTEM, full_prompt, schema=Laydown
             )
-        fixed = Laydown.model_validate(_sanitize_payload(raw_payload))
+        fixed = validate_structured(
+            Laydown, _sanitize_payload(raw_payload), gateway=model
+        )
     except NON_RETRYABLE_MODEL_ERRORS:
         raise
     except (ModelOutputError, json.JSONDecodeError, ValueError) as exc:

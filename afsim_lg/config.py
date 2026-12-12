@@ -60,6 +60,8 @@ class Settings:
     db_url: str = field(default="", repr=False)
     cesium_token: str = field(default="", repr=False)
     behavior_llm_model: str = ""
+    # 单次运行模型调用总时间预算（秒）；None 表示不设上限，沿用各调用自身超时
+    model_budget_sec: float | None = None
 
 
 def _project_path(env_name: str, default: Path) -> Path:
@@ -78,6 +80,18 @@ def _int_env(env_name: str, default: int) -> int:
         return int(value)
     except ValueError:
         return default
+
+
+def _positive_float_env(env_name: str) -> float | None:
+    """正浮点环境变量；未设置、非法或非正值返回 None（不启用对应限制）。"""
+    value = (os.getenv(env_name) or "").strip()
+    if not value:
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    return number if number > 0 else None
 
 
 @lru_cache(maxsize=1)
@@ -200,4 +214,5 @@ def get_settings() -> Settings:
         db_port=_int_env("AFSIM_DB_PORT", DEFAULT_DB_PORT),
         db_name=os.getenv("AFSIM_DB_NAME", DEFAULT_DB_NAME),
         db_user=os.getenv("AFSIM_DB_USER", DEFAULT_DB_USER),
+        model_budget_sec=_positive_float_env("AFSIM_MODEL_BUDGET_SEC"),
     )

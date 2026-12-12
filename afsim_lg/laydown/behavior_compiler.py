@@ -37,7 +37,11 @@ from afsim_lg.laydown.platforms import MODELS, _alias_regex, model_by_key
 from afsim_lg.laydown.roles import ROLES, role_by_key
 from afsim_lg.laydown.schema import Laydown, PlatformSpec
 from afsim_lg.laydown.build_ir.common import default_fire_range_km
-from afsim_lg.ports.model import ModelGateway, NON_RETRYABLE_MODEL_ERRORS
+from afsim_lg.ports.model import (
+    ModelGateway,
+    NON_RETRYABLE_MODEL_ERRORS,
+    validate_structured,
+)
 
 FIRE_EQUIPMENT = ("aam", "sam", "gun", "spaa", "atgm", "arm", "tbm")
 SUPPORTED_TRIGGERS = frozenset(
@@ -1810,7 +1814,7 @@ def parse_atomic_behaviors(
                     if isinstance(item, dict):
                         item["macro_key"] = None
             payload = _drop_duration_unmapped(
-                BehaviorSpecPayload.model_validate(cleaned)
+                validate_structured(BehaviorSpecPayload, cleaned, gateway=model)
             )
             probe = laydown.model_copy(deep=True)
             _ensure_behavior_prerequisites(probe, payload)
@@ -1861,7 +1865,7 @@ def parse_behaviors(
                 temperature=0.0,
             )
             payload = _drop_duration_unmapped(
-                BehaviorSpecPayload.model_validate(raw)
+                validate_structured(BehaviorSpecPayload, raw, gateway=model)
             )
             problem = _payload_problem(payload, requirement, laydown)
             if problem is None:

@@ -16,6 +16,7 @@ from afsim_lg.ports.model import (
     ModelGateway,
     ModelOutputError,
     NON_RETRYABLE_MODEL_ERRORS,
+    validate_structured,
 )
 
 if TYPE_CHECKING:
@@ -285,7 +286,7 @@ def parse_contract(
                 prompt,
                 schema=ScenarioContract,
             )
-            return ScenarioContract.model_validate(raw), ""
+            return validate_structured(ScenarioContract, raw, gateway=model), ""
         except NON_RETRYABLE_MODEL_ERRORS as exc:
             error = exc.safe_summary()
             break

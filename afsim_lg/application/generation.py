@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -785,6 +785,27 @@ def _blueprint_adapters(
     return render_fn, check_patch, chain
 
 
+MODEL_CALLS_FILE = "model_calls.json"
+
+
+def _write_model_calls(result: GenerationResult) -> None:
+    """把模型调用留痕写成运行目录旁路文件；不进 manifest，写失败不影响结果。"""
+    run_dir = result.run_dir
+    if not result.run_id or run_dir.name != result.run_id or not run_dir.is_dir():
+        return
+    payload = {
+        "version": 1,
+        "run_id": result.run_id,
+        "calls": [asdict(rec) for rec in result.model_calls],
+    }
+    try:
+        (run_dir / MODEL_CALLS_FILE).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+    except OSError:
+        return
+
+
 class GenerationService:
     """编排需求抽取、结构解析、渲染、仿真验收、修复与报告发布。"""
 
@@ -792,6 +813,11 @@ class GenerationService:
         self.deps = deps
 
     def generate(self, request: GenerationRequest) -> GenerationResult:
+        result = self._generate(request)
+        _write_model_calls(result)
+        return result
+
+    def _generate(self, request: GenerationRequest) -> GenerationResult:
         deps = self.deps
         settings = _dep(deps, "get_settings", get_settings)()
         resolved = resolve_request(
@@ -826,10 +852,12 @@ class GenerationService:
             meta=resolved.meta,
         )
         spec_summary_field: dict = {}
-        recorder = ModelCallRecorder(
-            run_id=run_id,
-            budget_sec=deps.model_budget_sec if deps is not None else None,
+        budget_sec = (
+            deps.model_budget_sec
+            if deps is not None and deps.model_budget_sec is not None
+            else getattr(settings, "model_budget_sec", None)
         )
+        recorder = ModelCallRecorder(run_id=run_id, budget_sec=budget_sec)
         base_gateways: dict[bool, ModelGateway] = {}
 
         def _stage_gateway(stage: str, *, for_behavior: bool = False) -> ModelGateway:

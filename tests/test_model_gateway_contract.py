@@ -36,7 +36,10 @@ from afsim_lg.ports.model import (
     ModelProfile,
     ModelServiceError,
     ModelTimeoutError,
+    ModelSchemaError,
+    validate_structured,
 )
+from afsim_lg.config import _positive_float_env
 
 
 class _SampleSchema(BaseModel):
@@ -444,38 +447,54 @@ def test_repair_laydown_and_parse_contract_run_through_injected_gateway_without_
     assert contract.summary == "红方巡逻"
 
 
-def test_generation_service_records_model_calls_and_enforces_budget(tmp_path: Path):
-    payload = {
-        "scenario": "双机巡逻",
-        "duration_sec": 120.0,
-        "platforms": [
-            {
-                "name": "red_fighter",
-                "side": "red",
-                "domain": "air",
-                "role": "fighter",
-                "count": 1,
-                "commander": True,
-                "equipment": ["radar", "aam", "comm"],
-                "route": [
-                    {"lat": 30.0, "lon": 120.0, "alt_m": 8000.0, "speed_kts": 420.0}
-                ],
-            },
-            {
-                "name": "blue_fighter",
-                "side": "blue",
-                "domain": "air",
-                "role": "fighter",
-                "count": 1,
-                "commander": True,
-                "equipment": ["radar"],
-                "route": [
-                    {"lat": 30.0, "lon": 120.4, "alt_m": 8000.0, "speed_kts": 420.0}
-                ],
-            },
-        ],
-    }
+_TRACE_PAYLOAD = {
+    "scenario": "双机巡逻",
+    "duration_sec": 120.0,
+    "platforms": [
+        {
+            "name": "red_fighter",
+            "side": "red",
+            "domain": "air",
+            "role": "fighter",
+            "count": 1,
+            "commander": True,
+            "equipment": ["radar", "aam", "comm"],
+            "route": [
+                {"lat": 30.0, "lon": 120.0, "alt_m": 8000.0, "speed_kts": 420.0}
+            ],
+        },
+        {
+            "name": "blue_fighter",
+            "side": "blue",
+            "domain": "air",
+            "role": "fighter",
+            "count": 1,
+            "commander": True,
+            "equipment": ["radar"],
+            "route": [
+                {"lat": 30.0, "lon": 120.4, "alt_m": 8000.0, "speed_kts": 420.0}
+            ],
+        },
+    ],
+}
+_TRACE_REQUIREMENT = "红方 1 架战斗机和蓝方 1 架战斗机对向巡逻，随后执行复杂机动躲避，仿真 120 秒"
+_BEHAVIOR_TEXT = (
+    "edit platform red_fighter\n"
+    "   add processor custom_proc WSF_SCRIPT_PROCESSOR\n"
+    "   end_processor\n"
+    "end_platform"
+)
 
+
+def _trace_generate(
+    tmp_path: Path,
+    *,
+    run_id: str,
+    structured: list,
+    text: list | None = None,
+    settings_overrides: dict | None = None,
+    model_budget_sec: float | None = None,
+):
     def _fake_mission(workdir, input_file="main.txt", timeout_sec=600):
         out_dir = Path(workdir) / "output"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -506,33 +525,28 @@ def test_generation_service_records_model_calls_and_enforces_budget(tmp_path: Pa
         detected_attempts=2,
         detections=[{"time": 10.0, "actor": "red_fighter", "target": "blue_fighter"}],
     )
-
-    real = get_settings()
-    settings = replace(real, runs_dir=tmp_path / "runs", requirement_spec_mode="shadow")
-    default_gw = FakeGateway(structured=[payload])
-    behavior_gw = FakeGateway(
-        text=[
-            "edit platform red_fighter\n"
-            "   add processor custom_proc WSF_SCRIPT_PROCESSOR\n"
-            "   end_processor\n"
-            "end_platform"
-        ]
+    settings = replace(
+        get_settings(),
+        runs_dir=tmp_path / "runs",
+        requirement_spec_mode="shadow",
+        **(settings_overrides or {}),
     )
     deps = GenerationDeps(
         get_settings=lambda: settings,
-        gateway=default_gw,
-        behavior_gateway=behavior_gw,
+        gateway=FakeGateway(structured=structured),
+        behavior_gateway=FakeGateway(text=text if text is not None else [_BEHAVIOR_TEXT]),
+        model_budget_sec=model_budget_sec,
         run_mission=_fake_mission,
         find_evt=lambda run_dir: Path(run_dir) / "output" / "events.evt",
         parse_evt=lambda _p: summary,
     )
-    result = GenerationService(deps=deps).generate(
-        GenerationRequest(
-            requirement="红方 1 架战斗机和蓝方 1 架战斗机对向巡逻，随后执行复杂机动躲避，仿真 120 秒",
-            run_id="m21-trace",
-            mode="tactic",
-        )
+    return GenerationService(deps=deps).generate(
+        GenerationRequest(requirement=_TRACE_REQUIREMENT, run_id=run_id, mode="tactic")
     )
+
+
+def test_generation_service_records_model_calls_and_enforces_budget(tmp_path: Path):
+    result = _trace_generate(tmp_path, run_id="m21-trace", structured=[_TRACE_PAYLOAD])
     assert len(result.model_calls) >= 2
     assert [rec.call_index for rec in result.model_calls] == list(
         range(1, len(result.model_calls) + 1)
@@ -546,7 +560,7 @@ def test_generation_service_records_model_calls_and_enforces_budget(tmp_path: Pa
     # 总预算耗尽时触发 ModelTimeoutError 并记录 timeout 分类
     recorder = ModelCallRecorder(run_id="budget-run", budget_sec=0.0)
     inst = InstrumentedGateway(
-        FakeGateway(structured=[payload]),
+        FakeGateway(structured=[_TRACE_PAYLOAD]),
         recorder,
         stage="parse_laydown",
     )
@@ -556,3 +570,85 @@ def test_generation_service_records_model_calls_and_enforces_budget(tmp_path: Pa
     assert len(records) == 1
     assert records[0].ok is False
     assert records[0].error_category == "timeout"
+
+    # 留痕持久化到运行目录旁路文件，manifest 键集合不变
+    trace = json.loads((result.run_dir / "model_calls.json").read_text(encoding="utf-8"))
+    assert trace["run_id"] == "m21-trace"
+    assert len(trace["calls"]) == len(result.model_calls)
+    assert trace["calls"][0]["stage"] == "parse_laydown"
+    manifest = json.loads((result.run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert "model_calls" not in manifest
+
+
+def test_validate_structured_raises_schema_error_and_marks_call_failed():
+    recorder = ModelCallRecorder(run_id="schema-run")
+    inst = InstrumentedGateway(
+        FakeGateway(structured=[{"ok": True, "count": "not-int"}]),
+        recorder,
+        stage="parse_laydown",
+    )
+    raw = inst.structured("sys", "usr", schema=_SampleSchema)
+    with pytest.raises(ModelSchemaError) as info:
+        validate_structured(_SampleSchema, raw, gateway=inst)
+    exc = info.value
+    assert isinstance(exc, ValueError) and isinstance(exc, ModelError)
+    assert exc.category == "schema_validation"
+    # 重试反馈保留字段级详情，安全摘要只给结构名与错误数
+    assert "count" in str(exc)
+    assert exc.safe_summary() == "[schema_validation] 模型输出不符合 _SampleSchema 结构校验要求（1 处）"
+    assert "not-int" not in exc.safe_summary()
+    records = recorder.snapshot()
+    assert len(records) == 1
+    assert records[0].ok is False
+    assert records[0].error_category == "schema_validation"
+    # 未经留痕网关时只抛异常，不影响其它对象
+    with pytest.raises(ModelSchemaError):
+        validate_structured(_SampleSchema, {"count": "x"}, gateway=FakeGateway())
+    assert validate_structured(_SampleSchema, {"count": 3}).count == 3
+
+
+def test_generation_records_schema_failure_then_retry_success(tmp_path: Path):
+    bad = json.loads(json.dumps(_TRACE_PAYLOAD))
+    # 清洗层刻意保留非法阵营值，交由结构校验失败后重试
+    bad["platforms"][0]["side"] = "bogus"
+    result = _trace_generate(
+        tmp_path, run_id="m21-schema", structured=[bad, _TRACE_PAYLOAD]
+    )
+    parse_calls = [rec for rec in result.model_calls if rec.stage == "parse_laydown"]
+    assert len(parse_calls) == 2
+    assert parse_calls[0].ok is False
+    assert parse_calls[0].error_category == "schema_validation"
+    assert parse_calls[1].ok is True
+
+
+def test_model_budget_from_settings_applies_in_production_path(tmp_path: Path):
+    result = _trace_generate(
+        tmp_path,
+        run_id="m21-budget",
+        structured=[_TRACE_PAYLOAD],
+        settings_overrides={"model_budget_sec": 1e-9},
+    )
+    assert result.model_calls
+    assert result.model_calls[0].ok is False
+    assert result.model_calls[0].error_category == "timeout"
+    # 显式注入的预算优先于配置
+    overridden = _trace_generate(
+        tmp_path,
+        run_id="m21-budget-deps",
+        structured=[_TRACE_PAYLOAD],
+        settings_overrides={"model_budget_sec": 1e-9},
+        model_budget_sec=3600.0,
+    )
+    assert overridden.model_calls[0].ok is True
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, None), ("", None), ("abc", None), ("0", None), ("-5", None), ("900", 900.0)],
+)
+def test_model_budget_env_parsing(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv("AFSIM_MODEL_BUDGET_SEC", raising=False)
+    else:
+        monkeypatch.setenv("AFSIM_MODEL_BUDGET_SEC", raw)
+    assert _positive_float_env("AFSIM_MODEL_BUDGET_SEC") == expected

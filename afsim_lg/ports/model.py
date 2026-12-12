@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import threading
 import time
-from dataclasses import dataclass
-from typing import Any, Protocol
+from dataclasses import dataclass, replace
+from typing import Any, Protocol, TypeVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+_SchemaT = TypeVar("_SchemaT", bound=BaseModel)
 
 
 class ModelProfile(BaseModel):
@@ -71,9 +73,24 @@ class ModelEmptyResponseError(ModelError):
 
 
 class ModelSchemaError(ModelError, ValueError):
-    """模型输出虽为 JSON 对象，但不符合目标结构校验要求。"""
+    """模型输出虽为 JSON 对象，但不符合目标结构校验要求。
+
+    `str(exc)` 保留原始校验详情，供调用方回传给模型重试；`safe_summary()`
+    只给出结构名与错误数量。
+    """
 
     category = "schema_validation"
+
+    def __init__(self, validation_error: object, *, schema_name: str = ""):
+        self.validation_error = validation_error
+        self.schema_name = schema_name
+        count_fn = getattr(validation_error, "error_count", None)
+        count = count_fn() if callable(count_fn) else 0
+        target = f" {schema_name} " if schema_name else ""
+        suffix = f"（{count} 处）" if count else ""
+        self.category = "schema_validation"
+        self.safe_message = f"模型输出不符合{target}结构校验要求{suffix}"
+        RuntimeError.__init__(self, str(validation_error))
 
 
 class ModelOutputError(ModelError, ValueError):
@@ -189,6 +206,15 @@ class ModelCallRecorder:
             self._records.append(item)
             return item
 
+    def mark_failed(self, call_index: int, error_category: str) -> None:
+        """把已记为成功的调用改记为失败（用于网关返回后才发现的结构校验失败）。"""
+        with self._lock:
+            pos = call_index - 1
+            if 0 <= pos < len(self._records) and self._records[pos].ok:
+                self._records[pos] = replace(
+                    self._records[pos], ok=False, error_category=error_category
+                )
+
     def snapshot(self) -> tuple[ModelCallRecord, ...]:
         """返回只读调用记录快照。"""
         with self._lock:
@@ -210,6 +236,7 @@ class InstrumentedGateway:
         self._recorder = recorder
         self._stage = stage
         self._purpose = purpose
+        self._last_ok_structured: int | None = None
 
     @property
     def profile(self) -> ModelProfile:
@@ -220,6 +247,12 @@ class InstrumentedGateway:
         return InstrumentedGateway(
             self._inner, self._recorder, stage=stage, purpose=self._purpose
         )
+
+    def mark_schema_failure(self) -> None:
+        """调用方结构校验失败时回写最近一次结构化调用的留痕。"""
+        if self._last_ok_structured is not None:
+            self._recorder.mark_failed(self._last_ok_structured, ModelSchemaError.category)
+            self._last_ok_structured = None
 
     def structured(
         self,
@@ -233,6 +266,7 @@ class InstrumentedGateway:
         timeout: float = 600,
     ) -> dict[str, Any]:
         t0 = time.monotonic()
+        self._last_ok_structured = None
         try:
             effective_timeout = self._recorder.remaining_timeout(timeout)
             result = self._inner.structured(
@@ -255,13 +289,14 @@ class InstrumentedGateway:
                 error_category=category,
             )
             raise
-        self._recorder.record(
+        item = self._recorder.record(
             stage=self._stage,
             operation="structured",
             purpose=self._purpose,
             elapsed_sec=time.monotonic() - t0,
             ok=True,
         )
+        self._last_ok_structured = item.call_index
         return result
 
     def text(
@@ -304,6 +339,25 @@ class InstrumentedGateway:
             ok=True,
         )
         return result
+
+
+def validate_structured(
+    schema: type[_SchemaT],
+    payload: Any,
+    *,
+    gateway: object | None = None,
+) -> _SchemaT:
+    """按目标结构校验模型输出；失败时抛 ModelSchemaError 并回写网关调用留痕。
+
+    ModelSchemaError 同时是 ValueError，既有按 ValueError 重试的调用方无需改动控制流。
+    """
+    try:
+        return schema.model_validate(payload)
+    except ValidationError as exc:
+        mark = getattr(gateway, "mark_schema_failure", None)
+        if callable(mark):
+            mark()
+        raise ModelSchemaError(exc, schema_name=schema.__name__) from exc
 
 
 def decode_json_object(raw: str, *, truncated: bool = False) -> dict[str, Any]:

@@ -21,7 +21,7 @@ from afsim_lg.domain.requirement.raw import (
 from afsim_lg.domain.requirement.vocab import COMMANDER_RE
 from afsim_lg.laydown.platforms import MODELS, model_by_name
 from afsim_lg.laydown.roles import ROLES, role_by_key
-from afsim_lg.ports.model import ModelGateway
+from afsim_lg.ports.model import ModelGateway, validate_structured
 
 
 def _role_catalog() -> str:
@@ -585,7 +585,9 @@ def extract_model_units(
                 requirement,
                 schema=RequirementSpecPayload,
             )
-            parsed = RequirementSpecPayload.model_validate(payload)
+            parsed = validate_structured(
+                RequirementSpecPayload, payload, gateway=gateway
+            )
             return _build_units(requirement, parsed.units), ""
         except ValueError as exc:
             error = str(exc)[:500]
