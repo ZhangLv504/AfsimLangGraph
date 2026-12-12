@@ -3,9 +3,9 @@
 ## 交接快照
 
 - **当前阶段**　双模式架构重塑已落地（`laydown` 纯态势必达 × `tactic` 战术行为，与 `single`/`blueprint` 输出格式正交），阶段 48 统一资产库 B0–B3 已完成；本文件建立时最新本地提交为 `9676a4cc`（#186 协同行为修复轮修复）。
-- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1 阶段（M1.1 自动运行目录隔离、M1.2 任务终态分离、M1.3 报告构造与发布、M1.4 共用应用服务提取与反向依赖解除）已全部完成，证据见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13。
-- **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例（`test_phase1b_dual_mode.py` 1 项、`test_phase23_tactic_layers.py` 1 项、`test_formation_holding.py` 2 项、`test_iads_nonucav.py` 3 项）已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（1,421 行，`generate()` 约 650 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
-- **下一步**　待用户选定下一阶段方向：按手册 §6.1 进入 M2.1（模型网关迁移），或按原阶段 47 后续能力顺序推进。
+- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1 阶段（M1.1–M1.4）与 M2.1（模型网关统一迁移、诊断分类、调用留痕与契约测试）已完成，证据见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13。
+- **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（1,548 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
+- **下一步**　待用户选定下一阶段方向：按手册 §6.2 进入 M2.2（输出公共部分与导出边界）、§6.3 进入 M2.3（规则流水线审计），或按原阶段 47 后续能力顺序推进。
 
 ## 里程碑
 
@@ -26,6 +26,7 @@
 
 ## 最近变更
 
+- 2026-12-12　M2.1 完成：统一模型诊断异常分类（`ports/model.py`）、`llm.py` 零重试与凭据/请求脱敏、`OllamaGateway`/`get_gateway` 支持按请求独立 `Settings` 与 `AFSIM_MODEL=fake` 离线后端、迁移 `_repair_laydown`/`parse_contract`/`GenerationService` 全部阶段至 `ModelGateway` 注入并记录 `ModelCallRecord`；[pyproject.toml](../pyproject.toml) 新增第 9 条禁直连 `afsim_lg.llm` 契约（`lint-imports` 9/9 通过）。验证：`test_model_gateway_contract.py + test_model_gateway.py` 51 passed、M1 定向集 110 passed、§10.3 M1/M2 离线集（`-m "not engine"`）136 passed / 2 deselected、行为与核心单测集（`-m "not engine"`）382 passed、全仓收集 1298 项（未跑全仓、`@pytest.mark.engine` 套件、真实 Ollama/外部服务/MySQL/浏览器）。详见手册 §13.9。
 - 2026-12-12　M1.4 完成与收尾修正：提取 CLI/Web 共用应用服务，解除 `parse.py`/`repair.py`/`blueprint` 对 `build.py` 的反向依赖，`deploy()` 保留原签名与返回契约；先后修正 `GenerationResult.from_report` 对历史 `meta={"run_dir": None}` 及保留键覆写的兼容性，以及 `payload_from_run` 中 `manifest.run_id` 与运行目录名一致性校验（防止异名目录报告覆盖已入库记录）；补齐 7 项真引擎测试 `@pytest.mark.engine` 标记并同步手册 §10.3 命令。新增 3 条导入契约（`lint-imports` 8/8 通过）与 `tests/test_application_generation.py`（11 项）。验证：`tests/test_db.py` 15 passed、M1 定向集 110 passed、M1/M2 离线集（`-m "not engine"`）113 passed / 2 deselected、`test_formation_holding.py + test_iads_nonucav.py`（`-m "not engine"`）23 passed / 5 deselected、`engine` 标记共 15/1275、全仓收集 1275 项（未跑全仓、`@pytest.mark.engine` 15 项套件、真实 MySQL/Ollama/前端浏览器；核心 8 文件回归集 391 passed 于 `ae3a64b9` 执行）。详见手册 §13.8。
 - 2026-12-12　M1.3 已统一五条报告构造路径及原子发布，保留旧报告读取和重导入时的用户编辑。11 组文本产物与基线一致，102 项定向测试及 5 条依赖检查通过。全仓收集 1263 项，未全量运行。详见手册 §13.7。
 - 2026-12-12　M1.2 已区分执行、交付与保存状态，修复未入库却提示已入库的问题。后端定向测试 63 项、前端测试 6 项和依赖约束 5 条通过。类型检查、生产构建和模拟失败报告的浏览器走查通过，详见手册 §13.6。
