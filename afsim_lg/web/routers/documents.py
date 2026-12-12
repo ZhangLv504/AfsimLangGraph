@@ -11,6 +11,7 @@ from afsim_lg.application.documents import (
     CreateDocument,
     DocumentService,
     RestoreRevision,
+    RevisionDiff,
     SaveRevision,
 )
 from afsim_lg.db.documents import SqlDocumentStore
@@ -75,6 +76,16 @@ def list_revisions(
 @router.get("/{document_id}/revisions/{revision_id}")
 def get_revision(document_id: UUID, revision_id: UUID, service: Service) -> Revision:
     return service.store.revision(document_id, revision_id)
+
+
+@router.get("/{document_id}/diff")
+def compare_revisions(
+    document_id: UUID,
+    service: Service,
+    start: Annotated[UUID, Query(alias="from")],
+    end: Annotated[UUID, Query(alias="to")],
+) -> RevisionDiff:
+    return service.diff(document_id, start, end)
 
 
 @router.post("/{document_id}/restore", status_code=201)

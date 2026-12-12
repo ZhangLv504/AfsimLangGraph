@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import DocumentWorkspace from './DocumentWorkspace.vue'
+import { useDocuments } from '@/stores/documents'
 import { LAYER_KEYS, LAYER_LABELS } from '@/cesium/layers'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
@@ -10,6 +12,8 @@ const catalog = useCatalogStore()
 const scenario = useScenarioStore()
 const scene = useSceneStore()
 const ui = useUiStore()
+const documents = useDocuments()
+const workspace = ref<InstanceType<typeof DocumentWorkspace>>()
 
 // 后端顶层 status 只含 mission/Ollama（数据库是可选能力单列在 checks 里），
 // 灯要把 database.ok 一起算进去，否则 MySQL 断开时仍显示绿色就绪
@@ -53,6 +57,12 @@ async function syncWorkspace(): Promise<void> {
     </div>
 
     <div class="actions">
+      <button class="btn docs-launch" aria-label="方案文档" @click="workspace?.open()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <path d="M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h6" />
+        </svg>
+        方案文档<span v-if="documents.dirty" class="draft-dot" title="有未保存的草稿"></span>
+      </button>
       <div class="layer-wrap">
         <button class="btn btn-ghost" @click="ui.layerMenuOpen = !ui.layerMenuOpen">
           图层
@@ -96,6 +106,7 @@ async function syncWorkspace(): Promise<void> {
       </button>
     </div>
   </header>
+  <DocumentWorkspace ref="workspace" />
 </template>
 
 <style scoped>
@@ -140,6 +151,19 @@ async function syncWorkspace(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.docs-launch { color: var(--accent); }
+.draft-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+@media (max-width: 1080px) {
+  .title span, .layer-wrap button span, .health .muted { display: none; }
+  .actions .btn { padding: 5px 7px; }
+}
+@media (max-width: 820px) {
+  .title, .health { display: none; }
+  .actions { overflow-x: auto; }
+  .actions .layer-menu { position: fixed; left: 10px; top: 46px; right: auto; }
+  .topbar { gap: 8px; min-width: 0; }
 }
 
 .layer-wrap {

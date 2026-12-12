@@ -93,6 +93,38 @@ def test_revision_lifecycle_stale_writer_reapply_restore_and_late_retry(client):
     assert client.get(path + "/revisions?offset=1&limit=1").json() == [third]
 
 
+def test_diff_is_directional_and_reports_restore_source_without_writing(client):
+    first = _create(client)
+    path = "/api/documents/" + first["document_id"]
+    request = _request("第二版", first)
+    request["fields"].update(tags=["A", "B"], notes="")
+    second = client.post(path + "/revisions", json=request).json()
+    restored = client.post(path + "/restore", json={
+        "operation_id": str(uuid4()),
+        "base_revision_id": second["revision_id"],
+        "source_revision_id": first["revision_id"],
+    }).json()
+
+    def compare(a, b):
+        return client.get(path + "/diff", params={"from": a["revision_id"], "to": b["revision_id"]})
+
+    diff = compare(second, restored).json()
+    assert diff["from_revision"]["revision_no"] == 2
+    assert diff["to_revision"]["restored_from_id"] == first["revision_id"]
+    assert diff["changes"] == [
+        {"field": "title", "before": "第二版", "after": "初稿"},
+        {"field": "tags", "before": ["A", "B"], "after": ["测试"]},
+        {"field": "notes", "before": "", "after": "第一行\n第二行"},
+    ]
+    assert compare(restored, second).json()["changes"][0]["before"] == "初稿"
+    assert compare(first, restored).json()["changes"] == []
+    assert compare(first, first).json()["changes"] == []
+    assert compare(first, _create(client)).status_code == 404
+    assert compare({"revision_id": str(uuid4())}, first).status_code == 404
+    assert client.get(path + "/diff").status_code == 422
+    assert client.get(path + "/revisions").json() == [restored, second, first]
+
+
 def test_reusing_operation_for_different_content_is_conflict(client):
     body = _request()
     first = client.post("/api/documents", json=body).json()

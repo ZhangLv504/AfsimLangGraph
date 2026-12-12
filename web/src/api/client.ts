@@ -4,9 +4,12 @@ import type {
   Artifact,
   CatalogMeta,
   CesiumConfig,
+  DocumentFields,
   EventList,
   GeneratePayload,
   Health,
+  Revision,
+  RevisionDiff,
   ScenarioDetail,
   ScenarioList,
   ScenarioSummary,
@@ -21,7 +24,7 @@ const BASE = import.meta.env.VITE_API_BASE ?? ''
 export class ApiError extends Error {
   readonly status: number
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, readonly detail?: unknown) {
     super(message)
     this.name = 'ApiError'
     this.status = status
@@ -47,6 +50,7 @@ async function request<T>(
 ): Promise<T> {
   const { query, ...init } = options
   const response = await fetch(withQuery(path, query), {
+    ...(path.startsWith('/api/documents') ? { signal: AbortSignal.timeout(15000) } : {}),
     ...init,
     headers: {
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
@@ -55,17 +59,41 @@ async function request<T>(
   })
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
+    let payload: unknown
     try {
       const data = await response.json()
+      payload = data?.detail
       if (typeof data?.detail === 'string') detail = data.detail
+      else if (typeof data?.detail?.message === 'string') detail = data.detail.message
       else if (data?.detail) detail = JSON.stringify(data.detail)
     } catch {
       /* 非 JSON 错误体保持状态码文案 */
     }
-    throw new ApiError(response.status, detail)
+    throw new ApiError(response.status, detail, payload)
   }
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
+}
+
+const documents = '/api/documents'
+export const documentApi = {
+  list: (offset: number, limit: number) =>
+    request<Revision[]>(documents, { query: { offset, limit } }),
+  head: (id: string) => request<Revision>(`${documents}/${id}`),
+  history: (id: string, offset: number, limit: number) =>
+    request<Revision[]>(`${documents}/${id}/revisions`, { query: { offset, limit } }),
+  compare: (id: string, from: string, to: string) =>
+    request<RevisionDiff>(`${documents}/${id}/diff`, { query: { from, to } }),
+  save: (operation_id: string, fields: DocumentFields, base: Revision | null) =>
+    request<Revision>(base ? `${documents}/${base.document_id}/revisions` : documents, {
+      method: 'POST',
+      body: JSON.stringify({ operation_id, fields, base_revision_id: base?.revision_id }),
+    }),
+  restore: (operation_id: string, base: Revision, source_revision_id: string) =>
+    request<Revision>(`${documents}/${base.document_id}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ operation_id, base_revision_id: base.revision_id, source_revision_id }),
+    }),
 }
 
 export const api = {

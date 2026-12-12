@@ -5,6 +5,40 @@ export type Mode = 'laydown' | 'tactic'
 export type OutputFormat = 'single' | 'blueprint'
 export type Side = 'red' | 'blue' | 'green' | 'white'
 
+export interface DocumentFields {
+  title: string
+  description: string
+  tags: string[]
+  notes: string
+}
+
+export interface RevisionSource {
+  revision_id: string
+  revision_no: number
+  created_at: string
+  author: string
+  restored_from_id: string | null
+}
+
+export interface Revision extends RevisionSource {
+  document_id: string
+  parent_revision_id: string | null
+  schema_version: 1
+  snapshot: DocumentFields & { requirement_text: string | null }
+  content_hash: string
+}
+
+export interface RevisionDiff {
+  document_id: string
+  from_revision: RevisionSource
+  to_revision: RevisionSource
+  changes: Array<{
+    field: keyof Revision['snapshot']
+    before: string | string[] | null
+    after: string | string[] | null
+  }>
+}
+
 export interface ScenarioSummary {
   id: number
   run_id: string

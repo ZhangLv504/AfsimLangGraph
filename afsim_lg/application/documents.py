@@ -3,6 +3,7 @@
 import hashlib
 import json
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -27,6 +28,27 @@ class RestoreRevision(BaseModel):
     source_revision_id: UUID
 
 
+class RevisionSource(BaseModel):
+    revision_id: UUID
+    revision_no: int
+    author: str
+    created_at: datetime
+    restored_from_id: UUID | None
+
+
+class FieldChange(BaseModel):
+    field: Literal["title", "description", "tags", "notes", "requirement_text"]
+    before: str | list[str] | None
+    after: str | list[str] | None
+
+
+class RevisionDiff(BaseModel):
+    document_id: UUID
+    from_revision: RevisionSource
+    to_revision: RevisionSource
+    changes: list[FieldChange]
+
+
 def _digest(payload: dict) -> str:
     data = json.dumps(
         payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
@@ -37,6 +59,23 @@ def _digest(payload: dict) -> str:
 class DocumentService:
     def __init__(self, store: DocumentStore):
         self.store = store
+
+    def diff(self, document_id: UUID, start: UUID, end: UUID) -> RevisionDiff:
+        """按请求方向比较两个不可变快照。两次查询均校验文档归属。"""
+        left = self.store.revision(document_id, start)
+        right = self.store.revision(document_id, end)
+        before = left.snapshot.model_dump(mode="json")
+        after = right.snapshot.model_dump(mode="json")
+        return RevisionDiff(
+            document_id=document_id,
+            from_revision=RevisionSource.model_validate(left, from_attributes=True),
+            to_revision=RevisionSource.model_validate(right, from_attributes=True),
+            changes=[
+                FieldChange(field=key, before=value, after=after[key])
+                for key, value in before.items()
+                if value != after[key]
+            ],
+        )
 
     def create(self, request: CreateDocument) -> Revision:
         snapshot = DocumentSnapshot.model_validate(request.fields.model_dump())

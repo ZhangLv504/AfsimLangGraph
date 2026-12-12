@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview --port 4173",
     "typecheck": "vue-tsc --noEmit",
-    "test:tasks": "node --test tests/task-outcomes.test.mjs"
+    "test:tasks": "node --test tests/task-outcomes.test.mjs",
+    "test:documents": "node --test tests/documents.test.mjs"
   },
   "dependencies": {
     "cesium": "^1.126.0",
