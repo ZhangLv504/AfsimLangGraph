@@ -551,6 +551,7 @@ def save_task(
     recovery_status: str | None = None,
     touch_heartbeat: bool = False,
     started_at: Any | None = None,
+    exec_finished_at: Any | None = None,
 ) -> ScenarioTask:
     """写入或更新异步任务行（按 `task_id` 幂等，维护心跳与状态版本号）。"""
     now = utcnow()
@@ -572,6 +573,8 @@ def save_task(
             task.started_at = now
         else:
             task.started_at = None
+        if exec_finished_at is not None:
+            task.exec_finished_at = exec_finished_at
         session.add(task)
     else:
         if task.started_at is None:
@@ -579,6 +582,8 @@ def save_task(
                 task.started_at = started_at
             elif stage not in {"queued", "done", "error"}:
                 task.started_at = now
+        if exec_finished_at is not None and task.exec_finished_at is None:
+            task.exec_finished_at = exec_finished_at
         task.state_version = int(task.state_version or 0) + 1
         task.updated_at = now
     task.stage = stage
@@ -663,6 +668,56 @@ def find_tasks_by_scenario_id(session: Session, scenario_id: int) -> list[Scenar
         .scalars()
         .all()
     )
+
+
+def find_tasks_by_run_ids(
+    session: Session, run_ids: Sequence[str]
+) -> list[ScenarioTask]:
+    """按 `run_id` 列表批量查询关联的任务行（分批查询，避免空 IN 与参数上限）。"""
+    unique_ids = list(dict.fromkeys(rid for rid in run_ids if isinstance(rid, str) and rid))
+    if not unique_ids:
+        return []
+    rows: list[ScenarioTask] = []
+    for idx in range(0, len(unique_ids), 500):
+        chunk = unique_ids[idx : idx + 500]
+        rows.extend(
+            session.execute(
+                select(ScenarioTask)
+                .where(ScenarioTask.run_id.in_(chunk))
+                .order_by(ScenarioTask.created_at.desc(), ScenarioTask.id.desc())
+            )
+            .scalars()
+            .all()
+        )
+    return rows
+
+
+def find_tasks_by_scenario_ids(
+    session: Session, scenario_ids: Sequence[int]
+) -> list[ScenarioTask]:
+    """按 `scenario_id` 列表批量查询关联的任务行（分批查询）。"""
+    unique_ids = list(
+        dict.fromkeys(
+            int(sid)
+            for sid in scenario_ids
+            if not isinstance(sid, bool) and isinstance(sid, int)
+        )
+    )
+    if not unique_ids:
+        return []
+    rows: list[ScenarioTask] = []
+    for idx in range(0, len(unique_ids), 500):
+        chunk = unique_ids[idx : idx + 500]
+        rows.extend(
+            session.execute(
+                select(ScenarioTask)
+                .where(ScenarioTask.scenario_id.in_(chunk))
+                .order_by(ScenarioTask.created_at.desc(), ScenarioTask.id.desc())
+            )
+            .scalars()
+            .all()
+        )
+    return rows
 
 
 def list_scenarios_by_run_ids(

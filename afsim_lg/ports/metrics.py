@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
-from typing import Any, Literal, Sequence
+from pathlib import Path
+from typing import Any, Collection, Literal, Sequence
 
 METRICS_SCHEMA_VERSION = 1
 TASK_METRICS_FILE = "task_metrics.json"
+SAVE_ATTEMPTS_FILE = "save_attempts.json"
 NO_DATA_LABEL = "无数据"
 MEASUREMENT_NOTICE = "仅反映当前本机样本的可重复基线统计，不构成跨环境服务承诺"
 
@@ -50,7 +53,11 @@ def compute_latency_stats(
         if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float)):
             missing_count += 1
             continue
-        val = float(raw)
+        try:
+            val = float(raw)
+        except (OverflowError, ValueError, TypeError):
+            missing_count += 1
+            continue
         if not math.isfinite(val) or val < 0:
             missing_count += 1
             continue
@@ -340,6 +347,120 @@ class RunDiagnostics:
     group: BaselineGroupKey | None = None
 
 
+def merge_save_attempts(
+    *sources: Sequence[Any] | None,
+) -> list[dict[str, Any]]:
+    """按 attempt_id 保序去重合并入库尝试审计记录。"""
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for source in sources:
+        if not isinstance(source, Sequence) or isinstance(source, (str, bytes)):
+            continue
+        for raw in source:
+            if not isinstance(raw, dict):
+                continue
+            raw_id = raw.get("attempt_id")
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                continue
+            attempt_id = raw_id.strip()
+            if attempt_id in seen:
+                continue
+            kind = raw.get("kind")
+            ok = raw.get("ok")
+            if (
+                not isinstance(kind, str)
+                or kind not in {"initial", "backfill"}
+                or not isinstance(ok, bool)
+            ):
+                continue
+            entry: dict[str, Any] = {
+                "attempt_id": attempt_id,
+                "kind": kind,
+                "ok": ok,
+            }
+            raw_task_id = raw.get("task_id")
+            if isinstance(raw_task_id, str) and raw_task_id.strip():
+                entry["task_id"] = raw_task_id.strip()
+            seen.add(attempt_id)
+            merged.append(entry)
+    return merged
+
+
+def read_save_attempts(
+    run_dir: Path,
+    *,
+    expected_run_id: str | None = None,
+    expected_task_ids: Collection[str] | None = None,
+) -> list[dict[str, Any]]:
+    """只读读取运行目录下的 `save_attempts.json`，校验版本与归属。"""
+    path = run_dir / SAVE_ATTEMPTS_FILE
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    if "schema_version" in data:
+        raw_ver = data["schema_version"]
+        if (
+            isinstance(raw_ver, bool)
+            or not isinstance(raw_ver, int)
+            or raw_ver != METRICS_SCHEMA_VERSION
+        ):
+            return []
+    target_run_id = expected_run_id if expected_run_id is not None else run_dir.name
+    raw_run_id = data.get("run_id")
+    if not isinstance(raw_run_id, str) or raw_run_id != target_run_id:
+        return []
+    raw_attempts = data.get("attempts")
+    if not isinstance(raw_attempts, list):
+        return []
+    merged = merge_save_attempts(raw_attempts)
+    if expected_task_ids is None:
+        return merged
+    return [
+        item
+        for item in merged
+        if item.get("task_id") is None or item["task_id"] in expected_task_ids
+    ]
+
+
+def append_save_attempt(
+    run_dir: Path,
+    *,
+    run_id: str,
+    task_id: str | None,
+    attempt_id: str,
+    kind: Literal["initial", "backfill"],
+    ok: bool,
+) -> None:
+    """容错追加单次入库尝试审计记录；异常仅忽略，不影响主流程或响应。"""
+    try:
+        if not run_dir.is_dir() or not run_id or not attempt_id:
+            return
+        existing = read_save_attempts(run_dir, expected_run_id=run_id)
+        entry: dict[str, Any] = {
+            "attempt_id": attempt_id,
+            "kind": kind,
+            "ok": bool(ok),
+        }
+        if task_id:
+            entry["task_id"] = task_id
+        merged = merge_save_attempts(existing, [entry])
+        payload = {
+            "schema_version": METRICS_SCHEMA_VERSION,
+            "run_id": run_id,
+            "attempts": merged,
+        }
+        (run_dir / SAVE_ATTEMPTS_FILE).write_text(
+            json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+    except Exception:  # noqa: BLE001 - 旁路审计落盘异常不得覆盖主异常
+        return
+
+
 __all__ = [
     "BaselineGroupKey",
     "DbSaveMetrics",
@@ -361,9 +482,13 @@ __all__ = [
     "RatioMetric",
     "RunDiagnostics",
     "RunTimingDiagnostics",
+    "SAVE_ATTEMPTS_FILE",
     "StartupKind",
     "TASK_METRICS_FILE",
     "UNKNOWN_BASELINE_GROUP",
+    "append_save_attempt",
     "compute_latency_stats",
     "compute_ratio",
+    "merge_save_attempts",
+    "read_save_attempts",
 ]

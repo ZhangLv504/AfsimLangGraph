@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+import uuid
 
 from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -14,13 +15,20 @@ from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.models import Scenario, ScenarioTask, utcnow
 from afsim_lg.db.repository import (
     find_tasks_by_run_id,
+    find_tasks_by_run_ids,
     find_tasks_by_scenario_id,
+    find_tasks_by_scenario_ids,
     get_scenario,
     get_task,
     insert_scenario,
     list_scenarios_by_run_ids,
     list_tasks,
     payload_from_run,
+)
+from afsim_lg.ports.metrics import (
+    append_save_attempt,
+    merge_save_attempts,
+    read_save_attempts,
 )
 from afsim_lg.ports.recovery import (
     DELIVERABLE_STATUSES,
@@ -63,6 +71,7 @@ def _to_persisted_record(row: ScenarioTask) -> PersistedTaskRecord:
         updated_at=row.updated_at,
         rerun_task_id=row.rerun_task_id,
         rerun_claimer_id=row.rerun_claimer_id,
+        exec_finished_at=row.exec_finished_at,
     )
 
 
@@ -204,6 +213,92 @@ class SqlTaskRecoveryStore:
         except (SQLAlchemyError, RuntimeError) as exc:
             raise RecoveryUnavailable(f"数据库按方案号查询任务失败：{type(exc).__name__}") from exc
 
+    def find_tasks_by_run_ids(
+        self, run_ids: Sequence[str]
+    ) -> list[PersistedTaskRecord]:
+        url = self._require_url()
+        try:
+            with session_scope(url) as session:
+                return [
+                    _to_persisted_record(row)
+                    for row in find_tasks_by_run_ids(session, run_ids)
+                ]
+        except (SQLAlchemyError, RuntimeError) as exc:
+            raise RecoveryUnavailable(f"数据库批量按运行号查询任务失败：{type(exc).__name__}") from exc
+
+    def find_tasks_by_scenario_ids(
+        self, scenario_ids: Sequence[int]
+    ) -> list[PersistedTaskRecord]:
+        url = self._require_url()
+        try:
+            with session_scope(url) as session:
+                return [
+                    _to_persisted_record(row)
+                    for row in find_tasks_by_scenario_ids(session, scenario_ids)
+                ]
+        except (SQLAlchemyError, RuntimeError) as exc:
+            raise RecoveryUnavailable(f"数据库批量按方案号查询任务失败：{type(exc).__name__}") from exc
+
+    def _record_failed_backfill_attempt(
+        self,
+        url: str,
+        task_id: str,
+        *,
+        attempt_id: str,
+        initial_failed: bool,
+    ) -> None:
+        """业务事务失败回滚后，用独立短事务补记本次补录失败审计，不改动业务状态字段。"""
+        try:
+            with session_scope(url) as session:
+                current = get_task(session, task_id)
+                if current is None:
+                    return
+                curr_summary = (
+                    dict(current.result_summary_json)
+                    if isinstance(current.result_summary_json, dict)
+                    else {}
+                )
+                eff_initial_failed = (
+                    initial_failed
+                    or current.save_status == "failed"
+                    or curr_summary.get("initial_save_status") == "failed"
+                )
+                attempts = merge_save_attempts(
+                    curr_summary.get("save_attempts"),
+                    [
+                        {
+                            "attempt_id": attempt_id,
+                            "kind": "backfill",
+                            "ok": False,
+                            "task_id": task_id,
+                        }
+                    ],
+                )
+                backfill_failed = sum(
+                    1 for a in attempts if a["kind"] == "backfill" and not a["ok"]
+                )
+                backfill_total = sum(
+                    1 for a in attempts if a["kind"] == "backfill"
+                )
+                if eff_initial_failed:
+                    curr_summary["initial_save_status"] = "failed"
+                curr_summary["save_attempts"] = attempts
+                curr_summary["save_failed_count"] = max(
+                    _nonneg_int(curr_summary.get("save_failed_count")),
+                    (1 if eff_initial_failed else 0) + backfill_failed,
+                )
+                curr_summary["save_retry_count"] = max(
+                    _nonneg_int(curr_summary.get("save_retry_count")),
+                    backfill_total,
+                )
+                session.execute(
+                    update(ScenarioTask)
+                    .where(ScenarioTask.task_id == task_id)
+                    .values(result_summary_json=curr_summary)
+                )
+        except Exception:  # noqa: BLE001 - 审计短事务失败不得覆盖主异常
+            return
+
     def find_scenarios_by_run_ids(
         self, run_ids: Sequence[str]
     ) -> dict[str, LinkedScenarioSummary]:
@@ -269,6 +364,9 @@ class SqlTaskRecoveryStore:
         if deliverable is not None and report_deliverable != deliverable:
             raise RecoveryConflict("报告可交付结论与诊断结论不一致，禁止补录")
         payload_run_id = str(payload.get("run_id") or "")
+        attempt_id = uuid.uuid4().hex[:12]
+        save_attempted = False
+        initial_failed = False
 
         try:
             with session_scope(url) as session:
@@ -298,6 +396,16 @@ class SqlTaskRecoveryStore:
                         ):
                             raise RecoveryConflict("已关联方案结论与报告不一致，禁止补录覆盖原结论")
 
+                curr_summary = (
+                    current.result_summary_json
+                    if isinstance(current.result_summary_json, dict)
+                    else {}
+                )
+                initial_failed = (
+                    current.save_status == "failed"
+                    or curr_summary.get("initial_save_status") == "failed"
+                )
+
                 existing_by_run = get_scenario(session, run_id=payload_run_id)
                 if existing_by_run is not None:
                     linked = _to_linked_summary(existing_by_run)
@@ -311,7 +419,9 @@ class SqlTaskRecoveryStore:
                         and linked.deliverable != report_deliverable
                     ):
                         raise RecoveryConflict("方案表已存在不同结论的记录，禁止补录覆盖原结论")
+                    save_attempted = True
                 else:
+                    save_attempted = True
                     try:
                         scenario = insert_scenario(session, payload)
                     except IntegrityError as exc:
@@ -319,14 +429,52 @@ class SqlTaskRecoveryStore:
                             "方案记录已被并发写入，禁止覆盖，请刷新后重试"
                         ) from exc
                     linked = _to_linked_summary(scenario)
-                now = utcnow()
-                merged_summary = _merge_save_audit_summary(
-                    current.save_status,
-                    current.result_summary_json,
-                    result_summary,
-                    new_save_status="saved",
-                    count_retry=True,
+
+                disk_attempts = read_save_attempts(
+                    run_dir,
+                    expected_run_id=payload_run_id,
+                    expected_task_ids={task_id},
                 )
+                merged_attempts = merge_save_attempts(
+                    curr_summary.get("save_attempts"),
+                    disk_attempts,
+                    [
+                        {
+                            "attempt_id": attempt_id,
+                            "kind": "backfill",
+                            "ok": True,
+                            "task_id": task_id,
+                        }
+                    ],
+                )
+                backfill_failed = sum(
+                    1
+                    for a in merged_attempts
+                    if a["kind"] == "backfill" and not a["ok"]
+                )
+                backfill_total = sum(
+                    1 for a in merged_attempts if a["kind"] == "backfill"
+                )
+                merged_summary = (
+                    dict(result_summary)
+                    if isinstance(result_summary, dict)
+                    else {}
+                )
+                if initial_failed:
+                    merged_summary["initial_save_status"] = "failed"
+                merged_summary["save_attempts"] = merged_attempts
+                total_failures = (1 if initial_failed else 0) + backfill_failed
+                if total_failures > 0:
+                    merged_summary["save_failed_count"] = max(
+                        _nonneg_int(curr_summary.get("save_failed_count")),
+                        total_failures,
+                    )
+                merged_summary["save_retry_count"] = max(
+                    _nonneg_int(curr_summary.get("save_retry_count")),
+                    backfill_total,
+                )
+
+                now = utcnow()
                 stmt = (
                     update(ScenarioTask)
                     .where(
@@ -357,10 +505,34 @@ class SqlTaskRecoveryStore:
                     raise RecoveryConflict("任务状态已被并发修改，请刷新后重试")
                 updated = get_task(session, task_id)
                 assert updated is not None
-                return _to_persisted_record(updated), linked
+                record_out = _to_persisted_record(updated)
+            append_save_attempt(
+                run_dir,
+                run_id=payload_run_id,
+                task_id=task_id,
+                attempt_id=attempt_id,
+                kind="backfill",
+                ok=True,
+            )
+            return record_out, linked
         except (RecoveryConflict, RecoveryNotFound):
             raise
         except (SQLAlchemyError, RuntimeError) as exc:
+            if save_attempted:
+                append_save_attempt(
+                    run_dir,
+                    run_id=payload_run_id,
+                    task_id=task_id,
+                    attempt_id=attempt_id,
+                    kind="backfill",
+                    ok=False,
+                )
+                self._record_failed_backfill_attempt(
+                    url,
+                    task_id,
+                    attempt_id=attempt_id,
+                    initial_failed=initial_failed,
+                )
             raise RecoveryUnavailable(f"数据库补录入库失败：{type(exc).__name__}") from exc
 
     def update_task_projection(

@@ -49,6 +49,8 @@ from afsim_lg.ports.metrics import (
     StartupKind,
     compute_latency_stats,
     compute_ratio,
+    merge_save_attempts,
+    read_save_attempts,
 )
 from afsim_lg.ports.recovery import (
     ACTIVE_TASK_STAGES,
@@ -153,7 +155,10 @@ def current_baseline_group(
 def _finite_nonneg(value: Any) -> float | None:
     if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    num = float(value)
+    try:
+        num = float(value)
+    except (OverflowError, ValueError, TypeError):
+        return None
     if not math.isfinite(num) or num < 0:
         return None
     return round(num, 2)
@@ -196,7 +201,7 @@ def read_task_metrics(
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
@@ -226,7 +231,9 @@ def read_task_metrics(
     raw_conc = data.get("concurrency")
     concurrency = (
         int(raw_conc)
-        if isinstance(raw_conc, int) and not isinstance(raw_conc, bool) and raw_conc > 0
+        if isinstance(raw_conc, int)
+        and not isinstance(raw_conc, bool)
+        and 0 < raw_conc <= 10_000
         else None
     )
     raw_retries = data.get("save_retries")
@@ -234,7 +241,7 @@ def read_task_metrics(
         int(raw_retries)
         if isinstance(raw_retries, int)
         and not isinstance(raw_retries, bool)
-        and raw_retries >= 0
+        and 0 <= raw_retries <= 100_000
         else 0
     )
     raw_save_status = data.get("save_status")
@@ -280,7 +287,7 @@ def read_model_calls_diagnostics(
         return ModelCallsDiagnostics(available=False)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return ModelCallsDiagnostics(available=False)
     if not isinstance(payload, dict) or not isinstance(payload.get("calls"), list):
         return ModelCallsDiagnostics(available=False)
@@ -310,14 +317,15 @@ def read_model_calls_diagnostics(
         ok = raw.get("ok") is True
         raw_elapsed = raw.get("elapsed_sec")
         elapsed: float | None = None
-        if (
-            not isinstance(raw_elapsed, bool)
-            and isinstance(raw_elapsed, (int, float))
-            and math.isfinite(float(raw_elapsed))
-            and float(raw_elapsed) >= 0
-        ):
-            elapsed = round(float(raw_elapsed), 4)
-            total_elapsed += elapsed
+        if not isinstance(raw_elapsed, bool) and isinstance(raw_elapsed, (int, float)):
+            try:
+                val = float(raw_elapsed)
+            except (OverflowError, ValueError, TypeError):
+                val = math.nan
+            if math.isfinite(val) and val >= 0:
+                elapsed = round(val, 4)
+                if math.isfinite(total_elapsed + elapsed):
+                    total_elapsed += elapsed
         raw_err_cat = raw.get("error_category")
         err_cat = raw_err_cat.strip() if isinstance(raw_err_cat, str) else ""
         truncated = raw.get("truncated") is True
@@ -330,7 +338,7 @@ def read_model_calls_diagnostics(
         bucket[0] += 1
         if not ok:
             bucket[1] += 1
-        if elapsed is not None:
+        if elapsed is not None and math.isfinite(bucket[2] + elapsed):
             bucket[2] += elapsed
 
         items.append(
@@ -370,7 +378,7 @@ def _read_manifest_dict(run_dir: Path) -> dict[str, Any]:
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -392,9 +400,10 @@ def _fallback_timing_from_record(
 
     if record is not None:
         # 旧版在 done/error 首次落库时会将 started_at 置为与 finished_at 相同的 now，
-        # 形成伪造的 0ms；缺少 sidecar 时应归为缺失而非 0ms。
+        # 形成伪造的 0ms；缺少 sidecar 与 exec_finished_at 时应归为缺失而非 0ms。
         fabricated_zero = (
-            record.started_at is not None
+            record.exec_finished_at is None
+            and record.started_at is not None
             and record.finished_at is not None
             and record.started_at == record.finished_at
         )
@@ -403,14 +412,32 @@ def _fallback_timing_from_record(
                 delta = (record.started_at - record.created_at).total_seconds() * 1000.0
                 if math.isfinite(delta) and delta >= 0:
                     queue_ms = round(delta, 2)
+            if exec_ms is None and record.started_at is not None:
+                if record.exec_finished_at is not None:
+                    delta = (
+                        record.exec_finished_at - record.started_at
+                    ).total_seconds() * 1000.0
+                    if math.isfinite(delta) and delta >= 0:
+                        exec_ms = round(delta, 2)
+                elif record.finished_at is not None and (
+                    record.save_status == "disabled" or record.stage == "error"
+                ):
+                    delta = (
+                        record.finished_at - record.started_at
+                    ).total_seconds() * 1000.0
+                    if math.isfinite(delta) and delta >= 0:
+                        exec_ms = round(delta, 2)
             if (
-                exec_ms is None
+                save_ms is None
+                and record.save_status in {"saved", "failed"}
+                and record.exec_finished_at is not None
                 and record.finished_at is not None
-                and record.started_at is not None
             ):
-                delta = (record.finished_at - record.started_at).total_seconds() * 1000.0
+                delta = (
+                    record.finished_at - record.exec_finished_at
+                ).total_seconds() * 1000.0
                 if math.isfinite(delta) and delta >= 0:
-                    exec_ms = round(delta, 2)
+                    save_ms = round(delta, 2)
 
     return RunTimingDiagnostics(
         queue_ms=queue_ms,
@@ -970,17 +997,18 @@ def _aggregate_group(
                 incomplete_or_missing_reports += 1
 
         if finished_expected or q_ms is not None or e_ms is not None or s_ms is not None:
-            queue_vals.append(q_ms)
-            exec_vals.append(e_ms)
             expect_save = save_status in {"saved", "failed"} or s_ms is not None
-            if expect_save:
-                save_vals.append(s_ms)
             bucket = slice_buckets.setdefault(
                 (startup_kind, concurrency), ([], [], [])
             )
-            bucket[0].append(q_ms)
-            bucket[1].append(e_ms)
+            if finished_expected or q_ms is not None:
+                queue_vals.append(q_ms)
+                bucket[0].append(q_ms)
+            if finished_expected or e_ms is not None:
+                exec_vals.append(e_ms)
+                bucket[1].append(e_ms)
             if expect_save:
+                save_vals.append(s_ms)
                 bucket[2].append(s_ms)
 
         prior_save_failures = int(obs.get("prior_save_failures") or 0)
@@ -1173,6 +1201,73 @@ def collect_baseline_metrics(
                     if found is not None:
                         scenarios_by_run_id[rid] = found
 
+        # 统一数据库与磁盘的统计范围：超出 limit 窗口的磁盘运行目录仍须补查其任务权威记录
+        seen_task_ids_all = {r.task_id for r in records}
+        tasks_by_run_fn = getattr(store, "find_tasks_by_run_ids", None)
+        extra_tasks: list[PersistedTaskRecord] = []
+        if callable(tasks_by_run_fn):
+            try:
+                extra_tasks = list(tasks_by_run_fn(all_run_ids))
+            except RecoveryUnavailable:
+                extra_tasks = []
+        else:
+            single_task_fn = getattr(store, "find_tasks_by_run_id", None)
+            if callable(single_task_fn):
+                for rid in all_run_ids:
+                    if rid in records_by_run_id:
+                        continue
+                    try:
+                        extra_tasks.extend(single_task_fn(rid))
+                    except RecoveryUnavailable:
+                        break
+        for rec in extra_tasks:
+            if rec.task_id not in seen_task_ids_all:
+                seen_task_ids_all.add(rec.task_id)
+                if rec.run_id and _is_safe_run_id(rec.run_id):
+                    records_by_run_id[rec.run_id].append(rec)
+
+        missing_scen_ids = [
+            scenarios_by_run_id[rid].scenario_id
+            for rid in all_run_ids
+            if rid not in records_by_run_id and rid in scenarios_by_run_id
+        ]
+        if missing_scen_ids:
+            scen_id_to_run = {
+                scenarios_by_run_id[rid].scenario_id: rid
+                for rid in all_run_ids
+                if rid in scenarios_by_run_id
+            }
+            tasks_by_scen_fn = getattr(store, "find_tasks_by_scenario_ids", None)
+            extra_scen_tasks: list[PersistedTaskRecord] = []
+            if callable(tasks_by_scen_fn):
+                try:
+                    extra_scen_tasks = list(tasks_by_scen_fn(missing_scen_ids))
+                except RecoveryUnavailable:
+                    extra_scen_tasks = []
+            else:
+                single_scen_fn = getattr(store, "find_tasks_by_scenario_id", None)
+                if callable(single_scen_fn):
+                    for sid in missing_scen_ids:
+                        try:
+                            extra_scen_tasks.extend(single_scen_fn(sid))
+                        except RecoveryUnavailable:
+                            break
+            for rec in extra_scen_tasks:
+                if rec.task_id in seen_task_ids_all:
+                    continue
+                target_rid = (
+                    rec.run_id
+                    if rec.run_id and _is_safe_run_id(rec.run_id)
+                    else (
+                        scen_id_to_run.get(rec.scenario_id)
+                        if rec.scenario_id is not None
+                        else None
+                    )
+                )
+                if target_rid and _is_safe_run_id(target_rid):
+                    seen_task_ids_all.add(rec.task_id)
+                    records_by_run_id[target_rid].append(rec)
+
     observations: list[dict[str, Any]] = []
     conflict_by_group: dict[BaselineGroupKey, list[DuplicateRunConflictItem]] = defaultdict(list)
     all_conflicts: list[DuplicateRunConflictItem] = []
@@ -1219,15 +1314,13 @@ def collect_baseline_metrics(
             finished_expected = (
                 latest.stage not in ACTIVE_TASK_STAGES
                 or latest.recovery_status in {"interrupted", "import_failed"}
-                or artifact.manifest_state != "missing"
             )
             save_status = latest.save_status or (
                 sidecar.get("save_status") if sidecar else None
             )
         else:
             if (
-                artifact.manifest_state == "missing"
-                and sidecar is not None
+                sidecar is not None
                 and sidecar.get("execution_stage") in ACTIVE_TASK_STAGES
             ):
                 parsed = parse_worker_id(sidecar.get("worker_id"))
@@ -1252,38 +1345,65 @@ def collect_baseline_metrics(
             if (latest is not None and isinstance(latest.result_summary, dict))
             else {}
         )
+        disk_attempts = (
+            read_save_attempts(
+                run_dir,
+                expected_run_id=run_id,
+                expected_task_ids=expected_task_ids,
+            )
+            if run_dir.is_dir()
+            else []
+        )
+        merged_attempts = merge_save_attempts(
+            summary_dict.get("save_attempts"), disk_attempts
+        )
+        backfill_failed = sum(
+            1 for a in merged_attempts if a["kind"] == "backfill" and not a["ok"]
+        )
+        backfill_total = sum(
+            1 for a in merged_attempts if a["kind"] == "backfill"
+        )
+        initial_failed = bool(
+            summary_dict.get("initial_save_status") == "failed"
+            or (sidecar is not None and sidecar.get("save_status") == "failed")
+            or any(a["kind"] == "initial" and not a["ok"] for a in merged_attempts)
+            or save_status == "failed"
+        )
         raw_fail_count = summary_dict.get("save_failed_count")
-        prior_save_failures = (
+        summary_fail_count = (
             raw_fail_count
             if isinstance(raw_fail_count, int)
             and not isinstance(raw_fail_count, bool)
             and raw_fail_count >= 0
             else 0
         )
-        if summary_dict.get("initial_save_status") == "failed" and prior_save_failures == 0:
-            prior_save_failures = 1
-        if (
-            sidecar is not None
-            and sidecar.get("save_status") == "failed"
-            and prior_save_failures == 0
-        ):
-            prior_save_failures = 1
+        prior_save_failures = max(
+            summary_fail_count,
+            (1 if initial_failed else 0) + backfill_failed,
+        )
 
         raw_retry_count = summary_dict.get("save_retry_count")
-        retry_count = (
+        summary_retry_count = (
             raw_retry_count
             if isinstance(raw_retry_count, int)
             and not isinstance(raw_retry_count, bool)
             and raw_retry_count >= 0
             else 0
         )
-        if sidecar is not None:
-            retry_count = max(retry_count, int(sidecar.get("save_retries") or 0))
-        if (
-            (latest is not None and latest.recovery_status == "backfilled")
-            or (prior_save_failures > 0 and save_status == "saved")
-        ):
-            retry_count = max(retry_count, 1)
+        sidecar_retries = (
+            int(sidecar.get("save_retries") or 0) if sidecar is not None else 0
+        )
+        retry_count = max(
+            summary_retry_count,
+            sidecar_retries,
+            backfill_total,
+            1
+            if (
+                (latest is not None and latest.recovery_status == "backfilled")
+                or (prior_save_failures > 0 and save_status == "saved")
+            )
+            else 0,
+        )
 
         distinct_task_ids = tuple(sorted({r.task_id for r in recs}))
         if len(distinct_task_ids) >= 2:

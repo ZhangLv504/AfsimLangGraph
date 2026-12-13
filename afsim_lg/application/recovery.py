@@ -88,6 +88,7 @@ _SAFE_TEMP_NAMES: frozenset[str] = frozenset(
         "requirement_spec.error.txt",
         "model_calls.json",
         "task_metrics.json",
+        "save_attempts.json",
     }
 )
 
@@ -169,7 +170,7 @@ def inspect_run_artifact(runs_dir: Path, run_id: str | None) -> RunArtifactRepor
     try:
         raw_text = manifest_path.read_text(encoding="utf-8")
         data = json.loads(raw_text)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         return RunArtifactReport(
             run_id=run_id,
             run_dir=target,

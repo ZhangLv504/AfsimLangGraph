@@ -331,6 +331,7 @@ class ScenarioTask(Base):
     rerun_claimer_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     state_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     started_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
+    exec_finished_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
     created_at: Mapped[datetime] = mapped_column(TS_TYPE, nullable=False, default=utcnow)
     updated_at: Mapped[datetime | None] = mapped_column(

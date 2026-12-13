@@ -195,6 +195,7 @@ class TaskState:
     concurrency: int | None = field(default=None, repr=False)
     created_at_utc: datetime = field(default_factory=utcnow, repr=False)
     started_at_utc: datetime | None = field(default=None, repr=False)
+    exec_finished_at_utc: datetime | None = field(default=None, repr=False)
     finished_at_utc: datetime | None = field(default=None, repr=False)
 
     def push(
@@ -631,6 +632,7 @@ class TaskRegistry:
                             or st.started_at_utc
                             or st.created_at_utc
                         ),
+                        exec_finished_at=st.exec_finished_at_utc,
                     )
                 )
         return records
@@ -699,7 +701,6 @@ class TaskRegistry:
             except Exception:  # noqa: BLE001 - 断库时仍可只读诊断本地运行目录
                 pass
 
-        default_group = None
         if record is None:
             mem_matches = [
                 rec for rec in self._memory_task_records() if rec.run_id == run_id
@@ -708,7 +709,6 @@ class TaskRegistry:
                 record = max(
                     mem_matches, key=lambda r: (r.created_at, r.state_version)
                 )
-                default_group = self._baseline_group
 
         return diagnose_run(
             self.runs_dir,
@@ -717,7 +717,6 @@ class TaskRegistry:
             recovery=recovery,
             scenario_id=scenario_id,
             scenario=resolved_scenario,
-            default_group=default_group,
         )
 
     def get(self, task_id: str) -> TaskState | None:
@@ -957,9 +956,11 @@ class TaskRegistry:
                     2,
                 ),
             )
+            state.exec_finished_at_utc = utcnow()
         except Exception as exc:  # noqa: BLE001 - 任意异常都要转成任务错误事件
             _stop_heartbeat_safely(stop_hb, hb_thread)
             _stop_watcher_safely(watcher)
+            state.exec_finished_at_utc = utcnow()
             message = f"执行中断，交付结果未知（{type(exc).__name__}）"
             if isinstance(exc, ManifestPublishError):
                 message = "报告发布失败，交付结果未确认，请检查运行目录"
@@ -1080,6 +1081,7 @@ class TaskRegistry:
                     result_summary_json=result_summary_json,
                     touch_heartbeat=touch_heartbeat,
                     started_at=state.started_at_utc,
+                    exec_finished_at=state.exec_finished_at_utc,
                 )
         except Exception:  # noqa: BLE001 - 任务表默认只是审计副本
             if raise_on_error:

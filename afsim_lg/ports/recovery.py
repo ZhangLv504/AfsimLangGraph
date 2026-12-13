@@ -122,6 +122,7 @@ class PersistedTaskRecord:
     updated_at: datetime | None
     rerun_task_id: str | None = None
     rerun_claimer_id: str | None = None
+    exec_finished_at: datetime | None = None
 
 
 @dataclass(frozen=True)

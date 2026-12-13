@@ -34,6 +34,7 @@ from afsim_lg.application.metrics import (
 from afsim_lg.config import get_settings
 from afsim_lg.db import (
     dispose_all,
+    get_engine,
     init_schema,
     payload_from_run,
     save_task,
@@ -49,7 +50,7 @@ from afsim_lg.ports.metrics import (
     compute_latency_stats,
 )
 from afsim_lg.web.app import create_app
-from afsim_lg.web.task_runner import wait_for
+from afsim_lg.web.task_runner import SaveOutcome, wait_for
 
 LAYDOWN = {
     "schema_version": 2,
@@ -1100,5 +1101,417 @@ def test_p2_03_sidecar_bad_types_and_foreign_run_rejected(tmp_path: Path):
                 assert body["timing"]["startup_kind"] == "unknown"
                 assert body["timing"]["exec_ms"] is None
                 assert body["group"] == asdict(UNKNOWN_BASELINE_GROUP)
+    finally:
+        dispose_all()
+
+
+def test_r2_p1_01_db_authoritative_conclusion_beyond_limit_200(tmp_path: Path):
+    """R2 P1-01: 超过 limit=200 查询上限的最早运行，仍须补查 DB 权威结论而非被磁盘覆盖。"""
+    db_url = f"sqlite:///{(tmp_path / 'r2_p101.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    # 最早一条 DB 为 error，磁盘 manifest.json 却是 passed/True
+    _write_manifest(
+        runs_dir,
+        "run-oldest-err",
+        {
+            "schema_version": 2,
+            "run_id": "run-oldest-err",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    base_ts = datetime(2026, 12, 1, 0, 0, 0)
+    with session_scope(db_url) as session:
+        session.add(
+            ScenarioTask(
+                task_id="t-oldest-err",
+                run_id="run-oldest-err",
+                stage="error",
+                progress=100,
+                message="执行异常",
+                worker_id=_dead_worker(),
+                created_at=base_ts,
+                updated_at=base_ts,
+            )
+        )
+        # 再写入 200 条更新的非运行目录任务（仅在 DB 中为未结束活跃任务不计入可交付分母，但挤出 limit=200 窗口）
+        for i in range(200):
+            ts = base_ts + timedelta(seconds=i + 1)
+            session.add(
+                ScenarioTask(
+                    task_id=f"t-newer-{i:03d}",
+                    run_id=f"run-newer-{i:03d}",
+                    stage="simulating",
+                    progress=62,
+                    message="running",
+                    worker_id=_dead_worker(),
+                    created_at=ts,
+                    updated_at=ts,
+                )
+            )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            b200 = client.get("/api/metrics/baseline?limit=200").json()
+            b1000 = client.get("/api/metrics/baseline?limit=1000").json()
+            assert b200["overall"]["deliverable"]["complete_reports"] == 1
+            assert b200["overall"]["deliverable"]["deliverable_true"] == 0
+            assert b200["overall"]["deliverable"]["rate"] == 0.0
+            assert b1000["overall"]["deliverable"]["rate"] == 0.0
+    finally:
+        dispose_all()
+
+
+def test_r2_p1_02_consecutive_backfill_failures_and_conflict_exclusion(tmp_path: Path):
+    """R2 P1-02: 409 校验拒绝不计数；连续实际补录失败后补录成功，保留全部失败次数与重试次数。"""
+    from sqlalchemy import text
+
+    db_url = f"sqlite:///{(tmp_path / 'r2_p102.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    manifest_ok = {
+        "schema_version": 2,
+        "run_id": "run-r2-p102",
+        "status": "passed",
+        "deliverable": True,
+        "mission": {"ok": True},
+        "checks": [],
+    }
+    _write_manifest(runs_dir, "run-r2-p102", manifest_ok)
+    with session_scope(db_url) as session:
+        save_task(
+            session,
+            "t-r2-p102",
+            stage="done",
+            progress=100,
+            message="已交付，入库失败",
+            run_id="run-r2-p102",
+            worker_id=_dead_worker(),
+            result_status="passed",
+            deliverable=True,
+            save_status="failed",
+        )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            # 1) 校验冲突 (409) 不应计入实际保存尝试或失败次数
+            _write_manifest(
+                runs_dir,
+                "run-r2-p102",
+                {
+                    "schema_version": 2,
+                    "run_id": "run-r2-p102",
+                    "status": "failed",
+                    "deliverable": False,
+                    "mission": {"ok": False},
+                    "checks": [],
+                },
+            )
+            conflict = client.post(
+                "/api/tasks/t-r2-p102/recover", json={"action": "backfill_db"}
+            )
+            assert conflict.status_code == 409
+            after_409 = client.get("/api/metrics/baseline").json()["overall"]["db_save"]
+            assert after_409["attempted"] == 1
+            assert after_409["failed"] == 1
+            assert after_409["retried"] == 0
+
+            # 恢复有效报告，并通过 SQLite 触发器制造第一次实际写入失败 (503 OperationalError)
+            _write_manifest(runs_dir, "run-r2-p102", manifest_ok)
+            engine = get_engine(db_url)
+            assert engine is not None
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE TRIGGER block_scen_insert BEFORE INSERT ON scenarios "
+                        "BEGIN INSERT INTO __missing_audit_table VALUES (1); END;"
+                    )
+                )
+
+            fail_rec = client.post(
+                "/api/tasks/t-r2-p102/recover", json={"action": "backfill_db"}
+            )
+            assert fail_rec.status_code == 503
+            after_503 = client.get("/api/metrics/baseline").json()["overall"]["db_save"]
+            assert after_503["attempted"] == 2
+            assert after_503["failed"] == 2
+            assert after_503["saved"] == 0
+            assert after_503["retried"] == 1
+            assert after_503["failure_rate"] == 1.0
+
+            # 移除写入阻断，第二次补录成功 (200)
+            with engine.begin() as conn:
+                conn.execute(text("DROP TRIGGER block_scen_insert"))
+
+            ok_rec = client.post(
+                "/api/tasks/t-r2-p102/recover", json={"action": "backfill_db"}
+            )
+            assert ok_rec.status_code == 200
+            after_200 = client.get("/api/metrics/baseline").json()["overall"]["db_save"]
+            assert after_200["attempted"] == 3
+            assert after_200["failed"] == 2
+            assert after_200["saved"] == 1
+            assert after_200["retried"] == 2
+            assert after_200["failure_rate"] == 0.6667
+    finally:
+        dispose_all()
+
+
+@pytest.mark.parametrize("with_db", [False, True])
+def test_r2_p2_01_active_task_in_save_phase_with_manifest_not_counted_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_db: bool
+):
+    """R2 P2-01: manifest.json 已发布但任务仍阻塞在入库收尾阶段时，不得提前计入完整报告率。"""
+    db_url = f"sqlite:///{(tmp_path / 'r2_p201.db').as_posix()}" if with_db else ""
+    runs_dir = tmp_path / "runs"
+    deps = _offline_deps(tmp_path)
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+
+    save_entered = threading.Event()
+    save_release = threading.Event()
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    app.state.registry._generation_service = GenerationService(deps=deps)
+    orig_persist = app.state.registry._persist_scenario
+
+    def _blocking_persist(state):
+        save_entered.set()
+        save_release.wait(timeout=20.0)
+        return orig_persist(state)
+
+    monkeypatch.setattr(app.state.registry, "_persist_scenario", _blocking_persist)
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/scenarios/generate",
+                json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            ).json()
+            assert save_entered.wait(timeout=20.0)
+            run_id = created["run_id"]
+            assert (runs_dir / run_id / "manifest.json").is_file()
+
+            state = app.state.registry.get(created["task_id"])
+            assert state is not None
+            assert state.finished is False
+
+            active_base = client.get("/api/metrics/baseline").json()["overall"]
+            assert active_base["finished_expected_runs"] == 0
+            assert active_base["complete_report_rate"]["denominator"] == 0
+
+            save_release.set()
+            assert wait_for(state, timeout=10.0)
+            done_base = client.get("/api/metrics/baseline").json()["overall"]
+            assert done_base["finished_expected_runs"] == 1
+            assert done_base["complete_report_rate"]["rate"] == 1.0
+    finally:
+        save_release.set()
+        dispose_all()
+
+
+def test_r2_p2_02_missing_sidecar_excludes_save_ms_and_no_db_group_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """R2 P2-02: 缺旁路文件时执行耗时不混入入库耗时；无入库完结时间旧行不回退；无库分组诊断与基线统一 unknown。"""
+    db_url = f"sqlite:///{(tmp_path / 'r2_p202.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    deps = _offline_deps(tmp_path)
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    app.state.registry._generation_service = GenerationService(deps=deps)
+    orig_persist = app.state.registry._persist_scenario
+
+    def _slow_persist(state):
+        time.sleep(0.80)
+        return orig_persist(state)
+
+    monkeypatch.setattr(app.state.registry, "_persist_scenario", _slow_persist)
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/scenarios/generate",
+                json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            ).json()
+            run_id = created["run_id"]
+            state = app.state.registry.get(created["task_id"])
+            assert state is not None
+            assert wait_for(state, timeout=20.0)
+
+            sidecar_file = runs_dir / run_id / "task_metrics.json"
+            sidecar_data = json.loads(sidecar_file.read_text(encoding="utf-8"))
+            sidecar_file.unlink()
+
+            diag = client.get(f"/api/runs/{run_id}/diagnostics").json()
+            assert diag["timing"]["exec_ms"] is not None
+            assert diag["timing"]["save_ms"] is not None
+            assert abs(diag["timing"]["exec_ms"] - sidecar_data["exec_ms"]) <= 100.0
+            assert diag["timing"]["save_ms"] >= 700.0
+            assert abs(diag["timing"]["save_ms"] - sidecar_data["save_ms"]) <= 100.0
+
+        # 旧库行无 exec_finished_at 且经过了入库阶段 (saved)：exec_ms 必须标记缺失 (None)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        _write_manifest(
+            runs_dir,
+            "run-legacy-no-exec-end",
+            {
+                "schema_version": 2,
+                "run_id": "run-legacy-no-exec-end",
+                "status": "passed",
+                "deliverable": True,
+                "mission": {"ok": True},
+                "checks": [],
+            },
+        )
+        with session_scope(db_url) as session:
+            session.add(
+                ScenarioTask(
+                    task_id="t-legacy-no-exec-end",
+                    run_id="run-legacy-no-exec-end",
+                    stage="done",
+                    progress=100,
+                    message="ok",
+                    worker_id=_dead_worker(),
+                    save_status="saved",
+                    started_at=now - timedelta(milliseconds=500),
+                    exec_finished_at=None,
+                    finished_at=now,
+                    created_at=now - timedelta(seconds=1),
+                )
+            )
+        with TestClient(app) as client:
+            leg_diag = client.get("/api/runs/run-legacy-no-exec-end/diagnostics").json()
+            assert leg_diag["timing"]["exec_ms"] is None
+    finally:
+        dispose_all()
+
+    # 无数据库模式下缺失 task_metrics.json：单运行诊断与基线分组均应为 unknown
+    runs_nodb = tmp_path / "runs_nodb"
+    deps_nodb = GenerationDeps(
+        get_settings=lambda: replace(
+            get_settings(), runs_dir=runs_nodb, requirement_spec_mode="shadow"
+        ),
+        get_gateway=deps.get_gateway,
+        chat=deps.chat,
+        run_mission=deps.run_mission,
+        find_evt=deps.find_evt,
+        parse_evt=deps.parse_evt,
+    )
+    monkeypatch.setattr(gen_mod, "get_settings", deps_nodb.get_settings)
+    app_nodb = create_app(db_url="", runs_dir=runs_nodb)
+    app_nodb.state.registry._generation_service = GenerationService(deps=deps_nodb)
+    try:
+        with TestClient(app_nodb) as client:
+            created = client.post(
+                "/api/scenarios/generate",
+                json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            ).json()
+            state = app_nodb.state.registry.get(created["task_id"])
+            assert state is not None
+            assert wait_for(state, timeout=10.0)
+            (runs_nodb / created["run_id"] / "task_metrics.json").unlink()
+
+            diag_nodb = client.get(f"/api/runs/{created['run_id']}/diagnostics").json()
+            base_nodb = client.get("/api/metrics/baseline").json()
+            assert diag_nodb["group"] == asdict(UNKNOWN_BASELINE_GROUP)
+            assert base_nodb["groups"][0]["group"] == asdict(UNKNOWN_BASELINE_GROUP)
+    finally:
+        dispose_all()
+
+
+def test_r2_p2_03_huge_integers_in_sidecars_no_500(tmp_path: Path):
+    """R2 P2-03: 旁路文件包含超出 float 范围的超大整数时，接口不 500 且按缺失值处理。"""
+    runs_dir = tmp_path / "runs"
+    rdir = _write_manifest(
+        runs_dir,
+        "run-huge-int",
+        {
+            "schema_version": 2,
+            "run_id": "run-huge-int",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    huge_num = 10**400
+    (rdir / "task_metrics.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": "run-huge-int",
+                "queue_ms": huge_num,
+                "exec_ms": huge_num,
+                "save_ms": 12.5,
+                "startup_kind": "cold",
+                "concurrency": huge_num,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (rdir / "model_calls.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "run_id": "run-huge-int",
+                "calls": [
+                    {
+                        "stage": "parse_laydown",
+                        "model": "qwen2.5-coder:7b",
+                        "ok": True,
+                        "elapsed_sec": huge_num,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 超出 Python int->str 默认 4300 位限制的超大 JSON 数字字面量
+    rdir_str_limit = _write_manifest(
+        runs_dir,
+        "run-huge-5000digits",
+        {
+            "schema_version": 2,
+            "run_id": "run-huge-5000digits",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    (rdir_str_limit / "task_metrics.json").write_text(
+        f'{{"schema_version": 1, "run_id": "run-huge-5000digits", "exec_ms": {"9" * 5000}}}',
+        encoding="utf-8",
+    )
+
+    app = create_app(db_url="", runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            base = client.get("/api/metrics/baseline")
+            assert base.status_code == 200
+            ov = base.json()["overall"]
+            assert ov["exec_ms"]["samples"] == 0
+            assert ov["exec_ms"]["missing"] == 2
+            assert ov["save_ms"]["samples"] == 1
+
+            diag = client.get("/api/runs/run-huge-int/diagnostics")
+            assert diag.status_code == 200
+            body = diag.json()
+            assert body["timing"]["queue_ms"] is None
+            assert body["timing"]["exec_ms"] is None
+            assert body["timing"]["save_ms"] == 12.5
+            assert body["timing"]["concurrency"] is None
+            assert body["model_calls"]["calls"][0]["elapsed_sec"] is None
+
+            diag_5000 = client.get("/api/runs/run-huge-5000digits/diagnostics")
+            assert diag_5000.status_code == 200
+            assert diag_5000.json()["timing"]["exec_ms"] is None
     finally:
         dispose_all()

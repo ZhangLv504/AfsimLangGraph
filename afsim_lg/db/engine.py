@@ -185,6 +185,7 @@ def _ensure_scenario_task_columns(engine: Engine) -> None:
         ("rerun_task_id", False),
         ("rerun_claimer_id", False),
         ("state_version", True),
+        ("exec_finished_at", False),
         ("updated_at", False),
     )
     missing = [(name, not_null) for name, not_null in ordered_upgrades if name not in existing_cols]
