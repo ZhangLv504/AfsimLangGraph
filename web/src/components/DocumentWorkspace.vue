@@ -2,13 +2,22 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import type { RevisionSource } from '@/api/types'
 import { fieldLabels, useDocuments } from '@/stores/documents'
+import { useScenarioStore } from '@/stores/scenario'
 
 const docs = useDocuments()
+const scenario = useScenarioStore()
 const dialog = ref<HTMLDialogElement>()
+watch(() => docs.requestedRun, item => {
+  if (!item) return
+  docs.requestedRun = null
+  dialog.value?.showModal()
+  void docs.preview(item)
+})
 const source = computed(() => docs.history.find(r => r.revision_id === docs.from))
 const status = computed(() => {
   if (docs.busy) return '处理中…'
   if (docs.latest) return '请核对改动'
+  if (docs.tab === 'runs') return docs.dirty ? '请先保存草稿' : docs.notice || '显示关联时的状态与交付结果'
   if (docs.tab === 'history') return docs.dirty ? '请先处理未保存的草稿' : '恢复时会新增版本'
   if (docs.dirty) return docs.invalid || '关闭面板后草稿仍保留在本页'
   return docs.notice || (docs.base ? '已保存' : '仅保留在当前页面')
@@ -77,6 +86,8 @@ defineExpose({ open })
           <button :class="{ selected: docs.tab === 'edit' }" :disabled="docs.busy" @click="docs.tab = 'edit'">编辑</button>
           <button :class="{ selected: docs.tab === 'history' }" :disabled="!docs.base || docs.busy || !!docs.latest"
             @click="docs.showHistory()">版本历史</button>
+          <button :class="{ selected: docs.tab === 'runs' }" :disabled="!docs.base || docs.busy || !!docs.latest"
+            @click="docs.showRuns()">关联运行</button>
           <span class="spacer"></span>
           <span v-if="docs.base" class="chip">V{{ docs.base.revision_no }}</span>
           <span v-else class="muted">新文档</span>
@@ -106,6 +117,10 @@ defineExpose({ open })
         </section>
         <section v-else-if="docs.tab === 'edit'" class="body scroll">
           <fieldset :disabled="docs.busy">
+            <div v-if="docs.origin" class="value">
+              <span>复制来源 · 历史运行 #{{ docs.origin.scenario_id }}</span>
+              <div>{{ docs.origin.run_id }}</div>
+            </div>
             <label>文档标题
               <input v-model="docs.draft.title" class="input title" maxlength="200" placeholder="给这份文档起个名字">
             </label>
@@ -127,10 +142,32 @@ defineExpose({ open })
               <textarea v-model="docs.draft.notes" class="textarea" rows="6" maxlength="20000"
                 placeholder="记录决策、待办或修订原因"></textarea>
             </label>
-            <label v-if="docs.base?.snapshot.requirement_text != null">原始需求 · 只读
-              <textarea class="textarea" readonly :value="docs.base.snapshot.requirement_text"></textarea>
+            <label v-if="docs.requirement != null">原始需求 · 只读
+              <textarea class="textarea" readonly :value="docs.requirement"></textarea>
             </label>
           </fieldset>
+        </section>
+        <section v-else-if="docs.tab === 'runs'" class="body scroll">
+          <p v-if="!docs.requirement" class="muted">此版本缺少原始需求，无法核对运行。</p>
+          <p v-else-if="!scenario.current" class="muted">请先在“历史方案”中选中一条运行，再返回这里登记关联。</p>
+          <div v-else class="value">
+            <span>当前选中的历史运行</span>
+            <div>{{ scenario.current.run_id }}</div>
+            <p>仅可登记原始需求一致的运行。复制文档不会自动关联运行。</p>
+            <button class="btn" :disabled="docs.dirty || docs.offline || docs.busy"
+              @click="docs.link({ scenario_id: scenario.current.id, run_id: scenario.current.run_id })">
+              关联至 V{{ docs.base?.revision_no }}
+            </button>
+          </div>
+          <h3>各版本的关联记录</h3>
+          <p v-if="!docs.runs.length" class="muted">此文档暂无关联运行。</p>
+          <div v-for="item in docs.runs" :key="item.run_id" class="value change">
+            <span>V{{ item.revision_no }} · {{ time(item.linked_at) }} 关联 · {{ item.status }}
+              · {{ item.deliverable ? '可交付' : '不可交付' }}{{ item.scenario_id == null ? ' · 历史索引已删除' : '' }}</span>
+            <div>{{ item.run_id }}</div>
+          </div>
+          <button v-if="docs.moreRuns" class="btn btn-ghost" :disabled="docs.busy"
+            @click="docs.showRuns(true)">加载更多运行</button>
         </section>
         <section v-else class="body scroll">
           <div class="pair">
@@ -186,7 +223,7 @@ defineExpose({ open })
               {{ docs.base ? '保存新版本' : '创建文档' }}
             </button>
           </template>
-          <button v-else class="btn" :disabled="docs.dirty || docs.busy || docs.offline || !source || docs.from === docs.base?.revision_id"
+          <button v-else-if="docs.tab === 'history'" class="btn" :disabled="docs.dirty || docs.busy || docs.offline || !source || docs.from === docs.base?.revision_id"
             @click="restore">恢复 V{{ source?.revision_no }}</button>
         </footer>
       </main>
@@ -274,6 +311,7 @@ details .value { margin-bottom: 6px; }
   .item { min-width: 142px; padding: 6px 10px; }
   .pair { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   header, nav, .body, footer { padding-inline: 12px; gap: 6px; }
+  nav { flex-wrap: wrap; }
   footer { flex-wrap: wrap; }
   footer [role=status] { width: 100%; }
 }

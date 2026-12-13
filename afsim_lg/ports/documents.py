@@ -24,9 +24,47 @@ class DocumentFields(BaseModel):
         return tuple(dict.fromkeys(value))
 
 
+class RunRef(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    scenario_id: int = Field(gt=0, strict=True)
+    run_id: str = Field(min_length=1, max_length=64)
+
+
+class RunOrigin(RunRef):
+    """复制时的输入摘要，防止预览后来源被替换。"""
+
+    input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class RunPreview(BaseModel):
+    # 不完整的旧索引也要能返回只读原因。
+    scenario_id: int
+    run_id: str
+    title: str
+    tags: tuple[str, ...]
+    requirement_text: str | None
+    origin: RunOrigin | None
+    blocked_reason: str | None
+
+
+class LinkedRun(BaseModel):
+    revision_id: UUID
+    revision_no: int
+    scenario_id: int | None
+    run_id: str
+    status: str
+    deliverable: bool
+    linked_at: datetime
+
+
 class DocumentSnapshot(DocumentFields):
-    # 空白文档没有原始需求。历史来源由后续导入流程填充，编辑接口不可写。
+    # 来源和原始需求只能通过服务端核对的历史记录或既有修订继承。
     requirement_text: str | None = None
+    origin: RunOrigin | None = None
+
+    def payload(self) -> dict:
+        # 旧版空白文档没有 origin 键，保留其原有内容哈希。
+        return self.model_dump(mode="json", exclude={"origin"} if self.origin is None else set())
 
 
 class Revision(BaseModel):
@@ -54,6 +92,14 @@ class DocumentConflict(Exception):
 
 
 class DocumentStore(Protocol):
+    def preview(self, scenario_id: int) -> RunPreview: ...
+
+    def replay(self, operation_id: UUID, request_hash: str) -> Revision | None: ...
+
+    def link_run(self, document_id: UUID, revision_id: UUID, run: RunRef) -> LinkedRun: ...
+
+    def runs(self, document_id: UUID, offset: int, limit: int) -> list[LinkedRun]: ...
+
     def head(self, document_id: UUID) -> Revision: ...
 
     def revision(self, document_id: UUID, revision_id: UUID) -> Revision: ...

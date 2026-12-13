@@ -1,5 +1,6 @@
-"""M3.1 仅用临时 SQLite 和离线 MySQL DDL，覆盖修订及旧运行隔离。"""
+"""M3 仅用临时 SQLite 和离线 MySQL DDL，覆盖修订、历史来源和运行归属。"""
 
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import UUID, uuid4
@@ -99,11 +100,14 @@ def test_diff_is_directional_and_reports_restore_source_without_writing(client):
     request = _request("第二版", first)
     request["fields"].update(tags=["A", "B"], notes="")
     second = client.post(path + "/revisions", json=request).json()
-    restored = client.post(path + "/restore", json={
-        "operation_id": str(uuid4()),
-        "base_revision_id": second["revision_id"],
-        "source_revision_id": first["revision_id"],
-    }).json()
+    restored = client.post(
+        path + "/restore",
+        json={
+            "operation_id": str(uuid4()),
+            "base_revision_id": second["revision_id"],
+            "source_revision_id": first["revision_id"],
+        },
+    ).json()
 
     def compare(a, b):
         return client.get(path + "/diff", params={"from": a["revision_id"], "to": b["revision_id"]})
@@ -241,7 +245,9 @@ def test_schema_upgrade_is_additive_and_editing_preserves_legacy_data(url, tmp_p
     with session_scope(url) as session:
         session.add(Scenario(run_id="old", title="旧标题", tags="旧标签", is_favorite=True))
     assert init_schema(url) and init_schema(url)
-    assert {"projects", "documents", "document_revisions"} <= set(inspect(engine).get_table_names())
+    assert {"projects", "documents", "document_revisions", "revision_runs"} <= set(
+        inspect(engine).get_table_names()
+    )
     runs = tmp_path / "runs"
     with TestClient(create_app(db_url=url, runs_dir=runs)) as api:
         assert api.get("/api/documents").json() == []
@@ -295,5 +301,181 @@ def test_mysql_schema_compiles_without_connecting():
     Base.metadata.create_all(engine)
     ddl = "\n".join(statements)
     assert "CREATE TABLE document_revisions" in ddl
+    assert "CREATE TABLE revision_runs" in ddl
+    assert "REFERENCES scenarios (id) ON DELETE SET NULL" in ddl
     assert "ALTER TABLE documents ADD CONSTRAINT fk_documents_head" in ddl
     assert "fk_revisions_parent" in ddl and "fk_revisions_restore" in ddl
+
+
+def _indexed(url, run_id="record-a", requirement=" 资料 A\n", **changes):
+    report = {
+        "schema_version": 2,
+        "run_id": run_id,
+        "requirement": requirement,
+        "deliverable": True,
+    }
+    report.update(changes)
+    with session_scope(url) as session:
+        row = Scenario(
+            run_id=run_id,
+            title="原件",
+            tags="资料, 复核 ,资料",
+            requirement_text=requirement,
+            manifest_json=report,
+            status="passed",
+        )
+        session.add(row)
+        session.flush()
+        return {"scenario_id": row.id, "run_id": run_id}
+
+
+def _preview(client, ref):
+    return client.get(f"/api/documents/sources/{ref['scenario_id']}").json()
+
+
+def _copy(client, source):
+    return client.post("/api/documents", json={**_request(), "source": source})
+
+
+def _link(client, row, ref):
+    return client.post(
+        f"/api/documents/{row['document_id']}/revisions/{row['revision_id']}/runs", json=ref
+    )
+
+
+def test_copy_snapshot_retry_and_restore_even_after_deletion(client, url):
+    ref = _indexed(url)
+    preview = _preview(client, ref)
+    origin = {**ref, "input_hash": hashlib.sha256(" 资料 A\n".encode()).hexdigest()}
+    assert preview["origin"] == origin and preview["tags"] == ["资料", "复核"]
+    assert client.get("/api/documents").json() == []
+    request = {**_request(), "source": origin}
+    first = client.post("/api/documents", json=request).json()
+    path = "/api/documents/" + first["document_id"]
+    assert first["snapshot"]["requirement_text"] == " 资料 A\n"
+    assert first["snapshot"]["origin"] == origin
+    assert client.get(path + "/runs").json() == []
+    assert _copy(client, origin).json()["document_id"] != first["document_id"]
+    with session_scope(url) as session:
+        old = session.get(Scenario, ref["scenario_id"])
+        assert old.title == "原件" and old.tags == "资料, 复核 ,资料"
+        assert old.manifest_json["requirement"] == old.requirement_text == " 资料 A\n"
+        session.delete(old)
+    assert client.post("/api/documents", json=request).json() == first
+    assert (
+        client.post(
+            "/api/documents", json={**request, "fields": _request("其他")["fields"]}
+        ).status_code
+        == 409
+    )
+    assert _copy(client, origin).status_code == 404
+    duplicate = _copy(client, {k: first[k] for k in ("document_id", "revision_id")}).json()
+    assert duplicate["snapshot"] == first["snapshot"]
+    assert duplicate["document_id"] != first["document_id"]
+    edit = _request("修改", first)
+    assert client.post(path + "/revisions", json={**edit, "source": origin}).status_code == 422
+    second = client.post(path + "/revisions", json=edit).json()
+    assert second["snapshot"] == {**first["snapshot"], "title": "修改"}
+    restored = client.post(
+        path + "/restore",
+        json={
+            "operation_id": str(uuid4()),
+            "base_revision_id": second["revision_id"],
+            "source_revision_id": first["revision_id"],
+        },
+    ).json()
+    assert (
+        restored["snapshot"] == first["snapshot"]
+        and restored["content_hash"] == first["content_hash"]
+    )
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        None,
+        {},
+        {"requirement": " "},
+        {"requirement": 17},
+        {"requirement": "不一致"},
+        {"requirement": " 资料 A\n", "run_id": "other"},
+        {"requirement": " 资料 A\n", "schema_version": 99},
+    ],
+)
+def test_invalid_history_is_read_only(client, url, report):
+    ref = _indexed(url)
+    origin = _preview(client, ref)["origin"]
+    with session_scope(url) as session:
+        session.get(Scenario, ref["scenario_id"]).manifest_json = report
+    blocked = _preview(client, ref)
+    assert blocked["blocked_reason"] and blocked["origin"] is blocked["requirement_text"] is None
+    assert _copy(client, origin).status_code == 409
+    assert client.get("/api/documents").json() == []
+
+
+def test_old_report_and_changed_source(client, url):
+    ref = _indexed(url)
+    assert _preview(client, _indexed(url, ""))["blocked_reason"]
+    original = _preview(client, ref)["origin"]
+    with session_scope(url) as session:
+        row = session.get(Scenario, ref["scenario_id"])
+        row.requirement_text = "新资料"
+        row.manifest_json = {"requirement": "新资料"}
+    assert _copy(client, original).status_code == 409
+    updated = _preview(client, ref)["origin"]
+    assert _copy(client, {**updated, "requirement_text": "伪造"}).status_code == 422
+    assert _copy(client, updated).json()["snapshot"]["requirement_text"] == "新资料"
+
+
+def test_run_links_are_unique_scoped_and_keep_original_revision(client, url):
+    ref = _indexed(url)
+    other = _indexed(url, "record-b", deliverable=False)
+    first = _copy(client, _preview(client, ref)["origin"]).json()
+    path = "/api/documents/" + first["document_id"]
+    blank = _create(client)
+    assert _link(client, blank, ref).status_code == 409
+    assert _link(client, {**first, "document_id": blank["document_id"]}, ref).status_code == 404
+    assert _link(client, first, {**ref, "run_id": "wrong"}).status_code == 404
+    assert _link(client, first, _indexed(url, "record-c", "不同")).status_code == 409
+    assert _link(client, first, _indexed(url, "record-d", deliverable="false")).status_code == 409
+    a = _link(client, first, ref).json()
+    assert a["revision_no"] == 1 and a["deliverable"] is True
+    assert _link(client, first, ref).json() == a
+    b = _link(client, first, other).json()
+    assert b["deliverable"] is False
+    second = client.post(path + "/revisions", json=_request("更新", first)).json()
+    assert _link(client, second, ref).status_code == 409
+    assert (
+        client.post(
+            path + "/restore",
+            json={
+                "operation_id": str(uuid4()),
+                "base_revision_id": second["revision_id"],
+                "source_revision_id": first["revision_id"],
+            },
+        ).status_code
+        == 201
+    )
+    assert _link(client, client.get(path).json(), ref).status_code == 409
+    links = client.get(path + "/runs").json()
+    assert len(links) == 2 and a in links and b in links
+    assert client.get(path + "/runs?limit=1&offset=1").json() == links[1:]
+    assert client.get(f"/api/documents/{uuid4()}/runs").status_code == 404
+    with session_scope(url) as session:
+        session.delete(session.get(Scenario, ref["scenario_id"]))
+    assert {**a, "scenario_id": None} in client.get(path + "/runs").json()
+    assert _link(client, first, _indexed(url)).status_code == 409
+
+
+def test_concurrent_run_ownership(client, url):
+    ref = _indexed(url)
+    origin = _preview(client, ref)["origin"]
+    documents = [_copy(client, origin).json() for _ in range(2)]
+    barrier = Barrier(2)
+
+    def attempt(row):
+        barrier.wait(timeout=5)
+        return _link(client, row, ref).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert sorted(workers.map(attempt, documents)) == [200, 409]

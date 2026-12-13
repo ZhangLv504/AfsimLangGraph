@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { ApiError, documentApi } from '@/api/client'
-import type { DocumentFields, Revision, RevisionDiff } from '@/api/types'
+import type { CopySource, DocumentFields, LinkedRun, Revision, RevisionDiff, RunOrigin, RunRef } from '@/api/types'
 
 export const fieldLabels = {
   title: '文档标题', description: '说明', tags: '标签', notes: '备注', requirement_text: '原始需求',
@@ -34,7 +34,13 @@ export const useDocuments = defineStore('documents', () => {
   const base = ref<Revision | null>(null)
   const draft = ref(fieldsOf())
   const tag = ref('')
-  const tab = ref<'edit' | 'history'>('edit')
+  const requestedRun = ref<RunRef | null>(null)
+  const imported = ref<{ source: CopySource; origin: RunOrigin; text: string } | null>(null)
+  const origin = computed(() => base.value?.snapshot.origin ?? imported.value?.origin)
+  const requirement = computed(() => base.value?.snapshot.requirement_text ?? imported.value?.text)
+  const runs = ref<LinkedRun[]>([])
+  const moreRuns = ref(false)
+  const tab = ref<'edit' | 'history' | 'runs'>('edit')
   const from = ref('')
   const to = ref('')
   const diff = ref<RevisionDiff | null>(null)
@@ -52,10 +58,11 @@ export const useDocuments = defineStore('documents', () => {
     title: draft.value.title.trim(),
     tags: [...new Set([...draft.value.tags, tag.value.trim()].filter(Boolean))],
   }))
-  const dirty = computed(() => tag.value.length > 0 ||
+  const dirty = computed(() => !!imported.value || tag.value.length > 0 ||
     JSON.stringify(draft.value) !== JSON.stringify(fieldsOf(base.value)))
   const invalid = computed(() => {
     if (!fields.value.title) return '请填写文档标题'
+    if ([...fields.value.title].length > 200) return '标题最多 200 个字符'
     if (fields.value.tags.length > 32) return '最多添加 32 个标签'
     if (fields.value.tags.some(v => [...v].length > 64)) return '标签最多 64 个字符'
     return ''
@@ -85,6 +92,9 @@ export const useDocuments = defineStore('documents', () => {
   function load(row: Revision | null) {
     initialized = true
     base.value = row
+    imported.value = null
+    runs.value = []
+    moreRuns.value = false
     draft.value = fieldsOf(row)
     tag.value = ''
     tab.value = 'edit'
@@ -150,6 +160,52 @@ export const useDocuments = defineStore('documents', () => {
     else await run(async () => load(await documentApi.head(id)))
   }
 
+  async function preview(item: RunRef) {
+    if (busy.value) return
+    await run(async () => {
+      const [data, rows] = await Promise.all([
+        documentApi.preview(item.scenario_id), documentApi.list(0, pageSize),
+      ])
+      heads.value = rows
+      moreHeads.value = rows.length === pageSize
+      if (data.run_id !== item.run_id || data.scenario_id !== item.scenario_id) {
+        error.value = '历史索引已变化，请刷新历史方案后重试。'
+        return
+      }
+      if (data.blocked_reason || !data.origin || !data.requirement_text) {
+        error.value = item.run_id + ' 仅可在历史方案中查看。' + (data.blocked_reason || '来源不完整')
+        return
+      }
+      if (dirty.value && !window.confirm('复制会放弃本页未保存的内容，确定继续吗？')) return
+      load(null)
+      imported.value = { source: data.origin, origin: data.origin, text: data.requirement_text }
+      draft.value = { ...fieldsOf(), title: data.title, tags: [...data.tags] }
+    })
+  }
+
+  async function showRuns(append = false) {
+    const row = base.value
+    if (!row || latest.value) return
+    await run(async () => {
+      const rows = await documentApi.runs(row.document_id, append ? runs.value.length : 0, pageSize)
+      const all = append ? runs.value.concat(rows) : rows
+      runs.value = [...new Map(all.map(r => [r.run_id, r])).values()]
+      moreRuns.value = rows.length === pageSize
+      tab.value = 'runs'
+    })
+  }
+
+  async function link(item: RunRef) {
+    const row = base.value
+    if (!row || !requirement.value || dirty.value || latest.value || offline.value || busy.value) return
+    if (!window.confirm('将 ' + item.run_id + ' 关联到 V' + row.revision_no + '？关联后不可转移。')) return
+    await run(async () => {
+      const saved = await documentApi.link(row, item)
+      runs.value = [saved, ...runs.value.filter(r => r.run_id !== saved.run_id)]
+      notice.value = '已关联到 V' + saved.revision_no
+    })
+  }
+
   async function compare() {
     const row = base.value
     diff.value = null
@@ -181,13 +237,14 @@ export const useDocuments = defineStore('documents', () => {
       if (!row || dirty.value || source === row.revision_id) return
     } else if (!canSave.value) return
     const payload = fields.value
-    const key = JSON.stringify([row?.revision_id, source, source ? null : payload])
+    const copySource = imported.value?.source
+    const key = JSON.stringify([row?.revision_id, source, copySource, source ? null : payload])
     if (pending?.key !== key) pending = { key, id: operationId() }
     const id = pending.id
     await run(async () => {
       const saved = source && row
         ? await documentApi.restore(id, row, source)
-        : await documentApi.save(id, payload, row)
+        : await documentApi.save(id, payload, row, copySource)
       load(saved)
       heads.value = [saved, ...heads.value.filter(r => r.document_id !== saved.document_id)]
       notice.value = (source ? '已恢复为新版本' : '已保存') + ' V' + saved.revision_no
@@ -209,11 +266,19 @@ export const useDocuments = defineStore('documents', () => {
 
   function copy() {
     const local = fields.value
+    const row = base.value
     load(null)
+    if (row?.snapshot.origin && row.snapshot.requirement_text) {
+      imported.value = {
+        source: { document_id: row.document_id, revision_id: row.revision_id },
+        origin: row.snapshot.origin, text: row.snapshot.requirement_text,
+      }
+    }
     draft.value = local
   }
 
   return {
+    requestedRun, origin, requirement, runs, moreRuns, preview, showRuns, link,
     heads, history, moreHeads, moreHistory, base, draft, tag, tab, from, to, diff, busy,
     offline, error, notice, latest, choices, dirty, invalid, canSave, conflicts, readyToMerge,
     addTag, refresh, select, showHistory, compare: () => run(compare), submit, merge, copy,

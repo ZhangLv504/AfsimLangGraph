@@ -16,7 +16,14 @@ from afsim_lg.application.documents import (
 )
 from afsim_lg.db.documents import SqlDocumentStore
 from afsim_lg.db.engine import get_session_factory, recovering_schema_error
-from afsim_lg.ports.documents import DocumentConflict, DocumentNotFound, Revision
+from afsim_lg.ports.documents import (
+    DocumentConflict,
+    DocumentNotFound,
+    LinkedRun,
+    Revision,
+    RunPreview,
+    RunRef,
+)
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -33,7 +40,7 @@ def _service(request: Request) -> Iterator[DocumentService]:
             raise HTTPException(503, "文档存储未配置")
         yield DocumentService(SqlDocumentStore(sessions))
     except DocumentNotFound as exc:
-        raise HTTPException(404, "文档或修订不存在") from exc
+        raise HTTPException(404, "文档、修订或历史运行不存在") from exc
     except DocumentConflict as exc:
         current = exc.current.model_dump(mode="json") if exc.current else None
         raise HTTPException(409, {"message": str(exc), "current": current}) from exc
@@ -59,6 +66,23 @@ def list_documents(service: Service, offset: Offset = 0, limit: Limit = 20) -> l
 @router.get("/{document_id}")
 def document_head(document_id: UUID, service: Service) -> Revision:
     return service.store.head(document_id)
+
+
+@router.get("/sources/{scenario_id}")
+def preview_run(scenario_id: int, service: Service) -> RunPreview:
+    return service.store.preview(scenario_id)
+
+
+@router.post("/{document_id}/revisions/{revision_id}/runs")
+def link_run(document_id: UUID, revision_id: UUID, payload: RunRef, service: Service) -> LinkedRun:
+    return service.store.link_run(document_id, revision_id, payload)
+
+
+@router.get("/{document_id}/runs")
+def list_runs(
+    document_id: UUID, service: Service, offset: Offset = 0, limit: Limit = 20
+) -> list[LinkedRun]:
+    return service.store.runs(document_id, offset, limit)
 
 
 @router.post("/{document_id}/revisions", status_code=201)

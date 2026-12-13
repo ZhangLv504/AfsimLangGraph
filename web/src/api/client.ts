@@ -4,12 +4,16 @@ import type {
   Artifact,
   CatalogMeta,
   CesiumConfig,
+  CopySource,
   DocumentFields,
   EventList,
   GeneratePayload,
   Health,
+  LinkedRun,
   Revision,
   RevisionDiff,
+  RunPreview,
+  RunRef,
   ScenarioDetail,
   ScenarioList,
   ScenarioSummary,
@@ -84,10 +88,17 @@ export const documentApi = {
     request<Revision[]>(`${documents}/${id}/revisions`, { query: { offset, limit } }),
   compare: (id: string, from: string, to: string) =>
     request<RevisionDiff>(`${documents}/${id}/diff`, { query: { from, to } }),
-  save: (operation_id: string, fields: DocumentFields, base: Revision | null) =>
+  preview: (id: number) => request<RunPreview>(`${documents}/sources/${id}`),
+  runs: (id: string, offset: number, limit: number) =>
+    request<LinkedRun[]>(`${documents}/${id}/runs`, { query: { offset, limit } }),
+  link: (row: Revision, run: RunRef) =>
+    request<LinkedRun>(`${documents}/${row.document_id}/revisions/${row.revision_id}/runs`, {
+      method: 'POST', body: JSON.stringify(run),
+    }),
+  save: (operation_id: string, fields: DocumentFields, base: Revision | null, source?: CopySource) =>
     request<Revision>(base ? `${documents}/${base.document_id}/revisions` : documents, {
       method: 'POST',
-      body: JSON.stringify({ operation_id, fields, base_revision_id: base?.revision_id }),
+      body: JSON.stringify({ operation_id, fields, base_revision_id: base?.revision_id, source: base ? undefined : source }),
     }),
   restore: (operation_id: string, base: Revision, source_revision_id: string) =>
     request<Revision>(`${documents}/${base.document_id}/restore`, {

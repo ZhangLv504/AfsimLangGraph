@@ -136,6 +136,25 @@ def _reject_revision_change(_mapper, _connection, _target) -> None:
     raise ValueError("文档修订不可原地修改或删除")
 
 
+class RevisionRun(Base):
+    """显式关联的运行。删除运行索引后仍保留运行号和关联时的交付结论。"""
+
+    __tablename__ = "revision_runs"
+    __table_args__ = (
+        UniqueConstraint("scenario_id"),
+        Index("idx_revision_runs_revision", "revision_id", "created_at"),
+        MYSQL_TABLE_ARGS,
+    )
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    scenario_id: Mapped[int | None] = mapped_column(
+        ID_TYPE, ForeignKey("scenarios.id", ondelete="SET NULL")
+    )
+    revision_id: Mapped[UUID] = mapped_column(ForeignKey("document_revisions.id"))
+    status: Mapped[str] = mapped_column(String(32))
+    deliverable: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(TS_TYPE, default=utcnow)
+
+
 class Scenario(Base):
     """想定方案主表：一次运行的检索入口与轻量快照。"""
 

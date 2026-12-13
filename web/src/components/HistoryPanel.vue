@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useCatalogStore } from '@/stores/catalog'
+import { useDocuments } from '@/stores/documents'
 import { useScenarioStore } from '@/stores/scenario'
 import { useUiStore } from '@/stores/ui'
 
 const catalog = useCatalogStore()
+const docs = useDocuments()
 const scenario = useScenarioStore()
 const ui = useUiStore()
 
@@ -117,6 +119,8 @@ async function remove(id: number, runId: string): Promise<void> {
         </div>
         <div class="row-foot muted">
           <span>{{ formatTime(item.created_at) }}</span>
+          <button class="btn btn-ghost tiny" :disabled="docs.busy"
+            @click.stop="docs.requestedRun = { scenario_id: item.id, run_id: item.run_id }">复制为文档</button>
           <button class="btn btn-ghost tiny" @click.stop="remove(item.id, item.run_id)">
             删除
           </button>

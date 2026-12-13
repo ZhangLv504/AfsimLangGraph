@@ -84,6 +84,84 @@ test('409 保留草稿，同字段需选择，合并后显式提交最新基版'
   assert.equal(store.base.revision_no, 3)
 })
 
+const run = { scenario_id: 7, run_id: 'record-a' }
+const origin = { ...run, input_hash: 'a'.repeat(64) }
+const preview = { ...run, title: '原件', tags: ['复核'], origin, requirement_text: '来源' }
+
+test('历史预览只读，提交及断线重试仅携带来源引用，另存副本继承来源', async t => {
+  const writes = []
+  const store = setup(t, (url, body) => {
+    if (url.pathname === '/api/documents/sources/7') return Response.json(preview)
+    writes.push(body)
+    if (writes.length === 1) throw new TypeError('响应丢失')
+    return Response.json(revision(1, { ...body.fields, origin }))
+  }, [])
+  await store.preview(run)
+  assert.equal(writes.length, 0)
+  assert.equal(store.dirty, true)
+  assert.equal(store.draft.title, '原件')
+  assert.equal(store.requirement, '来源')
+  store.draft.notes = '补充'
+  await store.submit()
+  await store.refresh()
+  await store.submit()
+  assert.deepEqual(writes[0], writes[1])
+  assert.deepEqual(writes[0].source, origin)
+  assert.equal('requirement_text' in writes[0].fields, false)
+  assert.equal(store.dirty, false)
+  store.copy()
+  assert.deepEqual(store.origin, origin)
+  await store.submit()
+  assert.deepEqual(writes[2].source, { document_id: 'doc', revision_id: 'r1' })
+  assert.notEqual(writes[2].operation_id, writes[0].operation_id)
+  await store.select(null)
+  assert.equal(store.origin, undefined)
+  assert.equal(store.requirement, undefined)
+})
+
+test('历史缺失、索引变化或主动取消复制均不替换草稿', async t => {
+  let result = { ...preview, blocked_reason: '报告缺少原始需求', origin: null }
+  const store = setup(t, () => Response.json(result))
+  await store.refresh()
+  store.draft.notes = '保留'
+  await store.preview(run)
+  assert.match(store.error, /缺少原始需求/)
+  assert.equal(store.draft.notes, '保留')
+  result = { ...preview, run_id: 'other' }
+  await store.preview(run)
+  assert.match(store.error, /索引已变化/)
+  result = preview
+  await store.preview(run)
+  assert.equal(store.base.revision_id, 'r1')
+  assert.equal(store.draft.notes, '保留')
+})
+
+test('登记关联需要确认与已保存版本，重复结果去重，归属冲突不触发文档合并', async t => {
+  const writes = []
+  const store = setup(t, (url, body) => {
+    if (!body) return Response.json([])
+    writes.push([url.pathname, body])
+    if (writes.length === 3) return Response.json({ detail: { message: '已有归属', current: null } }, { status: 409 })
+    return Response.json({ ...body, revision_no: 1, revision_id: 'r1' })
+  }, [revision(1, { origin })])
+  await store.refresh()
+  await store.showRuns()
+  await store.link(run)
+  window.confirm = () => true
+  store.draft.notes = '未保存'
+  await store.link(run)
+  assert.equal(writes.length, 0)
+  store.draft.notes = ''
+  await store.link(run)
+  await store.link(run)
+  assert.deepEqual(writes[0], ['/api/documents/doc/revisions/r1/runs', run])
+  assert.equal(store.runs.length, 1)
+  await store.link({ scenario_id: 8, run_id: 'other' })
+  assert.equal(store.error, '已有归属')
+  assert.equal(store.latest, null)
+  assert.equal(store.tab, 'runs')
+})
+
 test('服务端 503 后停用保存，重连与重试保留内容和操作号', async t => {
   const writes = []
   const store = setup(t, (_, body) => {

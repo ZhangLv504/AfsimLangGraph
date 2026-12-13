@@ -8,16 +8,33 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
 
-from afsim_lg.ports.documents import DocumentFields, DocumentSnapshot, DocumentStore, Revision
+from afsim_lg.ports.documents import (
+    DocumentConflict,
+    DocumentFields,
+    DocumentSnapshot,
+    DocumentStore,
+    Revision,
+    RunOrigin,
+)
 
 
-class CreateDocument(BaseModel):
+class RevisionRef(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    document_id: UUID
+    revision_id: UUID
+
+
+class EditFields(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     operation_id: UUID
     fields: DocumentFields
 
 
-class SaveRevision(CreateDocument):
+class CreateDocument(EditFields):
+    source: RunOrigin | RevisionRef | None = None
+
+
+class SaveRevision(EditFields):
     base_revision_id: UUID
 
 
@@ -56,6 +73,15 @@ def _digest(payload: dict) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+def _fingerprint(request: EditFields | RestoreRevision, base: Revision | None) -> str:
+    return _digest(
+        {
+            "document_id": str(base.document_id) if base else None,
+            "request": request.model_dump(mode="json", exclude_none=True),
+        }
+    )
+
+
 class DocumentService:
     def __init__(self, store: DocumentStore):
         self.store = store
@@ -64,8 +90,8 @@ class DocumentService:
         """按请求方向比较两个不可变快照。两次查询均校验文档归属。"""
         left = self.store.revision(document_id, start)
         right = self.store.revision(document_id, end)
-        before = left.snapshot.model_dump(mode="json")
-        after = right.snapshot.model_dump(mode="json")
+        before = left.snapshot.model_dump(mode="json", exclude={"origin"})
+        after = right.snapshot.model_dump(mode="json", exclude={"origin"})
         return RevisionDiff(
             document_id=document_id,
             from_revision=RevisionSource.model_validate(left, from_attributes=True),
@@ -78,14 +104,29 @@ class DocumentService:
         )
 
     def create(self, request: CreateDocument) -> Revision:
-        snapshot = DocumentSnapshot.model_validate(request.fields.model_dump())
+        source = request.source
+        origin = requirement = None
+        if source is not None:
+            # 响应丢失后即便原索引已删除，也要返回第一次成功创建的 V1。
+            previous = self.store.replay(request.operation_id, _fingerprint(request, None))
+            if previous is not None:
+                return previous
+            if isinstance(source, RunOrigin):
+                preview = self.store.preview(source.scenario_id)
+                if preview.blocked_reason or preview.origin != source:
+                    raise DocumentConflict(preview.blocked_reason or "历史来源已变化，请重新预览")
+                origin, requirement = preview.origin, preview.requirement_text
+            else:
+                original = self.store.revision(source.document_id, source.revision_id).snapshot
+                origin, requirement = original.origin, original.requirement_text
+        snapshot = DocumentSnapshot(
+            **request.fields.model_dump(), requirement_text=requirement, origin=origin
+        )
         return self._append(request, snapshot)
 
     def save(self, document_id: UUID, request: SaveRevision) -> Revision:
         base = self.store.revision(document_id, request.base_revision_id)
-        snapshot = DocumentSnapshot(
-            **request.fields.model_dump(), requirement_text=base.snapshot.requirement_text
-        )
+        snapshot = base.snapshot.model_copy(update=request.fields.model_dump())
         return self._append(request, snapshot, base)
 
     def restore(self, document_id: UUID, request: RestoreRevision) -> Revision:
@@ -95,18 +136,13 @@ class DocumentService:
 
     def _append(
         self,
-        request: CreateDocument | RestoreRevision,
+        request: EditFields | RestoreRevision,
         snapshot: DocumentSnapshot,
         base: Revision | None = None,
         source_id: UUID | None = None,
     ) -> Revision:
         # 创建重试会分配不同的候选 ID。指纹只由客户端意图决定。
-        fingerprint = _digest(
-            {
-                "document_id": str(base.document_id) if base else None,
-                "request": request.model_dump(mode="json"),
-            }
-        )
+        fingerprint = _fingerprint(request, base)
         revision = Revision(
             document_id=base.document_id if base else uuid4(),
             revision_id=uuid4(),
@@ -114,7 +150,7 @@ class DocumentService:
             parent_revision_id=base.revision_id if base else None,
             restored_from_id=source_id,
             snapshot=snapshot,
-            content_hash=_digest(snapshot.model_dump(mode="json")),
+            content_hash=_digest(snapshot.payload()),
             author="local",
             created_at=datetime.now(timezone.utc),
         )

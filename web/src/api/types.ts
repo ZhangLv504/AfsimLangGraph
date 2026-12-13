@@ -12,6 +12,35 @@ export interface DocumentFields {
   notes: string
 }
 
+export interface RunRef {
+  scenario_id: number
+  run_id: string
+}
+
+export interface RunOrigin extends RunRef {
+  input_hash: string
+}
+
+export type CopySource = RunOrigin | { document_id: string; revision_id: string }
+
+export interface RunPreview extends RunRef {
+  title: string
+  tags: string[]
+  requirement_text: string | null
+  origin: RunOrigin | null
+  blocked_reason: string | null
+}
+
+export interface LinkedRun {
+  revision_id: string
+  revision_no: number
+  scenario_id: number | null
+  run_id: string
+  status: string
+  deliverable: boolean
+  linked_at: string
+}
+
 export interface RevisionSource {
   revision_id: string
   revision_no: number
@@ -24,7 +53,7 @@ export interface Revision extends RevisionSource {
   document_id: string
   parent_revision_id: string | null
   schema_version: 1
-  snapshot: DocumentFields & { requirement_text: string | null }
+  snapshot: DocumentFields & { requirement_text: string | null; origin?: RunOrigin | null }
   content_hash: string
 }
 
@@ -33,7 +62,7 @@ export interface RevisionDiff {
   from_revision: RevisionSource
   to_revision: RevisionSource
   changes: Array<{
-    field: keyof Revision['snapshot']
+    field: keyof DocumentFields | 'requirement_text'
     before: string | string[] | null
     after: string | string[] | null
   }>
