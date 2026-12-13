@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
+import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -114,6 +116,21 @@ from afsim_lg.ports.model import (
 # 时长截断容差：请求 120 s 却只跑到 30 s，说明引擎提前退出或 end_time 没生效。
 # 留 10% 余量吸收 AFSIM 自己的浮点收尾（实测 end_time 120 s 写成 120.001）。
 TRUNCATION_TOLERANCE = 0.9
+
+logger = logging.getLogger(__name__)
+
+
+def _clean_identifier(value: str | None) -> str | None:
+    """将 None、空串或纯空白统一归为 None。"""
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned or None
+
+
+def _new_ephemeral_task_id() -> str:
+    """为缺少明确标识的独立请求生成唯一临时任务 ID。"""
+    return f"req-{uuid.uuid4().hex}"
 
 
 @dataclass(frozen=True)
@@ -820,19 +837,20 @@ MODEL_CALLS_FILE = "model_calls.json"
 
 def _write_model_calls(result: GenerationResult) -> None:
     """把模型调用留痕写成运行目录旁路文件；不进 manifest，写失败不影响结果。"""
-    run_dir = result.run_dir
-    if not result.run_id or run_dir.name != result.run_id or not run_dir.is_dir():
-        return
-    payload = {
-        "version": 1,
-        "run_id": result.run_id,
-        "calls": [asdict(rec) for rec in result.model_calls],
-    }
     try:
+        run_dir = result.run_dir
+        if not result.run_id or run_dir.name != result.run_id or not run_dir.is_dir():
+            return
+        payload = {
+            "version": 1,
+            "run_id": result.run_id,
+            "calls": [asdict(rec) for rec in result.model_calls],
+        }
         (run_dir / MODEL_CALLS_FILE).write_text(
             json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
         )
-    except OSError:
+    except Exception as exc:  # noqa: BLE001 - 旁路留痕异常不能影响生成结论或终态
+        logger.warning("模型调用留痕写入失败（已忽略）：%s: %s", type(exc).__name__, exc)
         return
 
 
@@ -854,9 +872,7 @@ class GenerationService:
         *,
         event_sink: EventSink | None = None,
     ) -> GenerationResult:
-        result = self._generate(request, event_sink=event_sink)
-        _write_model_calls(result)
-        return result
+        return self._generate(request, event_sink=event_sink)
 
     def _generate(
         self,
@@ -878,19 +894,27 @@ class GenerationService:
                 )
             )
         )
+        explicit_task_id = _clean_identifier(request.task_id)
+        explicit_run_id = _clean_identifier(request.run_id)
         emitter = TaskEventEmitter(
             sink,
-            task_id=request.task_id or request.run_id or "pending",
-            run_id=request.run_id or "",
+            task_id=explicit_task_id or explicit_run_id or _new_ephemeral_task_id(),
+            run_id=explicit_run_id or "",
         )
         try:
-            return self._run_generation(request, deps, emitter)
+            result = self._run_generation(request, deps, emitter)
         except Exception as exc:
             if isinstance(exc, ManifestPublishError):
                 emitter.fail("报告发布失败，交付结果未确认，请检查运行目录")
             else:
                 emitter.fail(f"执行中断（{type(exc).__name__}）")
             raise
+        try:
+            _write_model_calls(result)
+        except Exception as exc:  # noqa: BLE001 - 旁路留痕失败不得破坏结果或引发终态矛盾
+            logger.warning("模型调用留痕写入失败（已忽略）：%s: %s", type(exc).__name__, exc)
+        emitter.complete("任务完成")
+        return result
 
     def _run_generation(
         self,
@@ -989,7 +1013,6 @@ class GenerationService:
                 mission_error="输入想定文本为空",
             )
             published = publish_manifest(run_dir, report)
-            emitter.complete("任务完成")
             return GenerationResult.from_report(
                 published,
                 context=context,
@@ -1030,7 +1053,6 @@ class GenerationService:
                 check=_check("能力边界", False, detail),
             )
             published = publish_manifest(run_dir, report)
-            emitter.complete("任务完成")
             return GenerationResult.from_report(
                 published,
                 context=context,
@@ -1044,7 +1066,6 @@ class GenerationService:
         except Exception as exc:  # noqa: BLE001 - 抽取异常转成显式失败报告
             err = f"{type(exc).__name__}: {exc}"
             published = _spec_failure_report(context, err)
-            emitter.complete("任务完成")
             return GenerationResult.from_report(
                 published,
                 context=context,
@@ -1055,7 +1076,6 @@ class GenerationService:
             )
         if spec_error:
             published = _spec_failure_report(context, spec_error)
-            emitter.complete("任务完成")
             return GenerationResult.from_report(
                 published,
                 context=context,
@@ -1145,7 +1165,6 @@ class GenerationService:
                 spec_fields=spec_summary_field,
             )
             published = publish_manifest(run_dir, report)
-            emitter.complete("任务完成")
             return GenerationResult.from_report(
                 published,
                 context=context,
@@ -1686,7 +1705,6 @@ class GenerationService:
         )
         _write_decisions(run_dir, laydown)
         published = publish_manifest(run_dir, report)
-        emitter.complete("任务完成")
         return GenerationResult.from_report(
             published,
             context=final_context,

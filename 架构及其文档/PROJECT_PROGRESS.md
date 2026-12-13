@@ -3,7 +3,7 @@
 ## 交接快照
 
 - **当前阶段**　双模式架构重塑已落地（`laydown` 纯态势必达 × `tactic` 战术行为，与 `single`/`blueprint` 输出格式正交），阶段 48 统一资产库 B0–B3 已完成；本文件建立时最新本地提交为 `9676a4cc`（#186 协同行为修复轮修复）。
-- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1、M2、M3 及 M4.1（应用事件接口与 Web 单源适配）已完成。文档修订与事件演进见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13.16–§13.19。
+- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1、M2、M3 及 M4.1（应用事件接口、Web 单源适配与异常边界修复）已完成。文档修订与事件演进见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13.16–§13.20。
 - **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（约 1,576 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
 - **下一步**　待用户确认后进入 M4.2 服务重启与补偿（参见实施手册 §8.2）。
 
@@ -25,6 +25,8 @@
 - [ ] 后续能力（按阶段 47 交接版顺序，由用户选定）：定向攻击接近几何、R9 多营/新想定族（EMCON/目标已毁豁免口径已由 ENG-02 完成，见最近变更）
 
 ## 最近变更
+
+- 2026-12-13　M4.1 补充复核与异常边界修复已完成。针对复核发现的 P1-01（`done` 事件集中在 `GenerationService._generate()` 成功封装结果并隔离 `_write_model_calls()` 旁路异常后统一发布）、P1-02（`TaskRegistry._execute()` 将 `_use_application_events()`、路径解析、watcher 启停清理及收尾入库均纳入异常边界，防止卡死在 `queued`）和 P2-01（无明确标识的早期失败请求改用 `req-<uuid>` 唯一临时 ID 替代共享 `"pending"` 占位符）完成修复并补充 4 项复现回归。验证：事件专项 18 passed、后端 12 文件（`-m "not engine"`）160 passed、导入约束 9/9 kept、前端 14 项测试 + 类型检查 + 生产构建通过。详见实施手册 §13.20。
 
 - 2026-12-13　M4.1 已完成。新增纯标准库应用事件契约 `afsim_lg/ports/events.py`（10 字段 `GenerationEvent`、`EventSink`、`NullEventSink`、`TaskEventGate`、`InMemoryEventSink`、`TaskEventEmitter`），应用层 `GenerationService`/`generate` 支持可选 `event_sink` 注入并覆盖正常阶段、重试 `attempt` 递增与发布失败终态，Web 层通过 `TaskEventAdapter` 切换默认任务进度来源为应用事件并保留 `_RunWatcher` 兼容与单源防重推，`TaskEvent`/`TaskSnapshot`/SSE `since` 语义与 CLI JSON 输出不变。验证：后端 12 文件（含新增 `tests/test_application_events.py` 14 项）`-m "not engine"` 156 passed、导入约束 9/9 kept、前端 14 项测试 + 类型检查 + 生产构建通过。未连接真实 Ollama/`mission.exe`/MySQL/浏览器。
 

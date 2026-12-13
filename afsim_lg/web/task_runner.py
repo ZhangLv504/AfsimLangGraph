@@ -12,6 +12,7 @@ simulating → evaluating → done/error`；旧式 `_deploy` 替身或显式回�
 from __future__ import annotations
 
 import inspect
+import logging
 import threading
 import time
 import uuid
@@ -60,6 +61,8 @@ STAGE_MESSAGES: dict[str, str] = {
 }
 # 轮询间隔：太密会拖慢仿真的磁盘 IO，太疏则进度迟滞
 WATCH_INTERVAL_SEC = 0.4
+
+logger = logging.getLogger(__name__)
 
 
 def _now_text() -> str:
@@ -311,6 +314,16 @@ def _supports_event_sink(fn: object) -> bool:
     )
 
 
+def _stop_watcher_safely(watcher: _RunWatcher | None) -> None:
+    """安全停止兼容文件观察器，避免清理异常掩盖原始异常或阻断终态发布。"""
+    if watcher is None:
+        return
+    try:
+        watcher.stop()
+    except Exception as exc:  # noqa: BLE001 - 清理异常不得掩盖主异常或阻断终态
+        logger.warning("停止兼容观察器失败（已忽略）：%s: %s", type(exc).__name__, exc)
+
+
 class TaskSubmissionError(RuntimeError):
     """运行目录分配或任务入队失败，错误摘要可直接提供给客户端。"""
 
@@ -400,10 +413,10 @@ class TaskRegistry:
         return True
 
     def _execute(self, state: TaskState, request: GenerateRequest) -> None:
-        run_dir = self.runs_dir / state.run_id
-        use_events = self._use_application_events()
         watcher: _RunWatcher | None = None
         try:
+            run_dir = self.runs_dir / state.run_id
+            use_events = self._use_application_events()
             if use_events:
                 adapter = TaskEventAdapter(state, defer_terminal=True)
                 report = self._deploy(
@@ -420,8 +433,7 @@ class TaskRegistry:
             if not isinstance(report, dict) or not isinstance(report.get("status"), str):
                 raise ValueError("未返回有效的生成报告")
         except Exception as exc:  # noqa: BLE001 - 任意异常都要转成任务错误事件
-            if watcher is not None:
-                watcher.stop()
+            _stop_watcher_safely(watcher)
             message = f"执行中断，交付结果未知（{type(exc).__name__}）"
             if isinstance(exc, ManifestPublishError):
                 message = "报告发布失败，交付结果未确认，请检查运行目录"
@@ -429,10 +441,14 @@ class TaskRegistry:
             self._persist_task(state)
             return
         if watcher is not None:
-            watcher.stop()
+            _stop_watcher_safely(watcher)
             state.push("evaluating", STAGE_MESSAGES["evaluating"])
-        outcome = self._persist_scenario(state)
-        state.complete(report, outcome)
+        try:
+            outcome = self._persist_scenario(state)
+            state.complete(report, outcome)
+        except Exception as exc:  # noqa: BLE001 - 收尾异常必须显式收敛为 error 终态
+            message = f"执行中断，交付结果未知（{type(exc).__name__}）"
+            state.push("error", message, error=message, force=True)
         self._persist_task(state)
 
     def _deploy(
@@ -475,9 +491,9 @@ class TaskRegistry:
         """只有事务已提交且获得有效 ID 时，方案才可被前端打开。"""
         if not self.db_url:
             return SaveOutcome("disabled")
-        run_dir = self.runs_dir / state.run_id
         payload = None
         try:
+            run_dir = self.runs_dir / state.run_id
             payload = payload_from_run(run_dir, mode=state.mode, output_format=state.format)
             if payload is None:
                 return SaveOutcome("failed")
