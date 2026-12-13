@@ -1934,3 +1934,181 @@ def test_r3_p2_03_cli_reads_unupgraded_legacy_db_without_losing_authoritative_co
         assert after_base["overall"]["deliverable"]["rate"] == 0.0
     finally:
         dispose_all()
+
+
+def test_r4_p1_01_error_terminal_persist_failure_restart_forbids_deliverable_and_backfill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """R4 P1-01: 报告发布后异常落库失败致 DB 留在活跃阶段时，重启前后均不得反转交付或允许补录。"""
+    from afsim_lg.ports.recovery import RecoveryConflict
+
+    db_url = f"sqlite:///{(tmp_path / 'r4_p101.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    deps = _offline_deps(tmp_path)
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+
+    app1 = create_app(db_url=db_url, runs_dir=runs_dir)
+    app1.state.registry._generation_service = GenerationService(deps=deps)
+    orig_persist_task = app1.state.registry._persist_task
+
+    def _boom_after_manifest(_state):
+        raise RuntimeError("simulated post-manifest error")
+
+    def _drop_error_persist(state, **kwargs):
+        if state.stage == "error":
+            return
+        orig_persist_task(state, **kwargs)
+
+    monkeypatch.setattr(app1.state.registry, "_persist_scenario", _boom_after_manifest)
+    monkeypatch.setattr(app1.state.registry, "_persist_task", _drop_error_persist)
+
+    task_id = ""
+    run_id = ""
+    try:
+        with TestClient(app1) as client:
+            created = client.post(
+                "/api/scenarios/generate",
+                json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            ).json()
+            task_id = created["task_id"]
+            run_id = created["run_id"]
+            state = app1.state.registry.get(task_id)
+            assert state is not None
+            assert wait_for(state, timeout=20.0)
+            assert state.stage == "error"
+
+            diag_before = client.get(f"/api/runs/{run_id}/diagnostics").json()
+            assert diag_before["execution_stage"] == "error"
+            assert diag_before["deliverable"] is None
+            assert diag_before["recovery_classification"] == "inconsistent"
+
+            base_before = client.get("/api/metrics/baseline").json()["overall"]
+            assert base_before["deliverable"]["deliverable_true"] == 0
+            assert base_before["deliverable"]["rate"] == 0.0
+
+            rec_before = client.get(f"/api/tasks/{task_id}/recovery").json()
+            assert rec_before["classification"] == "inconsistent"
+            assert rec_before["available_actions"] == []
+
+            backfill_before = client.post(
+                f"/api/tasks/{task_id}/recover",
+                json={"action": "backfill_db"},
+            )
+            assert backfill_before.status_code == 409
+    finally:
+        dispose_all()
+
+    app2 = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app2) as client:
+            diag_after = client.get(f"/api/runs/{run_id}/diagnostics").json()
+            assert diag_after["execution_stage"] == "error"
+            assert diag_after["deliverable"] is None
+            assert diag_after["recovery_classification"] == "inconsistent"
+            assert "error" in diag_after["recovery_diagnostic"]
+
+            base_after = client.get("/api/metrics/baseline").json()["overall"]
+            assert base_after["deliverable"]["deliverable_true"] == 0
+            assert base_after["deliverable"]["rate"] == 0.0
+
+            rec_after = client.get(f"/api/tasks/{task_id}/recovery").json()
+            assert rec_after["classification"] == "inconsistent"
+            assert rec_after["available_actions"] == []
+
+            backfill_after = client.post(
+                f"/api/tasks/{task_id}/recover",
+                json={"action": "backfill_db"},
+            )
+            assert backfill_after.status_code == 409
+
+        store = SqlTaskRecoveryStore(db_url)
+        with pytest.raises(RecoveryConflict):
+            store.import_run_and_update_task(
+                task_id,
+                rec_after["state_version"],
+                runs_dir / run_id,
+                mode="laydown",
+                output_format=None,
+                result_status="passed",
+                deliverable=True,
+                result_summary={},
+                message="should fail",
+            )
+        assert store.find_scenario_by_run_id(run_id) is None
+    finally:
+        dispose_all()
+
+
+def test_r4_p2_01_scenario_committed_before_task_complete_stays_active_everywhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """R4 P2-01: 方案事务已提交但尚未 state.complete() 期间，Web 诊断与 CLI/Web 基线均按活跃任务处理。"""
+    import threading
+
+    from afsim_lg import cli
+    from afsim_lg.config import get_settings
+    from afsim_lg.web.task_runner import TaskState
+
+    db_url = f"sqlite:///{(tmp_path / 'r4_p201.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    deps = _offline_deps(tmp_path)
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+
+    entered_window = threading.Event()
+    release_window = threading.Event()
+    orig_complete = TaskState.complete
+
+    def _gated_complete(self, report, outcome):
+        entered_window.set()
+        release_window.wait(timeout=20.0)
+        return orig_complete(self, report, outcome)
+
+    monkeypatch.setattr(TaskState, "complete", _gated_complete)
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    app.state.registry._generation_service = GenerationService(deps=deps)
+    monkeypatch.setenv("AFSIM_DB_URL", db_url)
+    settings = replace(get_settings(), project_root=tmp_path, runs_dir=runs_dir, db_url="")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/scenarios/generate",
+                json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            ).json()
+            task_id = created["task_id"]
+            run_id = created["run_id"]
+            state = app.state.registry.get(task_id)
+            assert state is not None
+            try:
+                assert entered_window.wait(timeout=20.0)
+                assert state.stage == "evaluating"
+                assert state.finished is False
+
+                web_base = client.get("/api/metrics/baseline").json()["overall"]
+                assert web_base["complete_report_rate"]["denominator"] == 0
+                assert web_base["deliverable"]["rate"] is None
+
+                web_diag = client.get(f"/api/runs/{run_id}/diagnostics").json()
+                assert web_diag["execution_stage"] == "evaluating"
+                assert web_diag["deliverable"] is None
+                assert "执行进行中" in web_diag["summary_text"]
+
+                rec = client.get(f"/api/tasks/{task_id}/recovery").json()
+                assert rec["classification"] == "healthy"
+                assert "当前服务实例执行中" in rec["diagnostic"]
+
+                capsys.readouterr()
+                assert cli.main(["metrics-baseline", "--runs-dir", str(runs_dir)]) == 0
+                cli_base = json.loads(capsys.readouterr().out)["overall"]
+                assert cli_base["complete_report_rate"]["denominator"] == 0
+                assert cli_base["deliverable"]["rate"] is None
+            finally:
+                release_window.set()
+
+            assert wait_for(state, timeout=20.0)
+            assert state.stage == "done"
+    finally:
+        release_window.set()
+        dispose_all()

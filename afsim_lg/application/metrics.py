@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import socket
 import subprocess
 from collections import defaultdict
 from dataclasses import replace
@@ -19,6 +20,7 @@ from afsim_lg import SCHEMA_VERSION
 from afsim_lg.application.export import ExportError, build_run_summary
 from afsim_lg.application.formats import format_from_chain
 from afsim_lg.application.recovery import (
+    LivenessProbe,
     _is_safe_run_id,
     inspect_run_artifact,
     is_local_pid_alive,
@@ -64,6 +66,7 @@ from afsim_lg.ports.recovery import (
     RecoveryValidationError,
     RunArtifactReport,
     TaskRecoveryStore,
+    WorkerLiveness,
     manifest_integrity_problems,
 )
 
@@ -494,10 +497,32 @@ def _fallback_timing_from_record(
     )
 
 
+def _default_worker_liveness(
+    worker_id: str | None, last_heartbeat_at: datetime | None
+) -> tuple[WorkerLiveness, bool]:
+    """无注册表探针时按主机名与本机 PID 判断执行者是否仍存活。"""
+    del last_heartbeat_at
+    parsed = parse_worker_id(worker_id)
+    if parsed is None:
+        return "unknown", False
+    host, pid, _token = parsed
+    local_host = socket.gethostname().replace(":", "_") or "localhost"
+    if host != local_host:
+        return "unknown", False
+    alive = is_local_pid_alive(pid)
+    if alive is True:
+        return "alive", False
+    if alive is False:
+        return "dead", False
+    return "unknown", False
+
+
 def _resolve_authoritative_conclusion(
     artifact: RunArtifactReport,
     record: PersistedTaskRecord | None,
     scenario: LinkedScenarioSummary | None,
+    *,
+    sidecar_stage: str | None = None,
 ) -> tuple[str | None, bool | None, list[str]]:
     """以数据库既有结论为权威裁决，并检出数据库与磁盘报告之间的冲突。"""
     conflicts: list[str] = []
@@ -508,7 +533,7 @@ def _resolve_authoritative_conclusion(
 
     if artifact.manifest_state == "valid":
         if record is not None:
-            if record.stage == "error":
+            if record.stage == "error" or sidecar_stage == "error":
                 _add_conflict("任务终态已记录为 error")
             if (
                 record.result_status is not None
@@ -524,6 +549,8 @@ def _resolve_authoritative_conclusion(
                 _add_conflict(
                     f"任务记录可交付 {record.deliverable!r} ≠ 报告 {artifact.deliverable!r}"
                 )
+        elif sidecar_stage == "error":
+            _add_conflict("任务终态已记录为 error")
         if scenario is not None:
             if scenario.status != artifact.result_status:
                 _add_conflict(
@@ -550,7 +577,7 @@ def _resolve_authoritative_conclusion(
     db_error_conflict = False
     db_id_conflict = False
     if record is not None and scenario is not None:
-        if record.stage == "error":
+        if record.stage == "error" or sidecar_stage == "error":
             db_error_conflict = True
             _add_conflict("任务终态已记录为 error")
         if (
@@ -579,12 +606,18 @@ def _resolve_authoritative_conclusion(
                 f"任务关联方案 #{record.scenario_id} ≠ 按运行标识找到的方案 #{scenario.scenario_id}"
             )
 
+    elif scenario is not None and sidecar_stage == "error":
+        _add_conflict("任务终态已记录为 error")
+
+    sidecar_error_conflict = sidecar_stage == "error"
+
     if scenario is not None:
         has_db_conflict = (
             db_status_conflict
             or db_deliv_conflict
             or db_error_conflict
             or db_id_conflict
+            or sidecar_error_conflict
         )
         if not has_db_conflict:
             res_status: str | None = scenario.status
@@ -600,11 +633,11 @@ def _resolve_authoritative_conclusion(
 
         res_status = (
             None
-            if (db_status_conflict or db_error_conflict or db_id_conflict)
+            if (db_status_conflict or db_error_conflict or db_id_conflict or sidecar_error_conflict)
             else scenario.status
         )
         rec_deliv = record.deliverable if record is not None else None
-        if db_deliv_conflict or db_error_conflict:
+        if db_deliv_conflict or db_error_conflict or sidecar_error_conflict:
             deliv = (
                 False
                 if (scenario.deliverable is False or rec_deliv is False)
@@ -621,7 +654,7 @@ def _resolve_authoritative_conclusion(
         return res_status, deliv, conflicts
 
     if record is not None:
-        if record.stage == "error":
+        if record.stage == "error" or sidecar_stage == "error":
             return record.result_status, record.deliverable, conflicts
         if record.result_status is not None or record.deliverable is not None:
             res_status = record.result_status
@@ -631,6 +664,9 @@ def _resolve_authoritative_conclusion(
             if deliv is None and artifact.manifest_state == "valid" and not conflicts:
                 deliv = artifact.deliverable
             return res_status, deliv, conflicts
+
+    if sidecar_stage == "error":
+        return None, None, conflicts
 
     if artifact.manifest_state == "valid":
         return artifact.result_status, artifact.deliverable, conflicts
@@ -683,6 +719,8 @@ def diagnose_run(
     scenario_id: int | None = None,
     scenario: LinkedScenarioSummary | None = None,
     default_group: BaselineGroupKey | None = None,
+    liveness_probe: LivenessProbe | None = None,
+    is_active_in_memory: bool = False,
 ) -> RunDiagnostics:
     """汇总单次运行的用户可见诊断（四态正交、检查/问题摘要、模型留痕、耗时与恢复建议）。"""
     if not _is_safe_run_id(run_id):
@@ -739,18 +777,32 @@ def diagnose_run(
                 }
             )
 
+    sidecar_stage = (
+        str(sidecar["execution_stage"])
+        if sidecar and isinstance(sidecar.get("execution_stage"), str)
+        else None
+    )
     if record is not None:
         if record.stage in ACTIVE_TASK_STAGES:
-            if sidecar and sidecar.get("execution_stage") in TERMINAL_TASK_STAGES:
-                execution_stage = str(sidecar["execution_stage"])
-            elif scenario is not None and artifact.manifest_state == "valid":
+            probe = liveness_probe or _default_worker_liveness
+            liveness, _owned = probe(record.worker_id, record.last_heartbeat_at)
+            projection_stale = (
+                not is_active_in_memory
+                and liveness == "dead"
+                and scenario is not None
+                and artifact.manifest_state == "valid"
+                and sidecar_stage != "error"
+            )
+            if sidecar_stage in TERMINAL_TASK_STAGES:
+                execution_stage = sidecar_stage
+            elif projection_stale:
                 execution_stage = "done"
             else:
                 execution_stage = record.stage
         else:
             execution_stage = record.stage
-    elif sidecar and sidecar.get("execution_stage"):
-        execution_stage = str(sidecar["execution_stage"])
+    elif sidecar_stage:
+        execution_stage = sidecar_stage
     elif artifact.manifest_state == "valid" or scenario is not None:
         execution_stage = "done"
     elif artifact.manifest_state in {
@@ -763,9 +815,12 @@ def diagnose_run(
     else:
         execution_stage = "unknown"
 
-    result_status, deliverable, conflicts = _resolve_authoritative_conclusion(
-        artifact, record, scenario
-    )
+    if execution_stage in ACTIVE_TASK_STAGES:
+        result_status, deliverable, conflicts = None, None, []
+    else:
+        result_status, deliverable, conflicts = _resolve_authoritative_conclusion(
+            artifact, record, scenario, sidecar_stage=sidecar_stage
+        )
     effective_scenario_id = (
         scenario_id
         if scenario_id is not None
@@ -1194,6 +1249,7 @@ def collect_baseline_metrics(
     legacy_fixtures_dir: Path | None = None,
     include_builtin_legacy_probe: bool = True,
     db_error_message: str = "",
+    liveness_probe: LivenessProbe | None = None,
 ) -> MetricsBaselineReport:
     """从本地运行目录与持久化任务记录汇总 M4.3 七项可重复指标基线。"""
     db_available = store is not None and not db_error_message
@@ -1429,16 +1485,28 @@ def collect_baseline_metrics(
             if cand is not None and (not latest.run_id or cand.run_id == latest.run_id):
                 scenario = cand
 
+        sidecar_stage = (
+            str(sidecar["execution_stage"])
+            if sidecar and isinstance(sidecar.get("execution_stage"), str)
+            else None
+        )
         if latest is not None:
-            if latest.task_id in active_memory_task_ids:
+            if latest.task_id in active_memory_task_ids and sidecar_stage != "error":
                 finished_expected = False
             else:
-                sidecar_terminal = (
-                    sidecar is not None
-                    and sidecar.get("execution_stage") in TERMINAL_TASK_STAGES
+                sidecar_terminal = sidecar_stage in TERMINAL_TASK_STAGES
+                probe = liveness_probe or _default_worker_liveness
+                liveness, _owned = (
+                    probe(latest.worker_id, latest.last_heartbeat_at)
+                    if latest.stage in ACTIVE_TASK_STAGES
+                    else ("unknown", False)
                 )
                 projection_stale = (
-                    scenario is not None and artifact.manifest_state == "valid"
+                    latest.stage in ACTIVE_TASK_STAGES
+                    and liveness == "dead"
+                    and scenario is not None
+                    and artifact.manifest_state == "valid"
+                    and sidecar_stage != "error"
                 )
                 finished_expected = (
                     latest.stage not in ACTIVE_TASK_STAGES
@@ -1467,9 +1535,12 @@ def collect_baseline_metrics(
         if scenario is not None and save_status is None:
             save_status = "saved"
 
-        auth_status, auth_deliverable, _conflicts = _resolve_authoritative_conclusion(
-            artifact, latest, scenario
-        )
+        if not finished_expected and latest is not None and latest.stage in ACTIVE_TASK_STAGES:
+            auth_status, auth_deliverable = None, None
+        else:
+            auth_status, auth_deliverable, _conflicts = _resolve_authoritative_conclusion(
+                artifact, latest, scenario, sidecar_stage=sidecar_stage
+            )
         if run_id in unverified_run_ids and auth_deliverable is not False:
             auth_status = None
             auth_deliverable = None

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from afsim_lg.contract import manifest_schema_version
+from afsim_lg.ports.metrics import read_sidecar_execution_stage
 from afsim_lg.ports.recovery import (
     ACTIVE_TASK_STAGES,
     CompensationResult,
@@ -310,10 +311,12 @@ def _conclusion_conflicts(
     record: PersistedTaskRecord,
     artifact: RunArtifactReport,
     scenario: LinkedScenarioSummary | None,
+    *,
+    sidecar_stage: str | None = None,
 ) -> list[str]:
     """列出已记录的交付结论（任务行、方案表）与磁盘报告之间的冲突。"""
     conflicts: list[str] = []
-    if record.stage == "error":
+    if record.stage == "error" or sidecar_stage == "error":
         conflicts.append("任务终态已记录为 error")
     if record.result_status is not None and record.result_status != artifact.result_status:
         conflicts.append(
@@ -349,6 +352,7 @@ def classify_task_recovery(
     rerun_confirmed: bool | None = None,
     rerun_in_progress: bool = False,
     rerun_stale: bool = False,
+    sidecar_stage: str | None = None,
 ) -> RecoveryDiagnosis:
     """按 §8.2 规则表将任务、产物与数据库状态归类为恢复诊断结论。
 
@@ -409,7 +413,7 @@ def classify_task_recovery(
             rerun_task_id=reported_rerun_id,
         )
 
-    if active and liveness == "alive":
+    if active and liveness == "alive" and sidecar_stage != "error":
         if owned_by_current:
             return _build("healthy", "任务正在当前服务实例执行中", ())
         return _build(
@@ -418,7 +422,7 @@ def classify_task_recovery(
             (),
         )
 
-    if active and liveness == "unknown":
+    if active and liveness == "unknown" and sidecar_stage != "error":
         return _build(
             "pending_verification",
             "无法判断旧执行者是否存活，暂缓接管或补偿",
@@ -455,7 +459,9 @@ def classify_task_recovery(
         )
 
     if artifact.manifest_state == "valid":
-        conflicts = _conclusion_conflicts(record, artifact, scenario)
+        conflicts = _conclusion_conflicts(
+            record, artifact, scenario, sidecar_stage=sidecar_stage
+        )
         if conflicts:
             return _build(
                 "inconsistent",
@@ -652,6 +658,15 @@ class TaskRecoveryService:
     ) -> RecoveryDiagnosis:
         scenario, run_id = self._resolve_links(store, record)
         artifact = inspect_run_artifact(self._runs_dir, run_id)
+        sidecar_stage = (
+            read_sidecar_execution_stage(
+                self._runs_dir / run_id,
+                expected_run_id=run_id,
+                expected_task_ids={record.task_id},
+            )
+            if run_id
+            else None
+        )
         liveness, owned = self._liveness_probe(record.worker_id, record.last_heartbeat_at)
         child, rerun_in_progress, rerun_stale = self._inspect_rerun_state(store, record)
         return classify_task_recovery(
@@ -663,6 +678,7 @@ class TaskRecoveryService:
             rerun_confirmed=(child is not None) if record.rerun_task_id else False,
             rerun_in_progress=rerun_in_progress,
             rerun_stale=rerun_stale,
+            sidecar_stage=sidecar_stage,
         )
 
     def list_diagnoses(

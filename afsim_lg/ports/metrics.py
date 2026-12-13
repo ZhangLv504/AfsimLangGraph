@@ -461,6 +461,48 @@ def append_save_attempt(
         return
 
 
+_VALID_EXECUTION_STAGES: frozenset[str] = frozenset(
+    {"queued", "parsing", "normalizing", "rendering", "simulating", "evaluating", "done", "error"}
+)
+
+
+def read_sidecar_execution_stage(
+    run_dir: Path,
+    *,
+    expected_run_id: str | None = None,
+    expected_task_ids: Collection[str] | None = None,
+) -> str | None:
+    """容错读取 task_metrics.json 中可信的 execution_stage；损坏或不归属当前运行则返回 None。"""
+    metrics_path = run_dir / TASK_METRICS_FILE
+    if not metrics_path.is_file():
+        return None
+    try:
+        data = json.loads(metrics_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    schema_version = data.get("schema_version")
+    if isinstance(schema_version, bool) or schema_version != METRICS_SCHEMA_VERSION:
+        return None
+    target_run_id = expected_run_id if expected_run_id is not None else run_dir.name
+    raw_run_id = data.get("run_id")
+    if not isinstance(raw_run_id, str) or raw_run_id != target_run_id:
+        return None
+    if expected_task_ids is not None:
+        raw_task_id = data.get("task_id")
+        if (
+            isinstance(raw_task_id, str)
+            and raw_task_id
+            and raw_task_id not in expected_task_ids
+        ):
+            return None
+    raw_stage = data.get("execution_stage")
+    if isinstance(raw_stage, str) and raw_stage in _VALID_EXECUTION_STAGES:
+        return raw_stage
+    return None
+
+
 __all__ = [
     "BaselineGroupKey",
     "DbSaveMetrics",
@@ -491,4 +533,5 @@ __all__ = [
     "compute_ratio",
     "merge_save_attempts",
     "read_save_attempts",
+    "read_sidecar_execution_stage",
 ]

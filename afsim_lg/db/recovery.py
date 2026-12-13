@@ -29,6 +29,7 @@ from afsim_lg.ports.metrics import (
     append_save_attempt,
     merge_save_attempts,
     read_save_attempts,
+    read_sidecar_execution_stage,
 )
 from afsim_lg.ports.recovery import (
     DELIVERABLE_STATUSES,
@@ -554,7 +555,12 @@ class SqlTaskRecoveryStore:
                 if int(current.state_version or 1) != expected_version:
                     raise RecoveryConflict("任务状态已被并发修改，请刷新后重试")
                 # 事务内复核：任务已记录的交付结论不得被磁盘报告覆盖
-                if current.stage == "error":
+                sidecar_stage = read_sidecar_execution_stage(
+                    run_dir,
+                    expected_run_id=payload_run_id or run_dir.name,
+                    expected_task_ids={task_id},
+                )
+                if current.stage == "error" or sidecar_stage == "error":
                     raise RecoveryConflict("任务终态已记录为 error，禁止补录改写交付结论")
                 if current.result_status is not None and current.result_status != result_status:
                     raise RecoveryConflict("任务已记录的结果状态与报告不一致，禁止补录改写交付结论")

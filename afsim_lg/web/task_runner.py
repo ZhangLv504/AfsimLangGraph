@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -660,6 +660,7 @@ class TaskRegistry:
             legacy_fixtures_dir=legacy_fixtures_dir,
             include_builtin_legacy_probe=include_builtin_legacy_probe,
             db_error_message=db_error_message,
+            liveness_probe=self._probe_worker_liveness,
         )
 
     def diagnose_run(
@@ -704,10 +705,17 @@ class TaskRegistry:
                 pass
 
         mem_records = self._memory_task_records()
+        is_active_in_memory = False
         if record is not None and record.stage in ACTIVE_TASK_STAGES:
             for mem_rec in mem_records:
                 if mem_rec.task_id == record.task_id:
-                    record = _merge_terminal_memory_record(record, mem_rec)
+                    if mem_rec.stage in ACTIVE_TASK_STAGES:
+                        is_active_in_memory = True
+                        record = replace(
+                            record, stage=mem_rec.stage, progress=mem_rec.progress
+                        )
+                    else:
+                        record = _merge_terminal_memory_record(record, mem_rec)
                     break
         if record is None:
             mem_matches = [
@@ -717,6 +725,7 @@ class TaskRegistry:
                 record = max(
                     mem_matches, key=lambda r: (r.created_at, r.state_version)
                 )
+                is_active_in_memory = record.stage in ACTIVE_TASK_STAGES
 
         return diagnose_run(
             self.runs_dir,
@@ -725,6 +734,8 @@ class TaskRegistry:
             recovery=recovery,
             scenario_id=scenario_id,
             scenario=resolved_scenario,
+            liveness_probe=self._probe_worker_liveness,
+            is_active_in_memory=is_active_in_memory,
         )
 
     def get(self, task_id: str) -> TaskState | None:
