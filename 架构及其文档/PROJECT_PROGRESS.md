@@ -6,7 +6,7 @@
 - **工程进度**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1–M4 已完成，M4.3 已通过独立复核。详见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13.16–§13.22。
 - **使用决策（2026-12-13）**　用户确认当前使用单机版，M5（多用户与独立执行进程）暂不实施，保留未来升级选项。
 - **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（约 1,576 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
-- **下一步**　继续使用单机版。S1 真实使用基线已启动（样本与预期草案见 [S1基线样本与运行记录](02-使用与运维/S1基线样本与运行记录.md)，待确认后按 CLI 复跑 40 条并回填运行记录）；其后按实际使用反馈安排改进。未来有升级需求时，再按实施手册 §9 与 §12 评估 M5。
+- **下一步**　继续使用单机版。S1 真实使用基线首轮 40 条复跑已完成（见 [S1基线样本与运行记录](02-使用与运维/S1基线样本与运行记录.md) §8），下一步选定 F1～F6 中的第一个改进问题、用同一批样本复测，满意度列待人工填写；其后按实际使用反馈安排改进。未来有升级需求时，再按实施手册 §9 与 §12 评估 M5。
 
 ## 里程碑
 
@@ -27,7 +27,7 @@
 
 ## 最近变更
 
-- 2026-12-13　S1 真实使用基线启动（进行中）：只读盘点 `workspace/runs/` 6910 个目录（6759 份可读报告、需求文本去重 773 条、历史报告无 `task_metrics.json` 计时旁路，耗时样本为 0）并导出历史汇总快照 `workspace/baselines/20261213-211042.json`；从历史去重文本按简单/复杂长文本/模糊/多约束/不支持五类圈定 33 条样本，另新增构造矛盾与非场景 7 条，合计 40 条，预期结果草案与运行记录表见 [S1基线样本与运行记录](02-使用与运维/S1基线样本与运行记录.md)，待用户确认后走 CLI 逐条复跑；已完成 1 条简单样本试点（`s1-pilot-sim01`，退出码 0、墙钟 19.4 秒、`passed` 且可交付、`mission.ok=true`），不计入正式基线统计。未跑全仓测试、真实 MySQL 事务与浏览器验证（本批为 CLI 出口，保存维度不适用）。
+- 2026-12-13　S1 真实使用基线首轮复跑完成（进行中，待选第一个改进问题）：40 条样本经用户确认后逐条 CLI 复跑（`s1-batch01-*`，含 1 次中断后同标识重跑），结果 `passed` 25、`degraded` 6、`unsupported` 5、`failed` 4，可交付 31/40，墙钟 p50 16.2 秒、最大 70.6 秒且主要由模型调用构成；初核为简单 9/9 与多约束 9/9 状态符合、不支持 4/4 如实披露、非场景 3/3 正确拒绝，历史失败的 3 条样本已有改善。基线发现 F1 时间矛盾样本被静默 `passed`（唯一预期不符）、F2 矛盾样本因误解析触发动态编队门禁而失败、F3 模糊位置默认值无披露、F4 平台数量警告频繁误报、F5 长文本角色回退已披露、F6 两条长尾（S1-LNG-04 的 `mission` 14.8 秒异常高）；本批未改生成代码，满意度与细核待人工填写，详见 [S1基线样本与运行记录](02-使用与运维/S1基线样本与运行记录.md) §8。此前只读盘点与样本圈定见同文 §1～§3；未跑全仓测试、真实 MySQL 事务与浏览器验证（本批为 CLI 出口，保存维度不适用）。
 - 2026-12-13　M4.3 已完成。新增纯标准库指标端口 `ports/metrics.py` 与只读基线/诊断服务 `application/metrics.py`（不依赖 `db`/`web`/`viz`，`manifest.json` 键集合零改动），实现排队/执行/入库耗时（p50/p95/p99 与冷热启动/并发切片）、完整报告率、可交付比例、入库失败率（含禁用除母与补录重试单列）、重复运行冲突数、历史兼容率及按 `(code_commit, config_digest, model_id, dataset_version)` 低基数分组，无样本显式显示「无数据」并附本机基线免责声明；`TaskRegistry` 容错落盘旁路 `task_metrics.json`；新增 Web 路由 `GET /api/metrics/baseline`、`GET /api/runs/{run_id}/diagnostics`、`GET /api/scenarios/{scenario_id}/diagnostics`，CLI 新增 `metrics-baseline` 与 `diagnose`，前端在 `ChecksPanel.vue` 内嵌脱敏运行诊断卡片并在 `TopBar.vue` 增加 `MetricsModal.vue` 基线弹窗。验证：M4.3 后端 5 passed + 9 文件后端回归 120 passed、`lint-imports` 9/9 kept、前端 16 passed（`test:tasks` 6 + `test:documents` 8 + `test:diagnostics` 2）+ `typecheck` + `build` 通过。详见实施手册 §13.22。
 
 - 2026-12-13　M4.2 已完成。扩展 `scenario_tasks` 持久字段（`run_id`、`parent_task_id`、`worker_id`、`last_heartbeat_at`、`request_json`、`result_summary_json`、`recovery_status`、`state_version` 等）及旧库幂等 `init_schema()` 增量补列；新增恢复契约 `ports/recovery.py`、诊断与人工补偿服务 `application/recovery.py`、乐观锁仓储 `db/recovery.py` 及 `/api/tasks/recovery`、`/api/tasks/{id}/recovery`、`/api/tasks/{id}/recover` 接口，覆盖完整报告缺库幂等补录、任务投影修复、中断标记与新标识重跑、存疑/存活执行者拒绝接管（409）、损坏/越界报告标记导入失败及断库显式降级。验证：恢复专项 9 passed、后端 13 文件（`-m "not engine"`）169 passed、导入约束 9/9 kept、前端 14 项测试 + 类型检查 + 生产构建通过，MySQL DDL 离线编译通过。详见实施手册 §13.21。
