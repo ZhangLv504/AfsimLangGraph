@@ -128,10 +128,10 @@ def _behavior_layer_of(manifest: dict | None) -> str:
 
 def _duration_of(manifest: dict, laydown: dict | None) -> float:
     """仿真时长：优先部署态，其次契约，最后 0。"""
-    if laydown and isinstance(laydown.get("duration_sec"), (int, float)):
+    if isinstance(laydown, dict) and isinstance(laydown.get("duration_sec"), (int, float)):
         return float(laydown["duration_sec"])
-    contract = manifest.get("contract") or {}
-    if isinstance(contract.get("duration_sec"), (int, float)):
+    contract = manifest.get("contract")
+    if isinstance(contract, dict) and isinstance(contract.get("duration_sec"), (int, float)):
         return float(contract["duration_sec"])
     return 0.0
 
@@ -359,6 +359,12 @@ def payload_from_run(
     if laydown is not None:
         platforms, index = _platform_rows(laydown)
 
+    raw_checks = manifest.get("checks")
+    if raw_checks is not None:
+        if not isinstance(raw_checks, list) or any(
+            not isinstance(item, dict) for item in raw_checks
+        ):
+            raise ValueError("manifest.checks 必须是 JSON 对象列表")
     checks = [
         {
             "name": str(item.get("name") or ""),
@@ -366,8 +372,7 @@ def payload_from_run(
             "severity": str(item.get("severity") or "error"),
             "detail": str(item.get("detail") or ""),
         }
-        for item in manifest.get("checks") or []
-        if isinstance(item, dict)
+        for item in (raw_checks or [])
     ]
 
     events: list[dict] = []
@@ -379,7 +384,13 @@ def payload_from_run(
             events = []
 
     requirement = str(manifest.get("requirement") or "")
-    mission = manifest.get("mission") or {}
+    raw_mission = manifest.get("mission")
+    if raw_mission is not None:
+        if not isinstance(raw_mission, dict):
+            raise ValueError("manifest.mission 必须是 JSON 对象")
+        if "ok" in raw_mission and not isinstance(raw_mission["ok"], bool):
+            raise ValueError("manifest.mission.ok 必须是布尔值")
+    mission = raw_mission or {}
     explicit_format = output_format or (
         manifest.get("format")
         if manifest.get("format") in {"single", "blueprint"}
@@ -395,7 +406,7 @@ def payload_from_run(
         "status": str(manifest.get("status") or "running"),
         "duration_sec": _duration_of(manifest, laydown_payload),
         "attempts": _attempt_count(manifest.get("attempts")),
-        "mission_ok": bool(mission.get("ok")),
+        "mission_ok": mission.get("ok") is True,
         "platform_count": sum(item["count"] for item in platforms),
         "run_dir": str(root),
         "laydown_json": laydown_payload if isinstance(laydown_payload, dict) else None,
@@ -428,6 +439,43 @@ def _replace_children(session: Session, scenario: Scenario, payload: dict) -> No
     )
 
 
+_SCENARIO_SYNC_FIELDS = (
+    "requirement_text",
+    "chain",
+    "mode",
+    "status",
+    "duration_sec",
+    "attempts",
+    "mission_ok",
+    "platform_count",
+    "run_dir",
+    "laydown_json",
+    "manifest_json",
+)
+
+
+def _apply_scenario_fields(scenario: Scenario, payload: dict) -> None:
+    for field in _SCENARIO_SYNC_FIELDS:
+        if field in payload and payload[field] is not None:
+            setattr(scenario, field, payload[field])
+
+
+def insert_scenario(session: Session, payload: dict) -> Scenario:
+    """按 `run_id` 仅插入新方案记录；已存在时由唯一约束触发 `IntegrityError`，绝不覆写。"""
+    run_id = str(payload["run_id"])
+    scenario = Scenario(
+        run_id=run_id,
+        title=payload.get("title") or "",
+        tags=payload.get("tags") or "",
+    )
+    _apply_scenario_fields(scenario, payload)
+    session.add(scenario)
+    session.flush()
+    _replace_children(session, scenario, payload)
+    session.flush()
+    return scenario
+
+
 def upsert_scenario(
     session: Session,
     payload: dict,
@@ -457,21 +505,7 @@ def upsert_scenario(
         )
         session.add(scenario)
         session.flush()
-    for field in (
-        "requirement_text",
-        "chain",
-        "mode",
-        "status",
-        "duration_sec",
-        "attempts",
-        "mission_ok",
-        "platform_count",
-        "run_dir",
-        "laydown_json",
-        "manifest_json",
-    ):
-        if field in payload and payload[field] is not None:
-            setattr(scenario, field, payload[field])
+    _apply_scenario_fields(scenario, payload)
     if touch_updated_at:
         scenario.updated_at = utcnow()
     session.flush()

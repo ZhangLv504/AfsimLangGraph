@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from afsim_lg.contract import manifest_schema_version
 from afsim_lg.ports.recovery import (
     ACTIVE_TASK_STAGES,
     CompensationResult,
+    DELIVERABLE_STATUSES,
     LinkedScenarioSummary,
     PersistedTaskRecord,
     RecoveryAction,
@@ -26,6 +28,7 @@ from afsim_lg.ports.recovery import (
     RunArtifactReport,
     TaskRecoveryStore,
     WorkerLiveness,
+    manifest_integrity_problems,
 )
 
 LivenessProbe = Callable[
@@ -47,11 +50,29 @@ _VALID_ACTIONS: frozenset[str] = frozenset(
 _IMPORT_FAILURE_STATES: frozenset[str] = frozenset(
     {"unreadable", "incomplete", "unsupported_version", "run_id_mismatch", "invalid_path"}
 )
-# 生成链路写入最终报告时可能出现的全部结果状态；其余取值视为报告不完整
-_KNOWN_RESULT_STATUSES: frozenset[str] = frozenset(
-    {"passed", "degraded", "approximated", "failed", "unsupported"}
-)
-_DELIVERABLE_STATUSES: frozenset[str] = frozenset({"passed", "degraded", "approximated"})
+_INFLIGHT_RERUNS_LOCK = threading.Lock()
+_INFLIGHT_RERUNS: dict[tuple[str, str], threading.Event] = {}
+
+
+def _register_inflight_rerun(task_id: str, child_task_id: str) -> threading.Event:
+    done = threading.Event()
+    with _INFLIGHT_RERUNS_LOCK:
+        _INFLIGHT_RERUNS[(task_id, child_task_id)] = done
+    return done
+
+
+def _finish_inflight_rerun(
+    task_id: str, child_task_id: str, done: threading.Event
+) -> None:
+    done.set()
+    with _INFLIGHT_RERUNS_LOCK:
+        if _INFLIGHT_RERUNS.get((task_id, child_task_id)) is done:
+            _INFLIGHT_RERUNS.pop((task_id, child_task_id), None)
+
+
+def _get_inflight_event(task_id: str, child_task_id: str) -> threading.Event | None:
+    with _INFLIGHT_RERUNS_LOCK:
+        return _INFLIGHT_RERUNS.get((task_id, child_task_id))
 _SAFE_TEMP_NAMES: frozenset[str] = frozenset(
     {
         "capabilities.json",
@@ -105,39 +126,6 @@ def _scan_temp_files(run_dir: Path) -> tuple[str, ...]:
     except OSError:
         return tuple(found)
     return tuple(found[:20])
-
-
-def _manifest_integrity_problems(data: dict, version: int) -> list[str]:
-    """校验最终报告的最小完整性：结果状态、交付结论与运行标识必须明确且自洽。"""
-    problems: list[str] = []
-    raw_status = data.get("status")
-    status = raw_status.strip() if isinstance(raw_status, str) else ""
-    if status not in _KNOWN_RESULT_STATUSES:
-        problems.append(f"status 缺失或不是已知结果状态（{raw_status!r}）")
-    mission = data.get("mission")
-    if mission is not None and not isinstance(mission, dict):
-        problems.append("mission 不是 JSON 对象")
-    if version >= 2:
-        if "run_id" not in data:
-            problems.append("缺少 run_id")
-        if not isinstance(data.get("deliverable"), bool):
-            problems.append("deliverable 缺失或不是布尔值")
-    elif "deliverable" in data and not isinstance(data["deliverable"], bool):
-        problems.append("deliverable 不是布尔值")
-    if (
-        version == 1
-        and status in _DELIVERABLE_STATUSES
-        and "deliverable" not in data
-        and not isinstance(mission, dict)
-    ):
-        problems.append("v1 报告缺少 deliverable 且缺少 mission 校验对象")
-    if (
-        not problems
-        and data.get("deliverable") is True
-        and status not in _DELIVERABLE_STATUSES
-    ):
-        problems.append(f"deliverable=true 与结果状态 {status!r} 自相矛盾")
-    return problems
 
 
 def inspect_run_artifact(runs_dir: Path, run_id: str | None) -> RunArtifactReport:
@@ -226,7 +214,7 @@ def inspect_run_artifact(runs_dir: Path, run_id: str | None) -> RunArtifactRepor
                 temp_files=temp_files,
             )
 
-    problems = _manifest_integrity_problems(data, version)
+    problems = manifest_integrity_problems(data, version)
     if problems:
         return RunArtifactReport(
             run_id=run_id,
@@ -243,7 +231,7 @@ def inspect_run_artifact(runs_dir: Path, run_id: str | None) -> RunArtifactRepor
         deliverable: bool = data["deliverable"]
     else:
         mission = data.get("mission") if isinstance(data.get("mission"), dict) else {}
-        deliverable = bool(mission.get("ok") and status in _DELIVERABLE_STATUSES)
+        deliverable = bool(mission.get("ok") is True and status in DELIVERABLE_STATUSES)
 
     return RunArtifactReport(
         run_id=run_id,
@@ -356,6 +344,9 @@ def classify_task_recovery(
     liveness: WorkerLiveness,
     *,
     owned_by_current: bool = False,
+    rerun_confirmed: bool | None = None,
+    rerun_in_progress: bool = False,
+    rerun_stale: bool = False,
 ) -> RecoveryDiagnosis:
     """按 §8.2 规则表将任务、产物与数据库状态归类为恢复诊断结论。
 
@@ -367,8 +358,12 @@ def classify_task_recovery(
         and str(record.request_payload.get("requirement") or "").strip()
     )
     active = record.stage in ACTIVE_TASK_STAGES
-    rerun_done = bool(record.rerun_task_id)
-    rerun_allowed = has_request and not rerun_done
+    if rerun_confirmed is not None:
+        rerun_done = bool(record.rerun_task_id) and rerun_confirmed
+    else:
+        rerun_done = bool(record.rerun_task_id) and not rerun_stale
+    reported_rerun_id = record.rerun_task_id if rerun_done else None
+    rerun_allowed = has_request and not rerun_done and not rerun_in_progress
 
     def _rerun(*base: RecoveryAction) -> tuple[RecoveryAction, ...]:
         return base + (("rerun",) if rerun_allowed else ())
@@ -379,7 +374,9 @@ def classify_task_recovery(
         actions: tuple[RecoveryAction, ...],
     ) -> RecoveryDiagnosis:
         if rerun_done:
-            diagnostic = f"{diagnostic}；已登记重跑任务 {record.rerun_task_id}"
+            diagnostic = f"{diagnostic}；已登记重跑任务 {reported_rerun_id}"
+        elif rerun_stale:
+            diagnostic = f"{diagnostic}（上次重跑登记未完成入队，可重新发起重跑）"
         return RecoveryDiagnosis(
             task_id=record.task_id,
             run_id=record.run_id,
@@ -407,7 +404,7 @@ def classify_task_recovery(
             can_rerun="rerun" in actions,
             created_at=record.created_at,
             finished_at=record.finished_at,
-            rerun_task_id=record.rerun_task_id,
+            rerun_task_id=reported_rerun_id,
         )
 
     if active and liveness == "alive":
@@ -423,6 +420,13 @@ def classify_task_recovery(
         return _build(
             "pending_verification",
             "无法判断旧执行者是否存活，暂缓接管或补偿",
+            (),
+        )
+
+    if rerun_in_progress:
+        return _build(
+            "pending_verification",
+            "重跑任务正在入队提交中，禁止重复发起或执行其他补偿",
             (),
         )
 
@@ -500,6 +504,18 @@ def classify_task_recovery(
 
     # artifact.manifest_state == "missing"
     if active:
+        if (
+            scenario is not None
+            or record.scenario_id is not None
+            or record.result_status is not None
+            or record.deliverable is not None
+            or record.result_summary is not None
+        ):
+            return _build(
+                "inconsistent",
+                "运行目录缺少报告但任务已记录方案关联或交付结论，禁止标记中断清除既有结果，需人工核对",
+                (),
+            )
         temp_hint = "（保留目录内中间产物与诊断文件）" if artifact.has_temp_files else ""
         return _build(
             "interrupted",
@@ -608,18 +624,36 @@ class TaskRecoveryService:
             effective_run_id = scenario.run_id
         return scenario, effective_run_id
 
+    def _inspect_rerun_state(
+        self, store: TaskRecoveryStore, record: PersistedTaskRecord
+    ) -> tuple[PersistedTaskRecord | None, bool, bool]:
+        """检查已登记重跑子任务的真实状态：(已落库子任务, 是否正在本进程提交, 是否为进程退出遗留的陈旧登记)。"""
+        child_id = record.rerun_task_id
+        if not child_id:
+            return None, False, False
+        child = store.get_task(child_id)
+        if child is not None:
+            return child, False, False
+        if _get_inflight_event(record.task_id, child_id) is not None:
+            return None, True, False
+        return None, False, True
+
     def _build_diagnosis(
         self, store: TaskRecoveryStore, record: PersistedTaskRecord
     ) -> RecoveryDiagnosis:
         scenario, run_id = self._resolve_links(store, record)
         artifact = inspect_run_artifact(self._runs_dir, run_id)
         liveness, owned = self._liveness_probe(record.worker_id, record.last_heartbeat_at)
+        child, rerun_in_progress, rerun_stale = self._inspect_rerun_state(store, record)
         return classify_task_recovery(
             record,
             artifact,
             scenario,
             liveness,
             owned_by_current=owned,
+            rerun_confirmed=(child is not None) if record.rerun_task_id else False,
+            rerun_in_progress=rerun_in_progress,
+            rerun_stale=rerun_stale,
         )
 
     def list_diagnoses(
@@ -802,6 +836,15 @@ class TaskRecoveryService:
                 diagnosis=diagnosis,
             )
         self._require_action(diagnosis, "mark_interrupted", "标记为中断")
+        scenario, _ = self._resolve_links(store, record)
+        if (
+            scenario is not None
+            or record.scenario_id is not None
+            or record.result_status is not None
+            or record.deliverable is not None
+            or record.result_summary is not None
+        ):
+            raise RecoveryConflict("任务已存在方案关联或交付结论，禁止标记为中断清除既有结果")
         msg = "服务重启后旧执行者已终止且缺少最终报告，任务已中断（保留原目录现场）"
         updated = store.update_task_projection(
             record.task_id,
@@ -834,7 +877,7 @@ class TaskRecoveryService:
     ) -> CompensationResult:
         if (
             diagnosis.classification == "import_failed"
-            and record.stage == "error"
+            and record.stage not in ACTIVE_TASK_STAGES
             and record.recovery_status == "import_failed"
         ):
             self._notify(record)
@@ -851,18 +894,26 @@ class TaskRecoveryService:
         artifact = inspect_run_artifact(self._runs_dir, run_id)
         err_detail = artifact.manifest_error or "报告不可读取或版本不受支持"
         msg = f"报告导入失败，已保留原文件等待兼容读取器：{err_detail}"
+        has_existing_conclusion = (
+            record.result_status is not None
+            or record.deliverable is not None
+            or record.result_summary is not None
+        )
+        target_stage = (
+            "done" if (record.stage == "done" and has_existing_conclusion) else "error"
+        )
         updated = store.update_task_projection(
             record.task_id,
             record.state_version,
-            stage="error",
+            stage=target_stage,
             progress=100,
             message=msg[:512],
             error_message=err_detail[:4000],
             scenario_id=None,
-            result_status=None,
-            deliverable=None,
+            result_status=record.result_status,
+            deliverable=record.deliverable,
             save_status="failed",
-            result_summary=None,
+            result_summary=record.result_summary,
             recovery_status="import_failed",
             mark_finished=True,
         )
@@ -875,18 +926,18 @@ class TaskRecoveryService:
         )
 
     def _existing_rerun_result(
-        self, store: TaskRecoveryStore, record: PersistedTaskRecord
+        self,
+        store: TaskRecoveryStore,
+        record: PersistedTaskRecord,
+        child: PersistedTaskRecord,
     ) -> CompensationResult:
-        child_id = record.rerun_task_id
-        assert child_id
-        child = store.get_task(child_id)
         return CompensationResult(
             action="rerun",
             changed=False,
-            message=f"原任务已登记重跑任务 {child_id}（幂等跳过，不重复创建）",
+            message=f"原任务已登记重跑任务 {child.task_id}（幂等跳过，不重复创建）",
             diagnosis=self._build_diagnosis(store, record),
-            rerun_task_id=child_id,
-            rerun_run_id=child.run_id if child is not None else None,
+            rerun_task_id=child.task_id,
+            rerun_run_id=child.run_id,
         )
 
     def _rerun(
@@ -895,8 +946,21 @@ class TaskRecoveryService:
         record: PersistedTaskRecord,
         diagnosis: RecoveryDiagnosis,
     ) -> CompensationResult:
-        if record.rerun_task_id:
-            return self._existing_rerun_result(store, record)
+        child, inflight, stale = self._inspect_rerun_state(store, record)
+        if child is not None:
+            return self._existing_rerun_result(store, record, child)
+        if inflight:
+            assert record.rerun_task_id
+            ev = _get_inflight_event(record.task_id, record.rerun_task_id)
+            if ev is not None:
+                ev.wait(timeout=10.0)
+            refreshed = store.get_task(record.task_id)
+            if refreshed is not None and refreshed.rerun_task_id:
+                refreshed_child = store.get_task(refreshed.rerun_task_id)
+                if refreshed_child is not None:
+                    return self._existing_rerun_result(store, refreshed, refreshed_child)
+            raise RecoveryConflict("重跑任务正在提交或未完成入队，请稍后刷新重试")
+
         self._require_action(diagnosis, "rerun", "人工重跑")
         if not record.request_payload:
             raise RecoveryConflict("当前任务缺少原始请求参数，无法安全重跑")
@@ -904,22 +968,41 @@ class TaskRecoveryService:
             raise RecoveryUnavailable("当前服务未配置人工重跑提交器")
 
         child_task_id = uuid.uuid4().hex[:12]
-        claimed = store.claim_rerun(record.task_id, record.state_version, child_task_id)
-        if claimed.rerun_task_id != child_task_id:
-            # 并发请求已抢先登记重跑：返回既有子任务，绝不再创建第二个
-            return self._existing_rerun_result(store, claimed)
+        done_event = _register_inflight_rerun(record.task_id, child_task_id)
         try:
-            new_task_id, new_run_id = self._rerun_submitter(
-                dict(record.request_payload), record.task_id, child_task_id
+            claimed = store.claim_rerun(
+                record.task_id,
+                record.state_version,
+                child_task_id,
+                expected_stale_rerun_id=record.rerun_task_id if stale else None,
             )
-        except Exception as exc:
+            if claimed.rerun_task_id != child_task_id:
+                _finish_inflight_rerun(record.task_id, child_task_id, done_event)
+                winner_id = claimed.rerun_task_id
+                if winner_id:
+                    winner_ev = _get_inflight_event(record.task_id, winner_id)
+                    if winner_ev is not None:
+                        winner_ev.wait(timeout=10.0)
+                    winner_child = store.get_task(winner_id)
+                    if winner_child is not None:
+                        return self._existing_rerun_result(store, claimed, winner_child)
+                raise RecoveryConflict("并发重跑状态已变化，请刷新后重试")
             try:
-                store.release_rerun(record.task_id, child_task_id)
-            except RecoveryUnavailable:
-                pass
-            if isinstance(exc, (RecoveryConflict, RecoveryUnavailable)):
-                raise
-            raise RecoveryUnavailable(f"重跑任务提交失败：{exc}") from exc
+                new_task_id, new_run_id = self._rerun_submitter(
+                    dict(record.request_payload), record.task_id, child_task_id
+                )
+            except BaseException as exc:
+                try:
+                    store.release_rerun(record.task_id, child_task_id)
+                except Exception:  # noqa: BLE001 - 尽力释放登记，不覆盖原始异常
+                    pass
+                if not isinstance(exc, Exception):
+                    raise
+                if isinstance(exc, (RecoveryConflict, RecoveryUnavailable)):
+                    raise
+                raise RecoveryUnavailable(f"重跑任务提交失败：{exc}") from exc
+        finally:
+            _finish_inflight_rerun(record.task_id, child_task_id, done_event)
         return CompensationResult(
             action="rerun",
             changed=True,

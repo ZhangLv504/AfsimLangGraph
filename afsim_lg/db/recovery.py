@@ -6,27 +6,27 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from afsim_lg.contract import manifest_schema_version
 from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.models import Scenario, ScenarioTask, utcnow
 from afsim_lg.db.repository import (
     get_scenario,
     get_task,
+    insert_scenario,
     list_tasks,
     payload_from_run,
-    upsert_scenario,
 )
 from afsim_lg.ports.recovery import (
+    DELIVERABLE_STATUSES,
+    KNOWN_RESULT_STATUSES,
     LinkedScenarioSummary,
     PersistedTaskRecord,
     RecoveryConflict,
     RecoveryNotFound,
     RecoveryUnavailable,
-)
-
-_KNOWN_RESULT_STATUSES: frozenset[str] = frozenset(
-    {"passed", "degraded", "approximated", "failed", "unsupported"}
+    manifest_integrity_problems,
 )
 
 
@@ -64,10 +64,11 @@ def _to_persisted_record(row: ScenarioTask) -> PersistedTaskRecord:
 def _to_linked_summary(row: Scenario) -> LinkedScenarioSummary:
     manifest = row.manifest_json if isinstance(row.manifest_json, dict) else None
     if manifest is not None and "deliverable" in manifest:
-        deliverable: bool | None = bool(manifest.get("deliverable"))
+        raw_deliv = manifest["deliverable"]
+        deliverable: bool | None = raw_deliv if isinstance(raw_deliv, bool) else None
     else:
         deliverable = bool(
-            row.mission_ok and row.status in {"passed", "degraded", "approximated"}
+            row.mission_ok is True and row.status in DELIVERABLE_STATUSES
         )
     return LinkedScenarioSummary(
         scenario_id=int(row.id),
@@ -142,7 +143,7 @@ class SqlTaskRecoveryStore:
             payload = payload_from_run(
                 run_dir, mode=mode, output_format=output_format
             )
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             raise RecoveryConflict(f"报告校验失败，无法补录入库：{exc}") from exc
         if payload is None:
             raise RecoveryConflict("运行目录缺少有效 manifest.json，无法补录入库")
@@ -151,20 +152,33 @@ class SqlTaskRecoveryStore:
             if isinstance(payload.get("manifest_json"), dict)
             else {}
         )
-        manifest_status = manifest_json.get("status")
+        try:
+            version = manifest_schema_version(manifest_json)
+        except ValueError as exc:
+            raise RecoveryConflict(f"报告版本不受支持，禁止补录入库：{exc}") from exc
+        problems = manifest_integrity_problems(manifest_json, version)
+        if problems:
+            raise RecoveryConflict(
+                "报告不完整或包含非法字段，禁止补录入库：" + "；".join(problems)
+            )
         payload_status = str(payload.get("status") or "")
         if (
-            payload_status not in _KNOWN_RESULT_STATUSES
-            or not isinstance(manifest_status, str)
-            or manifest_status.strip() != payload_status
+            payload_status not in KNOWN_RESULT_STATUSES
+            or not result_status
+            or payload_status != result_status
         ):
-            raise RecoveryConflict(
-                f"报告状态（{manifest_status!r}）不完整或不受支持，禁止补录入库"
-            )
-        if not result_status or payload_status != result_status:
             raise RecoveryConflict(
                 f"报告状态（{payload_status!r}）与诊断结论（{result_status!r}）不一致，禁止补录"
             )
+        if isinstance(manifest_json.get("deliverable"), bool):
+            report_deliverable = manifest_json["deliverable"]
+        else:
+            report_deliverable = bool(
+                payload.get("mission_ok") is True and payload_status in DELIVERABLE_STATUSES
+            )
+        if deliverable is not None and report_deliverable != deliverable:
+            raise RecoveryConflict("报告可交付结论与诊断结论不一致，禁止补录")
+        payload_run_id = str(payload.get("run_id") or "")
 
         try:
             with session_scope(url) as session:
@@ -180,8 +194,41 @@ class SqlTaskRecoveryStore:
                     raise RecoveryConflict("任务已记录的结果状态与报告不一致，禁止补录改写交付结论")
                 if current.deliverable is not None and current.deliverable != deliverable:
                     raise RecoveryConflict("任务已记录的可交付结论与报告不一致，禁止补录改写交付结论")
-                scenario = upsert_scenario(session, payload, touch_updated_at=False)
-                linked = _to_linked_summary(scenario)
+                if current.run_id and current.run_id != payload_run_id:
+                    raise RecoveryConflict("任务关联运行标识与报告不一致，禁止补录")
+                if current.scenario_id is not None:
+                    existing_by_id = get_scenario(session, current.scenario_id)
+                    if existing_by_id is not None:
+                        linked_existing = _to_linked_summary(existing_by_id)
+                        if linked_existing.run_id != payload_run_id:
+                            raise RecoveryConflict("任务已关联其他运行方案，禁止补录覆盖")
+                        if linked_existing.status != result_status or (
+                            linked_existing.deliverable is not None
+                            and linked_existing.deliverable != report_deliverable
+                        ):
+                            raise RecoveryConflict("已关联方案结论与报告不一致，禁止补录覆盖原结论")
+
+                existing_by_run = get_scenario(session, run_id=payload_run_id)
+                if existing_by_run is not None:
+                    linked = _to_linked_summary(existing_by_run)
+                    if (
+                        current.scenario_id is not None
+                        and current.scenario_id != linked.scenario_id
+                    ):
+                        raise RecoveryConflict("任务关联方案与按 run_id 查得的方案不一致，禁止补录")
+                    if linked.status != result_status or (
+                        linked.deliverable is not None
+                        and linked.deliverable != report_deliverable
+                    ):
+                        raise RecoveryConflict("方案表已存在不同结论的记录，禁止补录覆盖原结论")
+                else:
+                    try:
+                        scenario = insert_scenario(session, payload)
+                    except IntegrityError as exc:
+                        raise RecoveryConflict(
+                            "方案记录已被并发写入，禁止覆盖，请刷新后重试"
+                        ) from exc
+                    linked = _to_linked_summary(scenario)
                 now = utcnow()
                 stmt = (
                     update(ScenarioTask)
@@ -239,30 +286,71 @@ class SqlTaskRecoveryStore:
         url = self._require_url()
         try:
             with session_scope(url) as session:
+                current = get_task(session, task_id)
+                if current is None:
+                    raise RecoveryNotFound(f"任务不存在：{task_id}")
+                if int(current.state_version or 1) != expected_version:
+                    raise RecoveryConflict("任务状态已被并发修改，请刷新后重试")
+                if current.scenario_id is not None and scenario_id != current.scenario_id:
+                    raise RecoveryConflict("任务已关联方案记录，禁止清除或替换原方案关联")
+                if (
+                    current.result_status is not None
+                    and result_status != current.result_status
+                ):
+                    raise RecoveryConflict(
+                        "任务已记录的结果状态与投影不一致，禁止清空或改写交付结论"
+                    )
+                if (
+                    current.deliverable is not None
+                    and deliverable != current.deliverable
+                ):
+                    raise RecoveryConflict(
+                        "任务已记录的可交付结论与投影不一致，禁止清空或改写交付结论"
+                    )
+                if current.result_summary_json is not None and result_summary is None:
+                    raise RecoveryConflict("任务已记录结果摘要，禁止清空原摘要")
+
+                linked_by_run: Scenario | None = (
+                    get_scenario(session, run_id=current.run_id)
+                    if current.run_id
+                    else None
+                )
+                if (
+                    recovery_status in {"interrupted", "import_failed"}
+                    and linked_by_run is not None
+                ):
+                    raise RecoveryConflict(
+                        "数据库已存在对应运行方案，禁止标记为中断或导入失败"
+                    )
+                if recovery_status == "interrupted" and (
+                    current.scenario_id is not None
+                    or current.result_status is not None
+                    or current.deliverable is not None
+                    or current.result_summary_json is not None
+                ):
+                    raise RecoveryConflict("任务已存在方案关联或交付结论，禁止标记为中断")
+
                 if stage == "done":
-                    current = get_task(session, task_id)
-                    if current is None:
-                        raise RecoveryNotFound(f"任务不存在：{task_id}")
-                    if int(current.state_version or 1) != expected_version:
-                        raise RecoveryConflict("任务状态已被并发修改，请刷新后重试")
                     if current.stage == "error":
                         raise RecoveryConflict(
                             "任务终态已记录为 error，禁止修复投影改写交付结论"
                         )
-                    if (
-                        current.result_status is not None
-                        and current.result_status != result_status
-                    ):
-                        raise RecoveryConflict(
-                            "任务已记录的结果状态与投影不一致，禁止改写交付结论"
-                        )
-                    if (
-                        current.deliverable is not None
-                        and current.deliverable != deliverable
-                    ):
-                        raise RecoveryConflict(
-                            "任务已记录的可交付结论与投影不一致，禁止改写交付结论"
-                        )
+                    target_scen = (
+                        get_scenario(session, scenario_id)
+                        if scenario_id is not None
+                        else linked_by_run
+                    )
+                    if target_scen is not None:
+                        if scenario_id is not None and int(target_scen.id) != scenario_id:
+                            raise RecoveryConflict("目标方案标识与方案记录不一致")
+                        linked = _to_linked_summary(target_scen)
+                        if linked.status != result_status or (
+                            linked.deliverable is not None
+                            and linked.deliverable != deliverable
+                        ):
+                            raise RecoveryConflict(
+                                "方案表结论与任务投影不一致，禁止改写交付结论"
+                            )
                 now = utcnow()
                 values: dict[str, Any] = {
                     "stage": stage,
@@ -303,18 +391,37 @@ class SqlTaskRecoveryStore:
             raise RecoveryUnavailable(f"更新任务投影失败：{type(exc).__name__}") from exc
 
     def claim_rerun(
-        self, task_id: str, expected_version: int, child_task_id: str
+        self,
+        task_id: str,
+        expected_version: int,
+        child_task_id: str,
+        *,
+        expected_stale_rerun_id: str | None = None,
     ) -> PersistedTaskRecord:
         url = self._require_url()
         try:
             with session_scope(url) as session:
-                stmt = (
-                    update(ScenarioTask)
-                    .where(
+                if expected_stale_rerun_id is not None:
+                    existing_child = get_task(session, expected_stale_rerun_id)
+                    if existing_child is not None:
+                        current = get_task(session, task_id)
+                        if current is None:
+                            raise RecoveryNotFound(f"任务不存在：{task_id}")
+                        return _to_persisted_record(current)
+                    where_clause = (
+                        ScenarioTask.task_id == task_id,
+                        ScenarioTask.state_version == expected_version,
+                        ScenarioTask.rerun_task_id == expected_stale_rerun_id,
+                    )
+                else:
+                    where_clause = (
                         ScenarioTask.task_id == task_id,
                         ScenarioTask.state_version == expected_version,
                         ScenarioTask.rerun_task_id.is_(None),
                     )
+                stmt = (
+                    update(ScenarioTask)
+                    .where(*where_clause)
                     .values(
                         rerun_task_id=child_task_id[:64],
                         updated_at=utcnow(),

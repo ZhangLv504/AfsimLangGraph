@@ -38,6 +38,59 @@ ACTIVE_TASK_STAGES: frozenset[str] = frozenset(
     {"queued", "parsing", "normalizing", "rendering", "simulating", "evaluating"}
 )
 TERMINAL_TASK_STAGES: frozenset[str] = frozenset({"done", "error"})
+KNOWN_RESULT_STATUSES: frozenset[str] = frozenset(
+    {"passed", "degraded", "approximated", "failed", "unsupported"}
+)
+DELIVERABLE_STATUSES: frozenset[str] = frozenset({"passed", "degraded", "approximated"})
+
+
+def manifest_integrity_problems(data: dict[str, Any], version: int) -> list[str]:
+    """校验最终报告的最小完整性：结果状态、交付结论、检查列表与结构字段必须自洽。"""
+    problems: list[str] = []
+    raw_status = data.get("status")
+    status = raw_status.strip() if isinstance(raw_status, str) else ""
+    if status not in KNOWN_RESULT_STATUSES:
+        problems.append(f"status 缺失或不是已知结果状态（{raw_status!r}）")
+
+    mission = data.get("mission")
+    if mission is not None:
+        if not isinstance(mission, dict):
+            problems.append("mission 不是 JSON 对象")
+        elif "ok" in mission and not isinstance(mission["ok"], bool):
+            problems.append("mission.ok 不是布尔值")
+
+    checks = data.get("checks")
+    if checks is not None:
+        if not isinstance(checks, list) or any(not isinstance(item, dict) for item in checks):
+            problems.append("checks 必须是 JSON 对象列表")
+
+    for obj_field in ("contract", "laydown"):
+        val = data.get(obj_field)
+        if val is not None and not isinstance(val, dict):
+            problems.append(f"{obj_field} 不是 JSON 对象")
+
+    if version >= 2:
+        if "run_id" not in data:
+            problems.append("缺少 run_id")
+        if not isinstance(data.get("deliverable"), bool):
+            problems.append("deliverable 缺失或不是布尔值")
+    else:
+        if "deliverable" in data and not isinstance(data["deliverable"], bool):
+            problems.append("deliverable 不是布尔值")
+        if (
+            status in DELIVERABLE_STATUSES
+            and "deliverable" not in data
+            and not (isinstance(mission, dict) and isinstance(mission.get("ok"), bool))
+        ):
+            problems.append("v1 报告缺少 deliverable 且缺少有效 mission.ok 布尔校验")
+
+    if (
+        not problems
+        and data.get("deliverable") is True
+        and status not in DELIVERABLE_STATUSES
+    ):
+        problems.append(f"deliverable=true 与结果状态 {status!r} 自相矛盾")
+    return problems
 
 
 @dataclass(frozen=True)
@@ -213,9 +266,14 @@ class TaskRecoveryStore(Protocol):
     ) -> PersistedTaskRecord: ...
 
     def claim_rerun(
-        self, task_id: str, expected_version: int, child_task_id: str
+        self,
+        task_id: str,
+        expected_version: int,
+        child_task_id: str,
+        *,
+        expected_stale_rerun_id: str | None = None,
     ) -> PersistedTaskRecord:
-        """原子登记重跑子任务（仅当尚未登记且版本号匹配时成功），防止重复重跑。"""
+        """原子登记重跑子任务（支持接管未完成入队的陈旧登记），防止重复重跑。"""
         ...
 
     def release_rerun(self, task_id: str, child_task_id: str) -> None:
@@ -226,6 +284,8 @@ class TaskRecoveryStore(Protocol):
 __all__ = [
     "ACTIVE_TASK_STAGES",
     "CompensationResult",
+    "DELIVERABLE_STATUSES",
+    "KNOWN_RESULT_STATUSES",
     "LinkedScenarioSummary",
     "ManifestState",
     "PersistedTaskRecord",
@@ -241,4 +301,5 @@ __all__ = [
     "TERMINAL_TASK_STAGES",
     "TaskRecoveryStore",
     "WorkerLiveness",
+    "manifest_integrity_problems",
 ]

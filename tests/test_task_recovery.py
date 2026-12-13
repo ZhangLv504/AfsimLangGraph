@@ -44,6 +44,7 @@ from afsim_lg.db import dispose_all, init_schema, save_task, session_scope
 from afsim_lg.db.models import Scenario, ScenarioTask
 from afsim_lg.db.recovery import SqlTaskRecoveryStore
 from afsim_lg.db.repository import get_task, payload_from_run, upsert_scenario
+from afsim_lg.application.recovery import TaskRecoveryService
 from afsim_lg.ports.recovery import RecoveryConflict
 from afsim_lg.web.app import create_app
 from afsim_lg.web.schemas import GenerateRequest, TaskEvent, TaskSnapshot
@@ -1254,5 +1255,441 @@ def test_p2_02_legacy_task_without_run_id_preserves_linked_scenario(tmp_path: Pa
             assert get_task(session, "legacy-valid").scenario_id == 1
             assert get_task(session, "legacy-missing").scenario_id == 2
             assert get_task(session, "legacy-corrupt").scenario_id == 3
+    finally:
+        dispose_all()
+
+
+def test_p1_a_stale_rerun_claim_after_process_exit_recovers_on_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """P1-A：重跑登记后进程退出导致子任务未落库时，重试可识别陈旧登记并完成重跑。"""
+    db_url = f"sqlite:///{(tmp_path / 'p1a.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    for tid, rid in (
+        ("task-stale-parent", "laydown-20261213-133001-stale"),
+        ("task-sysexit", "laydown-20261213-133002-sysexit"),
+    ):
+        (runs_dir / rid).mkdir(parents=True)
+        (runs_dir / rid / "laydown.json").write_text('{"partial":true}', encoding="utf-8")
+        with session_scope(db_url) as session:
+            save_task(
+                session,
+                tid,
+                stage="simulating",
+                progress=62,
+                message="仿真中",
+                run_id=rid,
+                worker_id=_dead_local_worker(),
+                request_json={
+                    "requirement": "红方两架战斗机巡逻",
+                    "mode": "laydown",
+                    "format": "single",
+                },
+            )
+
+    # 模拟重跑登记刚写入 DB，但子任务尚未提交/落库时进程退出
+    store = SqlTaskRecoveryStore(db_url)
+    claimed = store.claim_rerun("task-stale-parent", 1, "ghost-child-99")
+    assert claimed.rerun_task_id == "ghost-child-99"
+
+    deps = _offline_deps(tmp_path)
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    app.state.registry._generation_service = GenerationService(deps=deps)
+    try:
+        with TestClient(app) as client:
+            diag = client.get("/api/tasks/task-stale-parent/recovery").json()
+            assert diag["classification"] == "interrupted"
+            assert diag["can_rerun"] is True
+            assert "rerun" in diag["available_actions"]
+            assert diag["rerun_task_id"] is None
+
+            res1 = client.post(
+                "/api/tasks/task-stale-parent/recover", json={"action": "rerun"}
+            ).json()
+            assert res1["changed"] is True
+            new_tid = res1["rerun_task_id"]
+            assert new_tid and new_tid != "ghost-child-99"
+            state = app.state.registry.get(new_tid)
+            assert state is not None
+            assert wait_for(state, timeout=10)
+
+            res2 = client.post(
+                "/api/tasks/task-stale-parent/recover", json={"action": "rerun"}
+            ).json()
+            assert res2["changed"] is False
+            assert res2["rerun_task_id"] == new_tid
+
+        # 提交器触发 BaseException（如 SystemExit）时，必须立即释放登记
+        def _exit_submitter(_req: dict, _parent: str, _child: str) -> tuple[str, str]:
+            raise SystemExit(1)
+
+        svc = TaskRecoveryService(
+            store=store,
+            runs_dir=runs_dir,
+            liveness_probe=lambda _w, _h: ("dead", False),
+            rerun_submitter=_exit_submitter,
+        )
+        with pytest.raises(SystemExit):
+            svc.compensate("task-sysexit", "rerun")
+        after_exit = store.get_task("task-sysexit")
+        assert after_exit is not None
+        assert after_exit.rerun_task_id is None
+    finally:
+        app.state.registry.shutdown(wait=True)
+        dispose_all()
+
+
+def test_p1_b_concurrent_backfill_never_overwrites_existing_failed_scenario(tmp_path: Path):
+    """P1-B：另一事务刚写入 failed 方案后，并发或后续补录绝不可将其覆盖为 passed。"""
+    db_url = f"sqlite:///{(tmp_path / 'p1b.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    run_id = "laydown-20261213-133010-conc"
+    run_dir = _write_valid_run(runs_dir, run_id, status="failed", deliverable=False)
+    with session_scope(db_url) as session:
+        save_task(
+            session,
+            "task-conc-bf",
+            stage="done",
+            progress=100,
+            message="报告未入库",
+            run_id=run_id,
+            worker_id=_dead_local_worker(),
+            save_status="failed",
+        )
+        # 模拟另一并发事务先写入 failed 方案，但未递增任务行 state_version
+        scen = upsert_scenario(session, payload_from_run(run_dir))
+        scen_id = int(scen.id)
+
+    # 磁盘报告此时为 passed/True，尝试按旧任务快照（expected_version=1）补录
+    _write_valid_run(runs_dir, run_id, status="passed", deliverable=True)
+    store = SqlTaskRecoveryStore(db_url)
+    with pytest.raises(RecoveryConflict):
+        store.import_run_and_update_task(
+            "task-conc-bf",
+            1,
+            run_dir,
+            mode="laydown",
+            output_format="single",
+            result_status="passed",
+            deliverable=True,
+            result_summary={"status": "passed", "deliverable": True},
+            message="并发补录",
+        )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            diag = client.get("/api/tasks/task-conc-bf/recovery").json()
+            assert diag["classification"] == "inconsistent"
+            assert (
+                client.post(
+                    "/api/tasks/task-conc-bf/recover", json={"action": "backfill_db"}
+                ).status_code
+                == 409
+            )
+        with session_scope(db_url) as session:
+            scen_row = session.get(Scenario, scen_id)
+            assert scen_row is not None
+            assert scen_row.status == "failed"
+            assert scen_row.mission_ok is False
+            assert scen_row.manifest_json["deliverable"] is False
+    finally:
+        dispose_all()
+
+
+def test_p1_c_string_false_and_invalid_checks_rejected_without_500(tmp_path: Path):
+    """P1-C：字符串 'false' 不可判为可交付，非法 checks/contract/laydown 必须返回 409 而非 500。"""
+    db_url = f"sqlite:///{(tmp_path / 'p1c.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    cases = [
+        ("task-str-ok", "run-str-ok", {"status": "passed", "mission": {"ok": "false"}}),
+        (
+            "task-str-deliv",
+            "run-str-deliv",
+            {"status": "passed", "deliverable": "false"},
+        ),
+        (
+            "task-bad-checks-int",
+            "run-bad-checks-int",
+            {
+                "schema_version": 2,
+                "run_id": "run-bad-checks-int",
+                "status": "passed",
+                "deliverable": True,
+                "checks": 123,
+            },
+        ),
+        (
+            "task-bad-checks-item",
+            "run-bad-checks-item",
+            {
+                "schema_version": 2,
+                "run_id": "run-bad-checks-item",
+                "status": "passed",
+                "deliverable": True,
+                "checks": ["bad"],
+            },
+        ),
+        (
+            "task-bad-contract",
+            "run-bad-contract",
+            {
+                "schema_version": 2,
+                "run_id": "run-bad-contract",
+                "status": "passed",
+                "deliverable": True,
+                "contract": "bad",
+            },
+        ),
+        (
+            "task-bad-laydown",
+            "run-bad-laydown",
+            {
+                "schema_version": 2,
+                "run_id": "run-bad-laydown",
+                "status": "passed",
+                "deliverable": True,
+                "laydown": ["bad"],
+            },
+        ),
+    ]
+    for tid, rid, manifest in cases:
+        rdir = runs_dir / rid
+        rdir.mkdir(parents=True)
+        (rdir / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
+        )
+        with session_scope(db_url) as session:
+            save_task(
+                session,
+                tid,
+                stage="done",
+                progress=100,
+                message="完成",
+                run_id=rid,
+                worker_id=_dead_local_worker(),
+                save_status="failed",
+            )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            for tid, _rid, _manifest in cases:
+                diag_resp = client.get(f"/api/tasks/{tid}/recovery")
+                assert diag_resp.status_code == 200
+                diag = diag_resp.json()
+                assert diag["manifest_state"] == "incomplete"
+                assert diag["classification"] == "import_failed"
+                assert diag["deliverable"] is not True
+                assert "backfill_db" not in diag["available_actions"]
+                bf_resp = client.post(
+                    f"/api/tasks/{tid}/recover", json={"action": "backfill_db"}
+                )
+                assert bf_resp.status_code == 409
+            assert client.get("/api/scenarios").json()["total"] == 0
+    finally:
+        dispose_all()
+
+    store = SqlTaskRecoveryStore(db_url)
+    for tid, rid in (("task-bad-checks-int", "run-bad-checks-int"), ("task-str-ok", "run-str-ok")):
+        with pytest.raises(RecoveryConflict):
+            store.import_run_and_update_task(
+                tid,
+                1,
+                runs_dir / rid,
+                mode="laydown",
+                output_format="single",
+                result_status="passed",
+                deliverable=True,
+                result_summary={"status": "passed"},
+                message="尝试补录异常报告",
+            )
+
+
+def test_p1_d_mark_interrupted_and_import_failed_preserve_existing_results(tmp_path: Path):
+    """P1-D：mark_interrupted 与 mark_import_failed 均不得清除既有方案关联或交付结论。"""
+    db_url = f"sqlite:///{(tmp_path / 'p1d.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    dir_scen_1 = _write_valid_run(
+        runs_dir, "laydown-20261213-133020-s1", status="passed", deliverable=True
+    )
+    dir_scen_2 = _write_valid_run(
+        runs_dir, "laydown-20261213-133021-s2", status="failed", deliverable=False
+    )
+    dir_imp_race = _write_valid_run(
+        runs_dir, "laydown-20261213-133022-race", status="passed", deliverable=True
+    )
+
+    with session_scope(db_url) as session:
+        s1_id = int(upsert_scenario(session, payload_from_run(dir_scen_1)).id)
+        s2_id = int(upsert_scenario(session, payload_from_run(dir_scen_2)).id)
+        upsert_scenario(session, payload_from_run(dir_imp_race))
+
+        # 1) 活跃任务但已有 scenario_id，且磁盘缺报告
+        save_task(
+            session,
+            "task-int-scen-id",
+            stage="simulating",
+            progress=62,
+            message="仿真中",
+            run_id="laydown-20261213-133020-s1",
+            scenario_id=s1_id,
+            worker_id=_dead_local_worker(),
+        )
+        # 2) 活跃任务未写 scenario_id，但方案表已有同 run_id 记录，且磁盘缺报告
+        save_task(
+            session,
+            "task-int-scen-run",
+            stage="simulating",
+            progress=62,
+            message="仿真中",
+            run_id="laydown-20261213-133021-s2",
+            worker_id=_dead_local_worker(),
+        )
+        # 3) 活跃任务已有交付结论，且磁盘缺报告
+        save_task(
+            session,
+            "task-int-concl",
+            stage="evaluating",
+            progress=86,
+            message="评估中",
+            run_id="laydown-20261213-133023-concl",
+            worker_id=_dead_local_worker(),
+            result_status="degraded",
+            deliverable=True,
+            result_summary_json={"status": "degraded", "deliverable": True},
+        )
+        # 4) 已完成并有交付结论（未入库），但磁盘 manifest 损坏
+        save_task(
+            session,
+            "task-imp-preserve",
+            stage="done",
+            progress=100,
+            message="已降级交付，报告未入库",
+            run_id="laydown-20261213-133024-imp",
+            worker_id=_dead_local_worker(),
+            result_status="degraded",
+            deliverable=True,
+            save_status="failed",
+            result_summary_json={"status": "degraded", "deliverable": True},
+        )
+        # 5) 并发已写入同 run_id 方案，磁盘 manifest 损坏
+        save_task(
+            session,
+            "task-imp-race",
+            stage="done",
+            progress=100,
+            message="完成",
+            run_id="laydown-20261213-133022-race",
+            worker_id=_dead_local_worker(),
+            save_status="failed",
+        )
+
+    shutil.rmtree(dir_scen_1)
+    shutil.rmtree(dir_scen_2)
+    imp_dir = runs_dir / "laydown-20261213-133024-imp"
+    imp_dir.mkdir(parents=True)
+    (imp_dir / "manifest.json").write_text("{corrupt", encoding="utf-8")
+    (dir_imp_race / "manifest.json").write_text("{corrupt", encoding="utf-8")
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    store = SqlTaskRecoveryStore(db_url)
+    try:
+        with TestClient(app) as client:
+            for tid in ("task-int-scen-id", "task-int-scen-run", "task-int-concl"):
+                diag = client.get(f"/api/tasks/{tid}/recovery").json()
+                assert diag["classification"] == "inconsistent"
+                assert diag["available_actions"] == []
+                assert (
+                    client.post(
+                        f"/api/tasks/{tid}/recover", json={"action": "mark_interrupted"}
+                    ).status_code
+                    == 409
+                )
+                with pytest.raises(RecoveryConflict):
+                    store.update_task_projection(
+                        tid,
+                        1,
+                        stage="error",
+                        progress=100,
+                        message="中断",
+                        error_message="中断",
+                        scenario_id=None,
+                        result_status=None,
+                        deliverable=None,
+                        save_status=None,
+                        result_summary=None,
+                        recovery_status="interrupted",
+                        mark_finished=True,
+                    )
+
+            marked = client.post(
+                "/api/tasks/task-imp-preserve/recover",
+                json={"action": "mark_import_failed"},
+            )
+            assert marked.status_code == 200
+            body = marked.json()
+            assert body["changed"] is True
+            assert body["diagnosis"]["recovery_status"] == "import_failed"
+            assert body["diagnosis"]["save_status"] == "failed"
+            assert body["diagnosis"]["stage"] == "done"
+            assert body["diagnosis"]["result_status"] == "degraded"
+            assert body["diagnosis"]["deliverable"] is True
+
+            # 幂等重放也保留原结论
+            marked_again = client.post(
+                "/api/tasks/task-imp-preserve/recover",
+                json={"action": "mark_import_failed"},
+            ).json()
+            assert marked_again["changed"] is False
+            assert marked_again["diagnosis"]["result_status"] == "degraded"
+
+            # 并发已入库方案时禁止标记导入失败
+            assert (
+                client.post(
+                    "/api/tasks/task-imp-race/recover",
+                    json={"action": "mark_import_failed"},
+                ).status_code
+                == 409
+            )
+            with pytest.raises(RecoveryConflict):
+                store.update_task_projection(
+                    "task-imp-race",
+                    1,
+                    stage="error",
+                    progress=100,
+                    message="导入失败",
+                    error_message="导入失败",
+                    scenario_id=None,
+                    result_status=None,
+                    deliverable=None,
+                    save_status="failed",
+                    result_summary=None,
+                    recovery_status="import_failed",
+                    mark_finished=True,
+                )
+
+        with session_scope(db_url) as session:
+            assert get_task(session, "task-int-scen-id").scenario_id == s1_id
+            concl_row = get_task(session, "task-int-concl")
+            assert concl_row is not None
+            assert concl_row.result_status == "degraded"
+            assert concl_row.deliverable is True
+            imp_row = get_task(session, "task-imp-preserve")
+            assert imp_row is not None
+            assert imp_row.stage == "done"
+            assert imp_row.result_status == "degraded"
+            assert imp_row.deliverable is True
+            assert imp_row.result_summary_json == {"status": "degraded", "deliverable": True}
+            assert session.get(Scenario, s2_id) is not None
     finally:
         dispose_all()
