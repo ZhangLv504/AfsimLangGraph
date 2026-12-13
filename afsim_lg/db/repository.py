@@ -550,6 +550,7 @@ def save_task(
     result_summary_json: dict | None = None,
     recovery_status: str | None = None,
     touch_heartbeat: bool = False,
+    started_at: Any | None = None,
 ) -> ScenarioTask:
     """写入或更新异步任务行（按 `task_id` 幂等，维护心跳与状态版本号）。"""
     now = utcnow()
@@ -565,11 +566,19 @@ def save_task(
             created_at=now,
             updated_at=now,
         )
-        task.started_at = now if stage != "queued" else None
+        if started_at is not None:
+            task.started_at = started_at
+        elif stage not in {"queued", "done", "error"}:
+            task.started_at = now
+        else:
+            task.started_at = None
         session.add(task)
     else:
-        if task.started_at is None and stage != "queued":
-            task.started_at = now
+        if task.started_at is None:
+            if started_at is not None:
+                task.started_at = started_at
+            elif stage not in {"queued", "done", "error"}:
+                task.started_at = now
         task.state_version = int(task.state_version or 0) + 1
         task.updated_at = now
     task.stage = stage
@@ -616,7 +625,7 @@ def get_task(session: Session, task_id: str) -> ScenarioTask | None:
 
 def list_tasks(session: Session, *, limit: int = 50) -> list[ScenarioTask]:
     """按创建时间倒序分页获取历史任务行。"""
-    capped = max(1, min(200, int(limit)))
+    capped = max(1, min(1000, int(limit)))
     return list(
         session.execute(
             select(ScenarioTask)
@@ -626,6 +635,54 @@ def list_tasks(session: Session, *, limit: int = 50) -> list[ScenarioTask]:
         .scalars()
         .all()
     )
+
+
+def find_tasks_by_run_id(session: Session, run_id: str) -> list[ScenarioTask]:
+    """按 `run_id` 精确查询关联的任务行（按创建时间倒序）。"""
+    if not run_id:
+        return []
+    return list(
+        session.execute(
+            select(ScenarioTask)
+            .where(ScenarioTask.run_id == run_id)
+            .order_by(ScenarioTask.created_at.desc(), ScenarioTask.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+
+
+def find_tasks_by_scenario_id(session: Session, scenario_id: int) -> list[ScenarioTask]:
+    """按 `scenario_id` 精确查询关联的任务行（按创建时间倒序）。"""
+    return list(
+        session.execute(
+            select(ScenarioTask)
+            .where(ScenarioTask.scenario_id == scenario_id)
+            .order_by(ScenarioTask.created_at.desc(), ScenarioTask.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+
+
+def list_scenarios_by_run_ids(
+    session: Session, run_ids: Sequence[str]
+) -> list[Scenario]:
+    """按 `run_id` 列表批量查询方案主表（分批查询，避免空 IN 与参数上限）。"""
+    unique_ids = list(dict.fromkeys(rid for rid in run_ids if isinstance(rid, str) and rid))
+    if not unique_ids:
+        return []
+    rows: list[Scenario] = []
+    for idx in range(0, len(unique_ids), 500):
+        chunk = unique_ids[idx : idx + 500]
+        rows.extend(
+            session.execute(
+                select(Scenario).where(Scenario.run_id.in_(chunk))
+            )
+            .scalars()
+            .all()
+        )
+    return rows
 
 
 # --------------------------------------------------------------------------- #

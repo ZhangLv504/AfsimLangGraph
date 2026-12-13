@@ -47,6 +47,16 @@ function tone(ok: boolean, severity: string): string {
       <div v-if="diagnostics.fail_reason" class="diag-reason">
         {{ diagnostics.fail_reason }}
       </div>
+      <div
+        v-if="
+          diagnostics.recovery_classification &&
+          diagnostics.recovery_classification !== 'healthy' &&
+          diagnostics.recovery_diagnostic
+        "
+        class="diag-warn"
+      >
+        {{ diagnostics.recovery_diagnostic }}
+      </div>
       <div class="diag-meta">
         <span>排队 {{ formatLatencyMs(diagnostics.timing.queue_ms) }}</span>
         <span>执行 {{ formatLatencyMs(diagnostics.timing.exec_ms) }}</span>
@@ -205,6 +215,11 @@ function tone(ok: boolean, severity: string): string {
 
 .diag-reason {
   color: #fca5a5;
+  word-break: break-word;
+}
+
+.diag-warn {
+  color: #fde68a;
   word-break: break-word;
 }
 

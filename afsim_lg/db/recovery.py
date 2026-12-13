@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -12,9 +13,12 @@ from afsim_lg.contract import manifest_schema_version
 from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.models import Scenario, ScenarioTask, utcnow
 from afsim_lg.db.repository import (
+    find_tasks_by_run_id,
+    find_tasks_by_scenario_id,
     get_scenario,
     get_task,
     insert_scenario,
+    list_scenarios_by_run_ids,
     list_tasks,
     payload_from_run,
 )
@@ -62,7 +66,7 @@ def _to_persisted_record(row: ScenarioTask) -> PersistedTaskRecord:
     )
 
 
-def _to_linked_summary(row: Scenario) -> LinkedScenarioSummary:
+def to_linked_summary(row: Scenario) -> LinkedScenarioSummary:
     manifest = row.manifest_json if isinstance(row.manifest_json, dict) else None
     if manifest is not None and "deliverable" in manifest:
         raw_deliv = manifest["deliverable"]
@@ -78,6 +82,56 @@ def _to_linked_summary(row: Scenario) -> LinkedScenarioSummary:
         deliverable=deliverable,
         run_dir=row.run_dir,
     )
+
+
+_to_linked_summary = to_linked_summary
+
+
+def _nonneg_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, value)
+
+
+def _merge_save_audit_summary(
+    current_save_status: str | None,
+    current_summary: dict[str, Any] | None,
+    new_summary: dict[str, Any] | None,
+    *,
+    new_save_status: str | None,
+    count_retry: bool,
+) -> dict[str, Any] | None:
+    """在补录或投影修复时保留既有入库失败次数与重试次数，防止指标失真。"""
+    curr_dict = current_summary if isinstance(current_summary, dict) else {}
+    prev_failures = _nonneg_int(curr_dict.get("save_failed_count"))
+    prev_retries = _nonneg_int(curr_dict.get("save_retry_count"))
+    prev_initial = curr_dict.get("initial_save_status")
+    if count_retry and current_save_status == "failed":
+        if prev_failures == 0:
+            prev_failures = 1
+        if prev_initial is None:
+            prev_initial = "failed"
+    if (
+        prev_failures == 0
+        and prev_retries == 0
+        and not count_retry
+        and prev_initial is None
+    ):
+        return new_summary
+
+    merged = (
+        dict(new_summary)
+        if isinstance(new_summary, dict)
+        else (dict(curr_dict) if curr_dict else {})
+    )
+    if prev_initial == "failed":
+        merged["initial_save_status"] = "failed"
+    if prev_failures > 0:
+        merged["save_failed_count"] = prev_failures
+    next_retries = prev_retries + (1 if count_retry else 0)
+    if next_retries > 0:
+        merged["save_retry_count"] = next_retries
+    return merged
 
 
 class SqlTaskRecoveryStore:
@@ -125,6 +179,41 @@ class SqlTaskRecoveryStore:
                 return _to_linked_summary(row) if row is not None else None
         except (SQLAlchemyError, RuntimeError) as exc:
             raise RecoveryUnavailable(f"数据库查询方案失败：{type(exc).__name__}") from exc
+
+    def find_tasks_by_run_id(self, run_id: str) -> list[PersistedTaskRecord]:
+        url = self._require_url()
+        try:
+            with session_scope(url) as session:
+                return [
+                    _to_persisted_record(row)
+                    for row in find_tasks_by_run_id(session, run_id)
+                ]
+        except (SQLAlchemyError, RuntimeError) as exc:
+            raise RecoveryUnavailable(f"数据库按运行号查询任务失败：{type(exc).__name__}") from exc
+
+    def find_tasks_by_scenario_id(
+        self, scenario_id: int
+    ) -> list[PersistedTaskRecord]:
+        url = self._require_url()
+        try:
+            with session_scope(url) as session:
+                return [
+                    _to_persisted_record(row)
+                    for row in find_tasks_by_scenario_id(session, scenario_id)
+                ]
+        except (SQLAlchemyError, RuntimeError) as exc:
+            raise RecoveryUnavailable(f"数据库按方案号查询任务失败：{type(exc).__name__}") from exc
+
+    def find_scenarios_by_run_ids(
+        self, run_ids: Sequence[str]
+    ) -> dict[str, LinkedScenarioSummary]:
+        url = self._require_url()
+        try:
+            with session_scope(url) as session:
+                rows = list_scenarios_by_run_ids(session, run_ids)
+                return {row.run_id: _to_linked_summary(row) for row in rows}
+        except (SQLAlchemyError, RuntimeError) as exc:
+            raise RecoveryUnavailable(f"数据库批量查询方案失败：{type(exc).__name__}") from exc
 
     def import_run_and_update_task(
         self,
@@ -231,6 +320,13 @@ class SqlTaskRecoveryStore:
                         ) from exc
                     linked = _to_linked_summary(scenario)
                 now = utcnow()
+                merged_summary = _merge_save_audit_summary(
+                    current.save_status,
+                    current.result_summary_json,
+                    result_summary,
+                    new_save_status="saved",
+                    count_retry=True,
+                )
                 stmt = (
                     update(ScenarioTask)
                     .where(
@@ -246,7 +342,7 @@ class SqlTaskRecoveryStore:
                         result_status=result_status[:32] if result_status else None,
                         deliverable=deliverable,
                         save_status="saved",
-                        result_summary_json=result_summary,
+                        result_summary_json=merged_summary,
                         recovery_status="backfilled",
                         finished_at=func.coalesce(ScenarioTask.finished_at, now),
                         updated_at=now,
@@ -353,6 +449,13 @@ class SqlTaskRecoveryStore:
                                 "方案表结论与任务投影不一致，禁止改写交付结论"
                             )
                 now = utcnow()
+                merged_summary = _merge_save_audit_summary(
+                    current.save_status,
+                    current.result_summary_json,
+                    result_summary,
+                    new_save_status=save_status,
+                    count_retry=(current.save_status == "failed" and save_status == "saved"),
+                )
                 values: dict[str, Any] = {
                     "stage": stage,
                     "progress": max(0, min(100, int(progress))),
@@ -362,7 +465,7 @@ class SqlTaskRecoveryStore:
                     "result_status": result_status[:32] if result_status else None,
                     "deliverable": deliverable,
                     "save_status": save_status[:32] if save_status else None,
-                    "result_summary_json": result_summary,
+                    "result_summary_json": merged_summary,
                     "recovery_status": recovery_status[:32],
                     "updated_at": now,
                     "state_version": expected_version + 1,
@@ -470,4 +573,4 @@ class SqlTaskRecoveryStore:
             raise RecoveryUnavailable(f"撤销重跑登记失败：{type(exc).__name__}") from exc
 
 
-__all__ = ["SqlTaskRecoveryStore"]
+__all__ = ["SqlTaskRecoveryStore", "to_linked_summary"]

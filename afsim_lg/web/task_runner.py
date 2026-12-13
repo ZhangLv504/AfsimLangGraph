@@ -43,6 +43,7 @@ from afsim_lg.application.requests import GenerationRequest, resolve_customer_pa
 from afsim_lg.application.runs import new_run_id, reserve_run_dir
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, session_scope
+from afsim_lg.db.models import utcnow
 from afsim_lg.db.recovery import SqlTaskRecoveryStore
 from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
 from afsim_lg.ports.events import (
@@ -53,6 +54,7 @@ from afsim_lg.ports.events import (
 )
 from afsim_lg.ports.metrics import MetricsBaselineReport, RunDiagnostics, StartupKind
 from afsim_lg.ports.recovery import (
+    LinkedScenarioSummary,
     PersistedTaskRecord,
     RecoveryDiagnosis,
     RecoveryUnavailable,
@@ -191,6 +193,9 @@ class TaskState:
     save_ms: float | None = field(default=None, repr=False)
     startup_kind: StartupKind = field(default="unknown", repr=False)
     concurrency: int | None = field(default=None, repr=False)
+    created_at_utc: datetime = field(default_factory=utcnow, repr=False)
+    started_at_utc: datetime | None = field(default=None, repr=False)
+    finished_at_utc: datetime | None = field(default=None, repr=False)
 
     def push(
         self,
@@ -218,6 +223,8 @@ class TaskState:
                 self.finished = True
             if stage in {"done", "error"}:
                 self.finished = True
+                if self.finished_at_utc is None:
+                    self.finished_at_utc = utcnow()
             # 观察线程每 0.4 秒都会重推同一阶段：状态未变时不重复入队
             if (
                 self.events
@@ -267,6 +274,8 @@ class TaskState:
             self.stage = "done"
             self.progress = STAGE_PROGRESS["done"]
             self.finished = True
+            if self.finished_at_utc is None:
+                self.finished_at_utc = utcnow()
             self._publish_locked()
 
     def snapshot(self, since: int = 0) -> tuple[list[dict], bool]:
@@ -589,6 +598,43 @@ class TaskRegistry:
             worker_id=self.worker_id,
         )
 
+    def _memory_task_records(self) -> list[PersistedTaskRecord]:
+        with self._lock:
+            states = list(self._tasks.values())
+        records: list[PersistedTaskRecord] = []
+        for st in states:
+            with st.lock:
+                records.append(
+                    PersistedTaskRecord(
+                        task_id=st.task_id,
+                        run_id=st.run_id,
+                        parent_task_id=st.parent_task_id,
+                        scenario_id=st.scenario_id,
+                        stage=st.stage,
+                        progress=st.progress,
+                        message=st.message,
+                        error_message=st.error,
+                        worker_id=self.worker_id,
+                        last_heartbeat_at=None,
+                        request_payload=None,
+                        result_status=st.result_status,
+                        deliverable=st.deliverable,
+                        save_status=st.save_status,
+                        result_summary=None,
+                        recovery_status=None,
+                        state_version=1,
+                        started_at=st.started_at_utc,
+                        finished_at=st.finished_at_utc,
+                        created_at=st.created_at_utc,
+                        updated_at=(
+                            st.finished_at_utc
+                            or st.started_at_utc
+                            or st.created_at_utc
+                        ),
+                    )
+                )
+        return records
+
     def build_metrics_baseline(
         self,
         *,
@@ -605,6 +651,7 @@ class TaskRegistry:
         return collect_baseline_metrics(
             self.runs_dir,
             store=store,
+            memory_records=self._memory_task_records(),
             limit=limit,
             legacy_fixtures_dir=legacy_fixtures_dir,
             include_builtin_legacy_probe=include_builtin_legacy_probe,
@@ -612,19 +659,36 @@ class TaskRegistry:
         )
 
     def diagnose_run(
-        self, run_id: str, *, scenario_id: int | None = None
+        self,
+        run_id: str,
+        *,
+        scenario_id: int | None = None,
+        scenario: LinkedScenarioSummary | None = None,
     ) -> RunDiagnostics:
         record: PersistedTaskRecord | None = None
         recovery: RecoveryDiagnosis | None = None
+        resolved_scenario = scenario
         if self.db_url:
             try:
                 store = SqlTaskRecoveryStore(self.db_url)
-                tasks = store.list_tasks(limit=200)
-                matching = [rec for rec in tasks if rec.run_id == run_id]
-                if not matching and scenario_id is not None:
-                    matching = [
-                        rec for rec in tasks if rec.scenario_id == scenario_id
-                    ]
+                if resolved_scenario is None:
+                    resolved_scenario = store.find_scenario_by_run_id(run_id)
+                if resolved_scenario is None and scenario_id is not None:
+                    cand = store.find_scenario_by_id(scenario_id)
+                    if cand is not None and cand.run_id == run_id:
+                        resolved_scenario = cand
+                matching = store.find_tasks_by_run_id(run_id)
+                eff_sid = (
+                    scenario_id
+                    if scenario_id is not None
+                    else (
+                        resolved_scenario.scenario_id
+                        if resolved_scenario is not None
+                        else None
+                    )
+                )
+                if not matching and eff_sid is not None:
+                    matching = store.find_tasks_by_scenario_id(eff_sid)
                 if matching:
                     record = max(
                         matching, key=lambda r: (r.created_at, r.state_version)
@@ -634,12 +698,26 @@ class TaskRegistry:
                     )
             except Exception:  # noqa: BLE001 - 断库时仍可只读诊断本地运行目录
                 pass
+
+        default_group = None
+        if record is None:
+            mem_matches = [
+                rec for rec in self._memory_task_records() if rec.run_id == run_id
+            ]
+            if mem_matches:
+                record = max(
+                    mem_matches, key=lambda r: (r.created_at, r.state_version)
+                )
+                default_group = self._baseline_group
+
         return diagnose_run(
             self.runs_dir,
             run_id,
             record=record,
             recovery=recovery,
             scenario_id=scenario_id,
+            scenario=resolved_scenario,
+            default_group=default_group,
         )
 
     def get(self, task_id: str) -> TaskState | None:
@@ -787,9 +865,29 @@ class TaskRegistry:
             state.concurrency = max(self._active_exec_count, 1)
         started_mono = time.monotonic()
         state.started_mono = started_mono
+        state.started_at_utc = utcnow()
         state.queue_ms = max(
             0.0, round((started_mono - state.submitted_mono) * 1000.0, 2)
         )
+        run_dir = self.runs_dir / state.run_id
+        if run_dir.is_dir():
+            write_task_metrics(
+                run_dir,
+                {
+                    "schema_version": 1,
+                    "task_id": state.task_id,
+                    "run_id": state.run_id,
+                    "worker_id": self.worker_id,
+                    "execution_stage": "parsing",
+                    "save_status": state.save_status,
+                    "queue_ms": state.queue_ms,
+                    "exec_ms": None,
+                    "save_ms": None,
+                    "startup_kind": state.startup_kind,
+                    "concurrency": state.concurrency,
+                    "group": asdict(self._baseline_group),
+                },
+            )
         try:
             self._execute_inner(state, request)
         finally:
@@ -800,7 +898,6 @@ class TaskRegistry:
             with self._lock:
                 self._active_exec_count = max(0, self._active_exec_count - 1)
             _unmark_running(self.worker_id, state.task_id)
-            run_dir = self.runs_dir / state.run_id
             if run_dir.is_dir():
                 write_task_metrics(
                     run_dir,
@@ -808,6 +905,7 @@ class TaskRegistry:
                         "schema_version": 1,
                         "task_id": state.task_id,
                         "run_id": state.run_id,
+                        "worker_id": self.worker_id,
                         "execution_stage": state.stage,
                         "save_status": state.save_status,
                         "queue_ms": state.queue_ms,
@@ -981,6 +1079,7 @@ class TaskRegistry:
                     save_status=state.save_status,
                     result_summary_json=result_summary_json,
                     touch_heartbeat=touch_heartbeat,
+                    started_at=state.started_at_utc,
                 )
         except Exception:  # noqa: BLE001 - 任务表默认只是审计副本
             if raise_on_error:

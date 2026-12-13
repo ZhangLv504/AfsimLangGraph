@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from afsim_lg.db.engine import configured_url, recovering_schema_error
+from afsim_lg.db.recovery import to_linked_summary
 from afsim_lg.ports.recovery import RecoveryNotFound, RecoveryValidationError
 from afsim_lg.web.routers.scenarios import _load, get_session
 from afsim_lg.web.schemas import MetricsBaselineOut, RunDiagnosticsOut
@@ -74,7 +75,9 @@ def scenario_diagnostics(
     registry = _registry(request)
     try:
         diag = registry.diagnose_run(
-            scenario.run_id, scenario_id=int(scenario.id)
+            scenario.run_id,
+            scenario_id=int(scenario.id),
+            scenario=to_linked_summary(scenario),
         )
     except RecoveryValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

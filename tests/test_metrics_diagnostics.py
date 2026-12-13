@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import socket
+import threading
+import time
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -16,6 +18,7 @@ pytest.importorskip("sqlalchemy")
 
 from fastapi.testclient import TestClient
 
+import afsim_lg.config as cfg_mod
 from afsim_lg import cli
 from afsim_lg.adapters.models.fake import FakeGateway
 from afsim_lg.afsim.evt import EvtSummary
@@ -29,9 +32,22 @@ from afsim_lg.application.metrics import (
     evaluate_legacy_compatibility,
 )
 from afsim_lg.config import get_settings
-from afsim_lg.db import dispose_all, init_schema, save_task, session_scope
+from afsim_lg.db import (
+    dispose_all,
+    init_schema,
+    payload_from_run,
+    save_task,
+    session_scope,
+)
+from afsim_lg.db.models import ScenarioTask
 from afsim_lg.db.recovery import SqlTaskRecoveryStore
-from afsim_lg.ports.metrics import MEASUREMENT_NOTICE, NO_DATA_LABEL, compute_latency_stats
+from afsim_lg.db.repository import insert_scenario
+from afsim_lg.ports.metrics import (
+    MEASUREMENT_NOTICE,
+    NO_DATA_LABEL,
+    UNKNOWN_BASELINE_GROUP,
+    compute_latency_stats,
+)
 from afsim_lg.web.app import create_app
 from afsim_lg.web.task_runner import wait_for
 
@@ -506,6 +522,9 @@ def test_metrics_and_diagnostics_api_and_cli_degrade_safely(
 
     settings = replace(get_settings(), project_root=tmp_path, runs_dir=runs_dir, db_url="")
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
+    monkeypatch.delenv("AFSIM_DB_URL", raising=False)
+    monkeypatch.delenv("AFSIM_DB_PASSWORD", raising=False)
+    monkeypatch.setattr(cfg_mod, "_local_config", lambda _name: {})
 
     # --out 落在 runs_dir 内必须拒绝
     assert (
@@ -543,3 +562,543 @@ def test_metrics_and_diagnostics_api_and_cli_degrade_safely(
     diag_out = json.loads(capsys.readouterr().out)
     assert diag_out["run_id"] == "run-local-only"
     assert cli.main(["diagnose", str(runs_dir / "no-such-run")]) == 1
+
+
+def test_p1_01_db_authoritative_conclusion_overrides_tampered_manifest(tmp_path: Path):
+    """P1-01: 数据库结论（失败/error）与磁盘 manifest 冲突时，诊断卡与可交付比例绝不显示已交付/100%。"""
+    db_url = f"sqlite:///{(tmp_path / 'p101.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    rdir = _write_manifest(
+        runs_dir,
+        "run-p1-01",
+        {
+            "schema_version": 2,
+            "run_id": "run-p1-01",
+            "status": "failed",
+            "deliverable": False,
+            "mission": {"ok": False},
+            "checks": [],
+        },
+    )
+    payload = payload_from_run(rdir)
+    assert payload is not None
+    with session_scope(db_url) as session:
+        scen = insert_scenario(session, payload)
+        scen_id = int(scen.id)
+        save_task(
+            session,
+            "t-p1-01",
+            stage="done",
+            progress=100,
+            message="未交付，报告已入库",
+            run_id="run-p1-01",
+            scenario_id=scen_id,
+            worker_id=_dead_worker(),
+            result_status="failed",
+            deliverable=False,
+            save_status="saved",
+        )
+        save_task(
+            session,
+            "t-p1-01-err",
+            stage="error",
+            progress=100,
+            message="执行失败",
+            run_id="run-p1-01-err",
+            worker_id=_dead_worker(),
+        )
+
+    # 磁盘 manifest 被覆写为 passed / deliverable=True，制造 DB 与本地报告冲突
+    _write_manifest(
+        runs_dir,
+        "run-p1-01",
+        {
+            "schema_version": 2,
+            "run_id": "run-p1-01",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    _write_manifest(
+        runs_dir,
+        "run-p1-01-err",
+        {
+            "schema_version": 2,
+            "run_id": "run-p1-01-err",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            for endpoint in (
+                f"/api/scenarios/{scen_id}/diagnostics",
+                "/api/runs/run-p1-01/diagnostics",
+            ):
+                resp = client.get(endpoint)
+                assert resp.status_code == 200
+                diag = resp.json()
+                assert diag["result_status"] == "failed"
+                assert diag["deliverable"] is False
+                assert diag["recovery_classification"] == "inconsistent"
+                assert "已交付" not in diag["summary_text"]
+                assert "未交付" in diag["summary_text"]
+
+            err_diag = client.get("/api/runs/run-p1-01-err/diagnostics").json()
+            assert err_diag["execution_stage"] == "error"
+            assert err_diag["deliverable"] is not True
+            assert err_diag["recovery_classification"] == "inconsistent"
+            assert "已交付" not in err_diag["summary_text"]
+
+            baseline = client.get("/api/metrics/baseline").json()
+            deliv = baseline["overall"]["deliverable"]
+            assert deliv["deliverable_true"] == 0
+            assert deliv["rate"] == 0.0
+    finally:
+        dispose_all()
+
+
+def test_p1_02_active_no_db_and_legacy_task_without_run_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """P1-02: 无数据库时活跃任务不计为报告失败；旧任务缺少 run_id 但关联方案时不重复计数为 1/2。"""
+    # (a) 无数据库 + 活跃执行任务
+    runs_dir_a = tmp_path / "runs_active"
+    started_evt = threading.Event()
+    release_evt = threading.Event()
+
+    settings_a = replace(
+        get_settings(),
+        runs_dir=runs_dir_a,
+        requirement_spec_mode="shadow",
+    )
+
+    def _blocking_mission(workdir, input_file="main.txt", timeout_sec=600):
+        started_evt.set()
+        release_evt.wait(timeout=5.0)
+        out_dir = Path(workdir) / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "events.evt").write_text("mock\n", encoding="utf-8")
+        return MissionResult(
+            ok=True,
+            exit_code=0,
+            workdir=Path(workdir),
+            input_file=input_file,
+            elapsed_sec=0.05,
+            errors=[],
+            environment_errors=[],
+            output="",
+            timed_out=False,
+            sim_end_sec=120.0,
+        )
+
+    deps = GenerationDeps(
+        get_settings=lambda: settings_a,
+        get_gateway=lambda: FakeGateway(structured=[LAYDOWN]),
+        chat=lambda *_a, **_kw: "{}",
+        run_mission=_blocking_mission,
+        find_evt=lambda d: Path(d) / "output" / "events.evt",
+        parse_evt=lambda _p: EvtSummary(),
+    )
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+    app = create_app(db_url="", runs_dir=runs_dir_a)
+    app.state.registry._generation_service = GenerationService(deps=deps)
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/scenarios/generate",
+                json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            ).json()
+            assert started_evt.wait(timeout=5.0)
+            active_base = client.get("/api/metrics/baseline").json()
+            assert active_base["db_available"] is False
+            assert active_base["overall"]["finished_expected_runs"] == 0
+            assert active_base["overall"]["complete_report_rate"]["failed"] == 0
+
+            release_evt.set()
+            state = app.state.registry.get(created["task_id"])
+            assert state is not None
+            assert wait_for(state, timeout=10.0)
+
+            done_base = client.get("/api/metrics/baseline").json()
+            assert done_base["overall"]["complete_report_rate"]["numerator"] == 1
+            assert done_base["overall"]["complete_report_rate"]["denominator"] == 1
+            assert done_base["overall"]["complete_report_rate"]["rate"] == 1.0
+    finally:
+        release_evt.set()
+        dispose_all()
+
+    # (b) 旧任务缺少 run_id 但已关联 scenario_id
+    db_url = f"sqlite:///{(tmp_path / 'p102_legacy.db').as_posix()}"
+    runs_dir_b = tmp_path / "runs_legacy"
+    init_schema(db_url)
+    rdir = _write_manifest(
+        runs_dir_b,
+        "run-legacy-no-runid",
+        {
+            "schema_version": 2,
+            "run_id": "run-legacy-no-runid",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    payload = payload_from_run(rdir)
+    assert payload is not None
+    with session_scope(db_url) as session:
+        scen = insert_scenario(session, payload)
+        save_task(
+            session,
+            "t-legacy-no-runid",
+            stage="done",
+            progress=100,
+            message="ok",
+            run_id=None,
+            scenario_id=int(scen.id),
+            worker_id=_dead_worker(),
+            save_status="saved",
+        )
+    report = collect_baseline_metrics(
+        runs_dir_b, store=SqlTaskRecoveryStore(db_url)
+    )
+    assert report.overall.total_runs == 1
+    assert report.overall.finished_expected_runs == 1
+    assert report.overall.complete_report_rate.numerator == 1
+    assert report.overall.complete_report_rate.denominator == 1
+    assert report.overall.complete_report_rate.rate == 1.0
+    dispose_all()
+
+
+def test_p1_03_db_save_failure_rate_preserved_after_backfill(tmp_path: Path):
+    """P1-03: 首次入库失败后补录成功，原失败记录保留，入库失败率不归零。"""
+    db_url = f"sqlite:///{(tmp_path / 'p103.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+    _write_manifest(
+        runs_dir,
+        "run-p1-03",
+        {
+            "schema_version": 2,
+            "run_id": "run-p1-03",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    with session_scope(db_url) as session:
+        save_task(
+            session,
+            "t-p1-03",
+            stage="done",
+            progress=100,
+            message="已交付，入库失败",
+            run_id="run-p1-03",
+            worker_id=_dead_worker(),
+            result_status="passed",
+            deliverable=True,
+            save_status="failed",
+        )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            before = client.get("/api/metrics/baseline").json()["overall"]["db_save"]
+            assert before["attempted"] == 1
+            assert before["failed"] == 1
+            assert before["saved"] == 0
+            assert before["failure_rate"] == 1.0
+
+            rec = client.post(
+                "/api/tasks/t-p1-03/recover", json={"action": "backfill_db"}
+            )
+            assert rec.status_code == 200
+            assert rec.json()["changed"] is True
+
+            after = client.get("/api/metrics/baseline").json()["overall"]["db_save"]
+            assert after["attempted"] == 2
+            assert after["saved"] == 1
+            assert after["failed"] == 1
+            assert after["retried"] == 1
+            assert after["failure_rate"] == 0.5
+    finally:
+        dispose_all()
+
+
+def test_p2_01_limit_1000_and_cli_web_db_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """P2-01: limit=1000 不再被截断至 200；CLI 与 Web 遵循同一 DB 配置口径。"""
+    db_url = f"sqlite:///{(tmp_path / 'p201.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    init_schema(db_url)
+
+    with session_scope(db_url) as session:
+        for i in range(250):
+            save_task(
+                session,
+                f"t-250-{i:03d}",
+                stage="done",
+                progress=100,
+                message="ok",
+                run_id=f"run-250-{i:03d}",
+                worker_id=_dead_worker(),
+                save_status="saved",
+            )
+
+    monkeypatch.setenv("AFSIM_DB_URL", db_url)
+    settings = replace(get_settings(), project_root=tmp_path, runs_dir=runs_dir, db_url="")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    app = create_app(runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            web_res = client.get("/api/metrics/baseline?limit=1000").json()
+            assert web_res["db_available"] is True
+            assert web_res["overall"]["total_runs"] == 250
+    finally:
+        dispose_all()
+
+    capsys.readouterr()
+    assert (
+        cli.main(["metrics-baseline", "--runs-dir", str(runs_dir), "--limit", "1000"])
+        == 0
+    )
+    cli_res = json.loads(capsys.readouterr().out)
+    assert cli_res["db_available"] is True
+    assert cli_res["overall"]["total_runs"] == 250
+
+
+def test_p2_02_missing_sidecar_timing_and_unknown_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """P2-02: 删除 task_metrics.json 后从 DB 真实起止算得耗时且不伪造 0ms；缺分组归入 unknown。"""
+    db_url = f"sqlite:///{(tmp_path / 'p202.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    settings = replace(
+        get_settings(),
+        runs_dir=runs_dir,
+        requirement_spec_mode="shadow",
+    )
+
+    def _slow_mission(workdir, input_file="main.txt", timeout_sec=600):
+        time.sleep(0.18)
+        out_dir = Path(workdir) / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "events.evt").write_text("mock\n", encoding="utf-8")
+        return MissionResult(
+            ok=True,
+            exit_code=0,
+            workdir=Path(workdir),
+            input_file=input_file,
+            elapsed_sec=0.18,
+            errors=[],
+            environment_errors=[],
+            output="",
+            timed_out=False,
+            sim_end_sec=120.0,
+        )
+
+    deps = GenerationDeps(
+        get_settings=lambda: settings,
+        get_gateway=lambda: FakeGateway(structured=[LAYDOWN]),
+        chat=lambda *_a, **_kw: "{}",
+        run_mission=_slow_mission,
+        find_evt=lambda d: Path(d) / "output" / "events.evt",
+        parse_evt=lambda _p: EvtSummary(),
+    )
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    app.state.registry._generation_service = GenerationService(deps=deps)
+    try:
+        with TestClient(app) as client:
+            created = client.post(
+                "/api/scenarios/generate",
+                json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            ).json()
+            run_id = created["run_id"]
+            state = app.state.registry.get(created["task_id"])
+            assert state is not None
+            assert wait_for(state, timeout=10.0)
+
+            sidecar_path = runs_dir / run_id / "task_metrics.json"
+            assert sidecar_path.is_file()
+            sidecar_path.unlink()
+
+            diag = client.get(f"/api/runs/{run_id}/diagnostics").json()
+            assert diag["timing"]["exec_ms"] is not None
+            assert diag["timing"]["exec_ms"] >= 100.0
+            assert diag["group"] == asdict(UNKNOWN_BASELINE_GROUP)
+
+            baseline = client.get("/api/metrics/baseline").json()
+            assert baseline["overall"]["exec_ms"]["samples"] == 1
+            assert baseline["overall"]["exec_ms"]["p50_ms"] >= 100.0
+            assert baseline["groups"][0]["group"] == asdict(UNKNOWN_BASELINE_GROUP)
+
+        # 旧版伪造 started_at == finished_at 的记录不得报成 0ms
+        same_ts = datetime.now(timezone.utc).replace(tzinfo=None)
+        _write_manifest(
+            runs_dir,
+            "run-fabricated-zero",
+            {
+                "schema_version": 2,
+                "run_id": "run-fabricated-zero",
+                "status": "passed",
+                "deliverable": True,
+                "mission": {"ok": True},
+                "checks": [],
+            },
+        )
+        with session_scope(db_url) as session:
+            session.add(
+                ScenarioTask(
+                    task_id="t-fab-zero",
+                    run_id="run-fabricated-zero",
+                    stage="done",
+                    progress=100,
+                    message="ok",
+                    worker_id=_dead_worker(),
+                    save_status="saved",
+                    started_at=same_ts,
+                    finished_at=same_ts,
+                    created_at=same_ts - timedelta(seconds=1),
+                )
+            )
+        with TestClient(app) as client:
+            fab_diag = client.get("/api/runs/run-fabricated-zero/diagnostics").json()
+            assert fab_diag["timing"]["exec_ms"] is None
+            assert fab_diag["group"] == asdict(UNKNOWN_BASELINE_GROUP)
+    finally:
+        dispose_all()
+
+
+def test_p2_03_sidecar_bad_types_and_foreign_run_rejected(tmp_path: Path):
+    """P2-03: 非法类型旁路字段不触发 500；其他运行的 task_metrics.json 不被错误采信。"""
+    db_url = f"sqlite:///{(tmp_path / 'p203.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    for run_id, bad_startup in (
+        ("run-bad-list", ["cold"]),
+        ("run-bad-dict", {"kind": "warm"}),
+    ):
+        rdir = _write_manifest(
+            runs_dir,
+            run_id,
+            {
+                "schema_version": 2,
+                "run_id": run_id,
+                "status": "passed",
+                "deliverable": True,
+                "mission": {"ok": True},
+                "checks": [],
+            },
+        )
+        (rdir / "task_metrics.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "run_id": run_id,
+                    "startup_kind": bad_startup,
+                    "exec_ms": "not-a-number",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    # 放入其他 run_id 的旁路文件
+    foreign_dir = _write_manifest(
+        runs_dir,
+        "run-foreign-sidecar",
+        {
+            "schema_version": 2,
+            "run_id": "run-foreign-sidecar",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    (foreign_dir / "task_metrics.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": "some-other-run",
+                "startup_kind": "cold",
+                "exec_ms": 999.0,
+                "group": asdict(current_baseline_group()),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 放入 run_id 一致但 task_id 不匹配的旁路文件
+    mismatch_dir = _write_manifest(
+        runs_dir,
+        "run-task-mismatch",
+        {
+            "schema_version": 2,
+            "run_id": "run-task-mismatch",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    (mismatch_dir / "task_metrics.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": "run-task-mismatch",
+                "task_id": "other-task-id",
+                "startup_kind": "warm",
+                "exec_ms": 777.0,
+                "group": asdict(current_baseline_group()),
+            }
+        ),
+        encoding="utf-8",
+    )
+    with session_scope(db_url) as session:
+        save_task(
+            session,
+            "real-task-id",
+            stage="done",
+            progress=100,
+            message="ok",
+            run_id="run-task-mismatch",
+            worker_id=_dead_worker(),
+            save_status="saved",
+        )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            base = client.get("/api/metrics/baseline")
+            assert base.status_code == 200
+            assert base.json()["overall"]["exec_ms"]["samples"] == 0
+
+            for rid in (
+                "run-bad-list",
+                "run-bad-dict",
+                "run-foreign-sidecar",
+                "run-task-mismatch",
+            ):
+                resp = client.get(f"/api/runs/{rid}/diagnostics")
+                assert resp.status_code == 200
+                body = resp.json()
+                assert body["timing"]["startup_kind"] == "unknown"
+                assert body["timing"]["exec_ms"] is None
+                assert body["group"] == asdict(UNKNOWN_BASELINE_GROUP)
+    finally:
+        dispose_all()

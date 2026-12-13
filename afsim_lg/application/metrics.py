@@ -12,12 +12,17 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Collection, Sequence
 
 from afsim_lg import SCHEMA_VERSION
 from afsim_lg.application.export import ExportError, build_run_summary
 from afsim_lg.application.formats import format_from_chain
-from afsim_lg.application.recovery import _is_safe_run_id, inspect_run_artifact
+from afsim_lg.application.recovery import (
+    _is_safe_run_id,
+    inspect_run_artifact,
+    is_local_pid_alive,
+    parse_worker_id,
+)
 from afsim_lg.config import get_settings
 from afsim_lg.contract import manifest_schema_version
 from afsim_lg.ports.metrics import (
@@ -25,6 +30,7 @@ from afsim_lg.ports.metrics import (
     METRICS_SCHEMA_VERSION,
     NO_DATA_LABEL,
     TASK_METRICS_FILE,
+    UNKNOWN_BASELINE_GROUP,
     BaselineGroupKey,
     DbSaveMetrics,
     DeliverableBreakdown,
@@ -46,6 +52,8 @@ from afsim_lg.ports.metrics import (
 )
 from afsim_lg.ports.recovery import (
     ACTIVE_TASK_STAGES,
+    TERMINAL_TASK_STAGES,
+    LinkedScenarioSummary,
     PersistedTaskRecord,
     RecoveryDiagnosis,
     RecoveryNotFound,
@@ -176,8 +184,13 @@ def write_task_metrics(run_dir: Path, payload: dict[str, Any]) -> None:
         logger.warning("任务指标旁路写入失败（已忽略）：%s: %s", type(exc).__name__, exc)
 
 
-def read_task_metrics(run_dir: Path) -> dict[str, Any] | None:
-    """只读读取运行目录下的 `task_metrics.json`。"""
+def read_task_metrics(
+    run_dir: Path,
+    *,
+    expected_run_id: str | None = None,
+    expected_task_ids: Collection[str] | None = None,
+) -> dict[str, Any] | None:
+    """只读读取运行目录下的 `task_metrics.json`，校验版本与归属，非法类型安全降级。"""
     path = run_dir / TASK_METRICS_FILE
     if not path.is_file():
         return None
@@ -187,9 +200,28 @@ def read_task_metrics(run_dir: Path) -> dict[str, Any] | None:
         return None
     if not isinstance(data, dict):
         return None
+    if "schema_version" in data:
+        raw_ver = data["schema_version"]
+        if (
+            isinstance(raw_ver, bool)
+            or not isinstance(raw_ver, int)
+            or raw_ver != METRICS_SCHEMA_VERSION
+        ):
+            return None
+    target_run_id = expected_run_id if expected_run_id is not None else run_dir.name
+    raw_run_id = data.get("run_id")
+    if not isinstance(raw_run_id, str) or raw_run_id != target_run_id:
+        return None
+    if expected_task_ids is not None and "task_id" in data:
+        raw_task_id = data["task_id"]
+        if not isinstance(raw_task_id, str) or raw_task_id not in expected_task_ids:
+            return None
+
     raw_startup = data.get("startup_kind")
     startup: StartupKind = (
-        raw_startup if raw_startup in {"cold", "warm", "unknown"} else "unknown"
+        raw_startup
+        if isinstance(raw_startup, str) and raw_startup in {"cold", "warm", "unknown"}
+        else "unknown"
     )
     raw_conc = data.get("concurrency")
     concurrency = (
@@ -205,8 +237,26 @@ def read_task_metrics(run_dir: Path) -> dict[str, Any] | None:
         and raw_retries >= 0
         else 0
     )
-    save_status = data.get("save_status")
-    exec_stage = data.get("execution_stage")
+    raw_save_status = data.get("save_status")
+    save_status = (
+        raw_save_status
+        if isinstance(raw_save_status, str)
+        and raw_save_status in {"saved", "failed", "disabled"}
+        else None
+    )
+    raw_exec_stage = data.get("execution_stage")
+    exec_stage = (
+        raw_exec_stage
+        if isinstance(raw_exec_stage, str)
+        and raw_exec_stage in (ACTIVE_TASK_STAGES | TERMINAL_TASK_STAGES)
+        else None
+    )
+    raw_worker_id = data.get("worker_id")
+    worker_id = (
+        raw_worker_id.strip()
+        if isinstance(raw_worker_id, str) and raw_worker_id.strip()
+        else None
+    )
     return {
         "queue_ms": _finite_nonneg(data.get("queue_ms")),
         "exec_ms": _finite_nonneg(data.get("exec_ms")),
@@ -214,13 +264,16 @@ def read_task_metrics(run_dir: Path) -> dict[str, Any] | None:
         "startup_kind": startup,
         "concurrency": concurrency,
         "save_retries": save_retries,
-        "save_status": save_status if isinstance(save_status, str) else None,
-        "execution_stage": exec_stage if isinstance(exec_stage, str) else None,
+        "save_status": save_status,
+        "execution_stage": exec_stage,
+        "worker_id": worker_id,
         "group": _safe_group_from_dict(data.get("group")),
     }
 
 
-def read_model_calls_diagnostics(run_dir: Path) -> ModelCallsDiagnostics:
+def read_model_calls_diagnostics(
+    run_dir: Path, *, expected_run_id: str | None = None
+) -> ModelCallsDiagnostics:
     """只读解析 `model_calls.json`，仅返回脱敏摘要，绝不透出提示词或响应原文。"""
     path = run_dir / MODEL_CALLS_FILE
     if not path.is_file():
@@ -231,6 +284,11 @@ def read_model_calls_diagnostics(run_dir: Path) -> ModelCallsDiagnostics:
         return ModelCallsDiagnostics(available=False)
     if not isinstance(payload, dict) or not isinstance(payload.get("calls"), list):
         return ModelCallsDiagnostics(available=False)
+    target_run_id = expected_run_id if expected_run_id is not None else run_dir.name
+    if "run_id" in payload:
+        raw_run_id = payload.get("run_id")
+        if not isinstance(raw_run_id, str) or raw_run_id != target_run_id:
+            return ModelCallsDiagnostics(available=False)
 
     items: list[ModelCallItem] = []
     models: list[str] = []
@@ -241,8 +299,14 @@ def read_model_calls_diagnostics(run_dir: Path) -> ModelCallsDiagnostics:
     for raw in payload["calls"]:
         if not isinstance(raw, dict):
             continue
-        stage = str(raw.get("stage") or "unknown").strip() or "unknown"
-        model = str(raw.get("model") or "").strip()
+        raw_stage = raw.get("stage")
+        stage = (
+            raw_stage.strip()
+            if isinstance(raw_stage, str) and raw_stage.strip()
+            else "unknown"
+        )
+        raw_model = raw.get("model")
+        model = raw_model.strip() if isinstance(raw_model, str) else ""
         ok = raw.get("ok") is True
         raw_elapsed = raw.get("elapsed_sec")
         elapsed: float | None = None
@@ -254,7 +318,8 @@ def read_model_calls_diagnostics(run_dir: Path) -> ModelCallsDiagnostics:
         ):
             elapsed = round(float(raw_elapsed), 4)
             total_elapsed += elapsed
-        err_cat = str(raw.get("error_category") or "").strip()
+        raw_err_cat = raw.get("error_category")
+        err_cat = raw_err_cat.strip() if isinstance(raw_err_cat, str) else ""
         truncated = raw.get("truncated") is True
 
         if not ok:
@@ -326,14 +391,26 @@ def _fallback_timing_from_record(
     concurrency = sidecar["concurrency"] if sidecar else None
 
     if record is not None:
-        if queue_ms is None and record.started_at is not None:
-            delta = (record.started_at - record.created_at).total_seconds() * 1000.0
-            if math.isfinite(delta) and delta >= 0:
-                queue_ms = round(delta, 2)
-        if exec_ms is None and record.finished_at is not None and record.started_at is not None:
-            delta = (record.finished_at - record.started_at).total_seconds() * 1000.0
-            if math.isfinite(delta) and delta >= 0:
-                exec_ms = round(delta, 2)
+        # 旧版在 done/error 首次落库时会将 started_at 置为与 finished_at 相同的 now，
+        # 形成伪造的 0ms；缺少 sidecar 时应归为缺失而非 0ms。
+        fabricated_zero = (
+            record.started_at is not None
+            and record.finished_at is not None
+            and record.started_at == record.finished_at
+        )
+        if not fabricated_zero:
+            if queue_ms is None and record.started_at is not None:
+                delta = (record.started_at - record.created_at).total_seconds() * 1000.0
+                if math.isfinite(delta) and delta >= 0:
+                    queue_ms = round(delta, 2)
+            if (
+                exec_ms is None
+                and record.finished_at is not None
+                and record.started_at is not None
+            ):
+                delta = (record.finished_at - record.started_at).total_seconds() * 1000.0
+                if math.isfinite(delta) and delta >= 0:
+                    exec_ms = round(delta, 2)
 
     return RunTimingDiagnostics(
         queue_ms=queue_ms,
@@ -344,11 +421,156 @@ def _fallback_timing_from_record(
     )
 
 
+def _resolve_authoritative_conclusion(
+    artifact: RunArtifactReport,
+    record: PersistedTaskRecord | None,
+    scenario: LinkedScenarioSummary | None,
+) -> tuple[str | None, bool | None, list[str]]:
+    """以数据库既有结论为权威裁决，并检出数据库与磁盘报告之间的冲突。"""
+    conflicts: list[str] = []
+
+    def _add_conflict(msg: str) -> None:
+        if msg not in conflicts:
+            conflicts.append(msg)
+
+    if artifact.manifest_state == "valid":
+        if record is not None:
+            if record.stage == "error":
+                _add_conflict("任务终态已记录为 error")
+            if (
+                record.result_status is not None
+                and record.result_status != artifact.result_status
+            ):
+                _add_conflict(
+                    f"任务记录结果状态 {record.result_status!r} ≠ 报告 {artifact.result_status!r}"
+                )
+            if (
+                record.deliverable is not None
+                and record.deliverable != artifact.deliverable
+            ):
+                _add_conflict(
+                    f"任务记录可交付 {record.deliverable!r} ≠ 报告 {artifact.deliverable!r}"
+                )
+        if scenario is not None:
+            if scenario.status != artifact.result_status:
+                _add_conflict(
+                    f"方案表状态 {scenario.status!r} ≠ 报告 {artifact.result_status!r}"
+                )
+            if (
+                scenario.deliverable is not None
+                and scenario.deliverable != artifact.deliverable
+            ):
+                _add_conflict(
+                    f"方案表可交付 {scenario.deliverable!r} ≠ 报告 {artifact.deliverable!r}"
+                )
+            if (
+                record is not None
+                and record.scenario_id is not None
+                and record.scenario_id != scenario.scenario_id
+            ):
+                _add_conflict(
+                    f"任务关联方案 #{record.scenario_id} ≠ 按运行标识找到的方案 #{scenario.scenario_id}"
+                )
+
+    db_status_conflict = False
+    db_deliv_conflict = False
+    db_error_conflict = False
+    db_id_conflict = False
+    if record is not None and scenario is not None:
+        if record.stage == "error":
+            db_error_conflict = True
+            _add_conflict("任务终态已记录为 error")
+        if (
+            record.result_status is not None
+            and record.result_status != scenario.status
+        ):
+            db_status_conflict = True
+            _add_conflict(
+                f"任务记录结果状态 {record.result_status!r} ≠ 方案表状态 {scenario.status!r}"
+            )
+        if (
+            record.deliverable is not None
+            and scenario.deliverable is not None
+            and record.deliverable != scenario.deliverable
+        ):
+            db_deliv_conflict = True
+            _add_conflict(
+                f"任务记录可交付 {record.deliverable!r} ≠ 方案表可交付 {scenario.deliverable!r}"
+            )
+        if (
+            record.scenario_id is not None
+            and record.scenario_id != scenario.scenario_id
+        ):
+            db_id_conflict = True
+            _add_conflict(
+                f"任务关联方案 #{record.scenario_id} ≠ 按运行标识找到的方案 #{scenario.scenario_id}"
+            )
+
+    if scenario is not None:
+        has_db_conflict = (
+            db_status_conflict
+            or db_deliv_conflict
+            or db_error_conflict
+            or db_id_conflict
+        )
+        if not has_db_conflict:
+            res_status: str | None = scenario.status
+            if scenario.deliverable is not None:
+                deliv: bool | None = scenario.deliverable
+            elif record is not None and record.deliverable is not None:
+                deliv = record.deliverable
+            elif artifact.manifest_state == "valid" and not conflicts:
+                deliv = artifact.deliverable
+            else:
+                deliv = None
+            return res_status, deliv, conflicts
+
+        res_status = (
+            None
+            if (db_status_conflict or db_error_conflict or db_id_conflict)
+            else scenario.status
+        )
+        rec_deliv = record.deliverable if record is not None else None
+        if db_deliv_conflict or db_error_conflict:
+            deliv = (
+                False
+                if (scenario.deliverable is False or rec_deliv is False)
+                else None
+            )
+        elif db_id_conflict:
+            deliv = False if scenario.deliverable is False else None
+        else:
+            deliv = (
+                scenario.deliverable
+                if scenario.deliverable is not None
+                else rec_deliv
+            )
+        return res_status, deliv, conflicts
+
+    if record is not None:
+        if record.stage == "error":
+            return record.result_status, record.deliverable, conflicts
+        if record.result_status is not None or record.deliverable is not None:
+            res_status = record.result_status
+            if res_status is None and artifact.manifest_state == "valid" and not conflicts:
+                res_status = artifact.result_status
+            deliv = record.deliverable
+            if deliv is None and artifact.manifest_state == "valid" and not conflicts:
+                deliv = artifact.deliverable
+            return res_status, deliv, conflicts
+
+    if artifact.manifest_state == "valid":
+        return artifact.result_status, artifact.deliverable, conflicts
+    return None, None, conflicts
+
+
 def _format_summary_text(
     execution_stage: str,
     result_status: str | None,
     deliverable: bool | None,
     save_status: str | None,
+    *,
+    has_conflict: bool = False,
 ) -> str:
     if execution_stage in ACTIVE_TASK_STAGES:
         exec_part = "执行进行中"
@@ -368,6 +590,9 @@ def _format_summary_text(
     else:
         deliv_part = "交付结论未知"
 
+    if has_conflict:
+        deliv_part = f"{deliv_part}（与本地报告冲突）"
+
     save_part = {
         "saved": "已入库",
         "failed": "入库失败",
@@ -383,6 +608,8 @@ def diagnose_run(
     record: PersistedTaskRecord | None = None,
     recovery: RecoveryDiagnosis | None = None,
     scenario_id: int | None = None,
+    scenario: LinkedScenarioSummary | None = None,
+    default_group: BaselineGroupKey | None = None,
 ) -> RunDiagnostics:
     """汇总单次运行的用户可见诊断（四态正交、检查/问题摘要、模型留痕、耗时与恢复建议）。"""
     if not _is_safe_run_id(run_id):
@@ -391,13 +618,16 @@ def diagnose_run(
     target = (root / run_id).resolve()
     if root not in target.parents:
         raise RecoveryValidationError("运行目录越出受管根目录")
-    if not target.is_dir() and record is None:
+    if not target.is_dir() and record is None and scenario is None:
         raise RecoveryNotFound(f"运行目录与任务记录均不存在：{run_id}")
 
     artifact = inspect_run_artifact(root, run_id)
     manifest = _read_manifest_dict(target)
-    sidecar = read_task_metrics(target)
-    model_calls = read_model_calls_diagnostics(target)
+    expected_task_ids = {record.task_id} if record is not None else None
+    sidecar = read_task_metrics(
+        target, expected_run_id=run_id, expected_task_ids=expected_task_ids
+    )
+    model_calls = read_model_calls_diagnostics(target, expected_run_id=run_id)
     timing = _fallback_timing_from_record(record, sidecar)
 
     raw_checks = manifest.get("checks")
@@ -440,7 +670,7 @@ def diagnose_run(
         execution_stage = record.stage
     elif sidecar and sidecar.get("execution_stage"):
         execution_stage = str(sidecar["execution_stage"])
-    elif artifact.manifest_state == "valid":
+    elif artifact.manifest_state == "valid" or scenario is not None:
         execution_stage = "done"
     elif artifact.manifest_state in {
         "unreadable",
@@ -452,16 +682,17 @@ def diagnose_run(
     else:
         execution_stage = "unknown"
 
-    result_status = artifact.result_status or (record.result_status if record else None)
-    deliverable = (
-        artifact.deliverable
-        if artifact.deliverable is not None
-        else (record.deliverable if record else None)
+    result_status, deliverable, conflicts = _resolve_authoritative_conclusion(
+        artifact, record, scenario
     )
     effective_scenario_id = (
         scenario_id
         if scenario_id is not None
-        else (record.scenario_id if record else None)
+        else (
+            record.scenario_id
+            if record is not None and record.scenario_id is not None
+            else (scenario.scenario_id if scenario is not None else None)
+        )
     )
     save_status = (
         (record.save_status if record else None)
@@ -504,7 +735,22 @@ def diagnose_run(
         else ""
     )
 
-    group = (sidecar.get("group") if sidecar else None) or current_baseline_group()
+    group = (
+        (sidecar.get("group") if sidecar else None)
+        or default_group
+        or UNKNOWN_BASELINE_GROUP
+    )
+    rec_class = recovery.classification if recovery else None
+    rec_diag = recovery.diagnostic if recovery else ""
+    rec_actions = recovery.available_actions if recovery else ()
+    if conflicts:
+        rec_class = "inconsistent"
+        rec_diag = (
+            "运行报告与数据库已记录结论不一致（"
+            + "；".join(conflicts)
+            + "），以数据库记录为准，需人工核对"
+        )
+        rec_actions = ()
     return RunDiagnostics(
         run_id=run_id,
         task_id=record.task_id if record else None,
@@ -514,7 +760,11 @@ def diagnose_run(
         deliverable=deliverable,
         save_status=save_status,
         summary_text=_format_summary_text(
-            execution_stage, result_status, deliverable, save_status
+            execution_stage,
+            result_status,
+            deliverable,
+            save_status,
+            has_conflict=bool(conflicts),
         ),
         manifest_state=artifact.manifest_state,
         manifest_version=artifact.manifest_version,
@@ -535,9 +785,9 @@ def diagnose_run(
         timing=timing,
         has_temp_files=artifact.has_temp_files,
         temp_files=artifact.temp_files,
-        recovery_classification=recovery.classification if recovery else None,
-        recovery_diagnostic=recovery.diagnostic if recovery else "",
-        available_actions=recovery.available_actions if recovery else (),
+        recovery_classification=rec_class,
+        recovery_diagnostic=rec_diag,
+        available_actions=rec_actions,
         group=group,
     )
 
@@ -704,13 +954,14 @@ def _aggregate_group(
                 missing_timing_runs += 1
             if artifact.manifest_state == "valid":
                 complete_reports += 1
-                if artifact.deliverable is True:
+                obs_deliverable = obs["deliverable"]
+                if obs_deliverable is True:
                     deliverable_true += 1
-                elif artifact.deliverable is False:
+                elif obs_deliverable is False:
                     deliverable_false += 1
                 else:
                     deliverable_unknown += 1
-                r_status = artifact.result_status or "unknown"
+                r_status = obs["result_status"] or "unknown"
                 if r_status in {"passed", "degraded", "approximated", "failed", "unsupported"}:
                     status_counts[r_status] += 1
                 else:
@@ -732,19 +983,31 @@ def _aggregate_group(
             if expect_save:
                 bucket[2].append(s_ms)
 
-        if save_status == "disabled":
+        prior_save_failures = int(obs.get("prior_save_failures") or 0)
+        retry_count = int(obs.get("retry_count") or 0)
+        if save_status == "disabled" and prior_save_failures == 0:
             disabled += 1
-        elif save_status == "saved":
-            saved += 1
-            attempted += 1
         elif save_status == "failed":
-            failed += 1
-            attempted += 1
+            n_fail = max(1, prior_save_failures)
+            failed += n_fail
+            attempted += n_fail
+        elif save_status == "saved":
+            if prior_save_failures > 0:
+                failed += prior_save_failures
+                saved += 1
+                attempted += prior_save_failures + 1
+            else:
+                saved += 1
+                attempted += 1
         else:
-            save_unknown += 1
+            if prior_save_failures > 0:
+                failed += prior_save_failures
+                attempted += prior_save_failures
+            else:
+                save_unknown += 1
 
-        if obs["retried"]:
-            retried += 1
+        if retry_count > 0:
+            retried += retry_count
 
     slices = tuple(
         LatencySlice(
@@ -820,6 +1083,7 @@ def collect_baseline_metrics(
     *,
     store: TaskRecoveryStore | None = None,
     task_records: Sequence[PersistedTaskRecord] | None = None,
+    memory_records: Sequence[PersistedTaskRecord] | None = None,
     limit: int = 200,
     legacy_fixtures_dir: Path | None = None,
     include_builtin_legacy_probe: bool = True,
@@ -841,13 +1105,44 @@ def collect_baseline_metrics(
             db_available = False
             db_message = str(exc)
 
+    if memory_records:
+        seen_task_ids = {rec.task_id for rec in records}
+        for mem_rec in memory_records:
+            if mem_rec.task_id not in seen_task_ids:
+                records.append(mem_rec)
+                seen_task_ids.add(mem_rec.task_id)
+
+    scenarios_by_run_id: dict[str, LinkedScenarioSummary] = {}
+    scenarios_by_id: dict[int, LinkedScenarioSummary] = {}
+    looked_up_scenario_ids: set[int] = set()
     records_by_run_id: dict[str, list[PersistedTaskRecord]] = defaultdict(list)
     orphan_records: list[PersistedTaskRecord] = []
+
     for rec in records:
         if rec.run_id and _is_safe_run_id(rec.run_id):
             records_by_run_id[rec.run_id].append(rec)
-        else:
-            orphan_records.append(rec)
+            continue
+        if (
+            not rec.run_id
+            and rec.scenario_id is not None
+            and store is not None
+            and db_available
+        ):
+            scen = scenarios_by_id.get(rec.scenario_id)
+            if scen is None and rec.scenario_id not in looked_up_scenario_ids:
+                looked_up_scenario_ids.add(rec.scenario_id)
+                try:
+                    scen = store.find_scenario_by_id(rec.scenario_id)
+                except RecoveryUnavailable:
+                    scen = None
+                if scen is not None:
+                    scenarios_by_id[rec.scenario_id] = scen
+                    if _is_safe_run_id(scen.run_id):
+                        scenarios_by_run_id[scen.run_id] = scen
+            if scen is not None and _is_safe_run_id(scen.run_id):
+                records_by_run_id[scen.run_id].append(rec)
+                continue
+        orphan_records.append(rec)
 
     root = Path(runs_dir).resolve()
     disk_run_ids: set[str] = set()
@@ -860,7 +1155,23 @@ def collect_baseline_metrics(
             pass
 
     all_run_ids = sorted(disk_run_ids | set(records_by_run_id))
-    default_group = current_baseline_group()
+    if store is not None and db_available and all_run_ids:
+        missing_run_ids = [rid for rid in all_run_ids if rid not in scenarios_by_run_id]
+        if missing_run_ids:
+            batch_fn = getattr(store, "find_scenarios_by_run_ids", None)
+            if callable(batch_fn):
+                try:
+                    scenarios_by_run_id.update(batch_fn(missing_run_ids))
+                except RecoveryUnavailable:
+                    pass
+            else:
+                for rid in missing_run_ids:
+                    try:
+                        found = store.find_scenario_by_run_id(rid)
+                    except RecoveryUnavailable:
+                        break
+                    if found is not None:
+                        scenarios_by_run_id[rid] = found
 
     observations: list[dict[str, Any]] = []
     conflict_by_group: dict[BaselineGroupKey, list[DuplicateRunConflictItem]] = defaultdict(list)
@@ -871,9 +1182,38 @@ def collect_baseline_metrics(
         latest = _pick_latest_record(recs) if recs else None
         run_dir = root / run_id
         artifact = inspect_run_artifact(root, run_id)
-        sidecar = read_task_metrics(run_dir) if run_dir.is_dir() else None
+        expected_task_ids = {r.task_id for r in recs} if recs else None
+        sidecar = (
+            read_task_metrics(
+                run_dir,
+                expected_run_id=run_id,
+                expected_task_ids=expected_task_ids,
+            )
+            if run_dir.is_dir()
+            else None
+        )
         timing = _fallback_timing_from_record(latest, sidecar)
-        group = (sidecar.get("group") if sidecar else None) or default_group
+        group = (sidecar.get("group") if sidecar else None) or UNKNOWN_BASELINE_GROUP
+
+        scenario = scenarios_by_run_id.get(run_id)
+        if (
+            scenario is None
+            and latest is not None
+            and latest.scenario_id is not None
+            and store is not None
+            and db_available
+        ):
+            cand = scenarios_by_id.get(latest.scenario_id)
+            if cand is None and latest.scenario_id not in looked_up_scenario_ids:
+                looked_up_scenario_ids.add(latest.scenario_id)
+                try:
+                    cand = store.find_scenario_by_id(latest.scenario_id)
+                except RecoveryUnavailable:
+                    cand = None
+                if cand is not None:
+                    scenarios_by_id[latest.scenario_id] = cand
+            if cand is not None and (not latest.run_id or cand.run_id == latest.run_id):
+                scenario = cand
 
         if latest is not None:
             finished_expected = (
@@ -885,15 +1225,65 @@ def collect_baseline_metrics(
                 sidecar.get("save_status") if sidecar else None
             )
         else:
-            finished_expected = (
-                artifact.manifest_state != "missing" or artifact.has_temp_files
-            )
+            if (
+                artifact.manifest_state == "missing"
+                and sidecar is not None
+                and sidecar.get("execution_stage") in ACTIVE_TASK_STAGES
+            ):
+                parsed = parse_worker_id(sidecar.get("worker_id"))
+                pid_alive = (
+                    is_local_pid_alive(parsed[1]) if parsed is not None else None
+                )
+                finished_expected = pid_alive is False
+            else:
+                finished_expected = (
+                    artifact.manifest_state != "missing" or artifact.has_temp_files
+                )
             save_status = sidecar.get("save_status") if sidecar else None
+        if scenario is not None and save_status is None:
+            save_status = "saved"
 
-        retried = bool(
-            (latest is not None and latest.recovery_status == "backfilled")
-            or (sidecar is not None and sidecar.get("save_retries", 0) > 0)
+        auth_status, auth_deliverable, _conflicts = _resolve_authoritative_conclusion(
+            artifact, latest, scenario
         )
+
+        summary_dict = (
+            latest.result_summary
+            if (latest is not None and isinstance(latest.result_summary, dict))
+            else {}
+        )
+        raw_fail_count = summary_dict.get("save_failed_count")
+        prior_save_failures = (
+            raw_fail_count
+            if isinstance(raw_fail_count, int)
+            and not isinstance(raw_fail_count, bool)
+            and raw_fail_count >= 0
+            else 0
+        )
+        if summary_dict.get("initial_save_status") == "failed" and prior_save_failures == 0:
+            prior_save_failures = 1
+        if (
+            sidecar is not None
+            and sidecar.get("save_status") == "failed"
+            and prior_save_failures == 0
+        ):
+            prior_save_failures = 1
+
+        raw_retry_count = summary_dict.get("save_retry_count")
+        retry_count = (
+            raw_retry_count
+            if isinstance(raw_retry_count, int)
+            and not isinstance(raw_retry_count, bool)
+            and raw_retry_count >= 0
+            else 0
+        )
+        if sidecar is not None:
+            retry_count = max(retry_count, int(sidecar.get("save_retries") or 0))
+        if (
+            (latest is not None and latest.recovery_status == "backfilled")
+            or (prior_save_failures > 0 and save_status == "saved")
+        ):
+            retry_count = max(retry_count, 1)
 
         distinct_task_ids = tuple(sorted({r.task_id for r in recs}))
         if len(distinct_task_ids) >= 2:
@@ -910,13 +1300,16 @@ def collect_baseline_metrics(
                 "group": group,
                 "finished_expected": finished_expected,
                 "artifact": artifact,
+                "result_status": auth_status,
+                "deliverable": auth_deliverable,
                 "save_status": save_status,
                 "queue_ms": timing.queue_ms,
                 "exec_ms": timing.exec_ms,
                 "save_ms": timing.save_ms,
                 "startup_kind": timing.startup_kind,
                 "concurrency": timing.concurrency,
-                "retried": retried,
+                "prior_save_failures": prior_save_failures,
+                "retry_count": retry_count,
             }
         )
 
@@ -931,18 +1324,47 @@ def collect_baseline_metrics(
             "interrupted",
             "import_failed",
         }
+        summary_dict = (
+            rec.result_summary if isinstance(rec.result_summary, dict) else {}
+        )
+        raw_fail_count = summary_dict.get("save_failed_count")
+        prior_save_failures = (
+            raw_fail_count
+            if isinstance(raw_fail_count, int)
+            and not isinstance(raw_fail_count, bool)
+            and raw_fail_count >= 0
+            else 0
+        )
+        if summary_dict.get("initial_save_status") == "failed" and prior_save_failures == 0:
+            prior_save_failures = 1
+        raw_retry_count = summary_dict.get("save_retry_count")
+        retry_count = (
+            raw_retry_count
+            if isinstance(raw_retry_count, int)
+            and not isinstance(raw_retry_count, bool)
+            and raw_retry_count >= 0
+            else 0
+        )
+        if rec.recovery_status == "backfilled" or (
+            prior_save_failures > 0 and rec.save_status == "saved"
+        ):
+            retry_count = max(retry_count, 1)
+
         observations.append(
             {
-                "group": default_group,
+                "group": UNKNOWN_BASELINE_GROUP,
                 "finished_expected": finished_expected,
                 "artifact": artifact,
+                "result_status": rec.result_status,
+                "deliverable": rec.deliverable,
                 "save_status": rec.save_status,
                 "queue_ms": timing.queue_ms,
                 "exec_ms": timing.exec_ms,
                 "save_ms": timing.save_ms,
                 "startup_kind": timing.startup_kind,
                 "concurrency": timing.concurrency,
-                "retried": rec.recovery_status == "backfilled",
+                "prior_save_failures": prior_save_failures,
+                "retry_count": retry_count,
             }
         )
 
@@ -950,14 +1372,17 @@ def collect_baseline_metrics(
     for obs in observations:
         grouped_obs[obs["group"]].append(obs)
 
-    overall_group = default_group if len(grouped_obs) <= 1 else BaselineGroupKey(
-        code_commit="all",
-        config_digest="all",
-        model_id="all",
-        dataset_version="all",
-    )
-    if len(grouped_obs) == 1:
+    if len(grouped_obs) == 0:
+        overall_group = UNKNOWN_BASELINE_GROUP
+    elif len(grouped_obs) == 1:
         overall_group = next(iter(grouped_obs))
+    else:
+        overall_group = BaselineGroupKey(
+            code_commit="all",
+            config_digest="all",
+            model_id="all",
+            dataset_version="all",
+        )
 
     overall = _aggregate_group(overall_group, observations, all_conflicts)
     groups = tuple(

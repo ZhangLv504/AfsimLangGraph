@@ -217,6 +217,14 @@ class BaselineGroupKey:
     dataset_version: str
 
 
+UNKNOWN_BASELINE_GROUP = BaselineGroupKey(
+    code_commit="unknown",
+    config_digest="unknown",
+    model_id="unknown",
+    dataset_version="unknown",
+)
+
+
 @dataclass(frozen=True)
 class MetricsGroupSnapshot:
     """单分组（或全局汇总）的基线指标快照。"""
@@ -355,6 +363,7 @@ __all__ = [
     "RunTimingDiagnostics",
     "StartupKind",
     "TASK_METRICS_FILE",
+    "UNKNOWN_BASELINE_GROUP",
     "compute_latency_stats",
     "compute_ratio",
 ]

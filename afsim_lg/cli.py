@@ -344,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "metrics-baseline":
         from afsim_lg.application.metrics import collect_baseline_metrics
+        from afsim_lg.config import db_url
         from afsim_lg.db.engine import configured_url
         from afsim_lg.db.recovery import SqlTaskRecoveryStore
 
@@ -366,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
             if resolved_out == resolved_runs or resolved_runs in resolved_out.parents:
                 print("配置错误：--out 不得位于运行根目录之内", file=sys.stderr)
                 return 2
-        url = configured_url(settings.db_url)
+        url = configured_url(db_url(settings))
         store = SqlTaskRecoveryStore(url) if url else None
         report = collect_baseline_metrics(
             resolved_runs,
@@ -384,15 +385,45 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "diagnose":
         from afsim_lg.application.metrics import diagnose_run
-        from afsim_lg.ports.recovery import RecoveryNotFound, RecoveryValidationError
+        from afsim_lg.config import db_url
+        from afsim_lg.db.engine import configured_url
+        from afsim_lg.db.recovery import SqlTaskRecoveryStore
+        from afsim_lg.ports.recovery import (
+            RecoveryNotFound,
+            RecoveryUnavailable,
+            RecoveryValidationError,
+        )
 
-        project_root = get_settings().project_root
+        settings = get_settings()
+        project_root = settings.project_root
         run_dir = Path(args.run_dir)
         if not run_dir.is_absolute():
             run_dir = project_root / run_dir
         resolved_dir = run_dir.resolve()
+        run_id = resolved_dir.name
+        record = None
+        scenario = None
+        url = configured_url(db_url(settings))
+        if url:
+            try:
+                store = SqlTaskRecoveryStore(url)
+                scenario = store.find_scenario_by_run_id(run_id)
+                matching = store.find_tasks_by_run_id(run_id)
+                if not matching and scenario is not None:
+                    matching = store.find_tasks_by_scenario_id(scenario.scenario_id)
+                if matching:
+                    record = max(
+                        matching, key=lambda r: (r.created_at, r.state_version)
+                    )
+            except (RecoveryUnavailable, Exception):  # noqa: BLE001 - 断库时只读降级
+                pass
         try:
-            diag = diagnose_run(resolved_dir.parent, resolved_dir.name)
+            diag = diagnose_run(
+                resolved_dir.parent,
+                run_id,
+                record=record,
+                scenario=scenario,
+            )
         except RecoveryValidationError as exc:
             print(f"参数错误：{exc}", file=sys.stderr)
             return 2
