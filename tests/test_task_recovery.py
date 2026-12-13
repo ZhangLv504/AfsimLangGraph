@@ -711,6 +711,7 @@ def test_legacy_scenario_tasks_schema_upgrades_additively_and_compiles_mysql_ddl
             "result_summary_json",
             "recovery_status",
             "rerun_task_id",
+            "rerun_claimer_id",
             "state_version",
             "updated_at",
         } <= cols
@@ -1291,7 +1292,12 @@ def test_p1_a_stale_rerun_claim_after_process_exit_recovers_on_retry(
 
     # 模拟重跑登记刚写入 DB，但子任务尚未提交/落库时进程退出
     store = SqlTaskRecoveryStore(db_url)
-    claimed = store.claim_rerun("task-stale-parent", 1, "ghost-child-99")
+    claimed = store.claim_rerun(
+        "task-stale-parent",
+        1,
+        "ghost-child-99",
+        claimer_worker_id=_dead_local_worker(),
+    )
     assert claimed.rerun_task_id == "ghost-child-99"
 
     deps = _offline_deps(tmp_path)
@@ -1691,5 +1697,304 @@ def test_p1_d_mark_interrupted_and_import_failed_preserve_existing_results(tmp_p
             assert imp_row.deliverable is True
             assert imp_row.result_summary_json == {"status": "degraded", "deliverable": True}
             assert session.get(Scenario, s2_id) is not None
+    finally:
+        dispose_all()
+
+
+def test_p1_rerun_transient_db_write_failure_blocks_duplicate_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """P1：子任务入库失败时禁止启动执行且释放登记；已启动但未入库且归属存活时禁止二次重跑。"""
+    db_url = f"sqlite:///{(tmp_path / 'p1_db_fail.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    for tid, rid in (
+        ("task-db-fail", "laydown-20261213-135001-dbf"),
+        ("task-silent-drop", "laydown-20261213-135002-drop"),
+    ):
+        (runs_dir / rid).mkdir(parents=True)
+        (runs_dir / rid / "laydown.json").write_text('{"partial":true}', encoding="utf-8")
+        with session_scope(db_url) as session:
+            save_task(
+                session,
+                tid,
+                stage="simulating",
+                progress=62,
+                message="仿真中",
+                run_id=rid,
+                worker_id=_dead_local_worker(),
+                request_json={
+                    "requirement": "红方两架战斗机巡逻",
+                    "mode": "laydown",
+                    "format": "single",
+                },
+            )
+
+    deps = _offline_deps(tmp_path)
+    generate_calls = 0
+    orig_service = GenerationService(deps=deps)
+
+    class _CountingService:
+        def generate(self, req, event_sink=None):
+            nonlocal generate_calls
+            generate_calls += 1
+            return orig_service.generate(req, event_sink=event_sink)
+
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    app.state.registry._generation_service = _CountingService()  # type: ignore[assignment]
+    store = SqlTaskRecoveryStore(db_url)
+    orig_persist = app.state.registry._persist_task
+
+    def _failing_persist(state, **kwargs):
+        if state.parent_task_id == "task-db-fail":
+            raise RuntimeError("transient db error")
+        return orig_persist(state, **kwargs)
+
+    try:
+        with TestClient(app) as client:
+            # (a) 模拟重跑子任务写库失败：绝不启动执行，且自动释放父任务登记
+            monkeypatch.setattr(app.state.registry, "_persist_task", _failing_persist)
+            failed_resp = client.post(
+                "/api/tasks/task-db-fail/recover", json={"action": "rerun"}
+            )
+            assert failed_resp.status_code == 503
+            assert generate_calls == 0
+            parent_row = store.get_task("task-db-fail")
+            assert parent_row is not None
+            assert parent_row.rerun_task_id is None
+            assert parent_row.rerun_claimer_id is None
+
+            # 数据库恢复后重试：仅创建并执行 1 个子任务
+            monkeypatch.setattr(app.state.registry, "_persist_task", orig_persist)
+            ok_resp = client.post(
+                "/api/tasks/task-db-fail/recover", json={"action": "rerun"}
+            )
+            assert ok_resp.status_code == 200
+            body = ok_resp.json()
+            assert body["changed"] is True
+            child_tid = body["rerun_task_id"]
+            child_state = app.state.registry.get(child_tid)
+            assert child_state is not None
+            assert wait_for(child_state, timeout=10)
+            assert generate_calls == 1
+
+            # (b) 模拟子任务未成功入库，但发起方 worker 仍存活：禁止接管二次执行
+            store.claim_rerun(
+                "task-silent-drop",
+                1,
+                "unpersisted-child",
+                claimer_worker_id=app.state.registry.worker_id,
+            )
+            diag_drop = client.get("/api/tasks/task-silent-drop/recovery").json()
+            assert diag_drop["classification"] == "pending_verification"
+            assert diag_drop["can_rerun"] is False
+            assert (
+                client.post(
+                    "/api/tasks/task-silent-drop/recover", json={"action": "rerun"}
+                ).status_code
+                == 409
+            )
+            assert generate_calls == 1
+    finally:
+        app.state.registry.shutdown(wait=True)
+        dispose_all()
+
+
+def test_p1_rerun_cross_process_concurrency_blocks_second_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """P1：跨进程并发重跑时，只要发起进程仍存活或未知，第二进程不得误判失效而重复执行。"""
+    db_url = f"sqlite:///{(tmp_path / 'p1_cross_proc.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    for tid, rid in (
+        ("task-cross-alive", "laydown-20261213-135010-ca"),
+        ("task-cross-unknown", "laydown-20261213-135011-cu"),
+    ):
+        (runs_dir / rid).mkdir(parents=True)
+        (runs_dir / rid / "laydown.json").write_text('{"partial":true}', encoding="utf-8")
+        with session_scope(db_url) as session:
+            save_task(
+                session,
+                tid,
+                stage="simulating",
+                progress=62,
+                message="仿真中",
+                run_id=rid,
+                worker_id="dead-host:999999:crashed",
+                request_json={
+                    "requirement": "红方两架战斗机巡逻",
+                    "mode": "laydown",
+                    "format": "single",
+                },
+            )
+
+    store = SqlTaskRecoveryStore(db_url)
+    # 进程 1 已抢占重跑登记但子任务尚未落库
+    store.claim_rerun(
+        "task-cross-alive",
+        1,
+        "proc1-child-alive",
+        claimer_worker_id="proc1-host:4242:alive",
+    )
+    store.claim_rerun(
+        "task-cross-unknown",
+        1,
+        "proc1-child-unknown",
+        claimer_worker_id="remote-host:7777:unknown",
+    )
+
+    liveness_map = {
+        "dead-host:999999:crashed": "dead",
+        "proc1-host:4242:alive": "alive",
+        "remote-host:7777:unknown": "unknown",
+    }
+    deps = _offline_deps(tmp_path)
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+    app2 = create_app(db_url=db_url, runs_dir=runs_dir)
+    app2.state.registry._generation_service = GenerationService(deps=deps)
+    app2.state.registry._worker_liveness = lambda wid, _hb: (
+        liveness_map.get(wid or "", "unknown"),
+        False,
+    )
+    try:
+        with TestClient(app2) as client2:
+            for tid, ghost_id in (
+                ("task-cross-alive", "proc1-child-alive"),
+                ("task-cross-unknown", "proc1-child-unknown"),
+            ):
+                diag = client2.get(f"/api/tasks/{tid}/recovery").json()
+                assert diag["classification"] == "pending_verification"
+                assert diag["can_rerun"] is False
+                assert (
+                    client2.post(
+                        f"/api/tasks/{tid}/recover", json={"action": "rerun"}
+                    ).status_code
+                    == 409
+                )
+                row = store.get_task(tid)
+                assert row is not None
+                assert row.rerun_task_id == ghost_id
+
+            # 仅当进程 1 确实退出（liveness == dead）后，进程 2 才允许接管重跑
+            liveness_map["proc1-host:4242:alive"] = "dead"
+            diag_dead = client2.get("/api/tasks/task-cross-alive/recovery").json()
+            assert diag_dead["classification"] == "interrupted"
+            assert diag_dead["can_rerun"] is True
+            taken = client2.post(
+                "/api/tasks/task-cross-alive/recover", json={"action": "rerun"}
+            )
+            assert taken.status_code == 200
+            body = taken.json()
+            assert body["changed"] is True
+            new_tid = body["rerun_task_id"]
+            assert new_tid and new_tid != "proc1-child-alive"
+            child_state = app2.state.registry.get(new_tid)
+            assert child_state is not None
+            assert wait_for(child_state, timeout=10)
+    finally:
+        app2.state.registry.shutdown(wait=True)
+        dispose_all()
+
+
+def test_p2_checks_string_false_and_degraded_undeliverable_message(tmp_path: Path):
+    """P2：checks[].ok='false' 必须拒绝入库；degraded+deliverable=false 不得提示已降级交付。"""
+    db_url = f"sqlite:///{(tmp_path / 'p2_checks_msg.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    # 1) checks[].ok 为字符串 "false"
+    run_chk = "laydown-20261213-135020-chk"
+    chk_dir = runs_dir / run_chk
+    chk_dir.mkdir(parents=True)
+    (chk_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "run_id": run_chk,
+                "status": "passed",
+                "deliverable": True,
+                "checks": [{"name": "c1", "ok": "false", "detail": "字符串布尔"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # 2) status=degraded 且 deliverable=False（补录 & 投影核对两条路径）
+    run_deg_bf = "laydown-20261213-135021-dbf"
+    run_deg_rec = "laydown-20261213-135022-drec"
+    _write_valid_run(runs_dir, run_deg_bf, status="degraded", deliverable=False)
+    dir_deg_rec = _write_valid_run(
+        runs_dir, run_deg_rec, status="degraded", deliverable=False
+    )
+
+    with session_scope(db_url) as session:
+        save_task(
+            session,
+            "task-checks-str",
+            stage="done",
+            progress=100,
+            message="完成",
+            run_id=run_chk,
+            worker_id=_dead_local_worker(),
+            save_status="failed",
+        )
+        save_task(
+            session,
+            "task-deg-bf",
+            stage="done",
+            progress=100,
+            message="未交付，报告未入库",
+            run_id=run_deg_bf,
+            worker_id=_dead_local_worker(),
+            result_status="degraded",
+            deliverable=False,
+            save_status="failed",
+        )
+        upsert_scenario(session, payload_from_run(dir_deg_rec))
+        save_task(
+            session,
+            "task-deg-rec",
+            stage="evaluating",
+            progress=86,
+            message="评估中",
+            run_id=run_deg_rec,
+            worker_id=_dead_local_worker(),
+        )
+
+    with pytest.raises(ValueError, match="checks"):
+        payload_from_run(chk_dir)
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            diag_chk = client.get("/api/tasks/task-checks-str/recovery").json()
+            assert diag_chk["manifest_state"] == "incomplete"
+            assert diag_chk["classification"] == "import_failed"
+            assert (
+                client.post(
+                    "/api/tasks/task-checks-str/recover", json={"action": "backfill_db"}
+                ).status_code
+                == 409
+            )
+
+            bf_res = client.post(
+                "/api/tasks/task-deg-bf/recover", json={"action": "backfill_db"}
+            ).json()
+            assert bf_res["changed"] is True
+            assert "未交付" in bf_res["diagnosis"]["message"]
+            assert "已降级交付" not in bf_res["diagnosis"]["message"]
+
+            rec_res = client.post(
+                "/api/tasks/task-deg-rec/recover",
+                json={"action": "reconcile_projection"},
+            ).json()
+            assert rec_res["changed"] is True
+            assert "未交付" in rec_res["diagnosis"]["message"]
+            assert "已降级交付" not in rec_res["diagnosis"]["message"]
     finally:
         dispose_all()

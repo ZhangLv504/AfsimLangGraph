@@ -183,6 +183,7 @@ def _ensure_scenario_task_columns(engine: Engine) -> None:
         ("result_summary_json", False),
         ("recovery_status", False),
         ("rerun_task_id", False),
+        ("rerun_claimer_id", False),
         ("state_version", True),
         ("updated_at", False),
     )

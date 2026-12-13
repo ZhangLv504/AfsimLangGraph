@@ -63,6 +63,8 @@ def manifest_integrity_problems(data: dict[str, Any], version: int) -> list[str]
     if checks is not None:
         if not isinstance(checks, list) or any(not isinstance(item, dict) for item in checks):
             problems.append("checks 必须是 JSON 对象列表")
+        elif any("ok" in item and not isinstance(item["ok"], bool) for item in checks):
+            problems.append("checks[].ok 必须是布尔值")
 
     for obj_field in ("contract", "laydown"):
         val = data.get(obj_field)
@@ -119,6 +121,7 @@ class PersistedTaskRecord:
     created_at: datetime
     updated_at: datetime | None
     rerun_task_id: str | None = None
+    rerun_claimer_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -272,6 +275,7 @@ class TaskRecoveryStore(Protocol):
         child_task_id: str,
         *,
         expected_stale_rerun_id: str | None = None,
+        claimer_worker_id: str | None = None,
     ) -> PersistedTaskRecord:
         """原子登记重跑子任务（支持接管未完成入队的陈旧登记），防止重复重跑。"""
         ...

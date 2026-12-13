@@ -541,7 +541,12 @@ class TaskRegistry:
         self, req_payload: dict, parent_task_id: str, new_task_id: str
     ) -> tuple[str, str]:
         gen_req = GenerateRequest.model_validate(req_payload)
-        state = self.submit(gen_req, parent_task_id=parent_task_id, task_id=new_task_id)
+        state = self.submit(
+            gen_req,
+            parent_task_id=parent_task_id,
+            task_id=new_task_id,
+            require_persist=bool(self.db_url),
+        )
         return state.task_id, state.run_id
 
     def _apply_recovered_record(self, record: PersistedTaskRecord) -> None:
@@ -564,6 +569,7 @@ class TaskRegistry:
             rerun_submitter=self._submit_rerun,
             db_error_message=db_error_message,
             on_task_updated=self._apply_recovered_record,
+            worker_id=self.worker_id,
         )
 
     def get(self, task_id: str) -> TaskState | None:
@@ -615,6 +621,7 @@ class TaskRegistry:
         *,
         parent_task_id: str | None = None,
         task_id: str | None = None,
+        require_persist: bool = False,
     ) -> TaskState:
         """登记任务并交给线程池；`run_id` 在此确定，便于前端提前展示目录名。"""
         task_id = (task_id or "").strip() or uuid.uuid4().hex[:12]
@@ -640,13 +647,34 @@ class TaskRegistry:
         with self._lock:
             self._tasks[task_id] = state
         _mark_running(self.worker_id, task_id)
-        try:
+        if require_persist:
+            try:
+                state.push("queued", STAGE_MESSAGES["queued"])
+                self._persist_task(
+                    state,
+                    request_json=request.model_dump(mode="json"),
+                    touch_heartbeat=True,
+                    raise_on_error=True,
+                )
+            except Exception as exc:
+                _unmark_running(self.worker_id, task_id)
+                with self._lock:
+                    self._tasks.pop(task_id, None)
+                try:
+                    run_dir.rmdir()
+                except OSError:
+                    pass
+                raise TaskSubmissionError(
+                    f"重跑任务持久化失败，未启动执行：{type(exc).__name__}"
+                ) from exc
+        else:
             self._persist_task(
                 state,
                 request_json=request.model_dump(mode="json"),
                 touch_heartbeat=True,
             )
             state.push("queued", STAGE_MESSAGES["queued"])
+        try:
             self._executor.submit(self._execute, state, request)
         except RuntimeError as exc:
             _unmark_running(self.worker_id, task_id)
@@ -810,9 +838,12 @@ class TaskRegistry:
         request_json: dict | None = None,
         result_summary_json: dict | None = None,
         touch_heartbeat: bool = False,
+        raise_on_error: bool = False,
     ) -> None:
-        """任务行落库；失败静默，内存任务表始终可用。"""
+        """任务行落库；默认失败静默，重跑预落库模式下可显式抛错阻断启动。"""
         if not self.db_url:
+            if raise_on_error:
+                raise RecoveryUnavailable("未配置数据库，无法持久化重跑子任务")
             return
         try:
             with session_scope(self.db_url) as session:
@@ -834,7 +865,9 @@ class TaskRegistry:
                     result_summary_json=result_summary_json,
                     touch_heartbeat=touch_heartbeat,
                 )
-        except Exception:  # noqa: BLE001 - 任务表只是审计副本
+        except Exception:  # noqa: BLE001 - 任务表默认只是审计副本
+            if raise_on_error:
+                raise
             return
 
     # -- 生命周期 --------------------------------------------------------- #

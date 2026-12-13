@@ -553,13 +553,11 @@ def classify_task_recovery(
 
 
 def _deliver_message(artifact: RunArtifactReport) -> str:
-    if artifact.result_status == "degraded":
-        return "已降级交付"
     if artifact.deliverable is True:
-        return "已交付"
+        return "已降级交付" if artifact.result_status == "degraded" else "已交付"
     if artifact.result_status == "unsupported":
         return "请求超出支持范围，未交付"
-    return "未交付"
+    return "未交付" if artifact.deliverable is False else "任务完成，交付结果未知"
 
 
 def _artifact_summary(artifact: RunArtifactReport) -> dict[str, Any]:
@@ -584,6 +582,7 @@ class TaskRecoveryService:
         rerun_submitter: RerunSubmitter | None = None,
         db_error_message: str = "",
         on_task_updated: TaskUpdateListener | None = None,
+        worker_id: str | None = None,
     ) -> None:
         self._store = store
         self._runs_dir = Path(runs_dir)
@@ -591,6 +590,7 @@ class TaskRecoveryService:
         self._rerun_submitter = rerun_submitter
         self._db_error_message = db_error_message
         self._on_task_updated = on_task_updated
+        self._worker_id = (worker_id or "").strip() or None
 
     def _require_store(self) -> TaskRecoveryStore:
         if self._store is None:
@@ -627,7 +627,7 @@ class TaskRecoveryService:
     def _inspect_rerun_state(
         self, store: TaskRecoveryStore, record: PersistedTaskRecord
     ) -> tuple[PersistedTaskRecord | None, bool, bool]:
-        """检查已登记重跑子任务的真实状态：(已落库子任务, 是否正在本进程提交, 是否为进程退出遗留的陈旧登记)。"""
+        """检查已登记重跑子任务的真实状态：(已落库子任务, 是否提交中/不可接管, 是否确认失活可接管)。"""
         child_id = record.rerun_task_id
         if not child_id:
             return None, False, False
@@ -636,7 +636,14 @@ class TaskRecoveryService:
             return child, False, False
         if _get_inflight_event(record.task_id, child_id) is not None:
             return None, True, False
-        return None, False, True
+        if not record.rerun_claimer_id:
+            return None, True, False
+        claimer_liveness, _ = self._liveness_probe(
+            record.rerun_claimer_id, record.updated_at
+        )
+        if claimer_liveness == "dead":
+            return None, False, True
+        return None, True, False
 
     def _build_diagnosis(
         self, store: TaskRecoveryStore, record: PersistedTaskRecord
@@ -709,6 +716,14 @@ class TaskRecoveryService:
         record = store.get_task(task_id)
         if record is None:
             raise RecoveryNotFound(f"历史任务不存在：{task_id}")
+        if action == "rerun" and record.rerun_task_id:
+            ev = _get_inflight_event(record.task_id, record.rerun_task_id)
+            if ev is not None:
+                ev.wait(timeout=10.0)
+                refreshed = store.get_task(task_id)
+                if refreshed is None:
+                    raise RecoveryNotFound(f"历史任务不存在：{task_id}")
+                record = refreshed
         diagnosis = self._build_diagnosis(store, record)
 
         if diagnosis.classification == "pending_verification":
@@ -975,6 +990,7 @@ class TaskRecoveryService:
                 record.state_version,
                 child_task_id,
                 expected_stale_rerun_id=record.rerun_task_id if stale else None,
+                claimer_worker_id=self._worker_id,
             )
             if claimed.rerun_task_id != child_task_id:
                 _finish_inflight_rerun(record.task_id, child_task_id, done_event)

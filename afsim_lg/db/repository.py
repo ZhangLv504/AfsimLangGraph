@@ -365,10 +365,12 @@ def payload_from_run(
             not isinstance(item, dict) for item in raw_checks
         ):
             raise ValueError("manifest.checks 必须是 JSON 对象列表")
+        if any("ok" in item and not isinstance(item["ok"], bool) for item in raw_checks):
+            raise ValueError("manifest.checks[].ok 必须是布尔值")
     checks = [
         {
             "name": str(item.get("name") or ""),
-            "ok": bool(item.get("ok")),
+            "ok": item.get("ok") is True,
             "severity": str(item.get("severity") or "error"),
             "detail": str(item.get("detail") or ""),
         }

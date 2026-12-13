@@ -58,6 +58,7 @@ def _to_persisted_record(row: ScenarioTask) -> PersistedTaskRecord:
         created_at=row.created_at,
         updated_at=row.updated_at,
         rerun_task_id=row.rerun_task_id,
+        rerun_claimer_id=row.rerun_claimer_id,
     )
 
 
@@ -397,6 +398,7 @@ class SqlTaskRecoveryStore:
         child_task_id: str,
         *,
         expected_stale_rerun_id: str | None = None,
+        claimer_worker_id: str | None = None,
     ) -> PersistedTaskRecord:
         url = self._require_url()
         try:
@@ -424,6 +426,9 @@ class SqlTaskRecoveryStore:
                     .where(*where_clause)
                     .values(
                         rerun_task_id=child_task_id[:64],
+                        rerun_claimer_id=(
+                            claimer_worker_id[:128] if claimer_worker_id else None
+                        ),
                         updated_at=utcnow(),
                         state_version=expected_version + 1,
                     )
@@ -456,6 +461,7 @@ class SqlTaskRecoveryStore:
                     )
                     .values(
                         rerun_task_id=None,
+                        rerun_claimer_id=None,
                         updated_at=utcnow(),
                         state_version=ScenarioTask.state_version + 1,
                     )
