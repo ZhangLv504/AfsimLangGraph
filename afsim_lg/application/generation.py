@@ -42,7 +42,7 @@ from afsim_lg.afsim.statics import (
 from afsim_lg.afsim_ir import validate_ir
 from afsim_lg.application.artifacts import publish_files
 from afsim_lg.application.formats import is_blueprint_format, run_prefix_for
-from afsim_lg.application.manifest import publish_manifest
+from afsim_lg.application.manifest import ManifestPublishError, publish_manifest
 from afsim_lg.application.requests import (
     GenerationRequest,
     ResolvedRequest,
@@ -93,6 +93,17 @@ from afsim_lg.laydown.terrain import (
     plan_terrain_spec,
     write_terrain_files,
 )
+from afsim_lg.ports.events import (
+    DEFAULT_STAGE_MESSAGES,
+    STAGE_EVALUATING,
+    STAGE_NORMALIZING,
+    STAGE_PARSING,
+    STAGE_RENDERING,
+    STAGE_SIMULATING,
+    EventSink,
+    NullEventSink,
+    TaskEventEmitter,
+)
 from afsim_lg.ports.model import (
     InstrumentedGateway,
     ModelCallRecorder,
@@ -139,6 +150,7 @@ class GenerationDeps:
     check_builtin_types: Callable[[Any], list[str]] | None = None
     check_instance_components: Callable[[Any], list[str]] | None = None
     attempt_fn: Callable[..., dict] | None = None
+    event_sink: EventSink | None = None
 
 
 def _dep(deps: GenerationDeps | None, name: str, default: Any) -> Any:
@@ -527,8 +539,18 @@ def run_attempt(
     behavior_layer_hint: str = "",
     deps: GenerationDeps | None = None,
     gateway_for: Callable[[str, bool], ModelGateway] | None = None,
+    event_emitter: TaskEventEmitter | None = None,
+    attempt_no: int = 1,
 ) -> dict:
     """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。"""
+    def _stage_msg(stage: str) -> str:
+        base_msg = DEFAULT_STAGE_MESSAGES[stage]
+        return base_msg if attempt_no <= 1 else f"第 {attempt_no} 次尝试：{base_msg}"
+
+    if event_emitter is not None:
+        event_emitter.stage_started(
+            STAGE_RENDERING, _stage_msg(STAGE_RENDERING), attempt=attempt_no
+        )
     compiled = (
         compile_behaviors(laydown)
         if override_fragment is None
@@ -644,6 +666,10 @@ def run_attempt(
     mission: dict = {"ok": False, "errors": static_errors + compiler_errors}
     mission_output = ""
     if not static_errors and not compiler_errors:
+        if event_emitter is not None:
+            event_emitter.stage_started(
+                STAGE_SIMULATING, _stage_msg(STAGE_SIMULATING), attempt=attempt_no
+            )
         result = _dep(deps, "run_mission", run_mission)(run_dir, timeout_sec=300)
         mission_output = result.output
         mission = {
@@ -658,6 +684,10 @@ def run_attempt(
         }
         (run_dir / "mission_stdout.log").write_text(result.output, encoding="utf-8")
 
+    if event_emitter is not None:
+        event_emitter.stage_started(
+            STAGE_EVALUATING, _stage_msg(STAGE_EVALUATING), attempt=attempt_no
+        )
     evt_path = _dep(deps, "find_evt", find_evt)(run_dir)
     summary = _dep(deps, "parse_evt", parse_evt)(evt_path) if evt_path else None
     contract = _contract_of(laydown)
@@ -809,16 +839,65 @@ def _write_model_calls(result: GenerationResult) -> None:
 class GenerationService:
     """编排需求抽取、结构解析、渲染、仿真验收、修复与报告发布。"""
 
-    def __init__(self, deps: GenerationDeps | None = None) -> None:
+    def __init__(
+        self,
+        deps: GenerationDeps | None = None,
+        *,
+        event_sink: EventSink | None = None,
+    ) -> None:
         self.deps = deps
+        self.event_sink = event_sink
 
-    def generate(self, request: GenerationRequest) -> GenerationResult:
-        result = self._generate(request)
+    def generate(
+        self,
+        request: GenerationRequest,
+        *,
+        event_sink: EventSink | None = None,
+    ) -> GenerationResult:
+        result = self._generate(request, event_sink=event_sink)
         _write_model_calls(result)
         return result
 
-    def _generate(self, request: GenerationRequest) -> GenerationResult:
+    def _generate(
+        self,
+        request: GenerationRequest,
+        *,
+        event_sink: EventSink | None = None,
+    ) -> GenerationResult:
         deps = self.deps
+        sink: EventSink = (
+            event_sink
+            if event_sink is not None
+            else (
+                self.event_sink
+                if self.event_sink is not None
+                else (
+                    deps.event_sink
+                    if deps is not None and deps.event_sink is not None
+                    else NullEventSink()
+                )
+            )
+        )
+        emitter = TaskEventEmitter(
+            sink,
+            task_id=request.task_id or request.run_id or "pending",
+            run_id=request.run_id or "",
+        )
+        try:
+            return self._run_generation(request, deps, emitter)
+        except Exception as exc:
+            if isinstance(exc, ManifestPublishError):
+                emitter.fail("报告发布失败，交付结果未确认，请检查运行目录")
+            else:
+                emitter.fail(f"执行中断（{type(exc).__name__}）")
+            raise
+
+    def _run_generation(
+        self,
+        request: GenerationRequest,
+        deps: GenerationDeps | None,
+        emitter: TaskEventEmitter,
+    ) -> GenerationResult:
         settings = _dep(deps, "get_settings", get_settings)()
         resolved = resolve_request(
             request, requirement_spec_mode=settings.requirement_spec_mode
@@ -841,6 +920,8 @@ class GenerationService:
         )
         run_id = run_ctx.run_id
         run_dir = run_ctx.run_dir
+        emitter.bind(task_id=resolved.task_id or run_id, run_id=run_id)
+        emitter.stage_started(STAGE_PARSING, DEFAULT_STAGE_MESSAGES[STAGE_PARSING])
         context = ReportContext(
             run_id=run_id,
             run_dir=run_dir,
@@ -907,8 +988,10 @@ class GenerationService:
                 check=_check("输入校验", False, "输入想定文本为空"),
                 mission_error="输入想定文本为空",
             )
+            published = publish_manifest(run_dir, report)
+            emitter.complete("任务完成")
             return GenerationResult.from_report(
-                publish_manifest(run_dir, report),
+                published,
                 context=context,
                 outcome=outcome,
                 model_calls=recorder.snapshot(),
@@ -946,8 +1029,10 @@ class GenerationService:
                 outcome,
                 check=_check("能力边界", False, detail),
             )
+            published = publish_manifest(run_dir, report)
+            emitter.complete("任务完成")
             return GenerationResult.from_report(
-                publish_manifest(run_dir, report),
+                published,
                 context=context,
                 outcome=outcome,
                 model_calls=recorder.snapshot(),
@@ -958,8 +1043,10 @@ class GenerationService:
             requirement_spec, spec_error = extract_fn(resolved.requirement)
         except Exception as exc:  # noqa: BLE001 - 抽取异常转成显式失败报告
             err = f"{type(exc).__name__}: {exc}"
+            published = _spec_failure_report(context, err)
+            emitter.complete("任务完成")
             return GenerationResult.from_report(
-                _spec_failure_report(context, err),
+                published,
                 context=context,
                 outcome=ReportOutcome(
                     "failed", err, error_code="SPEC_EXTRACTION_FAILED"
@@ -967,8 +1054,10 @@ class GenerationService:
                 model_calls=recorder.snapshot(),
             )
         if spec_error:
+            published = _spec_failure_report(context, spec_error)
+            emitter.complete("任务完成")
             return GenerationResult.from_report(
-                _spec_failure_report(context, spec_error),
+                published,
                 context=context,
                 outcome=ReportOutcome(
                     "failed", spec_error, error_code="SPEC_EXTRACTION_FAILED"
@@ -1055,13 +1144,18 @@ class GenerationService:
                 outcome,
                 spec_fields=spec_summary_field,
             )
+            published = publish_manifest(run_dir, report)
+            emitter.complete("任务完成")
             return GenerationResult.from_report(
-                publish_manifest(run_dir, report),
+                published,
                 context=context,
                 outcome=outcome,
                 model_calls=recorder.snapshot(),
             )
 
+        emitter.stage_started(
+            STAGE_NORMALIZING, DEFAULT_STAGE_MESSAGES[STAGE_NORMALIZING]
+        )
         degradations: list[dict] = degradations_from_laydown(laydown)
         base_laydown = laydown.model_copy(deep=True)
         if resolved.omit_behavior:
@@ -1122,11 +1216,20 @@ class GenerationService:
             beh_err: str,
             req_spec: RequirementSpec,
             s_err: str,
+            *,
+            attempt_no: int | None = None,
             **kw,
         ) -> dict:
+            cur_attempt = emitter.attempt if attempt_no is None else attempt_no
             custom_attempt = deps.attempt_fn if deps is not None else None
             if custom_attempt is not None:
-                return custom_attempt(
+                prefix = "" if cur_attempt <= 1 else f"第 {cur_attempt} 次尝试："
+                emitter.stage_started(
+                    STAGE_RENDERING,
+                    f"{prefix}{DEFAULT_STAGE_MESSAGES[STAGE_RENDERING]}",
+                    attempt=cur_attempt,
+                )
+                result = custom_attempt(
                     target_laydown,
                     req_text,
                     target_dir,
@@ -1138,6 +1241,12 @@ class GenerationService:
                     s_err,
                     **kw,
                 )
+                emitter.stage_started(
+                    STAGE_EVALUATING,
+                    f"{prefix}{DEFAULT_STAGE_MESSAGES[STAGE_EVALUATING]}",
+                    attempt=cur_attempt,
+                )
+                return result
             return run_attempt(
                 target_laydown,
                 req_text,
@@ -1150,6 +1259,8 @@ class GenerationService:
                 s_err,
                 deps=deps,
                 gateway_for=_gateway_for,
+                event_emitter=emitter,
+                attempt_no=cur_attempt,
                 **kw,
             )
 
@@ -1261,6 +1372,10 @@ class GenerationService:
                     )
                     current_fragment = fixed_frag
                     laydown = repair_base.model_copy(deep=True)
+                    emitter.retry_started(
+                        STAGE_NORMALIZING,
+                        f"第 {emitter.attempt + 1} 次尝试：修复行为并重新验证",
+                    )
                     attempt = call_attempt(
                         laydown,
                         resolved.requirement,
@@ -1271,6 +1386,7 @@ class GenerationService:
                         "",
                         requirement_spec,
                         spec_error,
+                        attempt_no=emitter.attempt,
                         override_fragment=fixed_frag,
                         behavior_layer_hint=(
                             attempted_layer if attempted_layer != "none" else "L3_free"
@@ -1296,6 +1412,10 @@ class GenerationService:
                             laydown.model_dump_json(indent=1), encoding="utf-8"
                         )
                         _write_decisions(run_dir, laydown)
+                        emitter.retry_started(
+                            STAGE_NORMALIZING,
+                            f"第 {emitter.attempt + 1} 次尝试：回退纯态势底座重新验证",
+                        )
                         attempt = call_attempt(
                             laydown,
                             resolved.requirement,
@@ -1306,6 +1426,7 @@ class GenerationService:
                             "",
                             requirement_spec,
                             spec_error,
+                            attempt_no=emitter.attempt,
                             omit_behavior=True,
                         )
                         _apply_capability_checks(attempt, capability, soft_unsupported)
@@ -1406,6 +1527,10 @@ class GenerationService:
                     )
                     laydown = fixed
                     base_laydown = laydown.model_copy(deep=True)
+                    emitter.retry_started(
+                        STAGE_NORMALIZING,
+                        f"第 {emitter.attempt + 1} 次尝试：修复部署态并重新归一化",
+                    )
                     behavior_residual, behavior_error, l3_fragment, attempted_layer = (
                         _prepare_stage_b(
                             resolved.requirement,
@@ -1441,6 +1566,7 @@ class GenerationService:
                         behavior_error,
                         requirement_spec,
                         spec_error,
+                        attempt_no=emitter.attempt,
                         **round_kwargs,
                     )
                     if (
@@ -1559,8 +1685,10 @@ class GenerationService:
             spec_fields=spec_summary_field,
         )
         _write_decisions(run_dir, laydown)
+        published = publish_manifest(run_dir, report)
+        emitter.complete("任务完成")
         return GenerationResult.from_report(
-            publish_manifest(run_dir, report),
+            published,
             context=final_context,
             outcome=outcome,
             model_calls=recorder.snapshot(),
@@ -1571,6 +1699,7 @@ def generate(
     request: GenerationRequest,
     *,
     deps: GenerationDeps | None = None,
+    event_sink: EventSink | None = None,
 ) -> GenerationResult:
     """应用服务默认生成入口。"""
-    return GenerationService(deps=deps).generate(request)
+    return GenerationService(deps=deps).generate(request, event_sink=event_sink)

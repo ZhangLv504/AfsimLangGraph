@@ -48,6 +48,7 @@ class GenerationRequest:
     render_fn: Callable[[Any], dict[str, str]] | None = None
     check_patch: Callable[[list[dict]], list[dict]] | None = None
     meta: dict | None = None
+    task_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,7 @@ class ResolvedRequest:
     render_fn: Callable[[Any], dict[str, str]] | None
     check_patch: Callable[[list[dict]], list[dict]] | None
     meta: dict
+    task_id: str | None = None
 
 
 def resolve_request(
@@ -107,6 +109,8 @@ def resolve_request(
     meta = request.meta if request.meta is not None else {}
     root = Path(request.root) if request.root is not None else None
     runs_dir = Path(request.runs_dir) if request.runs_dir is not None else None
+    raw_task_id = str(request.task_id).strip() if request.task_id is not None else ""
+    task_id = raw_task_id or None
 
     return ResolvedRequest(
         requirement=request.requirement,
@@ -124,4 +128,5 @@ def resolve_request(
         render_fn=request.render_fn,
         check_patch=request.check_patch,
         meta=meta,
+        task_id=task_id,
     )

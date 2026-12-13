@@ -1,9 +1,9 @@
-"""生成任务调度：有界线程池 + 真实阶段进度 + 完成后入库。
+"""生成任务调度：有界线程池 + 应用事件进度 + 完成后入库。
 
-进度不是估算值：后台协作者线程轮询运行目录的产物落地顺序（`capabilities.json`
-→ `laydown.json` → `main.txt` → `output/*.evt`），据此推进
-`parsing → normalizing → rendering → simulating → evaluating`，因此页面看到的
-阶段与磁盘上的真实进展一致，不会出现「进度 80% 但实际没开始仿真」。
+正常任务通过应用层事件适配器（`TaskEventAdapter`）消费 `GenerationService` 主动
+发布的结构化阶段事件，驱动 `queued → parsing → normalizing → rendering →
+simulating → evaluating → done/error`；旧式 `_deploy` 替身或显式回退时保留
+`_RunWatcher` 作为兼容机制，同一任务只启用一个进度源，避免重复推送。
 
 并发口径：本地 Ollama 与 `mission.exe` 都吃 CPU/显存，默认 `max_workers=1`
 串行排队，可用 `AFSIM_WEB_MAX_WORKERS` 调整。
@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import inspect
 import threading
 import time
 import uuid
@@ -18,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from afsim_lg.application.formats import run_prefix_for, supports_customer_override
 from afsim_lg.application.generation import GenerationService, generate
@@ -27,6 +29,12 @@ from afsim_lg.application.runs import new_run_id, reserve_run_dir
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
+from afsim_lg.ports.events import (
+    EventSink,
+    GenerationEvent,
+    NullEventSink,
+    TaskEventGate,
+)
 from afsim_lg.web.schemas import GenerateRequest, SaveStatus
 
 # 阶段顺序即进度单调的来源；done/error 是终态
@@ -254,6 +262,55 @@ class _RunWatcher:
             self.state.push("evaluating", STAGE_MESSAGES["evaluating"])
 
 
+class TaskEventAdapter:
+    """将应用层结构化事件转换为 Web `TaskState` 阶段推进。"""
+
+    def __init__(self, state: TaskState, *, defer_terminal: bool = False) -> None:
+        self.state = state
+        self.defer_terminal = defer_terminal
+        self._gate = TaskEventGate(expected_task_id=state.task_id)
+        self._lock = threading.Lock()
+        self._received: list[GenerationEvent] = []
+
+    @property
+    def received_events(self) -> tuple[GenerationEvent, ...]:
+        with self._lock:
+            return tuple(self._received)
+
+    def emit(self, event: GenerationEvent) -> None:
+        with self._lock:
+            if not self._gate.accept(event):
+                return
+            self._received.append(event)
+
+        if event.stage == "done":
+            if not self.defer_terminal:
+                self.state.push("done", event.message, force=True)
+            return
+        if event.stage == "error":
+            if not self.defer_terminal:
+                self.state.push(
+                    "error",
+                    event.message,
+                    error=event.message,
+                    force=True,
+                )
+            return
+        text = event.message or STAGE_MESSAGES.get(event.stage, "")
+        self.state.push(event.stage, text, force=event.attempt > 1)
+
+
+def _supports_event_sink(fn: object) -> bool:
+    """检查目标生成入口是否接受 `event_sink` 关键字参数。"""
+    try:
+        params = inspect.signature(fn).parameters  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return "event_sink" in params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+
+
 class TaskSubmissionError(RuntimeError):
     """运行目录分配或任务入队失败，错误摘要可直接提供给客户端。"""
 
@@ -268,11 +325,15 @@ class TaskRegistry:
         db_url: str | None = None,
         runs_dir: Path | None = None,
         generation_service: GenerationService | None = None,
+        progress_source: Literal["events", "watcher"] = "events",
     ) -> None:
+        if progress_source not in {"events", "watcher"}:
+            raise ValueError(f"未知 progress_source：{progress_source}")
         self.max_workers = max(1, int(max_workers))
         self.db_url = configured_url(db_url)
         self.runs_dir = Path(runs_dir) if runs_dir else get_settings().runs_dir
         self._generation_service = generation_service
+        self._progress_source: Literal["events", "watcher"] = progress_source
         self._executor = ThreadPoolExecutor(
             max_workers=self.max_workers, thread_name_prefix="afsim-web"
         )
@@ -327,30 +388,61 @@ class TaskRegistry:
         return state
 
     # -- 执行 ------------------------------------------------------------- #
+    def _use_application_events(self) -> bool:
+        if self._progress_source != "events":
+            return False
+        if not _supports_event_sink(self._deploy):
+            return False
+        if self._generation_service is not None and not _supports_event_sink(
+            self._generation_service.generate
+        ):
+            return False
+        return True
+
     def _execute(self, state: TaskState, request: GenerateRequest) -> None:
         run_dir = self.runs_dir / state.run_id
-        watcher = _RunWatcher(state, run_dir)
+        use_events = self._use_application_events()
+        watcher: _RunWatcher | None = None
         try:
-            state.push("parsing", STAGE_MESSAGES["parsing"])
-            watcher.start()
-            report = self._deploy(request, state.run_id)
+            if use_events:
+                adapter = TaskEventAdapter(state, defer_terminal=True)
+                report = self._deploy(
+                    request,
+                    state.run_id,
+                    task_id=state.task_id,
+                    event_sink=adapter,
+                )
+            else:
+                watcher = _RunWatcher(state, run_dir)
+                state.push("parsing", STAGE_MESSAGES["parsing"])
+                watcher.start()
+                report = self._deploy(request, state.run_id)
             if not isinstance(report, dict) or not isinstance(report.get("status"), str):
                 raise ValueError("未返回有效的生成报告")
         except Exception as exc:  # noqa: BLE001 - 任意异常都要转成任务错误事件
-            watcher.stop()
+            if watcher is not None:
+                watcher.stop()
             message = f"执行中断，交付结果未知（{type(exc).__name__}）"
             if isinstance(exc, ManifestPublishError):
                 message = "报告发布失败，交付结果未确认，请检查运行目录"
             state.push("error", message, error=message, force=True)
             self._persist_task(state)
             return
-        watcher.stop()
-        state.push("evaluating", STAGE_MESSAGES["evaluating"])
+        if watcher is not None:
+            watcher.stop()
+            state.push("evaluating", STAGE_MESSAGES["evaluating"])
         outcome = self._persist_scenario(state)
         state.complete(report, outcome)
         self._persist_task(state)
 
-    def _deploy(self, request: GenerateRequest, run_id: str) -> dict:
+    def _deploy(
+        self,
+        request: GenerateRequest,
+        run_id: str,
+        *,
+        task_id: str | None = None,
+        event_sink: EventSink | None = None,
+    ) -> dict:
         """按正交 mode × format 分派生成；与 CLI 保持同一应用服务口径。"""
         settings = get_settings()
         customer_path: Path | None = None
@@ -367,10 +459,16 @@ class TaskRegistry:
             root=settings.project_root,
             runs_dir=self.runs_dir,
             fallback_to_laydown=request.fallback_to_laydown,
+            task_id=task_id,
         )
+        sink: EventSink = event_sink if event_sink is not None else NullEventSink()
         if self._generation_service is not None:
+            if _supports_event_sink(self._generation_service.generate):
+                return self._generation_service.generate(
+                    app_request, event_sink=sink
+                ).to_report_dict()
             return self._generation_service.generate(app_request).to_report_dict()
-        return generate(app_request).to_report_dict()
+        return generate(app_request, event_sink=sink).to_report_dict()
 
     # -- 入库 ------------------------------------------------------------- #
     def _persist_scenario(self, state: TaskState) -> SaveOutcome:

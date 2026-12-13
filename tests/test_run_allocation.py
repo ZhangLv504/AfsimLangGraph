@@ -102,10 +102,13 @@ def test_existing_report_survives_new_submission(queued_registry):
 
 
 def test_custom_root_shared_by_writer_watcher_and_import(tmp_path, monkeypatch):
-    """A4 空白输入让真实部署入口落盘失败报告，无需模型或外部进程。"""
+    """A4 空白输入让真实部署入口落盘失败报告，同时验证默认事件源与观察器回退模式。"""
+    import afsim_lg.application.generation as gen_mod
+
     default = tmp_path / "default"
     settings = replace(build.get_settings(), runs_dir=default)
     monkeypatch.setattr(build, "get_settings", lambda: settings)
+    monkeypatch.setattr(gen_mod, "get_settings", lambda: settings)
     watched = []
     start = task_runner._RunWatcher.start
 
@@ -122,14 +125,37 @@ def test_custom_root_shared_by_writer_watcher_and_import(tmp_path, monkeypatch):
         assert task_runner.wait_for(state, timeout=10)
         app.state.registry.shutdown(wait=True)
         target = root / receipt["run_id"]
-        assert watched == [target]
+        assert watched == []
         assert not default.exists()
         assert (target / "manifest.json").is_file()
         assert state.db_saved and state.scenario_id
+        assert [e["stage"] for e in state.events] == ["queued", "parsing", "done"]
+        assert all(e["run_id"] == target.name for e in state.events)
         detail = client.get(f"/api/scenarios/{state.scenario_id}").json()
         assert Path(detail["run_dir"]) == target
         assert detail["manifest"]["error_code"] == "EMPTY_INPUT"
         assert detail["manifest"]["run_id"] == target.name
+
+    legacy_root = tmp_path / "web-legacy"
+    app_legacy = create_app(
+        db_url=f"sqlite:///{(tmp_path / 'web-legacy.db').as_posix()}",
+        runs_dir=legacy_root,
+    )
+    app_legacy.state.registry._progress_source = "watcher"
+    with TestClient(app_legacy) as client:
+        receipt = client.post("/api/scenarios/generate", json={"requirement": " "}).json()
+        state = app_legacy.state.registry.get(receipt["task_id"])
+        assert task_runner.wait_for(state, timeout=10)
+        app_legacy.state.registry.shutdown(wait=True)
+        legacy_target = legacy_root / receipt["run_id"]
+        assert watched == [legacy_target]
+        assert not default.exists()
+        assert (legacy_target / "manifest.json").is_file()
+        assert state.db_saved and state.scenario_id
+        detail = client.get(f"/api/scenarios/{state.scenario_id}").json()
+        assert Path(detail["run_dir"]) == legacy_target
+        assert detail["manifest"]["error_code"] == "EMPTY_INPUT"
+        assert detail["manifest"]["run_id"] == legacy_target.name
 
 
 @pytest.mark.parametrize("reason", ["permission", "exhausted", "executor", "nonempty"])
