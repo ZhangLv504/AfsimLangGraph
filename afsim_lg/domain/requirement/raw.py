@@ -391,6 +391,15 @@ TIME_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(秒|分钟|分|小时|时)")
 
 TIME_VALUE = r"(\d+(?:\.\d+)?)\s*(秒|分钟|分|小时|时)"
 
+# 组合时间表达式：同一时刻的多个单位连写须整体求和，如「1分30秒」「2分钟」「1小时2分」
+_COMPOSITE_TIME_PATTERN = (
+    r"(?:\d+(?:\.\d+)?\s*(?:小时|时)\s*)?(?:\d+(?:\.\d+)?\s*(?:分钟|分)\s*)?(?:\d+(?:\.\d+)?\s*秒)"
+    r"|(?:\d+(?:\.\d+)?\s*(?:小时|时)\s*)?(?:\d+(?:\.\d+)?\s*(?:分钟|分))"
+    r"|\d+(?:\.\d+)?\s*(?:小时|时)"
+)
+
+_COMPOSITE_TIME_RE = re.compile(_COMPOSITE_TIME_PATTERN)
+
 WAVE_RE = re.compile(
     r"(\d+|[两二三四五六七八九十])\s*个?\s*(?:波次|批次)"
     r"|分\s*(?:为)?\s*(\d+|[两二三四五六七八九十])\s*批"
@@ -423,12 +432,39 @@ def _to_seconds(value: float, unit: str) -> float:
     return value * TIME_UNITS[unit]
 
 
+def _composite_seconds(text: str) -> float | None:
+    """把组合时间表达式（如「1分30秒」）整体换算成秒；没有任何时间分量时返回 None。"""
+    total = 0.0
+    found = False
+    for value, unit in TIME_TOKEN_RE.findall(text):
+        total += _to_seconds(float(value), unit)
+        found = True
+    return total if found else None
+
+
+def _time_expressions(segment: str) -> list[tuple[float, int, int]]:
+    """列出文本片段中的组合时间表达式：[(秒数, 起始下标, 结束下标)]，按出现顺序。"""
+    expressions: list[tuple[float, int, int]] = []
+    for match in _COMPOSITE_TIME_RE.finditer(segment):
+        seconds = _composite_seconds(match.group(0))
+        if seconds is not None:
+            expressions.append((seconds, match.start(), match.end()))
+    return expressions
+
+
+DURATION_COMPOSITE_RE = re.compile(
+    r"(?:仿真|运行|想定|持续)\s*(?:时长|时间)?\s*(?:为|是)?\s*("
+    + _COMPOSITE_TIME_PATTERN
+    + r")"
+)
+
+
 def _duration_target(requirement: str) -> float | None:
-    """需求写明仿真时长时返回秒数；没写返回 None。"""
-    match = DURATION_RE.search(requirement)
+    """需求写明仿真时长时返回秒数；没写返回 None。组合时间（如「1分30秒」）整体求和。"""
+    match = DURATION_COMPOSITE_RE.search(requirement)
     if not match:
         return None
-    return _to_seconds(float(match.group(1)), match.group(2))
+    return _composite_seconds(match.group(1))
 
 
 class WavePlan(NamedTuple):
@@ -528,16 +564,26 @@ SPEED_EVENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SPEED_EVENT_COMPOSITE_RE = re.compile(
+    r"(?:第|在)?\s*(" + _COMPOSITE_TIME_PATTERN + r")\s*(?:时|后|时刻)?\s*"
+    r"(?:加速|减速|提速|降速|加速到|减速到|"
+    r"速度(?:变|改|调整)?(?:为|到))\s*(?:到|至|为)?\s*"
+    r"(\d+(?:\.\d+)?)\s*(马赫|Mach|公里/小时|公里每小时|千米/小时|km/h|节|kts?)",
+    re.IGNORECASE,
+)
+
 MACH_TO_KTS = 573.0
 
 
 def _speed_events(requirement: str) -> list[tuple[float, float, str, int]]:
-    """抽出需求里的中途变速事件。"""
+    """抽出需求里的中途变速事件。时刻为组合时间时（如「第 1 分 30 秒加速」）整体求和。"""
     events: list[tuple[float, float, str, int]] = []
-    for match in SPEED_EVENT_RE.finditer(requirement):
-        seconds = _to_seconds(float(match.group(1)), match.group(2))
-        value = float(match.group(3))
-        unit = match.group(4).lower()
+    for match in _SPEED_EVENT_COMPOSITE_RE.finditer(requirement):
+        seconds = _composite_seconds(match.group(1))
+        if seconds is None:
+            continue
+        value = float(match.group(2))
+        unit = match.group(3).lower()
         if unit.startswith(("马赫", "mach")):
             knots = value * MACH_TO_KTS
         elif unit.startswith(("节", "kt")):

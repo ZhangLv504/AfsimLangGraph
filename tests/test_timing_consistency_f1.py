@@ -15,7 +15,10 @@ from afsim_lg.acceptance.requirement_checks import (
     _timed_overflows,
 )
 from afsim_lg.config import get_settings
+from afsim_lg.contract import guess_duration
 from afsim_lg.domain.requirement import extract_requirement_spec
+from afsim_lg.domain.rules.timing import _duration_target as _legacy_duration_target
+from afsim_lg.domain.rules.timing import _speed_events as _legacy_speed_events
 from afsim_lg.domain.requirement.model import (
     RequirementSpec,
     SourceRef,
@@ -89,6 +92,95 @@ def test_sequence_action_time_supports_minutes_and_multiple_actions():
 def test_sequence_without_time_keeps_value_shape():
     spec = _spec("红方 1 架战斗机巡逻，发现目标后开火，仿真 120 秒")
     assert _sequence_value(spec) == {"actions": ["radar", "fire"]}
+
+
+# --- 第二轮复核：重复动作 / 语序 / 持续时间 / 组合时间 ---
+
+
+def test_repeated_action_later_occurrence_time_is_captured():
+    spec = _spec("红方 1 架战斗机巡逻，仿真 120 秒，第 60 秒开火，第 300 秒再次开火")
+    times = [(item["action"], item["time_sec"]) for item in _sequence_value(spec)["action_times"]]
+    assert times == [("fire", 60.0), ("fire", 300.0)]
+    overflows = _timed_overflows(spec, _laydown(duration_sec=120.0))
+    assert [item["time_sec"] for item in overflows] == [300.0]
+
+
+def test_repeated_action_within_duration_stays_normal():
+    spec = _spec("红方 1 架战斗机巡逻，仿真 120 秒，第 60 秒开火，第 90 秒再次开火")
+    assert _timed_overflows(spec, _laydown(duration_sec=120.0)) == []
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "红方 1 架战斗机巡逻，仿真 60 秒，开火时刻为第 300 秒",
+        "红方 1 架战斗机巡逻，仿真 60 秒，开火发生在第 300 秒",
+        "红方 1 架战斗机巡逻，仿真 60 秒，开火在第 300 秒",
+    ],
+    ids=["time-is", "occurs-at", "at-postposed"],
+)
+def test_postposed_action_time_matches_preposed(requirement):
+    spec = _spec(requirement)
+    assert _sequence_value(spec)["action_times"][0]["time_sec"] == 300.0
+    overflows = _timed_overflows(spec, _laydown())
+    assert [item["time_sec"] for item in overflows] == [300.0]
+
+
+def test_postposed_action_time_within_duration_stays_normal():
+    spec = _spec("红方 1 架战斗机巡逻，仿真 600 秒，开火时刻为第 300 秒")
+    assert _timed_overflows(spec, _laydown(duration_sec=600.0)) == []
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "红方 1 架战斗机持续搜索空域 300 秒并开火，仿真 60 秒",
+        "红方 1 架战斗机巡逻，仿真 300 秒内开火，仿真时长 600 秒",
+        "红方 1 架战斗机巡逻 300 秒开火，仿真 600 秒",
+        "红方 1 架战斗机巡逻，持续时间 300 秒后开火，仿真 600 秒",
+    ],
+    ids=["continuous-activity-duration", "within-simulation-range", "patrol-duration-bare", "duration-cue"],
+)
+def test_duration_expression_is_not_action_moment(requirement):
+    spec = _spec(requirement)
+    value = _sequence_value(spec)
+    assert "action_times" not in value
+
+
+def test_elapsed_marker_still_captures_action_moment():
+    spec = _spec("红方 1 架战斗机巡逻 300 秒后发现目标并开火，仿真 60 秒")
+    times = {item["action"]: item["time_sec"] for item in _sequence_value(spec)["action_times"]}
+    assert times == {"radar": 300.0, "fire": 300.0}
+
+
+def test_composite_time_action_and_duration():
+    spec = _spec("红方 1 架战斗机巡逻，仿真 60 秒，第 1 分 30 秒开火")
+    assert _sequence_value(spec)["action_times"][0]["time_sec"] == 90.0
+    assert [item["time_sec"] for item in _timed_overflows(spec, _laydown())] == [90.0]
+
+    boundary = _spec("红方 1 架战斗机巡逻，仿真 1 分 30 秒，第 90 秒开火")
+    duration = next(f.value["duration_sec"] for f in boundary.timing if f.kind == "duration")
+    assert duration == 90.0
+    assert _timed_overflows(boundary, _laydown(duration_sec=90.0)) == []
+
+
+def test_composite_time_speed_event_and_turn_delay():
+    speed_spec = _spec("红方 1 架战斗机第 1 分 30 秒加速到 900 公里/小时，仿真 60 秒")
+    speed_fact = next(f for f in speed_spec.motion if f.kind == "speed_event")
+    assert speed_fact.value["time_sec"] == 90.0
+    assert [item["time_sec"] for item in _timed_overflows(speed_spec, _laydown())] == [90.0]
+
+    turn_spec = _spec("红方 1 架战斗机巡逻，1 分 30 秒后转向正北，仿真 60 秒")
+    turn_fact = next(f for f in turn_spec.motion if f.kind == "turn")
+    assert turn_fact.value["delay_sec"] == 90.0
+
+
+def test_composite_time_consistent_across_legacy_paths():
+    assert guess_duration("仿真 1 分 30 秒") == 90.0
+    assert guess_duration("仿真 60 秒后结束") == 60.0
+    assert _legacy_duration_target("仿真 1 分 30 秒") == 90.0
+    events = _legacy_speed_events("红方战斗机第 1 分 30 秒加速到 900 公里/小时")
+    assert events and events[0][0] == 90.0
 
 
 # --- 通用溢出判定：需求事实来源 ---

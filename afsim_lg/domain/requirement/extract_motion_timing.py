@@ -7,6 +7,7 @@ from afsim_lg.domain.requirement.model import MotionFact, TimingFact
 from afsim_lg.domain.requirement.raw import (
     COMPASS,
     DETOUR_WORDS,
+    DURATION_COMPOSITE_RE,
     DURATION_RE,
     EXPLICIT_HEADING_RE,
     HEADING_DEGREE_RE,
@@ -26,7 +27,7 @@ from afsim_lg.domain.requirement.raw import (
     _duration_target,
     _per_wave,
     _speed_events,
-    _to_seconds,
+    _time_expressions,
     _wave_absolute_times,
     _wave_interval_list,
     _wave_plan,
@@ -36,35 +37,115 @@ from afsim_lg.domain.requirement.vocab import (
     DETOUR_CLEARANCE_RE,
     ROUTE_HEADING_RE,
     TIMED_TURN_SECONDS_RE,
-    TURN_DELAY_RE,
 )
 
 
 def _turn_delay(raw: str, position: int) -> tuple[float, int] | None:
-    """按现行转向规则取动作前 14 字内的秒数延迟。"""
+    """按现行转向规则取动作前 14 字内的延迟；组合时间（如「1分30秒后」）整体求和。"""
     window_start = max(0, position - 14)
-    match = TURN_DELAY_RE.search(raw[window_start:position])
-    if match is None:
+    expressions = _time_expressions(raw[window_start:position])
+    if not expressions:
         return None
-    return float(match.group(1)), window_start + match.start()
+    seconds, start, _end = expressions[-1]
+    return seconds, window_start + start
 
 
-_ACTION_TIME_RE = re.compile(
-    r"(?:第\s*)?(\d+(?:\.\d+)?)\s*(秒|分钟|分|小时|时)(?:\s*(?:后|时|时刻))?"
+_CLAUSE_SEPS = ("，", "。", "；", ";", ",", "\n")
+
+# 时刻须由定位语法引出（第N秒/在N秒/N秒后）；直接受持续时间支配的裸时长不是动作时刻。
+_DURATION_CUE_SUFFIXES = (
+    "仿真时长", "仿真时间", "运行时长", "运行时间", "持续时长", "持续时间",
+    "想定时长", "想定时间", "总时长", "仿真", "运行", "想定",
+    "共计", "总计", "一共", "长达", "持续",
 )
+_GAP_CONNECTIVES = ("然后", "随后", "接着", "紧接着", "开始", "实施", "进行", "触发", "后", "时", "时刻", "并", "且", "再次", "又", "再", "目标")
+_BARE_PREFIX_WORDS = ("然后", "随后", "接着", "紧接着", "先", "红方", "蓝方", "绿方", "白方", "我方", "敌方")
+_POST_TIME_MARKERS = ("发生在", "发生于", "开始于", "时刻", "时间", "定在", "在第", "于第", "第", "的", "在", "于", "为", "是", "时")
 
 
-def _preceding_action_time(raw: str, position: int) -> tuple[float, int] | None:
-    """取同一子句内动作词之前最近的绝对时刻（如「第 300 秒开火」的 300 秒）。"""
-    clause_start = max(
-        (raw.rfind(sep, 0, position) for sep in ("，", "。", "；", ";", ",", "\n")),
-        default=-1,
-    ) + 1
-    matches = list(_ACTION_TIME_RE.finditer(raw[clause_start:position]))
-    if not matches:
+def _clause_bounds(raw: str, position: int) -> tuple[int, int]:
+    start = max((raw.rfind(sep, 0, position) for sep in _CLAUSE_SEPS), default=-1) + 1
+    ends = [idx for sep in _CLAUSE_SEPS if (idx := raw.find(sep, position)) >= 0]
+    return start, min(ends) if ends else len(raw)
+
+
+def _remove_words(text: str, words) -> str:
+    for word in sorted(set(words), key=len, reverse=True):
+        text = text.replace(word, "")
+    return text.strip(" \t")
+
+
+def _action_time_before(raw: str, position: int, action_words) -> tuple[float, int] | None:
+    """动作词之前的绝对时刻（「第 300 秒开火」「300 秒后开火」）；持续时间表达式不算时刻。"""
+    clause_start, _clause_end = _clause_bounds(raw, position)
+    segment = raw[clause_start:position]
+    expressions = _time_expressions(segment)
+    if not expressions:
         return None
-    match = matches[-1]
-    return _to_seconds(float(match.group(1)), match.group(2)), clause_start + match.start()
+    seconds, tstart, tend = expressions[-1]
+    gap = segment[tend:]
+    if gap.lstrip(" \t").startswith("内"):
+        return None
+    if _remove_words(gap, [*action_words, *_GAP_CONNECTIVES]):
+        return None
+    prefix = segment[:tstart].rstrip(" \t")
+    has_di = prefix.endswith("第")
+    if not has_di and prefix.endswith(_DURATION_CUE_SUFFIXES):
+        return None
+    suffix_marker = gap.lstrip(" \t").startswith(("后", "时", "时刻"))
+    if has_di or prefix.endswith(("在", "于")) or suffix_marker:
+        quote_start = clause_start + tstart
+        while quote_start > clause_start and raw[quote_start - 1] in "在于第 \t":
+            quote_start -= 1
+        while quote_start < clause_start + tstart and raw[quote_start] in " \t":
+            quote_start += 1
+        return seconds, quote_start
+    bare = prefix
+    changed = True
+    while changed:
+        changed = False
+        for word in _BARE_PREFIX_WORDS:
+            if bare.endswith(word):
+                bare = bare[: -len(word)].rstrip(" \t")
+                changed = True
+    if not bare:
+        return seconds, clause_start + tstart
+    return None
+
+
+def _action_time_after(raw: str, end: int) -> tuple[float, int] | None:
+    """动作词之后同子句的时刻表述（「开火时刻为第 300 秒」「开火发生在第 300 秒」）。"""
+    _clause_start, clause_end = _clause_bounds(raw, end)
+    segment = raw[end:clause_end]
+    for seconds, tstart, tend in _time_expressions(segment):
+        gap = segment[:tstart]
+        suffix = segment[tend:].lstrip(" \t")
+        if "时长" in gap or suffix.startswith("内"):
+            continue
+        if _remove_words(gap, _POST_TIME_MARKERS):
+            continue
+        if gap.strip(" \t") or suffix.startswith(("后", "时", "时刻")):
+            quote_end = end + tend
+            tail = segment[tend:]
+            if tail.startswith("时刻"):
+                quote_end += 2
+            elif tail[:1] in ("后", "时"):
+                quote_end += 1
+            return seconds, quote_end
+    return None
+
+
+def _occurrence_time(raw: str, start: int, end: int, action_words) -> tuple[float, int, int] | None:
+    """单个动作出现位置的时刻（优先前置表述，其次后置表述）：(秒数, 引句起, 引句止)。"""
+    before = _action_time_before(raw, start, action_words)
+    if before is not None:
+        seconds, quote_start = before
+        return seconds, quote_start, end
+    after = _action_time_after(raw, end)
+    if after is not None:
+        seconds, quote_end = after
+        return seconds, start, quote_end
+    return None
 
 
 def extract_motion(raw: str) -> list[MotionFact]:
@@ -233,7 +314,7 @@ def extract_timing(raw: str) -> list[TimingFact]:
     facts: list[TimingFact] = []
     duration = _duration_target(raw)
     if duration is not None:
-        match = DURATION_RE.search(raw)
+        match = DURATION_COMPOSITE_RE.search(raw) or DURATION_RE.search(raw)
         facts.append(
             TimingFact(
                 kind="duration",
@@ -281,45 +362,49 @@ def extract_timing(raw: str) -> list[TimingFact]:
         r"(?:不|无|未|禁|免|关闭|禁用)(?:携带|挂载|配备|装备|开启|使用|实施|进行|发射)?\s*$"
     )
 
-    def _first_positive_action_pos(text: str, word: str) -> int:
+    def _positive_action_positions(text: str, word: str) -> list[int]:
+        positions: list[int] = []
         start_idx = 0
         while True:
             pos = text.find(word, start_idx)
             if pos < 0:
-                return -1
-            clause_start = max(
-                (text.rfind(sep, 0, pos) for sep in ("，", "。", "；", ";", "\n")),
-                default=-1,
-            ) + 1
+                return positions
+            clause_start, _clause_end = _clause_bounds(text, pos)
             prefix = text[max(clause_start, pos - 6) : pos]
             if not negated_prefix_re.search(prefix):
-                return pos
+                positions.append(pos)
             start_idx = pos + len(word)
 
+    all_action_words = [word for _key, words in actions for word in words]
     hits: list[tuple[int, str]] = []
     timed_actions: list[tuple[int, dict]] = []
     pos_spans: list[tuple[int, int]] = []
     for key, words in actions:
-        matched = [
-            (pos, pos + len(word))
-            for word in words
-            if (pos := _first_positive_action_pos(raw, word)) >= 0
-        ]
-        if matched:
-            first_pos, first_end = min(matched)
+        first_spans: list[tuple[int, int]] = []
+        occurrence_spans: list[tuple[int, int]] = []
+        for word in words:
+            positions = _positive_action_positions(raw, word)
+            if positions:
+                first_spans.append((positions[0], positions[0] + len(word)))
+                occurrence_spans.extend((pos, pos + len(word)) for pos in positions)
+        if occurrence_spans:
+            first_pos, _first_end = min(first_spans)
             hits.append((first_pos, key))
-            pos_spans.extend(matched)
-            preceding = _preceding_action_time(raw, first_pos)
-            if preceding is not None:
-                seconds, time_start = preceding
+            pos_spans.extend(first_spans)
+            # 同类动作的每一次出现都须单独核对时刻，后续出现不得被首出现吞掉
+            for occ_start, occ_end in sorted(set(occurrence_spans)):
+                found = _occurrence_time(raw, occ_start, occ_end, all_action_words)
+                if found is None:
+                    continue
+                seconds, quote_start, quote_end = found
                 timed_actions.append(
                     (
-                        first_pos,
+                        occ_start,
                         {
                             "action": key,
-                            "word": raw[first_pos:first_end],
+                            "word": raw[occ_start:occ_end],
                             "time_sec": seconds,
-                            "quote": raw[time_start:first_end],
+                            "quote": raw[quote_start:quote_end],
                         },
                     )
                 )

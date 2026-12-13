@@ -212,9 +212,14 @@ def manifest_schema_version(manifest: Mapping[str, object]) -> int:
 DURATION_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(秒|sec|secs|s|分钟|min|mins|分钟|小时|hour|hours|hr|h)(?![a-z])", re.I)
 DURATION_FACTOR = {
     "秒": 1, "s": 1, "sec": 1, "secs": 1,
-    "分钟": 60, "min": 60, "mins": 60,
-    "小时": 3600, "hour": 3600, "hours": 3600, "hr": 3600, "h": 3600,
+    "分钟": 60, "min": 60, "mins": 60, "分": 60,
+    "小时": 3600, "hour": 3600, "hours": 3600, "hr": 3600, "h": 3600, "时": 3600,
 }
+# 含单字「分/时」在内的完整时间分量表，供组合时间（如「1分30秒」）连续求和
+_TIME_TOKEN_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(小时|时|分钟|分|秒|secs|sec|min|mins|hours|hour|hr|s|h)(?![a-z])",
+    re.I,
+)
 
 
 def guess_duration(requirement: str) -> float | None:
@@ -226,11 +231,22 @@ def guess_duration(requirement: str) -> float | None:
     Returns:
         换算成秒的时长；没有可识别的时长时返回 None。
     """
-    match = DURATION_RE.search(requirement)
+    match = _TIME_TOKEN_RE.search(requirement)
     if not match:
         return None
-    # 只取第一处时长：想定通常只写一个总时长，多处时以先出现的为准
-    return float(match.group(1)) * DURATION_FACTOR[match.group(2).lower()]
+    total = float(match.group(1)) * DURATION_FACTOR[match.group(2).lower()]
+    # 组合时间（如「1分30秒」）相邻分量须整体求和，只取第一组连续时间分量
+    cursor = match.end()
+    while True:
+        probe = cursor
+        while probe < len(requirement) and requirement[probe] in " \t":
+            probe += 1
+        nxt = _TIME_TOKEN_RE.match(requirement, probe)
+        if nxt is None:
+            break
+        total += float(nxt.group(1)) * DURATION_FACTOR[nxt.group(2).lower()]
+        cursor = nxt.end()
+    return total
 
 
 def fallback_contract(requirement: str, error: str) -> ScenarioContract:
