@@ -346,6 +346,140 @@ def _pad_gaps(intervals: list[float], waves: int) -> list[float]:
     return gaps + [gaps[-1]] * (waves - 1 - len(gaps))
 
 
+_TIMED_ACTION_LABELS = {"radar": "探测", "jam": "干扰", "fire": "开火", "kill": "摧毁"}
+
+
+def _timed_overflows(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
+    """绝对时刻超出仿真时长的条目（通用一致性核对，不依赖具体文本数值）。
+
+    来源包括需求事实（转向延迟、变速时刻、波次入场、带时刻的序列动作）
+    与部署结构（任务窗口、行为定时触发、多波次入场、变轨时刻）。
+    同一时刻同一时长的多条来源合并披露为一条。
+    """
+    entries: list[dict] = []
+
+    def _add(label: str, time_sec, duration_sec, source: str, quote: str = "") -> None:
+        try:
+            moment = float(time_sec)
+            duration = float(duration_sec)
+        except (TypeError, ValueError):
+            return
+        if duration <= 0 or moment <= duration + 1e-9:
+            return
+        entries.append(
+            {
+                "label": label,
+                "time_sec": moment,
+                "duration_sec": duration,
+                "source": source,
+                "quote": quote,
+            }
+        )
+
+    spec_duration = next(
+        (
+            fact.value.get("duration_sec")
+            for fact in spec.timing
+            if fact.kind == "duration"
+        ),
+        None,
+    )
+    spec_ref = spec_duration if spec_duration is not None else laydown.duration_sec
+    for fact in spec.motion:
+        if fact.kind == "turn":
+            _add("转向", fact.value.get("delay_sec"), spec_ref, "requirement_spec", fact.ref.quote)
+        elif fact.kind == "speed_event":
+            _add("变速", fact.value.get("time_sec"), spec_ref, "requirement_spec", fact.ref.quote)
+    for fact in spec.timing:
+        if fact.kind == "wave":
+            try:
+                count = int(fact.value.get("count") or 0)
+                start = float(fact.value.get("start_sec") or 0.0)
+                if count > 1:
+                    intervals = [
+                        float(item) for item in fact.value.get("intervals_sec") or []
+                    ]
+                    gaps = _pad_gaps(intervals, count)
+                    if not gaps and fact.value.get("interval_sec") is not None:
+                        gaps = [float(fact.value["interval_sec"])] * (count - 1)
+                    last = start + sum(gaps)
+                else:
+                    last = start
+            except (TypeError, ValueError):
+                continue
+            if last > 0:
+                _add(f"第{count}批入场", last, spec_ref, "requirement_spec", fact.ref.quote)
+        elif fact.kind == "sequence":
+            for item in fact.value.get("action_times") or []:
+                if not isinstance(item, dict):
+                    continue
+                label = str(item.get("word") or _TIMED_ACTION_LABELS.get(item.get("action", ""), "动作"))
+                _add(
+                    label,
+                    item.get("time_sec"),
+                    spec_ref,
+                    "requirement_spec",
+                    str(item.get("quote") or fact.ref.quote),
+                )
+
+    deployed_duration = laydown.duration_sec
+    for mission in laydown.missions:
+        _add(f"任务 {mission.name} 开始", mission.start_sec, deployed_duration, "laydown", mission.name)
+        _add(f"任务 {mission.name} 结束", mission.end_sec, deployed_duration, "laydown", mission.name)
+    for rule in laydown.behaviors:
+        _add(
+            f"行为 {rule.id} 定时触发",
+            rule.trigger.time_sec,
+            deployed_duration,
+            "laydown",
+            rule.source_quote,
+        )
+    for platform in laydown.platforms:
+        last_wave = float(platform.wave_start_sec or 0.0) + sum(wave_gaps(platform))
+        if last_wave > 0:
+            _add(f"{platform.name} 多波次入场", last_wave, deployed_duration, "laydown", platform.name)
+        _add(
+            f"{platform.name} 变轨",
+            getattr(platform, "orbit_burn_sec", None),
+            deployed_duration,
+            "laydown",
+            platform.name,
+        )
+
+    merged: dict[tuple[float, float], dict] = {}
+    for entry in entries:
+        key = (entry["time_sec"], entry["duration_sec"])
+        current = merged.get(key)
+        if current is None:
+            merged[key] = {
+                **entry,
+                "labels": [entry["label"]],
+                "quotes": [entry["quote"]] if entry["quote"] else [],
+            }
+        else:
+            if entry["label"] not in current["labels"]:
+                current["labels"].append(entry["label"])
+            if entry["quote"] and entry["quote"] not in current["quotes"]:
+                current["quotes"].append(entry["quote"])
+    overflows: list[dict] = []
+    for (moment, duration), entry in sorted(merged.items()):
+        labels = "、".join(entry["labels"])
+        detail = f"{labels}在 {moment:g} 秒，超出仿真时长 {duration:g} 秒"
+        if entry["quotes"]:
+            detail += f"（{'；'.join(entry['quotes'])}）"
+        detail += "，该时刻在本次仿真内不会发生"
+        overflows.append(
+            {
+                "labels": entry["labels"],
+                "time_sec": moment,
+                "duration_sec": duration,
+                "source": entry["source"],
+                "detail": detail,
+            }
+        )
+    return overflows
+
+
 def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
     """按 Spec 检查部署结果，不再读取需求原文。"""
     checks: list[dict] = []
@@ -571,6 +705,17 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
                 "需求时长",
                 abs(laydown.duration_sec - duration) <= 1.0,
                 f"需求 {duration:g} 秒，部署 {laydown.duration_sec:g} 秒",
+            )
+        )
+
+    timed_overflows = _timed_overflows(spec, laydown)
+    if timed_overflows:
+        checks.append(
+            _check(
+                "时间一致性",
+                True,
+                "；".join(item["detail"] for item in timed_overflows),
+                severity="warning",
             )
         )
 

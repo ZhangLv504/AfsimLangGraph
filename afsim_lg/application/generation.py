@@ -30,6 +30,7 @@ from afsim_lg.acceptance.requirement_checks import (
     _equipment_checks,
     _requirement_checks,
     _speed_event_checks,
+    _timed_overflows,
 )
 from afsim_lg.acceptance.sequence_checks import _behavior_checks, _sequence_checks
 from afsim_lg.adapters.models import get_gateway
@@ -1641,6 +1642,16 @@ class GenerationService:
                     "source": "laydown",
                 }
             )
+        timing_overflows = _timed_overflows(requirement_spec, laydown)
+        for item in timing_overflows:
+            degradations.append(
+                {
+                    "code": "TIMED_EVENT_BEYOND_DURATION",
+                    "stage": "timing_consistency",
+                    "detail": item["detail"],
+                    "source": item["source"],
+                }
+            )
 
         mission_ok = bool(attempt["mission"].get("ok"))
         passed = not parse_error and attempt["passed"]
@@ -1662,7 +1673,7 @@ class GenerationService:
                 status = "passed"
             else:
                 status = "failed"
-        elif passed and capability.approximated:
+        elif passed and (capability.approximated or timing_overflows):
             status = "approximated"
         else:
             status = "passed" if passed else "failed"

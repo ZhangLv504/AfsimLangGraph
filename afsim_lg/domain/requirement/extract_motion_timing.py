@@ -49,6 +49,24 @@ def _turn_delay(raw: str, position: int) -> tuple[float, int] | None:
     return float(match.group(1)), window_start + match.start()
 
 
+_ACTION_TIME_RE = re.compile(
+    r"(?:第\s*)?(\d+(?:\.\d+)?)\s*(秒|分钟|分|小时|时)(?:\s*(?:后|时|时刻))?"
+)
+
+
+def _preceding_action_time(raw: str, position: int) -> tuple[float, int] | None:
+    """取同一子句内动作词之前最近的绝对时刻（如「第 300 秒开火」的 300 秒）。"""
+    clause_start = max(
+        (raw.rfind(sep, 0, position) for sep in ("，", "。", "；", ";", ",", "\n")),
+        default=-1,
+    ) + 1
+    matches = list(_ACTION_TIME_RE.finditer(raw[clause_start:position]))
+    if not matches:
+        return None
+    match = matches[-1]
+    return _to_seconds(float(match.group(1)), match.group(2)), clause_start + match.start()
+
+
 def extract_motion(raw: str) -> list[MotionFact]:
     """抽取航向、速度、巡逻、绕飞、转向与中途变速。"""
     facts: list[MotionFact] = []
@@ -279,6 +297,7 @@ def extract_timing(raw: str) -> list[TimingFact]:
             start_idx = pos + len(word)
 
     hits: list[tuple[int, str]] = []
+    timed_actions: list[tuple[int, dict]] = []
     pos_spans: list[tuple[int, int]] = []
     for key, words in actions:
         matched = [
@@ -287,17 +306,35 @@ def extract_timing(raw: str) -> list[TimingFact]:
             if (pos := _first_positive_action_pos(raw, word)) >= 0
         ]
         if matched:
-            hits.append((min(p for p, _ in matched), key))
+            first_pos, first_end = min(matched)
+            hits.append((first_pos, key))
             pos_spans.extend(matched)
+            preceding = _preceding_action_time(raw, first_pos)
+            if preceding is not None:
+                seconds, time_start = preceding
+                timed_actions.append(
+                    (
+                        first_pos,
+                        {
+                            "action": key,
+                            "word": raw[first_pos:first_end],
+                            "time_sec": seconds,
+                            "quote": raw[time_start:first_end],
+                        },
+                    )
+                )
     chain: list[str] = []
     for _, key in sorted(hits):
         if not chain or chain[-1] != key:
             chain.append(key)
     if chain:
+        value: dict = {"actions": chain}
+        if timed_actions:
+            value["action_times"] = [item for _, item in sorted(timed_actions)]
         facts.append(
             TimingFact(
                 kind="sequence",
-                value={"actions": chain},
+                value=value,
                 ref=source_ref(
                     raw,
                     min(s for s, _ in pos_spans),

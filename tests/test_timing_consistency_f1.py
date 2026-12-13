@@ -1,0 +1,273 @@
+"""F1：绝对时刻超出仿真时长须降级披露，不得静默 passed。
+
+通用口径：需求事实（转向/变速/波次/带时刻的序列动作）与部署结构
+（任务窗口、行为定时触发、多波次入场、变轨）中任一绝对时刻大于
+仿真时长时，报告须同时出现「时间一致性」告警检查与
+TIMED_EVENT_BEYOND_DURATION 降级记录，最终状态不得为 passed。
+"""
+
+from dataclasses import replace
+
+import pytest
+
+from afsim_lg.acceptance.requirement_checks import (
+    _requirement_checks,
+    _timed_overflows,
+)
+from afsim_lg.config import get_settings
+from afsim_lg.domain.requirement import extract_requirement_spec
+from afsim_lg.domain.requirement.model import (
+    RequirementSpec,
+    SourceRef,
+    TimingFact,
+)
+from afsim_lg.domain.tactics import ActionSpec, BehaviorRule, Selector, TriggerSpec
+from afsim_lg.laydown import build
+from afsim_lg.laydown.schema import (
+    Laydown,
+    MissionSpec,
+    PlatformSpec,
+    Waypoint,
+)
+
+
+def _spec(requirement: str):
+    spec, error = extract_requirement_spec(requirement)
+    assert error == ""
+    return spec
+
+
+def _fighter(duration_sec: float = 60.0, **kwargs) -> PlatformSpec:
+    return PlatformSpec(
+        name="red_fighter",
+        side="red",
+        role="fighter",
+        domain="air",
+        equipment=["radar", "aam"],
+        route=[Waypoint(lat=30.0, lon=120.0, alt_m=8000, speed_kts=420)],
+        **kwargs,
+    )
+
+
+def _laydown(duration_sec: float = 60.0, **kwargs) -> Laydown:
+    return Laydown(
+        duration_sec=duration_sec,
+        platforms=[_fighter(duration_sec)],
+        **kwargs,
+    )
+
+
+def _sequence_value(spec):
+    return next(fact.value for fact in spec.timing if fact.kind == "sequence")
+
+
+# --- 抽取：带绝对时刻的序列动作 ---
+
+
+def test_sequence_captures_preceding_absolute_time():
+    spec = _spec("红方 1 架战斗机在 30 度北 120 度东空域巡逻，仿真 60 秒，第 300 秒开火")
+    value = _sequence_value(spec)
+    assert value["actions"] == ["fire"]
+    assert value["action_times"] == [
+        {"action": "fire", "word": "开火", "time_sec": 300.0, "quote": "第 300 秒开火"}
+    ]
+
+
+def test_sequence_action_time_supports_minutes_and_multiple_actions():
+    spec = _spec("红方 1 架战斗机巡逻，第 10 秒发现目标，第 20 秒开火，仿真 15 秒")
+    value = _sequence_value(spec)
+    assert value["actions"] == ["radar", "fire"]
+    assert [(item["action"], item["time_sec"]) for item in value["action_times"]] == [
+        ("radar", 10.0),
+        ("fire", 20.0),
+    ]
+
+    minute_spec = _spec("红方 1 架战斗机巡逻，仿真 60 秒，第 2 分钟开火")
+    assert _sequence_value(minute_spec)["action_times"][0]["time_sec"] == 120.0
+
+
+def test_sequence_without_time_keeps_value_shape():
+    spec = _spec("红方 1 架战斗机巡逻，发现目标后开火，仿真 120 秒")
+    assert _sequence_value(spec) == {"actions": ["radar", "fire"]}
+
+
+# --- 通用溢出判定：需求事实来源 ---
+
+
+@pytest.mark.parametrize(
+    "requirement,time_sec",
+    [
+        ("红方 1 架战斗机巡逻，120 秒后转向正北，仿真 60 秒", 120.0),
+        ("红方 1 架战斗机第 180 秒加速到 900 公里/小时，仿真 120 秒", 180.0),
+        (
+            "蓝方 6 架战斗机分 3 批进入空域，每批 2 架，各批间隔分别为 20 秒和 50 秒，仿真 60 秒",
+            70.0,
+        ),
+    ],
+    ids=["turn", "speed-event", "wave-last"],
+)
+def test_timed_overflows_cover_motion_and_wave_sources(requirement, time_sec):
+    spec = _spec(requirement)
+    laydown = _laydown(duration_sec=next(
+        fact.value["duration_sec"] for fact in spec.timing if fact.kind == "duration"
+    ))
+    overflows = _timed_overflows(spec, laydown)
+    assert [item["time_sec"] for item in overflows] == [time_sec]
+    assert overflows[0]["source"] == "requirement_spec"
+    assert f"超出仿真时长" in overflows[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "红方 1 架战斗机巡逻，仿真 60 秒，第 30 秒开火",
+        "红方 1 架战斗机巡逻，仿真 60 秒，第 60 秒开火",
+        "红方 1 架战斗机巡逻，发现目标后开火，仿真 120 秒",
+        "红方 1 架战斗机巡逻，仿真 60 秒",
+    ],
+    ids=["within-duration", "at-duration-boundary", "untimed-action", "no-timed-event"],
+)
+def test_timed_overflows_empty_for_normal_and_boundary(requirement):
+    spec = _spec(requirement)
+    laydown = _laydown(duration_sec=next(
+        (fact.value["duration_sec"] for fact in spec.timing if fact.kind == "duration"),
+        60.0,
+    ))
+    assert _timed_overflows(spec, laydown) == []
+    assert not any(
+        check["name"] == "时间一致性" for check in _requirement_checks(spec, laydown)
+    )
+
+
+def test_timed_overflows_tolerates_malformed_action_times():
+    raw = "红方战斗机巡逻"
+    spec = RequirementSpec(
+        raw=raw,
+        timing=[
+            TimingFact(
+                kind="sequence",
+                value={
+                    "actions": ["fire"],
+                    "action_times": ["bogus", {"action": "fire", "time_sec": "x"}],
+                },
+                ref=SourceRef(quote="巡逻", start=5, end=7),
+            )
+        ],
+    )
+    assert _timed_overflows(spec, _laydown()) == []
+
+
+def test_timed_overflow_check_is_warning_not_failure():
+    spec = _spec("红方 1 架战斗机在 30 度北 120 度东空域巡逻，仿真 60 秒，第 300 秒开火")
+    checks = _requirement_checks(spec, _laydown())
+    check = next(item for item in checks if item["name"] == "时间一致性")
+    assert check["ok"] is True
+    assert check["severity"] == "warning"
+    assert "300" in check["detail"] and "60" in check["detail"]
+
+
+# --- 通用溢出判定：部署结构来源 ---
+
+
+def test_timed_overflows_cover_deployed_structures():
+    laydown = Laydown(
+        duration_sec=60.0,
+        platforms=[
+            _fighter(wave_count=3, wave_start_sec=50.0, wave_interval_sec=20.0),
+            PlatformSpec(
+                name="red_sat",
+                side="red",
+                domain="space",
+                role="recon_satellite",
+                route=[Waypoint(lat=31.0, lon=121.0)],
+                orbit_burn_sec=90.0,
+            ),
+        ],
+        missions=[
+            MissionSpec(
+                name="guard",
+                executors=["red_fighter"],
+                start_sec=90.0,
+                end_sec=120.0,
+            )
+        ],
+        behaviors=[
+            BehaviorRule(
+                id="timed_fire",
+                source_quote="第 90 秒开火",
+                actor=Selector(kind="side", side="red"),
+                trigger=TriggerSpec(type="on_time", time_sec=90.0),
+                actions=[ActionSpec(op="engage_target")],
+            )
+        ],
+    )
+    spec = _spec("红方 1 架战斗机巡逻，仿真 60 秒")
+    overflows = _timed_overflows(spec, laydown)
+    by_time = {item["time_sec"]: item for item in overflows}
+    assert set(by_time) == {90.0, 120.0}
+    assert all(item["source"] == "laydown" for item in overflows)
+    # 同一时刻的多条部署来源合并披露，不重复成多条
+    assert "定时触发" in "、".join(by_time[90.0]["labels"])
+    assert "多波次入场" in "、".join(by_time[90.0]["labels"])
+
+
+# --- 生成集成：状态与报告一致性 ---
+
+
+def _deploy_with_mock(tmp_path, monkeypatch, requirement, laydown, mode):
+    settings = replace(get_settings(), runs_dir=tmp_path / "runs")
+    monkeypatch.setattr(build, "get_settings", lambda: settings)
+    monkeypatch.setattr(build, "parse_laydown", lambda req, *, spec: (laydown, ""))
+
+    def fake_attempt(current, req, run_dir, with_behavior, *args, **kwargs):
+        return {
+            "files": {"main.txt": "platform red_fighter RED_AIR\n"},
+            "behavior": {},
+            "mission": {"ok": True, "errors": []},
+            "checks": [],
+            "evidence": {},
+            "contract": build._contract_of(current),
+            "passed": True,
+        }
+
+    monkeypatch.setattr(build, "_attempt", fake_attempt)
+    return build.deploy(requirement, run_id="f1-timing", mode=mode, runs_dir=tmp_path / "runs")
+
+
+TIMED_FIRE = "红方 1 架战斗机在 30 度北 120 度东空域巡逻，仿真 60 秒，第 300 秒开火"
+
+
+def test_generation_degrades_and_discloses_timed_overflow(tmp_path, monkeypatch):
+    report = _deploy_with_mock(
+        tmp_path, monkeypatch, TIMED_FIRE, _laydown(), mode="laydown"
+    )
+    assert report["status"] == "degraded"
+    assert report["deliverable"] is True
+    degradations = [
+        item for item in report["degradations"]
+        if item["code"] == "TIMED_EVENT_BEYOND_DURATION"
+    ]
+    assert len(degradations) == 1
+    assert degradations[0]["stage"] == "timing_consistency"
+    assert "300" in degradations[0]["detail"]
+
+
+def test_generation_keeps_passed_when_timed_event_within_duration(tmp_path, monkeypatch):
+    report = _deploy_with_mock(
+        tmp_path,
+        monkeypatch,
+        "红方 1 架战斗机巡逻，仿真 60 秒，第 30 秒开火",
+        _laydown(),
+        mode="laydown",
+    )
+    assert report["status"] == "passed"
+    assert report["deliverable"] is True
+    assert not any(
+        item["code"] == "TIMED_EVENT_BEYOND_DURATION" for item in report["degradations"]
+    )
+
+
+def test_generation_legacy_mode_marks_timed_overflow_approximated(tmp_path, monkeypatch):
+    report = _deploy_with_mock(tmp_path, monkeypatch, TIMED_FIRE, _laydown(), mode=None)
+    assert report["status"] == "approximated"
+    assert report["deliverable"] is True
