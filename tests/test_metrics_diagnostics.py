@@ -2299,3 +2299,113 @@ def test_r5_p2_01_unified_sidecar_validation_across_metrics_recovery_and_backfil
             assert base["deliverable"]["rate"] == 1.0
     finally:
         dispose_all()
+
+
+def test_r6_p2_01_duplicate_run_tasks_scope_sidecar_and_attempts_to_latest_task(
+    tmp_path: Path,
+):
+    """R6 P2-01: 同一 run_id 存在新旧两条任务时，旁路与补录审计仅按最新任务归属采信，且保留重复运行冲突计数。"""
+    from datetime import timedelta
+
+    db_url = f"sqlite:///{(tmp_path / 'r6_p201.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    run_id = "run-dup-scope"
+    rdir = _write_manifest(
+        runs_dir,
+        run_id,
+        {
+            "schema_version": 2,
+            "run_id": run_id,
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    (rdir / "task_metrics.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "task_id": "t-dup-old",
+                "run_id": run_id,
+                "execution_stage": "error",
+                "exec_ms": 9000.0,
+                "queue_ms": 100.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (rdir / "save_attempts.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": run_id,
+                "attempts": [
+                    {
+                        "attempt_id": "bf-old-1",
+                        "task_id": "t-dup-old",
+                        "kind": "backfill",
+                        "ok": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    t_old = now - timedelta(minutes=5)
+    t_new = now
+    with session_scope(db_url) as session:
+        session.add(
+            ScenarioTask(
+                task_id="t-dup-old",
+                run_id=run_id,
+                stage="error",
+                progress=50,
+                message="old failed",
+                error_message="old boom",
+                worker_id=_dead_worker(),
+                state_version=1,
+                created_at=t_old,
+                updated_at=t_old,
+            )
+        )
+        session.add(
+            ScenarioTask(
+                task_id="t-dup-new",
+                run_id=run_id,
+                stage="done",
+                progress=100,
+                message="done",
+                result_status="passed",
+                deliverable=True,
+                save_status="saved",
+                worker_id=_dead_worker(),
+                state_version=1,
+                started_at=None,
+                finished_at=None,
+                created_at=t_new,
+                updated_at=t_new,
+            )
+        )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            base = client.get("/api/metrics/baseline").json()["overall"]
+            assert base["deliverable"]["deliverable_true"] == 1
+            assert base["deliverable"]["rate"] == 1.0
+            assert base["exec_ms"]["samples"] == 0
+            assert base["exec_ms"]["display"] == "无数据"
+            assert base["db_save"]["retried"] == 0
+            assert base["duplicate_conflicts"]["conflict_count"] == 1
+
+            diag = client.get(f"/api/runs/{run_id}/diagnostics").json()
+            assert diag["execution_stage"] == "done"
+            assert diag["deliverable"] is True
+            assert diag["timing"]["exec_ms"] is None
+    finally:
+        dispose_all()

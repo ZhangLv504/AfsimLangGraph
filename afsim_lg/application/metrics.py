@@ -1336,7 +1336,7 @@ def collect_baseline_metrics(
         latest = _pick_latest_record(recs) if recs else None
         run_dir = root / run_id
         artifact = inspect_run_artifact(root, run_id)
-        expected_task_ids = {r.task_id for r in recs} if recs else None
+        expected_task_ids = {latest.task_id} if latest is not None else None
         sidecar = (
             read_task_metrics(
                 run_dir,
