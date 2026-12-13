@@ -356,4 +356,186 @@ class CatalogMetaOut(BaseModel):
     tier3: list[dict[str, Any]] = Field(default_factory=list)
     icon_categories: list[str] = Field(default_factory=list)
     side_colors: dict[str, str] = Field(default_factory=dict)
+
+
+class LatencyStatsOut(BaseModel):
+    samples: int
+    missing: int
+    min_ms: float | None = None
+    p50_ms: float | None = None
+    p95_ms: float | None = None
+    p99_ms: float | None = None
+    max_ms: float | None = None
+    display: str
+
+
+class LatencySliceOut(BaseModel):
+    startup_kind: str
+    concurrency: int | None = None
+    queue_ms: LatencyStatsOut
+    exec_ms: LatencyStatsOut
+    save_ms: LatencyStatsOut
+
+
+class RatioMetricOut(BaseModel):
+    numerator: int
+    denominator: int
+    failed: int
+    missing: int
+    rate: float | None = None
+    display: str
+
+
+class DeliverableBreakdownOut(BaseModel):
+    complete_reports: int
+    deliverable_true: int
+    deliverable_false: int
+    deliverable_unknown: int
+    passed: int
+    degraded: int
+    approximated: int
+    failed: int
+    unsupported: int
+    unknown: int
+    rate: float | None = None
+    display: str
+
+
+class DbSaveMetricsOut(BaseModel):
+    attempted: int
+    saved: int
+    failed: int
+    disabled: int
+    unknown: int
+    retried: int
+    failure_rate: float | None = None
+    display: str
+
+
+class DuplicateRunConflictItemOut(BaseModel):
+    run_id: str
+    task_ids: list[str] = Field(default_factory=list)
+    count: int
+
+
+class DuplicateRunMetricsOut(BaseModel):
+    conflict_count: int
+    checked_runs: int
+    samples: list[DuplicateRunConflictItemOut] = Field(default_factory=list)
+
+
+class LegacyFixtureFailureOut(BaseModel):
+    fixture_name: str
+    reason: str
+
+
+class LegacyCompatMetricsOut(BaseModel):
+    supported_total: int
+    readable_count: int
+    failed_count: int
+    missing_count: int
+    rate: float | None = None
+    display: str
+    failures: list[LegacyFixtureFailureOut] = Field(default_factory=list)
+
+
+class BaselineGroupKeyOut(BaseModel):
+    code_commit: str
+    config_digest: str
+    model_id: str
+    dataset_version: str
+
+
+class MetricsGroupSnapshotOut(BaseModel):
+    group: BaselineGroupKeyOut
+    total_runs: int
+    finished_expected_runs: int
+    missing_timing_runs: int
+    queue_ms: LatencyStatsOut
+    exec_ms: LatencyStatsOut
+    save_ms: LatencyStatsOut
+    latency_slices: list[LatencySliceOut] = Field(default_factory=list)
+    complete_report_rate: RatioMetricOut
+    deliverable: DeliverableBreakdownOut
+    db_save: DbSaveMetricsOut
+    duplicate_conflicts: DuplicateRunMetricsOut
+
+
+class MetricsBaselineOut(BaseModel):
+    schema_version: int
+    generated_at: str
+    measurement_notice: str
+    db_available: bool
+    db_message: str
+    overall: MetricsGroupSnapshotOut
+    groups: list[MetricsGroupSnapshotOut] = Field(default_factory=list)
+    legacy_compat: LegacyCompatMetricsOut
+
+
+class ModelCallItemOut(BaseModel):
+    stage: str
+    model: str
+    ok: bool
+    elapsed_sec: float | None = None
+    error_category: str = ""
+    truncated: bool = False
+
+
+class ModelCallStageSummaryOut(BaseModel):
+    stage: str
+    calls: int
+    failed: int
+    elapsed_sec: float
+
+
+class ModelCallsDiagnosticsOut(BaseModel):
+    available: bool
+    total_calls: int = 0
+    failed_calls: int = 0
+    total_elapsed_sec: float = 0.0
+    models: list[str] = Field(default_factory=list)
+    by_stage: list[ModelCallStageSummaryOut] = Field(default_factory=list)
+    calls: list[ModelCallItemOut] = Field(default_factory=list)
+
+
+class RunTimingDiagnosticsOut(BaseModel):
+    queue_ms: float | None = None
+    exec_ms: float | None = None
+    save_ms: float | None = None
+    startup_kind: str = "unknown"
+    concurrency: int | None = None
+
+
+class RunDiagnosticsOut(BaseModel):
+    run_id: str
+    task_id: str | None = None
+    scenario_id: int | None = None
+    execution_stage: str
+    result_status: str | None = None
+    deliverable: bool | None = None
+    save_status: str | None = None
+    summary_text: str
+    manifest_state: str
+    manifest_version: int | None = None
+    error_code: str | None = None
+    fail_reason: str = ""
+    parse_error: str = ""
+    mode: str | None = None
+    format: str | None = None
+    behavior_layer: str | None = None
+    degradations: list[str] = Field(default_factory=list)
+    default_fallbacks: list[str] = Field(default_factory=list)
+    checks_total: int = 0
+    checks_passed: int = 0
+    checks_failed: int = 0
+    checks_warnings: int = 0
+    issues: list[dict[str, Any]] = Field(default_factory=list)
+    model_calls: ModelCallsDiagnosticsOut
+    timing: RunTimingDiagnosticsOut
+    has_temp_files: bool = False
+    temp_files: list[str] = Field(default_factory=list)
+    recovery_classification: str | None = None
+    recovery_diagnostic: str = ""
+    available_actions: list[str] = Field(default_factory=list)
+    group: BaselineGroupKeyOut | None = None
     event_colors: dict[str, str] = Field(default_factory=dict)

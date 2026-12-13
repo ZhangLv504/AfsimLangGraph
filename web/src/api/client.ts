@@ -10,8 +10,10 @@ import type {
   GeneratePayload,
   Health,
   LinkedRun,
+  MetricsBaseline,
   Revision,
   RevisionDiff,
+  RunDiagnostics,
   RunPreview,
   RunRef,
   ScenarioDetail,
@@ -159,6 +161,12 @@ export const api = {
       body: JSON.stringify(body),
     }),
   task: (taskId: string) => request<TaskSnapshot>(`/api/tasks/${taskId}`),
+  metricsBaseline: (query: Query = {}) =>
+    request<MetricsBaseline>('/api/metrics/baseline', { query }),
+  runDiagnostics: (runId: string) =>
+    request<RunDiagnostics>(`/api/runs/${encodeURIComponent(runId)}/diagnostics`),
+  scenarioDiagnostics: (id: number) =>
+    request<RunDiagnostics>(`/api/scenarios/${id}/diagnostics`),
 }
 
 export interface TaskStreamHandlers {

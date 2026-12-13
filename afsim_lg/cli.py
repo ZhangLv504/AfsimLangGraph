@@ -159,6 +159,26 @@ def main(argv: list[str] | None = None) -> int:
         "--out", help="导出文件路径，相对路径按项目根解析；不得位于源运行目录内"
     )
 
+    metrics_parser = sub.add_parser(
+        "metrics-baseline", help="只读汇总本地运行目录与任务表的 M4.3 指标基线"
+    )
+    metrics_parser.add_argument("--runs-dir", help="运行根目录，默认取配置 runs_dir")
+    metrics_parser.add_argument("--legacy-dir", help="历史夹具根目录，可选")
+    metrics_parser.add_argument(
+        "--no-builtin-legacy",
+        action="store_true",
+        help="不运行内置历史夹具探测（未传 --legacy-dir 时输出无数据）",
+    )
+    metrics_parser.add_argument("--limit", type=int, default=200)
+    metrics_parser.add_argument(
+        "--out", help="导出 JSON 路径，不得位于运行根目录内"
+    )
+
+    diag_parser = sub.add_parser(
+        "diagnose", help="只读查看单次运行的用户可见诊断（含模型留痕与耗时）"
+    )
+    diag_parser.add_argument("run_dir", help="运行目录，相对路径按项目根解析")
+
     index = sub.add_parser("index", help="切块两套技能语料并写入选定检索后端")
     index.add_argument("--rebuild", action="store_true")
     index.add_argument("--backend", choices=["fts", "chroma"])
@@ -321,6 +341,65 @@ def main(argv: list[str] | None = None) -> int:
             print(f"配置错误：{exc}", file=sys.stderr)
             return 2
         print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "metrics-baseline":
+        from afsim_lg.application.metrics import collect_baseline_metrics
+        from afsim_lg.db.engine import configured_url
+        from afsim_lg.db.recovery import SqlTaskRecoveryStore
+
+        settings = get_settings()
+        project_root = settings.project_root
+        runs_dir = (
+            Path(args.runs_dir) if args.runs_dir else settings.runs_dir
+        )
+        if not runs_dir.is_absolute():
+            runs_dir = project_root / runs_dir
+        resolved_runs = runs_dir.resolve()
+        legacy_dir = Path(args.legacy_dir) if args.legacy_dir else None
+        if legacy_dir is not None and not legacy_dir.is_absolute():
+            legacy_dir = project_root / legacy_dir
+        out = Path(args.out) if args.out else None
+        if out is not None:
+            if not out.is_absolute():
+                out = project_root / out
+            resolved_out = out.resolve()
+            if resolved_out == resolved_runs or resolved_runs in resolved_out.parents:
+                print("配置错误：--out 不得位于运行根目录之内", file=sys.stderr)
+                return 2
+        url = configured_url(settings.db_url)
+        store = SqlTaskRecoveryStore(url) if url else None
+        report = collect_baseline_metrics(
+            resolved_runs,
+            store=store,
+            limit=args.limit,
+            legacy_fixtures_dir=legacy_dir,
+            include_builtin_legacy_probe=not args.no_builtin_legacy,
+        )
+        payload = asdict(report)
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text, encoding="utf-8")
+        print(text)
+        return 0
+    if args.command == "diagnose":
+        from afsim_lg.application.metrics import diagnose_run
+        from afsim_lg.ports.recovery import RecoveryNotFound, RecoveryValidationError
+
+        project_root = get_settings().project_root
+        run_dir = Path(args.run_dir)
+        if not run_dir.is_absolute():
+            run_dir = project_root / run_dir
+        resolved_dir = run_dir.resolve()
+        try:
+            diag = diagnose_run(resolved_dir.parent, resolved_dir.name)
+        except RecoveryValidationError as exc:
+            print(f"参数错误：{exc}", file=sys.stderr)
+            return 2
+        except RecoveryNotFound as exc:
+            print(f"诊断失败：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(asdict(diag), ensure_ascii=False, indent=2))
         return 0
     if args.command == "index":
         from afsim_lg.rag.provider import build_index

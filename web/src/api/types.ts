@@ -285,3 +285,185 @@ export interface GeneratePayload {
   fallback_to_laydown?: boolean
   customer_override?: string | null
 }
+
+export interface BaselineGroupKey {
+  code_commit: string
+  config_digest: string
+  model_id: string
+  dataset_version: string
+}
+
+export interface LatencyStats {
+  samples: number
+  missing: number
+  min_ms: number | null
+  p50_ms: number | null
+  p95_ms: number | null
+  p99_ms: number | null
+  max_ms: number | null
+  display: string
+}
+
+export interface LatencySlice {
+  startup_kind: string
+  concurrency: number | null
+  queue_ms: LatencyStats
+  exec_ms: LatencyStats
+  save_ms: LatencyStats
+}
+
+export interface RatioMetric {
+  numerator: number
+  denominator: number
+  failed: number
+  missing: number
+  rate: number | null
+  display: string
+}
+
+export interface DeliverableBreakdown {
+  complete_reports: number
+  deliverable_true: number
+  deliverable_false: number
+  deliverable_unknown: number
+  passed: number
+  degraded: number
+  approximated: number
+  failed: number
+  unsupported: number
+  unknown: number
+  rate: number | null
+  display: string
+}
+
+export interface DbSaveMetrics {
+  attempted: number
+  saved: number
+  failed: number
+  disabled: number
+  unknown: number
+  retried: number
+  failure_rate: number | null
+  display: string
+}
+
+export interface DuplicateRunConflictItem {
+  run_id: string
+  task_ids: string[]
+  count: number
+}
+
+export interface DuplicateRunMetrics {
+  conflict_count: number
+  checked_runs: number
+  samples: DuplicateRunConflictItem[]
+}
+
+export interface LegacyFixtureFailure {
+  fixture_name: string
+  reason: string
+}
+
+export interface LegacyCompatMetrics {
+  supported_total: number
+  readable_count: number
+  failed_count: number
+  missing_count: number
+  rate: number | null
+  display: string
+  failures: LegacyFixtureFailure[]
+}
+
+export interface MetricsGroupSnapshot {
+  group: BaselineGroupKey
+  total_runs: number
+  finished_expected_runs: number
+  missing_timing_runs: number
+  queue_ms: LatencyStats
+  exec_ms: LatencyStats
+  save_ms: LatencyStats
+  latency_slices: LatencySlice[]
+  complete_report_rate: RatioMetric
+  deliverable: DeliverableBreakdown
+  db_save: DbSaveMetrics
+  duplicate_conflicts: DuplicateRunMetrics
+}
+
+export interface MetricsBaseline {
+  schema_version: number
+  generated_at: string
+  measurement_notice: string
+  db_available: boolean
+  db_message: string
+  overall: MetricsGroupSnapshot
+  groups: MetricsGroupSnapshot[]
+  legacy_compat: LegacyCompatMetrics
+}
+
+export interface ModelCallItem {
+  stage: string
+  model: string
+  ok: boolean
+  elapsed_sec: number | null
+  error_category: string
+  truncated: boolean
+}
+
+export interface ModelCallStageSummary {
+  stage: string
+  calls: number
+  failed: number
+  elapsed_sec: number
+}
+
+export interface ModelCallsDiagnostics {
+  available: boolean
+  total_calls: number
+  failed_calls: number
+  total_elapsed_sec: number
+  models: string[]
+  by_stage: ModelCallStageSummary[]
+  calls: ModelCallItem[]
+}
+
+export interface RunTimingDiagnostics {
+  queue_ms: number | null
+  exec_ms: number | null
+  save_ms: number | null
+  startup_kind: string
+  concurrency: number | null
+}
+
+export interface RunDiagnostics {
+  run_id: string
+  task_id: string | null
+  scenario_id: number | null
+  execution_stage: string
+  result_status: string | null
+  deliverable: boolean | null
+  save_status: string | null
+  summary_text: string
+  manifest_state: string
+  manifest_version: number | null
+  error_code: string | null
+  fail_reason: string
+  parse_error: string
+  mode: string | null
+  format: string | null
+  behavior_layer: string | null
+  degradations: string[]
+  default_fallbacks: string[]
+  checks_total: number
+  checks_passed: number
+  checks_failed: number
+  checks_warnings: number
+  issues: Array<Record<string, unknown>>
+  model_calls: ModelCallsDiagnostics
+  timing: RunTimingDiagnostics
+  has_temp_files: boolean
+  temp_files: string[]
+  recovery_classification: string | null
+  recovery_diagnostic: string
+  available_actions: string[]
+  group: BaselineGroupKey | null
+}

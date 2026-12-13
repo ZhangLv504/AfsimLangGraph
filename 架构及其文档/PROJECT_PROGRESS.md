@@ -3,9 +3,9 @@
 ## 交接快照
 
 - **当前阶段**　双模式架构重塑已落地（`laydown` 纯态势必达 × `tactic` 战术行为，与 `single`/`blueprint` 输出格式正交），阶段 48 统一资产库 B0–B3 已完成；本文件建立时最新本地提交为 `9676a4cc`（#186 协同行为修复轮修复）。
-- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1、M2、M3、M4.1 及 M4.2（服务重启历史任务查询与人工补偿）已完成。文档修订与事件/恢复演进见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13.16–§13.21。
+- **正在进行**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1、M2、M3、M4.1、M4.2 及 M4.3（本地指标基线与用户可见诊断）已完成。文档修订与事件/恢复/指标演进见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13.16–§13.22。
 - **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（约 1,576 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
-- **下一步**　等待 M4.2 独立复核；确认后按实施手册 §8.3 进入 M4.3（指标和用户可见诊断）。
+- **下一步**　等待 M4.3 独立复核；确认后按实施手册 §9 与 §12 评估 M5 进入条件。
 
 ## 里程碑
 
@@ -25,6 +25,8 @@
 - [ ] 后续能力（按阶段 47 交接版顺序，由用户选定）：定向攻击接近几何、R9 多营/新想定族（EMCON/目标已毁豁免口径已由 ENG-02 完成，见最近变更）
 
 ## 最近变更
+
+- 2026-12-13　M4.3 已完成。新增纯标准库指标端口 `ports/metrics.py` 与只读基线/诊断服务 `application/metrics.py`（不依赖 `db`/`web`/`viz`，`manifest.json` 键集合零改动），实现排队/执行/入库耗时（p50/p95/p99 与冷热启动/并发切片）、完整报告率、可交付比例、入库失败率（含禁用除母与补录重试单列）、重复运行冲突数、历史兼容率及按 `(code_commit, config_digest, model_id, dataset_version)` 低基数分组，无样本显式显示「无数据」并附本机基线免责声明；`TaskRegistry` 容错落盘旁路 `task_metrics.json`；新增 Web 路由 `GET /api/metrics/baseline`、`GET /api/runs/{run_id}/diagnostics`、`GET /api/scenarios/{scenario_id}/diagnostics`，CLI 新增 `metrics-baseline` 与 `diagnose`，前端在 `ChecksPanel.vue` 内嵌脱敏运行诊断卡片并在 `TopBar.vue` 增加 `MetricsModal.vue` 基线弹窗。验证：M4.3 后端 5 passed + 9 文件后端回归 120 passed、`lint-imports` 9/9 kept、前端 16 passed（`test:tasks` 6 + `test:documents` 8 + `test:diagnostics` 2）+ `typecheck` + `build` 通过。详见实施手册 §13.22。
 
 - 2026-12-13　M4.2 已完成。扩展 `scenario_tasks` 持久字段（`run_id`、`parent_task_id`、`worker_id`、`last_heartbeat_at`、`request_json`、`result_summary_json`、`recovery_status`、`state_version` 等）及旧库幂等 `init_schema()` 增量补列；新增恢复契约 `ports/recovery.py`、诊断与人工补偿服务 `application/recovery.py`、乐观锁仓储 `db/recovery.py` 及 `/api/tasks/recovery`、`/api/tasks/{id}/recovery`、`/api/tasks/{id}/recover` 接口，覆盖完整报告缺库幂等补录、任务投影修复、中断标记与新标识重跑、存疑/存活执行者拒绝接管（409）、损坏/越界报告标记导入失败及断库显式降级。验证：恢复专项 9 passed、后端 13 文件（`-m "not engine"`）169 passed、导入约束 9/9 kept、前端 14 项测试 + 类型检查 + 生产构建通过，MySQL DDL 离线编译通过。详见实施手册 §13.21。
 

@@ -87,6 +87,7 @@ _SAFE_TEMP_NAMES: frozenset[str] = frozenset(
         "laydown_error.txt",
         "requirement_spec.error.txt",
         "model_calls.json",
+        "task_metrics.json",
     }
 )
 

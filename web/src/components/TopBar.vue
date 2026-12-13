@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import DocumentWorkspace from './DocumentWorkspace.vue'
+import MetricsModal from './MetricsModal.vue'
 import { useDocuments } from '@/stores/documents'
 import { LAYER_KEYS, LAYER_LABELS } from '@/cesium/layers'
 import { useCatalogStore } from '@/stores/catalog'
@@ -14,6 +15,7 @@ const scene = useSceneStore()
 const ui = useUiStore()
 const documents = useDocuments()
 const workspace = ref<InstanceType<typeof DocumentWorkspace>>()
+const metricsModal = ref<InstanceType<typeof MetricsModal>>()
 
 // 后端顶层 status 只含 mission/Ollama（数据库是可选能力单列在 checks 里），
 // 灯要把 database.ok 一起算进去，否则 MySQL 断开时仍显示绿色就绪
@@ -93,6 +95,10 @@ async function syncWorkspace(): Promise<void> {
         {{ scenario.syncing ? '同步中…' : '同步本地库' }}
       </button>
 
+      <button class="btn btn-ghost" @click="metricsModal?.open()">
+        指标基线
+      </button>
+
       <div class="health" :title="healthText">
         <span class="dot" :class="healthOk ? 'ok' : 'warn'"></span>
         <span class="muted">{{ healthOk ? '就绪' : '受限' }}</span>
@@ -107,6 +113,7 @@ async function syncWorkspace(): Promise<void> {
     </div>
   </header>
   <DocumentWorkspace ref="workspace" />
+  <MetricsModal ref="metricsModal" />
 </template>
 
 <style scoped>

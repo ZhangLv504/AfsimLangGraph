@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -27,6 +27,12 @@ from typing import Literal
 from afsim_lg.application.formats import run_prefix_for, supports_customer_override
 from afsim_lg.application.generation import GenerationService, generate
 from afsim_lg.application.manifest import ManifestPublishError
+from afsim_lg.application.metrics import (
+    collect_baseline_metrics,
+    current_baseline_group,
+    diagnose_run,
+    write_task_metrics,
+)
 from afsim_lg.application.recovery import (
     LivenessProbe,
     TaskRecoveryService,
@@ -45,6 +51,7 @@ from afsim_lg.ports.events import (
     NullEventSink,
     TaskEventGate,
 )
+from afsim_lg.ports.metrics import MetricsBaselineReport, RunDiagnostics, StartupKind
 from afsim_lg.ports.recovery import (
     PersistedTaskRecord,
     RecoveryDiagnosis,
@@ -177,6 +184,13 @@ class TaskState:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     parent_task_id: str | None = field(default=None, repr=False)
     customer_override: str | None = field(default=None, repr=False)
+    submitted_mono: float = field(default_factory=time.monotonic, repr=False)
+    started_mono: float | None = field(default=None, repr=False)
+    queue_ms: float | None = field(default=None, repr=False)
+    exec_ms: float | None = field(default=None, repr=False)
+    save_ms: float | None = field(default=None, repr=False)
+    startup_kind: StartupKind = field(default="unknown", repr=False)
+    concurrency: int | None = field(default=None, repr=False)
 
     def push(
         self,
@@ -506,6 +520,9 @@ class TaskRegistry:
         )
         self._tasks: dict[str, TaskState] = {}
         self._lock = threading.Lock()
+        self._executed_count = 0
+        self._active_exec_count = 0
+        self._baseline_group = current_baseline_group(max_workers=self.max_workers)
         with _ACTIVE_WORKERS_LOCK:
             _ACTIVE_WORKERS.add(self.worker_id)
 
@@ -570,6 +587,59 @@ class TaskRegistry:
             db_error_message=db_error_message,
             on_task_updated=self._apply_recovered_record,
             worker_id=self.worker_id,
+        )
+
+    def build_metrics_baseline(
+        self,
+        *,
+        limit: int = 200,
+        legacy_fixtures_dir: Path | None = None,
+        include_builtin_legacy_probe: bool = True,
+        db_error_message: str = "",
+    ) -> MetricsBaselineReport:
+        store = (
+            SqlTaskRecoveryStore(self.db_url)
+            if self.db_url and not db_error_message
+            else None
+        )
+        return collect_baseline_metrics(
+            self.runs_dir,
+            store=store,
+            limit=limit,
+            legacy_fixtures_dir=legacy_fixtures_dir,
+            include_builtin_legacy_probe=include_builtin_legacy_probe,
+            db_error_message=db_error_message,
+        )
+
+    def diagnose_run(
+        self, run_id: str, *, scenario_id: int | None = None
+    ) -> RunDiagnostics:
+        record: PersistedTaskRecord | None = None
+        recovery: RecoveryDiagnosis | None = None
+        if self.db_url:
+            try:
+                store = SqlTaskRecoveryStore(self.db_url)
+                tasks = store.list_tasks(limit=200)
+                matching = [rec for rec in tasks if rec.run_id == run_id]
+                if not matching and scenario_id is not None:
+                    matching = [
+                        rec for rec in tasks if rec.scenario_id == scenario_id
+                    ]
+                if matching:
+                    record = max(
+                        matching, key=lambda r: (r.created_at, r.state_version)
+                    )
+                    recovery = self.build_recovery_service().diagnose_task(
+                        record.task_id
+                    )
+            except Exception:  # noqa: BLE001 - 断库时仍可只读诊断本地运行目录
+                pass
+        return diagnose_run(
+            self.runs_dir,
+            run_id,
+            record=record,
+            recovery=recovery,
+            scenario_id=scenario_id,
         )
 
     def get(self, task_id: str) -> TaskState | None:
@@ -710,10 +780,44 @@ class TaskRegistry:
         return True
 
     def _execute(self, state: TaskState, request: GenerateRequest) -> None:
+        with self._lock:
+            self._executed_count += 1
+            self._active_exec_count += 1
+            state.startup_kind = "cold" if self._executed_count == 1 else "warm"
+            state.concurrency = max(self._active_exec_count, 1)
+        started_mono = time.monotonic()
+        state.started_mono = started_mono
+        state.queue_ms = max(
+            0.0, round((started_mono - state.submitted_mono) * 1000.0, 2)
+        )
         try:
             self._execute_inner(state, request)
         finally:
+            if state.exec_ms is None:
+                state.exec_ms = max(
+                    0.0, round((time.monotonic() - started_mono) * 1000.0, 2)
+                )
+            with self._lock:
+                self._active_exec_count = max(0, self._active_exec_count - 1)
             _unmark_running(self.worker_id, state.task_id)
+            run_dir = self.runs_dir / state.run_id
+            if run_dir.is_dir():
+                write_task_metrics(
+                    run_dir,
+                    {
+                        "schema_version": 1,
+                        "task_id": state.task_id,
+                        "run_id": state.run_id,
+                        "execution_stage": state.stage,
+                        "save_status": state.save_status,
+                        "queue_ms": state.queue_ms,
+                        "exec_ms": state.exec_ms,
+                        "save_ms": state.save_ms,
+                        "startup_kind": state.startup_kind,
+                        "concurrency": state.concurrency,
+                        "group": asdict(self._baseline_group),
+                    },
+                )
 
     def _execute_inner(self, state: TaskState, request: GenerateRequest) -> None:
         watcher: _RunWatcher | None = None
@@ -747,6 +851,14 @@ class TaskRegistry:
                 report = self._deploy(request, state.run_id)
             if not isinstance(report, dict) or not isinstance(report.get("status"), str):
                 raise ValueError("未返回有效的生成报告")
+            state.exec_ms = max(
+                0.0,
+                round(
+                    (time.monotonic() - (state.started_mono or time.monotonic()))
+                    * 1000.0,
+                    2,
+                ),
+            )
         except Exception as exc:  # noqa: BLE001 - 任意异常都要转成任务错误事件
             _stop_heartbeat_safely(stop_hb, hb_thread)
             _stop_watcher_safely(watcher)
@@ -762,7 +874,12 @@ class TaskRegistry:
             state.push("evaluating", STAGE_MESSAGES["evaluating"])
         summary_payload = None
         try:
+            save_t0 = time.monotonic()
             outcome = self._persist_scenario(state)
+            if outcome.status != "disabled":
+                state.save_ms = max(
+                    0.0, round((time.monotonic() - save_t0) * 1000.0, 2)
+                )
             state.complete(report, outcome)
             summary_payload = {
                 "status": report.get("status"),
