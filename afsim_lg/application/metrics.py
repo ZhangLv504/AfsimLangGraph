@@ -9,6 +9,7 @@ import math
 import os
 import subprocess
 from collections import defaultdict
+from dataclasses import replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -389,6 +390,51 @@ def _text_list(raw: Any) -> tuple[str, ...]:
     return tuple(str(item) for item in raw if item is not None and str(item).strip())
 
 
+def _merge_terminal_memory_record(
+    db_rec: PersistedTaskRecord, mem_rec: PersistedTaskRecord
+) -> PersistedTaskRecord:
+    """当 DB 任务投影滞留在活跃阶段而内存已达终态时，合并内存终态字段。"""
+    if (
+        db_rec.stage not in ACTIVE_TASK_STAGES
+        or mem_rec.stage not in TERMINAL_TASK_STAGES
+    ):
+        return db_rec
+    return replace(
+        db_rec,
+        stage=mem_rec.stage,
+        progress=mem_rec.progress,
+        message=mem_rec.message or db_rec.message,
+        error_message=(
+            mem_rec.error_message
+            if mem_rec.error_message is not None
+            else db_rec.error_message
+        ),
+        scenario_id=(
+            mem_rec.scenario_id
+            if mem_rec.scenario_id is not None
+            else db_rec.scenario_id
+        ),
+        result_status=(
+            mem_rec.result_status
+            if mem_rec.result_status is not None
+            else db_rec.result_status
+        ),
+        deliverable=(
+            mem_rec.deliverable
+            if mem_rec.deliverable is not None
+            else db_rec.deliverable
+        ),
+        save_status=(
+            mem_rec.save_status
+            if mem_rec.save_status is not None
+            else db_rec.save_status
+        ),
+        exec_finished_at=mem_rec.exec_finished_at or db_rec.exec_finished_at,
+        finished_at=mem_rec.finished_at or db_rec.finished_at,
+        updated_at=mem_rec.updated_at or db_rec.updated_at,
+    )
+
+
 def _fallback_timing_from_record(
     record: PersistedTaskRecord | None, sidecar: dict[str, Any] | None
 ) -> RunTimingDiagnostics:
@@ -694,7 +740,15 @@ def diagnose_run(
             )
 
     if record is not None:
-        execution_stage = record.stage
+        if record.stage in ACTIVE_TASK_STAGES:
+            if sidecar and sidecar.get("execution_stage") in TERMINAL_TASK_STAGES:
+                execution_stage = str(sidecar["execution_stage"])
+            elif scenario is not None and artifact.manifest_state == "valid":
+                execution_stage = "done"
+            else:
+                execution_stage = record.stage
+        else:
+            execution_stage = record.stage
     elif sidecar and sidecar.get("execution_stage"):
         execution_stage = str(sidecar["execution_stage"])
     elif artifact.manifest_state == "valid" or scenario is not None:
@@ -726,6 +780,30 @@ def diagnose_run(
         or (sidecar.get("save_status") if sidecar else None)
         or ("saved" if effective_scenario_id is not None else None)
     )
+    summary_dict = (
+        record.result_summary
+        if (record is not None and isinstance(record.result_summary, dict))
+        else {}
+    )
+    disk_attempts = (
+        read_save_attempts(
+            target, expected_run_id=run_id, expected_task_ids=expected_task_ids
+        )
+        if target.is_dir()
+        else []
+    )
+    merged_attempts = merge_save_attempts(
+        summary_dict.get("save_attempts"), disk_attempts
+    )
+    has_successful_backfill = any(
+        a["kind"] == "backfill" and a["ok"] for a in merged_attempts
+    )
+    if (
+        (record is None or record.save_status is None)
+        and save_status != "saved"
+        and has_successful_backfill
+    ):
+        save_status = "saved"
 
     mode = manifest.get("mode") if isinstance(manifest.get("mode"), str) else None
     if not mode and record and isinstance(record.request_payload, dict):
@@ -1133,18 +1211,29 @@ def collect_baseline_metrics(
             db_available = False
             db_message = str(exc)
 
+    active_memory_task_ids: set[str] = set()
     if memory_records:
-        seen_task_ids = {rec.task_id for rec in records}
+        active_memory_task_ids = {
+            mem_rec.task_id
+            for mem_rec in memory_records
+            if mem_rec.stage in ACTIVE_TASK_STAGES
+        }
+        by_task_id = {rec.task_id: idx for idx, rec in enumerate(records)}
         for mem_rec in memory_records:
-            if mem_rec.task_id not in seen_task_ids:
+            idx = by_task_id.get(mem_rec.task_id)
+            if idx is None:
+                by_task_id[mem_rec.task_id] = len(records)
                 records.append(mem_rec)
-                seen_task_ids.add(mem_rec.task_id)
+            else:
+                records[idx] = _merge_terminal_memory_record(records[idx], mem_rec)
 
     scenarios_by_run_id: dict[str, LinkedScenarioSummary] = {}
     scenarios_by_id: dict[int, LinkedScenarioSummary] = {}
     looked_up_scenario_ids: set[int] = set()
     records_by_run_id: dict[str, list[PersistedTaskRecord]] = defaultdict(list)
     orphan_records: list[PersistedTaskRecord] = []
+    unverified_run_ids: set[str] = set()
+    partial_db_error = ""
 
     for rec in records:
         if rec.run_id and _is_safe_run_id(rec.run_id):
@@ -1161,7 +1250,9 @@ def collect_baseline_metrics(
                 looked_up_scenario_ids.add(rec.scenario_id)
                 try:
                     scen = store.find_scenario_by_id(rec.scenario_id)
-                except RecoveryUnavailable:
+                except RecoveryUnavailable as exc:
+                    if not partial_db_error:
+                        partial_db_error = str(exc)
                     scen = None
                 if scen is not None:
                     scenarios_by_id[rec.scenario_id] = scen
@@ -1190,13 +1281,18 @@ def collect_baseline_metrics(
             if callable(batch_fn):
                 try:
                     scenarios_by_run_id.update(batch_fn(missing_run_ids))
-                except RecoveryUnavailable:
-                    pass
+                except RecoveryUnavailable as exc:
+                    if not partial_db_error:
+                        partial_db_error = str(exc)
+                    unverified_run_ids.update(missing_run_ids)
             else:
-                for rid in missing_run_ids:
+                for idx_rid, rid in enumerate(missing_run_ids):
                     try:
                         found = store.find_scenario_by_run_id(rid)
-                    except RecoveryUnavailable:
+                    except RecoveryUnavailable as exc:
+                        if not partial_db_error:
+                            partial_db_error = str(exc)
+                        unverified_run_ids.update(missing_run_ids[idx_rid:])
                         break
                     if found is not None:
                         scenarios_by_run_id[rid] = found
@@ -1208,17 +1304,24 @@ def collect_baseline_metrics(
         if callable(tasks_by_run_fn):
             try:
                 extra_tasks = list(tasks_by_run_fn(all_run_ids))
-            except RecoveryUnavailable:
+            except RecoveryUnavailable as exc:
+                if not partial_db_error:
+                    partial_db_error = str(exc)
+                unverified_run_ids.update(
+                    rid for rid in all_run_ids if rid not in records_by_run_id
+                )
                 extra_tasks = []
         else:
             single_task_fn = getattr(store, "find_tasks_by_run_id", None)
             if callable(single_task_fn):
-                for rid in all_run_ids:
-                    if rid in records_by_run_id:
-                        continue
+                unqueried = [rid for rid in all_run_ids if rid not in records_by_run_id]
+                for idx_rid, rid in enumerate(unqueried):
                     try:
                         extra_tasks.extend(single_task_fn(rid))
-                    except RecoveryUnavailable:
+                    except RecoveryUnavailable as exc:
+                        if not partial_db_error:
+                            partial_db_error = str(exc)
+                        unverified_run_ids.update(unqueried[idx_rid:])
                         break
         for rec in extra_tasks:
             if rec.task_id not in seen_task_ids_all:
@@ -1242,15 +1345,28 @@ def collect_baseline_metrics(
             if callable(tasks_by_scen_fn):
                 try:
                     extra_scen_tasks = list(tasks_by_scen_fn(missing_scen_ids))
-                except RecoveryUnavailable:
+                except RecoveryUnavailable as exc:
+                    if not partial_db_error:
+                        partial_db_error = str(exc)
+                    unverified_run_ids.update(
+                        rid
+                        for rid in all_run_ids
+                        if rid not in records_by_run_id and rid in scenarios_by_run_id
+                    )
                     extra_scen_tasks = []
             else:
                 single_scen_fn = getattr(store, "find_tasks_by_scenario_id", None)
                 if callable(single_scen_fn):
-                    for sid in missing_scen_ids:
+                    for idx_sid, sid in enumerate(missing_scen_ids):
                         try:
                             extra_scen_tasks.extend(single_scen_fn(sid))
-                        except RecoveryUnavailable:
+                        except RecoveryUnavailable as exc:
+                            if not partial_db_error:
+                                partial_db_error = str(exc)
+                            for rem_sid in missing_scen_ids[idx_sid:]:
+                                rem_rid = scen_id_to_run.get(rem_sid)
+                                if rem_rid:
+                                    unverified_run_ids.add(rem_rid)
                             break
             for rec in extra_scen_tasks:
                 if rec.task_id in seen_task_ids_all:
@@ -1303,7 +1419,10 @@ def collect_baseline_metrics(
                 looked_up_scenario_ids.add(latest.scenario_id)
                 try:
                     cand = store.find_scenario_by_id(latest.scenario_id)
-                except RecoveryUnavailable:
+                except RecoveryUnavailable as exc:
+                    if not partial_db_error:
+                        partial_db_error = str(exc)
+                    unverified_run_ids.add(run_id)
                     cand = None
                 if cand is not None:
                     scenarios_by_id[latest.scenario_id] = cand
@@ -1311,10 +1430,22 @@ def collect_baseline_metrics(
                 scenario = cand
 
         if latest is not None:
-            finished_expected = (
-                latest.stage not in ACTIVE_TASK_STAGES
-                or latest.recovery_status in {"interrupted", "import_failed"}
-            )
+            if latest.task_id in active_memory_task_ids:
+                finished_expected = False
+            else:
+                sidecar_terminal = (
+                    sidecar is not None
+                    and sidecar.get("execution_stage") in TERMINAL_TASK_STAGES
+                )
+                projection_stale = (
+                    scenario is not None and artifact.manifest_state == "valid"
+                )
+                finished_expected = (
+                    latest.stage not in ACTIVE_TASK_STAGES
+                    or latest.recovery_status in {"interrupted", "import_failed"}
+                    or sidecar_terminal
+                    or projection_stale
+                )
             save_status = latest.save_status or (
                 sidecar.get("save_status") if sidecar else None
             )
@@ -1339,6 +1470,9 @@ def collect_baseline_metrics(
         auth_status, auth_deliverable, _conflicts = _resolve_authoritative_conclusion(
             artifact, latest, scenario
         )
+        if run_id in unverified_run_ids and auth_deliverable is not False:
+            auth_status = None
+            auth_deliverable = None
 
         summary_dict = (
             latest.result_summary
@@ -1363,12 +1497,21 @@ def collect_baseline_metrics(
         backfill_total = sum(
             1 for a in merged_attempts if a["kind"] == "backfill"
         )
+        has_successful_backfill = any(
+            a["kind"] == "backfill" and a["ok"] for a in merged_attempts
+        )
         initial_failed = bool(
             summary_dict.get("initial_save_status") == "failed"
             or (sidecar is not None and sidecar.get("save_status") == "failed")
             or any(a["kind"] == "initial" and not a["ok"] for a in merged_attempts)
             or save_status == "failed"
         )
+        if (
+            (latest is None or latest.save_status is None)
+            and save_status != "saved"
+            and has_successful_backfill
+        ):
+            save_status = "saved"
         raw_fail_count = summary_dict.get("save_failed_count")
         summary_fail_count = (
             raw_fail_count
@@ -1521,6 +1664,10 @@ def collect_baseline_metrics(
         legacy_fixtures_dir=legacy_fixtures_dir,
         include_builtin_probe=include_builtin_legacy_probe,
     )
+
+    if partial_db_error:
+        db_available = False
+        db_message = partial_db_error
 
     return MetricsBaselineReport(
         schema_version=METRICS_SCHEMA_VERSION,

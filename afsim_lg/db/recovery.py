@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Any
 import uuid
 
-from sqlalchemy import func, update
+from sqlalchemy import func, inspect, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from afsim_lg.contract import manifest_schema_version
-from afsim_lg.db.engine import configured_url, session_scope
+from afsim_lg.db.engine import configured_url, get_engine, session_scope
 from afsim_lg.db.models import Scenario, ScenarioTask, utcnow
 from afsim_lg.db.repository import (
     find_tasks_by_run_id,
@@ -73,6 +73,152 @@ def _to_persisted_record(row: ScenarioTask) -> PersistedTaskRecord:
         rerun_claimer_id=row.rerun_claimer_id,
         exec_finished_at=row.exec_finished_at,
     )
+
+
+def _row_mapping_to_persisted_record(mapping: Any) -> PersistedTaskRecord:
+    req = mapping.get("request_json")
+    summary = mapping.get("result_summary_json")
+    raw_sid = mapping.get("scenario_id")
+    raw_prog = mapping.get("progress")
+    raw_ver = mapping.get("state_version")
+    return PersistedTaskRecord(
+        task_id=str(mapping.get("task_id") or ""),
+        run_id=mapping.get("run_id"),
+        parent_task_id=mapping.get("parent_task_id"),
+        scenario_id=int(raw_sid) if raw_sid is not None else None,
+        stage=str(mapping.get("stage") or "unknown"),
+        progress=int(raw_prog) if raw_prog is not None else 0,
+        message=str(mapping.get("message") or ""),
+        error_message=mapping.get("error_message"),
+        worker_id=mapping.get("worker_id"),
+        last_heartbeat_at=mapping.get("last_heartbeat_at"),
+        request_payload=dict(req) if isinstance(req, dict) else None,
+        result_status=mapping.get("result_status"),
+        deliverable=mapping.get("deliverable"),
+        save_status=mapping.get("save_status"),
+        result_summary=dict(summary) if isinstance(summary, dict) else None,
+        recovery_status=mapping.get("recovery_status"),
+        state_version=int(raw_ver) if raw_ver is not None else 1,
+        started_at=mapping.get("started_at"),
+        finished_at=mapping.get("finished_at"),
+        created_at=mapping.get("created_at") or utcnow(),
+        updated_at=mapping.get("updated_at"),
+        rerun_task_id=mapping.get("rerun_task_id"),
+        rerun_claimer_id=mapping.get("rerun_claimer_id"),
+        exec_finished_at=mapping.get("exec_finished_at"),
+    )
+
+
+def _query_tasks_compat(
+    url: str,
+    *,
+    task_id: str | None = None,
+    run_id: str | None = None,
+    run_ids: Sequence[str] | None = None,
+    scenario_id: int | None = None,
+    scenario_ids: Sequence[int] | None = None,
+    limit: int | None = None,
+) -> list[PersistedTaskRecord] | None:
+    """旧库尚未补列时的只读兼容查询：仅选实际存在的列，不改写数据库结构。"""
+    engine = get_engine(url)
+    if engine is None:
+        return None
+    try:
+        inspector = inspect(engine)
+        if not inspector.has_table("scenario_tasks"):
+            return None
+        existing_cols = {
+            col["name"] for col in inspector.get_columns("scenario_tasks")
+        }
+        table = ScenarioTask.__table__
+        model_cols = {col.name for col in table.columns}
+        if model_cols <= existing_cols:
+            return None
+        select_cols = [col for col in table.columns if col.name in existing_cols]
+        if not select_cols or "task_id" not in existing_cols:
+            return None
+
+        order_cols = []
+        if "created_at" in existing_cols:
+            order_cols.append(table.c.created_at.desc())
+        if "id" in existing_cols:
+            order_cols.append(table.c.id.desc())
+
+        with session_scope(url) as session:
+            if task_id is not None:
+                stmt = select(*select_cols).where(table.c.task_id == task_id)
+                if order_cols:
+                    stmt = stmt.order_by(*order_cols)
+                rows = session.execute(stmt).mappings().all()
+                return [_row_mapping_to_persisted_record(m) for m in rows]
+
+            if run_id is not None:
+                if not run_id or "run_id" not in existing_cols:
+                    return []
+                stmt = select(*select_cols).where(table.c.run_id == run_id)
+                if order_cols:
+                    stmt = stmt.order_by(*order_cols)
+                rows = session.execute(stmt).mappings().all()
+                return [_row_mapping_to_persisted_record(m) for m in rows]
+
+            if scenario_id is not None:
+                if "scenario_id" not in existing_cols:
+                    return []
+                stmt = select(*select_cols).where(table.c.scenario_id == scenario_id)
+                if order_cols:
+                    stmt = stmt.order_by(*order_cols)
+                rows = session.execute(stmt).mappings().all()
+                return [_row_mapping_to_persisted_record(m) for m in rows]
+
+            if run_ids is not None:
+                if "run_id" not in existing_cols:
+                    return []
+                unique_ids = list(
+                    dict.fromkeys(
+                        rid for rid in run_ids if isinstance(rid, str) and rid
+                    )
+                )
+                if not unique_ids:
+                    return []
+                all_rows = []
+                for idx in range(0, len(unique_ids), 500):
+                    chunk = unique_ids[idx : idx + 500]
+                    stmt = select(*select_cols).where(table.c.run_id.in_(chunk))
+                    if order_cols:
+                        stmt = stmt.order_by(*order_cols)
+                    all_rows.extend(session.execute(stmt).mappings().all())
+                return [_row_mapping_to_persisted_record(m) for m in all_rows]
+
+            if scenario_ids is not None:
+                if "scenario_id" not in existing_cols:
+                    return []
+                unique_sids = list(
+                    dict.fromkeys(
+                        int(sid)
+                        for sid in scenario_ids
+                        if not isinstance(sid, bool) and isinstance(sid, int)
+                    )
+                )
+                if not unique_sids:
+                    return []
+                all_rows = []
+                for idx in range(0, len(unique_sids), 500):
+                    chunk = unique_sids[idx : idx + 500]
+                    stmt = select(*select_cols).where(table.c.scenario_id.in_(chunk))
+                    if order_cols:
+                        stmt = stmt.order_by(*order_cols)
+                    all_rows.extend(session.execute(stmt).mappings().all())
+                return [_row_mapping_to_persisted_record(m) for m in all_rows]
+
+            capped = max(1, min(1000, int(limit or 50)))
+            stmt = select(*select_cols)
+            if order_cols:
+                stmt = stmt.order_by(*order_cols)
+            stmt = stmt.limit(capped)
+            rows = session.execute(stmt).mappings().all()
+            return [_row_mapping_to_persisted_record(m) for m in rows]
+    except Exception:  # noqa: BLE001 - 兼容探测失败交由调用方按断库处理
+        return None
 
 
 def to_linked_summary(row: Scenario) -> LinkedScenarioSummary:
@@ -161,6 +307,9 @@ class SqlTaskRecoveryStore:
                 row = get_task(session, task_id)
                 return _to_persisted_record(row) if row is not None else None
         except (SQLAlchemyError, RuntimeError) as exc:
+            compat = _query_tasks_compat(url, task_id=task_id)
+            if compat is not None:
+                return compat[0] if compat else None
             raise RecoveryUnavailable(f"数据库查询任务失败：{type(exc).__name__}") from exc
 
     def list_tasks(self, limit: int = 50) -> list[PersistedTaskRecord]:
@@ -169,6 +318,9 @@ class SqlTaskRecoveryStore:
             with session_scope(url) as session:
                 return [_to_persisted_record(row) for row in list_tasks(session, limit=limit)]
         except (SQLAlchemyError, RuntimeError) as exc:
+            compat = _query_tasks_compat(url, limit=limit)
+            if compat is not None:
+                return compat
             raise RecoveryUnavailable(f"数据库读取任务列表失败：{type(exc).__name__}") from exc
 
     def find_scenario_by_run_id(self, run_id: str) -> LinkedScenarioSummary | None:
@@ -198,6 +350,9 @@ class SqlTaskRecoveryStore:
                     for row in find_tasks_by_run_id(session, run_id)
                 ]
         except (SQLAlchemyError, RuntimeError) as exc:
+            compat = _query_tasks_compat(url, run_id=run_id)
+            if compat is not None:
+                return compat
             raise RecoveryUnavailable(f"数据库按运行号查询任务失败：{type(exc).__name__}") from exc
 
     def find_tasks_by_scenario_id(
@@ -211,6 +366,9 @@ class SqlTaskRecoveryStore:
                     for row in find_tasks_by_scenario_id(session, scenario_id)
                 ]
         except (SQLAlchemyError, RuntimeError) as exc:
+            compat = _query_tasks_compat(url, scenario_id=scenario_id)
+            if compat is not None:
+                return compat
             raise RecoveryUnavailable(f"数据库按方案号查询任务失败：{type(exc).__name__}") from exc
 
     def find_tasks_by_run_ids(
@@ -224,6 +382,9 @@ class SqlTaskRecoveryStore:
                     for row in find_tasks_by_run_ids(session, run_ids)
                 ]
         except (SQLAlchemyError, RuntimeError) as exc:
+            compat = _query_tasks_compat(url, run_ids=run_ids)
+            if compat is not None:
+                return compat
             raise RecoveryUnavailable(f"数据库批量按运行号查询任务失败：{type(exc).__name__}") from exc
 
     def find_tasks_by_scenario_ids(
@@ -237,6 +398,9 @@ class SqlTaskRecoveryStore:
                     for row in find_tasks_by_scenario_ids(session, scenario_ids)
                 ]
         except (SQLAlchemyError, RuntimeError) as exc:
+            compat = _query_tasks_compat(url, scenario_ids=scenario_ids)
+            if compat is not None:
+                return compat
             raise RecoveryUnavailable(f"数据库批量按方案号查询任务失败：{type(exc).__name__}") from exc
 
     def _record_failed_backfill_attempt(
@@ -263,8 +427,21 @@ class SqlTaskRecoveryStore:
                     or current.save_status == "failed"
                     or curr_summary.get("initial_save_status") == "failed"
                 )
+                initial_attempts = (
+                    [
+                        {
+                            "attempt_id": f"initial:{task_id}",
+                            "kind": "initial",
+                            "ok": False,
+                            "task_id": task_id,
+                        }
+                    ]
+                    if eff_initial_failed
+                    else []
+                )
                 attempts = merge_save_attempts(
                     curr_summary.get("save_attempts"),
+                    initial_attempts,
                     [
                         {
                             "attempt_id": attempt_id,
@@ -366,6 +543,7 @@ class SqlTaskRecoveryStore:
         payload_run_id = str(payload.get("run_id") or "")
         attempt_id = uuid.uuid4().hex[:12]
         save_attempted = False
+        in_insert_scenario = False
         initial_failed = False
 
         try:
@@ -422,12 +600,9 @@ class SqlTaskRecoveryStore:
                     save_attempted = True
                 else:
                     save_attempted = True
-                    try:
-                        scenario = insert_scenario(session, payload)
-                    except IntegrityError as exc:
-                        raise RecoveryConflict(
-                            "方案记录已被并发写入，禁止覆盖，请刷新后重试"
-                        ) from exc
+                    in_insert_scenario = True
+                    scenario = insert_scenario(session, payload)
+                    in_insert_scenario = False
                     linked = _to_linked_summary(scenario)
 
                 disk_attempts = read_save_attempts(
@@ -435,9 +610,22 @@ class SqlTaskRecoveryStore:
                     expected_run_id=payload_run_id,
                     expected_task_ids={task_id},
                 )
+                initial_attempts = (
+                    [
+                        {
+                            "attempt_id": f"initial:{task_id}",
+                            "kind": "initial",
+                            "ok": False,
+                            "task_id": task_id,
+                        }
+                    ]
+                    if initial_failed
+                    else []
+                )
                 merged_attempts = merge_save_attempts(
                     curr_summary.get("save_attempts"),
                     disk_attempts,
+                    initial_attempts,
                     [
                         {
                             "attempt_id": attempt_id,
@@ -506,6 +694,15 @@ class SqlTaskRecoveryStore:
                 updated = get_task(session, task_id)
                 assert updated is not None
                 record_out = _to_persisted_record(updated)
+            if initial_failed:
+                append_save_attempt(
+                    run_dir,
+                    run_id=payload_run_id,
+                    task_id=task_id,
+                    attempt_id=f"initial:{task_id}",
+                    kind="initial",
+                    ok=False,
+                )
             append_save_attempt(
                 run_dir,
                 run_id=payload_run_id,
@@ -518,7 +715,29 @@ class SqlTaskRecoveryStore:
         except (RecoveryConflict, RecoveryNotFound):
             raise
         except (SQLAlchemyError, RuntimeError) as exc:
+            if in_insert_scenario and isinstance(exc, IntegrityError):
+                existing_race = None
+                try:
+                    with session_scope(url) as probe_session:
+                        existing_race = get_scenario(
+                            probe_session, run_id=payload_run_id
+                        )
+                except Exception:  # noqa: BLE001 - 复核探测异常按保存失败处理
+                    existing_race = None
+                if existing_race is not None:
+                    raise RecoveryConflict(
+                        "方案记录已被并发写入，禁止覆盖，请刷新后重试"
+                    ) from exc
             if save_attempted:
+                if initial_failed:
+                    append_save_attempt(
+                        run_dir,
+                        run_id=payload_run_id,
+                        task_id=task_id,
+                        attempt_id=f"initial:{task_id}",
+                        kind="initial",
+                        ok=False,
+                    )
                 append_save_attempt(
                     run_dir,
                     run_id=payload_run_id,

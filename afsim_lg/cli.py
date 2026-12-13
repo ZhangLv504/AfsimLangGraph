@@ -415,8 +415,11 @@ def main(argv: list[str] | None = None) -> int:
                     record = max(
                         matching, key=lambda r: (r.created_at, r.state_version)
                     )
-            except (RecoveryUnavailable, Exception):  # noqa: BLE001 - 断库时只读降级
-                pass
+            except (RecoveryUnavailable, Exception) as exc:  # noqa: BLE001 - 断库时只读降级
+                print(
+                    f"告警：数据库不可用，诊断已降级为本地只读模式（{type(exc).__name__}）",
+                    file=sys.stderr,
+                )
         try:
             diag = diagnose_run(
                 resolved_dir.parent,

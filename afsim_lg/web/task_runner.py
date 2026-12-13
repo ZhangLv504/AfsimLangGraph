@@ -28,6 +28,7 @@ from afsim_lg.application.formats import run_prefix_for, supports_customer_overr
 from afsim_lg.application.generation import GenerationService, generate
 from afsim_lg.application.manifest import ManifestPublishError
 from afsim_lg.application.metrics import (
+    _merge_terminal_memory_record,
     collect_baseline_metrics,
     current_baseline_group,
     diagnose_run,
@@ -54,6 +55,7 @@ from afsim_lg.ports.events import (
 )
 from afsim_lg.ports.metrics import MetricsBaselineReport, RunDiagnostics, StartupKind
 from afsim_lg.ports.recovery import (
+    ACTIVE_TASK_STAGES,
     LinkedScenarioSummary,
     PersistedTaskRecord,
     RecoveryDiagnosis,
@@ -701,9 +703,15 @@ class TaskRegistry:
             except Exception:  # noqa: BLE001 - 断库时仍可只读诊断本地运行目录
                 pass
 
+        mem_records = self._memory_task_records()
+        if record is not None and record.stage in ACTIVE_TASK_STAGES:
+            for mem_rec in mem_records:
+                if mem_rec.task_id == record.task_id:
+                    record = _merge_terminal_memory_record(record, mem_rec)
+                    break
         if record is None:
             mem_matches = [
-                rec for rec in self._memory_task_records() if rec.run_id == run_id
+                rec for rec in mem_records if rec.run_id == run_id
             ]
             if mem_matches:
                 record = max(

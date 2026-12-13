@@ -1515,3 +1515,422 @@ def test_r2_p2_03_huge_integers_in_sidecars_no_500(tmp_path: Path):
             assert diag_5000.json()["timing"]["exec_ms"] is None
     finally:
         dispose_all()
+
+
+def test_r3_p1_01_batch_lookup_failure_marks_db_degraded_and_unknown_deliverable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """R3 P1-01: 批量补查抛出 RecoveryUnavailable 时，显式降级并将未核实运行归入未知，不得输出 100% 可交付。"""
+    from afsim_lg.ports.recovery import RecoveryUnavailable
+
+    db_url = f"sqlite:///{(tmp_path / 'r3_p101.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    _write_manifest(
+        runs_dir,
+        "run-r3-unverified",
+        {
+            "schema_version": 2,
+            "run_id": "run-r3-unverified",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    with session_scope(db_url) as session:
+        save_task(
+            session,
+            "t-r3-unverified",
+            stage="error",
+            progress=100,
+            message="执行失败",
+            run_id="run-r3-unverified",
+            worker_id=_dead_worker(),
+        )
+
+    store = SqlTaskRecoveryStore(db_url)
+    monkeypatch.setattr(store, "list_tasks", lambda limit=50: [])
+
+    def _boom_batch(_run_ids):
+        raise RecoveryUnavailable("批量查询超时")
+
+    monkeypatch.setattr(store, "find_tasks_by_run_ids", _boom_batch)
+    try:
+        report = collect_baseline_metrics(runs_dir, store=store, limit=200)
+        assert report.db_available is False
+        assert "批量查询超时" in report.db_message
+        assert report.overall.deliverable.complete_reports == 1
+        assert report.overall.deliverable.deliverable_true == 0
+        assert report.overall.deliverable.deliverable_unknown == 1
+        assert report.overall.deliverable.rate == 0.0
+    finally:
+        dispose_all()
+
+
+def test_r3_p1_02_integrity_error_trigger_counts_as_failed_attempt_while_real_race_returns_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """R3 P1-02: 触发器等非唯一键约束异常导致补录失败记入审计并返回 503；真实唯一键并发写入仍返回 409。"""
+    from sqlalchemy import text
+    import afsim_lg.db.recovery as rec_mod
+
+    db_url = f"sqlite:///{(tmp_path / 'r3_p102.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    manifest_ok = {
+        "schema_version": 2,
+        "run_id": "run-r3-p102",
+        "status": "passed",
+        "deliverable": True,
+        "mission": {"ok": True},
+        "checks": [],
+    }
+    _write_manifest(runs_dir, "run-r3-p102", manifest_ok)
+    _write_manifest(
+        runs_dir,
+        "run-r3-race",
+        {
+            **manifest_ok,
+            "run_id": "run-r3-race",
+        },
+    )
+    with session_scope(db_url) as session:
+        save_task(
+            session,
+            "t-r3-p102",
+            stage="done",
+            progress=100,
+            message="已交付，入库失败",
+            run_id="run-r3-p102",
+            worker_id=_dead_worker(),
+            result_status="passed",
+            deliverable=True,
+            save_status="failed",
+        )
+        save_task(
+            session,
+            "t-r3-race",
+            stage="done",
+            progress=100,
+            message="已交付，入库失败",
+            run_id="run-r3-race",
+            worker_id=_dead_worker(),
+            result_status="passed",
+            deliverable=True,
+            save_status="failed",
+        )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            engine = get_engine(db_url)
+            assert engine is not None
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE TRIGGER block_r3_insert BEFORE INSERT ON scenarios "
+                        "WHEN NEW.run_id = 'run-r3-p102' "
+                        "BEGIN SELECT RAISE(ABORT, 'trigger rejected insert'); END;"
+                    )
+                )
+
+            fail_resp = client.post(
+                "/api/tasks/t-r3-p102/recover", json={"action": "backfill_db"}
+            )
+            assert fail_resp.status_code == 503
+
+            with engine.begin() as conn:
+                conn.execute(text("DROP TRIGGER block_r3_insert"))
+
+            ok_resp = client.post(
+                "/api/tasks/t-r3-p102/recover", json={"action": "backfill_db"}
+            )
+            assert ok_resp.status_code == 200
+
+            orig_insert = rec_mod.insert_scenario
+
+            def _raced_insert(session, payload):
+                if payload.get("run_id") == "run-r3-race":
+                    with session_scope(db_url) as other:
+                        orig_insert(other, payload)
+                return orig_insert(session, payload)
+
+            monkeypatch.setattr(rec_mod, "insert_scenario", _raced_insert)
+            race_resp = client.post(
+                "/api/tasks/t-r3-race/recover", json={"action": "backfill_db"}
+            )
+            assert race_resp.status_code == 409
+
+            db_save = client.get("/api/metrics/baseline").json()["overall"]["db_save"]
+            assert db_save["attempted"] == 4
+            assert db_save["failed"] == 3
+            assert db_save["saved"] == 1
+            assert db_save["retried"] == 2
+            assert db_save["failure_rate"] == 0.75
+    finally:
+        dispose_all()
+
+
+def test_r3_p2_01_offline_restart_after_backfill_preserves_saved_status_and_rate(
+    tmp_path: Path,
+):
+    """R3 P2-01: 首次失败后补录成功，断库重启后仍采信 save_attempts.json 中的成功状态，失败率保持 50%。"""
+    db_url = f"sqlite:///{(tmp_path / 'r3_p201.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    rdir = _write_manifest(
+        runs_dir,
+        "run-r3-p201",
+        {
+            "schema_version": 2,
+            "run_id": "run-r3-p201",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+    (rdir / "task_metrics.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "task_id": "t-r3-p201",
+                "run_id": "run-r3-p201",
+                "execution_stage": "done",
+                "save_status": "failed",
+                "queue_ms": 5.0,
+                "exec_ms": 40.0,
+                "startup_kind": "cold",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with session_scope(db_url) as session:
+        save_task(
+            session,
+            "t-r3-p201",
+            stage="done",
+            progress=100,
+            message="已交付，入库失败",
+            run_id="run-r3-p201",
+            worker_id=_dead_worker(),
+            result_status="passed",
+            deliverable=True,
+            save_status="failed",
+        )
+
+    app_online = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app_online) as client:
+            assert (
+                client.post(
+                    "/api/tasks/t-r3-p201/recover", json={"action": "backfill_db"}
+                ).status_code
+                == 200
+            )
+            on_base = client.get("/api/metrics/baseline").json()["overall"]["db_save"]
+            assert on_base["failure_rate"] == 0.5
+            on_diag = client.get("/api/runs/run-r3-p201/diagnostics").json()
+            assert on_diag["save_status"] == "saved"
+            assert "已入库" in on_diag["summary_text"]
+    finally:
+        dispose_all()
+
+    app_offline = create_app(db_url="", runs_dir=runs_dir)
+    try:
+        with TestClient(app_offline) as client:
+            off_base = client.get("/api/metrics/baseline").json()["overall"]["db_save"]
+            assert off_base["attempted"] == 2
+            assert off_base["failed"] == 1
+            assert off_base["saved"] == 1
+            assert off_base["retried"] == 1
+            assert off_base["failure_rate"] == 0.5
+
+            off_diag = client.get("/api/runs/run-r3-p201/diagnostics").json()
+            assert off_diag["save_status"] == "saved"
+            assert "已入库" in off_diag["summary_text"]
+    finally:
+        dispose_all()
+
+
+def test_r3_p2_02_stale_db_task_projection_after_final_persist_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """R3 P2-02: 任务终态落库失败致 DB 停留在活跃阶段，但方案已入库且旁路/内存为 done，统计不得永久归零。"""
+    db_url = f"sqlite:///{(tmp_path / 'r3_p202.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    deps = _offline_deps(tmp_path)
+    monkeypatch.setattr(gen_mod, "get_settings", deps.get_settings)
+
+    app1 = create_app(db_url=db_url, runs_dir=runs_dir)
+    app1.state.registry._generation_service = GenerationService(deps=deps)
+    orig_persist_task = app1.state.registry._persist_task
+
+    def _drop_terminal_persist(state, **kwargs):
+        if state.stage in {"done", "error"}:
+            return
+        orig_persist_task(state, **kwargs)
+
+    monkeypatch.setattr(app1.state.registry, "_persist_task", _drop_terminal_persist)
+    run_id = ""
+    try:
+        with TestClient(app1) as client:
+            created = client.post(
+                "/api/scenarios/generate",
+                json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            ).json()
+            run_id = created["run_id"]
+            state = app1.state.registry.get(created["task_id"])
+            assert state is not None
+            assert wait_for(state, timeout=20.0)
+            assert state.stage == "done"
+
+            live_base = client.get("/api/metrics/baseline").json()["overall"]
+            assert live_base["complete_report_rate"]["numerator"] == 1
+            assert live_base["complete_report_rate"]["denominator"] == 1
+            assert live_base["complete_report_rate"]["rate"] == 1.0
+            live_diag = client.get(f"/api/runs/{run_id}/diagnostics").json()
+            assert live_diag["execution_stage"] == "done"
+    finally:
+        dispose_all()
+
+    app2 = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app2) as client:
+            restart_base = client.get("/api/metrics/baseline").json()["overall"]
+            assert restart_base["complete_report_rate"]["numerator"] == 1
+            assert restart_base["complete_report_rate"]["denominator"] == 1
+            assert restart_base["complete_report_rate"]["rate"] == 1.0
+            restart_diag = client.get(f"/api/runs/{run_id}/diagnostics").json()
+            assert restart_diag["execution_stage"] == "done"
+    finally:
+        dispose_all()
+
+
+def test_r3_p2_03_cli_reads_unupgraded_legacy_db_without_losing_authoritative_conclusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """R3 P2-03: 旧库尚未升级补列 exec_finished_at 时，CLI 仍只读兼容查询数据库权威结论。"""
+    import sqlite3
+
+    db_file = tmp_path / "legacy_unupgraded.db"
+    db_url = f"sqlite:///{db_file.as_posix()}"
+    runs_dir = tmp_path / "runs"
+    _write_manifest(
+        runs_dir,
+        "run-leg-unupgraded",
+        {
+            "schema_version": 2,
+            "run_id": "run-leg-unupgraded",
+            "status": "passed",
+            "deliverable": True,
+            "mission": {"ok": True},
+            "checks": [],
+        },
+    )
+
+    conn = sqlite3.connect(str(db_file))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE scenarios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id VARCHAR(64) NOT NULL UNIQUE,
+                title VARCHAR(200) NOT NULL DEFAULT '',
+                requirement_text TEXT NOT NULL DEFAULT '',
+                chain VARCHAR(32) NOT NULL DEFAULT 'single',
+                mode VARCHAR(32) NOT NULL DEFAULT 'laydown',
+                status VARCHAR(32) NOT NULL DEFAULT 'running',
+                duration_sec FLOAT NOT NULL DEFAULT 0.0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                mission_ok BOOLEAN NOT NULL DEFAULT 0,
+                platform_count INTEGER NOT NULL DEFAULT 0,
+                run_dir VARCHAR(512) NOT NULL DEFAULT '',
+                laydown_json JSON,
+                manifest_json JSON,
+                is_favorite BOOLEAN NOT NULL DEFAULT 0,
+                tags VARCHAR(255) NOT NULL DEFAULT '',
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL
+            );
+            CREATE TABLE scenario_tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id VARCHAR(64) NOT NULL UNIQUE,
+                run_id VARCHAR(64),
+                parent_task_id VARCHAR(64),
+                scenario_id INTEGER,
+                stage VARCHAR(32) NOT NULL DEFAULT 'queued',
+                progress INTEGER NOT NULL DEFAULT 0,
+                message VARCHAR(512) NOT NULL DEFAULT '',
+                error_message TEXT,
+                worker_id VARCHAR(128),
+                last_heartbeat_at DATETIME,
+                request_json JSON,
+                result_status VARCHAR(32),
+                deliverable BOOLEAN,
+                save_status VARCHAR(32),
+                result_summary_json JSON,
+                recovery_status VARCHAR(32),
+                state_version INTEGER NOT NULL DEFAULT 1,
+                started_at DATETIME,
+                finished_at DATETIME,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME
+            );
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO scenario_tasks (
+                task_id, run_id, stage, progress, message, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "t-leg-err",
+                "run-leg-unupgraded",
+                "error",
+                100,
+                "旧库异常",
+                "2026-12-10 10:00:00",
+                "2026-12-10 10:00:05",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setenv("AFSIM_DB_URL", db_url)
+    settings = replace(get_settings(), project_root=tmp_path, runs_dir=runs_dir, db_url="")
+    monkeypatch.setattr(cli, "get_settings", lambda: settings)
+
+    try:
+        capsys.readouterr()
+        assert cli.main(["diagnose", str(runs_dir / "run-leg-unupgraded")]) == 0
+        before_diag = json.loads(capsys.readouterr().out)
+        assert before_diag["execution_stage"] == "error"
+        assert before_diag["recovery_classification"] == "inconsistent"
+        assert before_diag["deliverable"] is not True
+
+        assert cli.main(["metrics-baseline", "--runs-dir", str(runs_dir)]) == 0
+        before_base = json.loads(capsys.readouterr().out)
+        assert before_base["db_available"] is True
+        assert before_base["overall"]["deliverable"]["deliverable_true"] == 0
+        assert before_base["overall"]["deliverable"]["rate"] == 0.0
+
+        init_schema(db_url)
+        assert cli.main(["diagnose", str(runs_dir / "run-leg-unupgraded")]) == 0
+        after_diag = json.loads(capsys.readouterr().out)
+        assert after_diag["execution_stage"] == before_diag["execution_stage"]
+        assert (
+            after_diag["recovery_classification"]
+            == before_diag["recovery_classification"]
+        )
+        assert cli.main(["metrics-baseline", "--runs-dir", str(runs_dir)]) == 0
+        after_base = json.loads(capsys.readouterr().out)
+        assert after_base["overall"]["deliverable"]["rate"] == 0.0
+    finally:
+        dispose_all()
