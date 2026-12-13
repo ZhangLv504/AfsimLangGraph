@@ -464,6 +464,121 @@ def append_save_attempt(
 _VALID_EXECUTION_STAGES: frozenset[str] = frozenset(
     {"queued", "parsing", "normalizing", "rendering", "simulating", "evaluating", "done", "error"}
 )
+_VALID_SAVE_STATUSES: frozenset[str] = frozenset({"saved", "failed", "disabled"})
+_VALID_STARTUP_KINDS: frozenset[str] = frozenset({"cold", "warm", "unknown"})
+
+
+def _finite_nonneg(value: Any) -> float | None:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        num = float(value)
+    except (OverflowError, ValueError, TypeError):
+        return None
+    if not math.isfinite(num) or num < 0:
+        return None
+    return round(num, 2)
+
+
+def _safe_group_from_dict(raw: Any) -> BaselineGroupKey | None:
+    if not isinstance(raw, dict):
+        return None
+    fields = ("code_commit", "config_digest", "model_id", "dataset_version")
+    parsed: dict[str, str] = {}
+    for name in fields:
+        val = raw.get(name)
+        if not isinstance(val, str) or not val.strip():
+            return None
+        parsed[name] = val.strip()
+    return BaselineGroupKey(**parsed)
+
+
+def read_task_metrics(
+    run_dir: Path,
+    *,
+    expected_run_id: str | None = None,
+    expected_task_ids: Collection[str] | None = None,
+) -> dict[str, Any] | None:
+    """统一读取并校验 `task_metrics.json`（版本、归属与字段类型）；不可信或损坏返回 None。"""
+    path = run_dir / TASK_METRICS_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    raw_ver = data.get("schema_version")
+    if (
+        isinstance(raw_ver, bool)
+        or not isinstance(raw_ver, int)
+        or raw_ver != METRICS_SCHEMA_VERSION
+    ):
+        return None
+    target_run_id = expected_run_id if expected_run_id is not None else run_dir.name
+    raw_run_id = data.get("run_id")
+    if not isinstance(raw_run_id, str) or raw_run_id != target_run_id:
+        return None
+    if "task_id" in data:
+        raw_task_id = data["task_id"]
+        if not isinstance(raw_task_id, str) or not raw_task_id.strip():
+            return None
+        if expected_task_ids is not None and raw_task_id not in expected_task_ids:
+            return None
+
+    raw_startup = data.get("startup_kind")
+    startup: StartupKind = (
+        raw_startup
+        if isinstance(raw_startup, str) and raw_startup in _VALID_STARTUP_KINDS
+        else "unknown"  # type: ignore[assignment]
+    )
+    raw_conc = data.get("concurrency")
+    concurrency = (
+        int(raw_conc)
+        if isinstance(raw_conc, int)
+        and not isinstance(raw_conc, bool)
+        and 0 < raw_conc <= 10_000
+        else None
+    )
+    raw_retries = data.get("save_retries")
+    save_retries = (
+        int(raw_retries)
+        if isinstance(raw_retries, int)
+        and not isinstance(raw_retries, bool)
+        and 0 <= raw_retries <= 100_000
+        else 0
+    )
+    raw_save_status = data.get("save_status")
+    save_status = (
+        raw_save_status
+        if isinstance(raw_save_status, str) and raw_save_status in _VALID_SAVE_STATUSES
+        else None
+    )
+    raw_exec_stage = data.get("execution_stage")
+    exec_stage = (
+        raw_exec_stage
+        if isinstance(raw_exec_stage, str) and raw_exec_stage in _VALID_EXECUTION_STAGES
+        else None
+    )
+    raw_worker_id = data.get("worker_id")
+    worker_id = (
+        raw_worker_id.strip()
+        if isinstance(raw_worker_id, str) and raw_worker_id.strip()
+        else None
+    )
+    return {
+        "queue_ms": _finite_nonneg(data.get("queue_ms")),
+        "exec_ms": _finite_nonneg(data.get("exec_ms")),
+        "save_ms": _finite_nonneg(data.get("save_ms")),
+        "startup_kind": startup,
+        "concurrency": concurrency,
+        "save_retries": save_retries,
+        "save_status": save_status,
+        "execution_stage": exec_stage,
+        "worker_id": worker_id,
+        "group": _safe_group_from_dict(data.get("group")),
+    }
 
 
 def read_sidecar_execution_stage(
@@ -472,35 +587,14 @@ def read_sidecar_execution_stage(
     expected_run_id: str | None = None,
     expected_task_ids: Collection[str] | None = None,
 ) -> str | None:
-    """容错读取 task_metrics.json 中可信的 execution_stage；损坏或不归属当前运行则返回 None。"""
-    metrics_path = run_dir / TASK_METRICS_FILE
-    if not metrics_path.is_file():
-        return None
-    try:
-        data = json.loads(metrics_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    schema_version = data.get("schema_version")
-    if isinstance(schema_version, bool) or schema_version != METRICS_SCHEMA_VERSION:
-        return None
-    target_run_id = expected_run_id if expected_run_id is not None else run_dir.name
-    raw_run_id = data.get("run_id")
-    if not isinstance(raw_run_id, str) or raw_run_id != target_run_id:
-        return None
-    if expected_task_ids is not None:
-        raw_task_id = data.get("task_id")
-        if (
-            isinstance(raw_task_id, str)
-            and raw_task_id
-            and raw_task_id not in expected_task_ids
-        ):
-            return None
-    raw_stage = data.get("execution_stage")
-    if isinstance(raw_stage, str) and raw_stage in _VALID_EXECUTION_STAGES:
-        return raw_stage
-    return None
+    """容错读取 task_metrics.json 中可信的 execution_stage；复用统一校验规则。"""
+    sidecar = read_task_metrics(
+        run_dir,
+        expected_run_id=expected_run_id,
+        expected_task_ids=expected_task_ids,
+    )
+    stage = sidecar.get("execution_stage") if sidecar else None
+    return stage if isinstance(stage, str) else None
 
 
 __all__ = [
@@ -534,4 +628,5 @@ __all__ = [
     "merge_save_attempts",
     "read_save_attempts",
     "read_sidecar_execution_stage",
+    "read_task_metrics",
 ]

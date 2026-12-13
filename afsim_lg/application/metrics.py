@@ -54,6 +54,7 @@ from afsim_lg.ports.metrics import (
     compute_ratio,
     merge_save_attempts,
     read_save_attempts,
+    read_task_metrics,
 )
 from afsim_lg.ports.recovery import (
     ACTIVE_TASK_STAGES,
@@ -156,31 +157,6 @@ def current_baseline_group(
     )
 
 
-def _finite_nonneg(value: Any) -> float | None:
-    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        num = float(value)
-    except (OverflowError, ValueError, TypeError):
-        return None
-    if not math.isfinite(num) or num < 0:
-        return None
-    return round(num, 2)
-
-
-def _safe_group_from_dict(raw: Any) -> BaselineGroupKey | None:
-    if not isinstance(raw, dict):
-        return None
-    fields = ("code_commit", "config_digest", "model_id", "dataset_version")
-    parsed: dict[str, str] = {}
-    for name in fields:
-        val = raw.get(name)
-        if not isinstance(val, str) or not val.strip():
-            return None
-        parsed[name] = val.strip()
-    return BaselineGroupKey(**parsed)
-
-
 def write_task_metrics(run_dir: Path, payload: dict[str, Any]) -> None:
     """容错落盘运行耗时旁路文件；异常仅记告警，不影响任务终态或主结果。"""
     try:
@@ -191,95 +167,6 @@ def write_task_metrics(run_dir: Path, payload: dict[str, Any]) -> None:
         )
     except Exception as exc:  # noqa: BLE001 - 指标旁路异常绝不影响主流程
         logger.warning("任务指标旁路写入失败（已忽略）：%s: %s", type(exc).__name__, exc)
-
-
-def read_task_metrics(
-    run_dir: Path,
-    *,
-    expected_run_id: str | None = None,
-    expected_task_ids: Collection[str] | None = None,
-) -> dict[str, Any] | None:
-    """只读读取运行目录下的 `task_metrics.json`，校验版本与归属，非法类型安全降级。"""
-    path = run_dir / TASK_METRICS_FILE
-    if not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    if "schema_version" in data:
-        raw_ver = data["schema_version"]
-        if (
-            isinstance(raw_ver, bool)
-            or not isinstance(raw_ver, int)
-            or raw_ver != METRICS_SCHEMA_VERSION
-        ):
-            return None
-    target_run_id = expected_run_id if expected_run_id is not None else run_dir.name
-    raw_run_id = data.get("run_id")
-    if not isinstance(raw_run_id, str) or raw_run_id != target_run_id:
-        return None
-    if expected_task_ids is not None and "task_id" in data:
-        raw_task_id = data["task_id"]
-        if not isinstance(raw_task_id, str) or raw_task_id not in expected_task_ids:
-            return None
-
-    raw_startup = data.get("startup_kind")
-    startup: StartupKind = (
-        raw_startup
-        if isinstance(raw_startup, str) and raw_startup in {"cold", "warm", "unknown"}
-        else "unknown"
-    )
-    raw_conc = data.get("concurrency")
-    concurrency = (
-        int(raw_conc)
-        if isinstance(raw_conc, int)
-        and not isinstance(raw_conc, bool)
-        and 0 < raw_conc <= 10_000
-        else None
-    )
-    raw_retries = data.get("save_retries")
-    save_retries = (
-        int(raw_retries)
-        if isinstance(raw_retries, int)
-        and not isinstance(raw_retries, bool)
-        and 0 <= raw_retries <= 100_000
-        else 0
-    )
-    raw_save_status = data.get("save_status")
-    save_status = (
-        raw_save_status
-        if isinstance(raw_save_status, str)
-        and raw_save_status in {"saved", "failed", "disabled"}
-        else None
-    )
-    raw_exec_stage = data.get("execution_stage")
-    exec_stage = (
-        raw_exec_stage
-        if isinstance(raw_exec_stage, str)
-        and raw_exec_stage in (ACTIVE_TASK_STAGES | TERMINAL_TASK_STAGES)
-        else None
-    )
-    raw_worker_id = data.get("worker_id")
-    worker_id = (
-        raw_worker_id.strip()
-        if isinstance(raw_worker_id, str) and raw_worker_id.strip()
-        else None
-    )
-    return {
-        "queue_ms": _finite_nonneg(data.get("queue_ms")),
-        "exec_ms": _finite_nonneg(data.get("exec_ms")),
-        "save_ms": _finite_nonneg(data.get("save_ms")),
-        "startup_kind": startup,
-        "concurrency": concurrency,
-        "save_retries": save_retries,
-        "save_status": save_status,
-        "execution_stage": exec_stage,
-        "worker_id": worker_id,
-        "group": _safe_group_from_dict(data.get("group")),
-    }
 
 
 def read_model_calls_diagnostics(

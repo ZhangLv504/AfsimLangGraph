@@ -2112,3 +2112,190 @@ def test_r4_p2_01_scenario_committed_before_task_complete_stays_active_everywher
     finally:
         release_window.set()
         dispose_all()
+
+
+def test_r5_p1_01_error_sidecar_never_bypasses_unknown_or_alive_worker_liveness(
+    tmp_path: Path,
+):
+    """R5 P1-01: 活跃任务执行者存活状态未知时，合法或畸形 error 旁路均不得绕过保护允许重跑或标记中断。"""
+    db_url = f"sqlite:///{(tmp_path / 'r5_p101.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    init_schema(db_url)
+
+    cases = [
+        ("t-r5-none", "run-r5-none", None),
+        (
+            "t-r5-err-valid",
+            "run-r5-err-valid",
+            {
+                "schema_version": 1,
+                "task_id": "t-r5-err-valid",
+                "run_id": "run-r5-err-valid",
+                "execution_stage": "error",
+            },
+        ),
+        (
+            "t-r5-err-badtid",
+            "run-r5-err-badtid",
+            {
+                "schema_version": 1,
+                "task_id": 12345,
+                "run_id": "run-r5-err-badtid",
+                "execution_stage": "error",
+            },
+        ),
+    ]
+    with session_scope(db_url) as session:
+        for tid, rid, sidecar_payload in cases:
+            rdir = runs_dir / rid
+            rdir.mkdir(parents=True, exist_ok=True)
+            if sidecar_payload is not None:
+                (rdir / "task_metrics.json").write_text(
+                    json.dumps(sidecar_payload), encoding="utf-8"
+                )
+            save_task(
+                session,
+                tid,
+                stage="simulating",
+                progress=60,
+                message="remote running",
+                run_id=rid,
+                worker_id="remote-host:98765:tok",
+                request_json={"requirement": "红方两架战斗机巡逻", "mode": "laydown"},
+            )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            for tid, _rid, _sidecar in cases:
+                rec = client.get(f"/api/tasks/{tid}/recovery")
+                assert rec.status_code == 200
+                body = rec.json()
+                assert body["worker_liveness"] == "unknown"
+                assert body["classification"] == "pending_verification"
+                assert body["available_actions"] == []
+
+                for action in ("rerun", "mark_interrupted"):
+                    resp = client.post(
+                        f"/api/tasks/{tid}/recover", json={"action": action}
+                    )
+                    assert resp.status_code == 409
+
+            listed = client.get("/api/tasks/recovery?limit=50").json()
+            assert listed["total"] == len(cases)
+    finally:
+        dispose_all()
+
+
+def test_r5_p2_01_unified_sidecar_validation_across_metrics_recovery_and_backfill(
+    tmp_path: Path,
+):
+    """R5 P2-01: 缺 schema_version 或 task_id 类型/空串非法时，指标诊断与恢复服务统一拒绝该旁路文件。"""
+    from afsim_lg.application.metrics import read_task_metrics
+    from afsim_lg.ports.metrics import read_sidecar_execution_stage
+
+    db_url = f"sqlite:///{(tmp_path / 'r5_p201.db').as_posix()}"
+    runs_dir = tmp_path / "runs"
+    init_schema(db_url)
+
+    cases = [
+        (
+            "t-r5-no-ver",
+            "run-r5-no-ver",
+            {
+                "task_id": "t-r5-no-ver",
+                "run_id": "run-r5-no-ver",
+                "execution_stage": "error",
+            },
+        ),
+        (
+            "t-r5-int-tid",
+            "run-r5-int-tid",
+            {
+                "schema_version": 1,
+                "task_id": 999,
+                "run_id": "run-r5-int-tid",
+                "execution_stage": "error",
+            },
+        ),
+        (
+            "t-r5-empty-tid",
+            "run-r5-empty-tid",
+            {
+                "schema_version": 1,
+                "task_id": "",
+                "run_id": "run-r5-empty-tid",
+                "execution_stage": "error",
+            },
+        ),
+    ]
+    with session_scope(db_url) as session:
+        for tid, rid, sidecar_payload in cases:
+            rdir = _write_manifest(
+                runs_dir,
+                rid,
+                {
+                    "schema_version": 2,
+                    "run_id": rid,
+                    "status": "passed",
+                    "deliverable": True,
+                    "mission": {"ok": True},
+                    "checks": [],
+                },
+            )
+            (rdir / "task_metrics.json").write_text(
+                json.dumps(sidecar_payload), encoding="utf-8"
+            )
+            assert (
+                read_task_metrics(
+                    rdir, expected_run_id=rid, expected_task_ids={tid}
+                )
+                is None
+            )
+            assert (
+                read_sidecar_execution_stage(
+                    rdir, expected_run_id=rid, expected_task_ids={tid}
+                )
+                is None
+            )
+            save_task(
+                session,
+                tid,
+                stage="parsing",
+                progress=15,
+                message="parsed",
+                run_id=rid,
+                worker_id=_dead_worker(),
+            )
+
+    app = create_app(db_url=db_url, runs_dir=runs_dir)
+    try:
+        with TestClient(app) as client:
+            for tid, rid, _payload in cases:
+                diag_before = client.get(f"/api/runs/{rid}/diagnostics").json()
+                assert diag_before["execution_stage"] != "error"
+                assert diag_before["recovery_classification"] == "missing_db_record"
+
+                rec_before = client.get(f"/api/tasks/{tid}/recovery").json()
+                assert rec_before["classification"] == "missing_db_record"
+                assert "backfill_db" in rec_before["available_actions"]
+
+                backfill = client.post(
+                    f"/api/tasks/{tid}/recover", json={"action": "backfill_db"}
+                )
+                assert backfill.status_code == 200
+
+                rec_after = client.get(f"/api/tasks/{tid}/recovery").json()
+                assert rec_after["classification"] == "healthy"
+
+                diag_after = client.get(f"/api/runs/{rid}/diagnostics").json()
+                assert diag_after["execution_stage"] == "done"
+                assert diag_after["deliverable"] is True
+                assert diag_after["recovery_classification"] == "healthy"
+
+            base = client.get("/api/metrics/baseline").json()["overall"]
+            assert base["deliverable"]["deliverable_true"] == len(cases)
+            assert base["deliverable"]["rate"] == 1.0
+    finally:
+        dispose_all()

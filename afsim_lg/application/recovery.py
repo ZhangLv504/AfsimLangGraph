@@ -413,16 +413,26 @@ def classify_task_recovery(
             rerun_task_id=reported_rerun_id,
         )
 
-    if active and liveness == "alive" and sidecar_stage != "error":
-        if owned_by_current:
-            return _build("healthy", "任务正在当前服务实例执行中", ())
-        return _build(
-            "pending_verification",
-            "原执行者仍存活，禁止第二个执行者同时接管或发布结果",
-            (),
-        )
-
-    if active and liveness == "unknown" and sidecar_stage != "error":
+    if active and liveness in {"alive", "unknown"}:
+        if artifact.manifest_state == "valid":
+            conflicts = _conclusion_conflicts(
+                record, artifact, scenario, sidecar_stage=sidecar_stage
+            )
+            if conflicts:
+                return _build(
+                    "inconsistent",
+                    "运行报告与已记录的交付结论不一致（" + "；".join(conflicts) + "），"
+                    "禁止补录或修复投影改写原结论，需人工核对",
+                    (),
+                )
+        if liveness == "alive":
+            if owned_by_current:
+                return _build("healthy", "任务正在当前服务实例执行中", ())
+            return _build(
+                "pending_verification",
+                "原执行者仍存活，禁止第二个执行者同时接管或发布结果",
+                (),
+            )
         return _build(
             "pending_verification",
             "无法判断旧执行者是否存活，暂缓接管或补偿",
@@ -746,8 +756,11 @@ class TaskRecoveryService:
 
         if diagnosis.classification == "pending_verification":
             raise RecoveryConflict(diagnosis.diagnostic)
-        if record.stage in ACTIVE_TASK_STAGES and diagnosis.worker_liveness == "alive":
-            raise RecoveryConflict("任务正在活跃执行中，禁止覆盖或人工补偿")
+        if record.stage in ACTIVE_TASK_STAGES and diagnosis.worker_liveness in {
+            "alive",
+            "unknown",
+        }:
+            raise RecoveryConflict("任务处于活跃阶段且原执行者存活或状态未知，禁止覆盖或人工补偿")
 
         if action == "backfill_db":
             return self._backfill(store, record, diagnosis)
