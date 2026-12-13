@@ -1,0 +1,231 @@
+"""任务重启恢复与人工补偿端口契约（纯标准库，不依赖存储或 Web 实现）。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+WorkerLiveness = Literal["alive", "dead", "unknown"]
+ManifestState = Literal[
+    "valid",
+    "missing",
+    "unreadable",
+    "unsupported_version",
+    "run_id_mismatch",
+    "invalid_path",
+]
+RecoveryClassification = Literal[
+    "healthy",
+    "missing_db_record",
+    "projection_stale",
+    "interrupted",
+    "pending_verification",
+    "import_failed",
+    "inconsistent",
+]
+RecoveryAction = Literal[
+    "backfill_db",
+    "reconcile_projection",
+    "mark_interrupted",
+    "mark_import_failed",
+    "rerun",
+]
+
+ACTIVE_TASK_STAGES: frozenset[str] = frozenset(
+    {"queued", "parsing", "normalizing", "rendering", "simulating", "evaluating"}
+)
+TERMINAL_TASK_STAGES: frozenset[str] = frozenset({"done", "error"})
+
+
+@dataclass(frozen=True)
+class PersistedTaskRecord:
+    """持久化任务行在应用层的只读快照。"""
+
+    task_id: str
+    run_id: str | None
+    parent_task_id: str | None
+    scenario_id: int | None
+    stage: str
+    progress: int
+    message: str
+    error_message: str | None
+    worker_id: str | None
+    last_heartbeat_at: datetime | None
+    request_payload: dict[str, Any] | None
+    result_status: str | None
+    deliverable: bool | None
+    save_status: str | None
+    result_summary: dict[str, Any] | None
+    recovery_status: str | None
+    state_version: int
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+    updated_at: datetime | None
+
+
+@dataclass(frozen=True)
+class LinkedScenarioSummary:
+    """方案主表与任务核对所需的最小只读摘要。"""
+
+    scenario_id: int
+    run_id: str
+    status: str
+    deliverable: bool | None
+    run_dir: str
+
+
+@dataclass(frozen=True)
+class RunArtifactReport:
+    """运行目录产物与报告校验结果。"""
+
+    run_id: str | None
+    run_dir: Path | None
+    manifest_state: ManifestState
+    manifest_version: int | None = None
+    manifest_error: str = ""
+    result_status: str | None = None
+    deliverable: bool | None = None
+    fail_reason: str = ""
+    error_code: str | None = None
+    behavior_layer: str | None = None
+    has_temp_files: bool = False
+    temp_files: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RecoveryDiagnosis:
+    """单条任务重启恢复诊断结论与可执行人工补偿清单。"""
+
+    task_id: str
+    run_id: str | None
+    parent_task_id: str | None
+    stage: str
+    progress: int
+    message: str
+    error_message: str | None
+    worker_id: str | None
+    worker_liveness: WorkerLiveness
+    last_heartbeat_at: datetime | None
+    state_version: int
+    scenario_id: int | None
+    result_status: str | None
+    deliverable: bool | None
+    save_status: str | None
+    recovery_status: str | None
+    classification: RecoveryClassification
+    manifest_state: ManifestState
+    manifest_version: int | None
+    has_temp_files: bool
+    temp_files: tuple[str, ...]
+    diagnostic: str
+    available_actions: tuple[RecoveryAction, ...]
+    can_rerun: bool
+    created_at: datetime
+    finished_at: datetime | None
+
+
+@dataclass(frozen=True)
+class RecoveryListResult:
+    """重启恢复列表查询结果（数据库不可用时显式上报而非伪造）。"""
+
+    db_available: bool
+    db_message: str
+    total: int
+    items: tuple[RecoveryDiagnosis, ...] = ()
+
+
+@dataclass(frozen=True)
+class CompensationResult:
+    """人工补偿操作结果。"""
+
+    action: RecoveryAction
+    changed: bool
+    message: str
+    diagnosis: RecoveryDiagnosis
+    scenario_id: int | None = None
+    rerun_task_id: str | None = None
+    rerun_run_id: str | None = None
+
+
+class RecoveryNotFound(Exception):
+    """请求恢复的任务记录不存在。"""
+
+
+class RecoveryConflict(Exception):
+    """任务当前状态不允许该补偿操作，或并发状态版本号冲突。"""
+
+
+class RecoveryUnavailable(Exception):
+    """数据库未配置或不可用，无法执行恢复查询或补偿。"""
+
+
+class RecoveryValidationError(ValueError):
+    """非法的补偿参数或无法解析的请求引用。"""
+
+
+class TaskRecoveryStore(Protocol):
+    """任务恢复仓储端口：所有写操作均须按 `expected_version` 做乐观锁校验。"""
+
+    def get_task(self, task_id: str) -> PersistedTaskRecord | None: ...
+
+    def list_tasks(self, limit: int = 50) -> list[PersistedTaskRecord]: ...
+
+    def find_scenario_by_run_id(self, run_id: str) -> LinkedScenarioSummary | None: ...
+
+    def find_scenario_by_id(self, scenario_id: int) -> LinkedScenarioSummary | None: ...
+
+    def import_run_and_update_task(
+        self,
+        task_id: str,
+        expected_version: int,
+        run_dir: Path,
+        *,
+        mode: str | None,
+        output_format: str | None,
+        result_status: str | None,
+        deliverable: bool | None,
+        result_summary: dict[str, Any],
+        message: str,
+    ) -> tuple[PersistedTaskRecord, LinkedScenarioSummary]: ...
+
+    def update_task_projection(
+        self,
+        task_id: str,
+        expected_version: int,
+        *,
+        stage: str,
+        progress: int,
+        message: str,
+        error_message: str | None,
+        scenario_id: int | None,
+        result_status: str | None,
+        deliverable: bool | None,
+        save_status: str | None,
+        result_summary: dict[str, Any] | None,
+        recovery_status: str,
+        mark_finished: bool,
+    ) -> PersistedTaskRecord: ...
+
+
+__all__ = [
+    "ACTIVE_TASK_STAGES",
+    "CompensationResult",
+    "LinkedScenarioSummary",
+    "ManifestState",
+    "PersistedTaskRecord",
+    "RecoveryAction",
+    "RecoveryClassification",
+    "RecoveryConflict",
+    "RecoveryDiagnosis",
+    "RecoveryListResult",
+    "RecoveryNotFound",
+    "RecoveryUnavailable",
+    "RecoveryValidationError",
+    "RunArtifactReport",
+    "TERMINAL_TASK_STAGES",
+    "TaskRecoveryStore",
+    "WorkerLiveness",
+]

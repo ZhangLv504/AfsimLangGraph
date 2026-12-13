@@ -301,11 +301,14 @@ class ScenarioTask(Base):
     __table_args__ = (
         UniqueConstraint("task_id", name="uk_task_id"),
         Index("idx_task_stage", "stage", "created_at"),
+        Index("idx_task_run_id", "run_id"),
         MYSQL_TABLE_ARGS,
     )
 
     id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
     task_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    parent_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     scenario_id: Mapped[int | None] = mapped_column(
         ID_TYPE,
         ForeignKey("scenarios.id", ondelete="SET NULL"),
@@ -316,6 +319,18 @@ class ScenarioTask(Base):
     progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     message: Mapped[str] = mapped_column(String(512), nullable=False, default="")
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
+    request_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    result_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    deliverable: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    save_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    result_summary_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    recovery_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    state_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     started_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
     created_at: Mapped[datetime] = mapped_column(TS_TYPE, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        TS_TYPE, nullable=True, default=utcnow, onupdate=utcnow
+    )

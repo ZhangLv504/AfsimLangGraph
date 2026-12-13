@@ -16,13 +16,13 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from afsim_lg.config import db_url, get_settings
-from afsim_lg.db.models import Base
+from afsim_lg.db.models import Base, ScenarioTask
 
 _LOCK = threading.Lock()
 _ENGINES: dict[str, Engine] = {}
@@ -164,6 +164,43 @@ def ensure_database(url: str | None = None) -> bool:
     return True
 
 
+def _ensure_scenario_task_columns(engine: Engine) -> None:
+    """对既有旧库的 `scenario_tasks` 做幂等增量补列与索引，不丢弃存量数据。"""
+    inspector = inspect(engine)
+    if not inspector.has_table("scenario_tasks"):
+        return
+    existing_cols = {col["name"] for col in inspector.get_columns("scenario_tasks")}
+    table = ScenarioTask.__table__
+    ordered_upgrades = (
+        ("run_id", False),
+        ("parent_task_id", False),
+        ("worker_id", False),
+        ("last_heartbeat_at", False),
+        ("request_json", False),
+        ("result_status", False),
+        ("deliverable", False),
+        ("save_status", False),
+        ("result_summary_json", False),
+        ("recovery_status", False),
+        ("state_version", True),
+        ("updated_at", False),
+    )
+    missing = [(name, not_null) for name, not_null in ordered_upgrades if name not in existing_cols]
+    existing_idx = {idx["name"] for idx in inspector.get_indexes("scenario_tasks")}
+    need_run_idx = "idx_task_run_id" not in existing_idx
+    if not missing and not need_run_idx:
+        return
+    with engine.begin() as conn:
+        for name, not_null in missing:
+            col_type = table.c[name].type.compile(dialect=engine.dialect)
+            constraint = "NOT NULL DEFAULT 1" if not_null else "NULL"
+            conn.execute(
+                text(f"ALTER TABLE scenario_tasks ADD COLUMN {name} {col_type} {constraint}")
+            )
+        if need_run_idx:
+            conn.execute(text("CREATE INDEX idx_task_run_id ON scenario_tasks (run_id)"))
+
+
 def init_schema(url: str | None = None, *, create_database: bool = True) -> bool:
     """建库并建表（幂等）。
 
@@ -183,6 +220,7 @@ def init_schema(url: str | None = None, *, create_database: bool = True) -> bool
     if engine is None:
         return False
     Base.metadata.create_all(engine)
+    _ensure_scenario_task_columns(engine)
     return True
 
 

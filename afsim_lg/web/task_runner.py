@@ -13,28 +13,43 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
+import socket
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
 from afsim_lg.application.formats import run_prefix_for, supports_customer_override
 from afsim_lg.application.generation import GenerationService, generate
 from afsim_lg.application.manifest import ManifestPublishError
+from afsim_lg.application.recovery import (
+    LivenessProbe,
+    TaskRecoveryService,
+    is_local_pid_alive,
+    parse_worker_id,
+)
 from afsim_lg.application.requests import GenerationRequest, resolve_customer_path
 from afsim_lg.application.runs import new_run_id, reserve_run_dir
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, session_scope
+from afsim_lg.db.recovery import SqlTaskRecoveryStore
 from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
 from afsim_lg.ports.events import (
     EventSink,
     GenerationEvent,
     NullEventSink,
     TaskEventGate,
+)
+from afsim_lg.ports.recovery import (
+    PersistedTaskRecord,
+    RecoveryDiagnosis,
+    RecoveryUnavailable,
+    WorkerLiveness,
 )
 from afsim_lg.web.schemas import GenerateRequest, SaveStatus
 
@@ -61,8 +76,18 @@ STAGE_MESSAGES: dict[str, str] = {
 }
 # 轮询间隔：太密会拖慢仿真的磁盘 IO，太疏则进度迟滞
 WATCH_INTERVAL_SEC = 0.4
+DEFAULT_HEARTBEAT_INTERVAL_SEC = 5.0
+DEFAULT_HEARTBEAT_TIMEOUT_SEC = 30.0
 
 logger = logging.getLogger(__name__)
+
+_ACTIVE_WORKERS_LOCK = threading.Lock()
+_ACTIVE_WORKERS: set[str] = set()
+
+
+def _default_worker_id() -> str:
+    host = socket.gethostname().replace(":", "_") or "localhost"
+    return f"{host}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
 
 
 def _now_text() -> str:
@@ -127,6 +152,8 @@ class TaskState:
     created_at: str = field(default_factory=_now_text)
     events: list[dict] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    parent_task_id: str | None = field(default=None, repr=False)
+    customer_override: str | None = field(default=None, repr=False)
 
     def push(
         self,
@@ -324,6 +351,51 @@ def _stop_watcher_safely(watcher: _RunWatcher | None) -> None:
         logger.warning("停止兼容观察器失败（已忽略）：%s: %s", type(exc).__name__, exc)
 
 
+def _stop_heartbeat_safely(
+    stop_event: threading.Event, thread: threading.Thread | None
+) -> None:
+    stop_event.set()
+    if thread is not None and thread.is_alive():
+        try:
+            thread.join(timeout=1.5)
+        except Exception:  # noqa: BLE001 - 清理心跳线程失败不得掩盖主流程
+            return
+
+
+def _diagnosis_to_snapshot(
+    diag: RecoveryDiagnosis, record: PersistedTaskRecord | None = None
+) -> dict:
+    req = record.request_payload if record and record.request_payload else {}
+    fmt = str(req.get("format") or "single")
+    mode = str(req.get("mode") or "laydown")
+    requirement = str(req.get("requirement") or "")
+    fallback = bool(req.get("fallback_to_laydown", True))
+    finished = diag.stage in {"done", "error"}
+    message = diag.message
+    if diag.classification == "interrupted" and not finished:
+        message = diag.diagnostic
+    return {
+        "task_id": diag.task_id,
+        "requirement": requirement,
+        "chain": fmt,
+        "mode": mode,
+        "run_id": diag.run_id or "",
+        "format": fmt,
+        "fallback_to_laydown": fallback,
+        "stage": diag.stage,
+        "progress": diag.progress,
+        "message": message,
+        "error": diag.error_message,
+        "scenario_id": diag.scenario_id,
+        "db_saved": diag.save_status == "saved",
+        "save_status": diag.save_status,
+        "result_status": diag.result_status,
+        "deliverable": diag.deliverable,
+        "finished": finished,
+        "created_at": diag.created_at.isoformat(timespec="seconds"),
+    }
+
+
 class TaskSubmissionError(RuntimeError):
     """运行目录分配或任务入队失败，错误摘要可直接提供给客户端。"""
 
@@ -339,6 +411,10 @@ class TaskRegistry:
         runs_dir: Path | None = None,
         generation_service: GenerationService | None = None,
         progress_source: Literal["events", "watcher"] = "events",
+        worker_id: str | None = None,
+        heartbeat_interval_sec: float = DEFAULT_HEARTBEAT_INTERVAL_SEC,
+        heartbeat_timeout_sec: float = DEFAULT_HEARTBEAT_TIMEOUT_SEC,
+        worker_liveness: LivenessProbe | None = None,
     ) -> None:
         if progress_source not in {"events", "watcher"}:
             raise ValueError(f"未知 progress_source：{progress_source}")
@@ -347,25 +423,118 @@ class TaskRegistry:
         self.runs_dir = Path(runs_dir) if runs_dir else get_settings().runs_dir
         self._generation_service = generation_service
         self._progress_source: Literal["events", "watcher"] = progress_source
+        self.worker_id = (worker_id or "").strip() or _default_worker_id()
+        self._heartbeat_interval_sec = max(0.0, float(heartbeat_interval_sec))
+        self._heartbeat_timeout_sec = max(0.0, float(heartbeat_timeout_sec))
+        self._worker_liveness = worker_liveness
         self._executor = ThreadPoolExecutor(
             max_workers=self.max_workers, thread_name_prefix="afsim-web"
         )
         self._tasks: dict[str, TaskState] = {}
         self._lock = threading.Lock()
+        with _ACTIVE_WORKERS_LOCK:
+            _ACTIVE_WORKERS.add(self.worker_id)
 
-    # -- 查询 ------------------------------------------------------------- #
+    # -- 查询与恢复 ------------------------------------------------------- #
+    def _probe_worker_liveness(
+        self, worker_id: str | None, last_heartbeat_at: datetime | None
+    ) -> tuple[WorkerLiveness, bool]:
+        if self._worker_liveness is not None:
+            return self._worker_liveness(worker_id, last_heartbeat_at)
+        if worker_id == self.worker_id:
+            return "alive", True
+        parsed = parse_worker_id(worker_id)
+        if parsed is None:
+            return "unknown", False
+        host, pid, _token = parsed
+        local_host = socket.gethostname().replace(":", "_") or "localhost"
+        if host != local_host:
+            return "unknown", False
+        if pid == os.getpid():
+            with _ACTIVE_WORKERS_LOCK:
+                active = worker_id in _ACTIVE_WORKERS
+            return ("alive" if active else "dead"), False
+        alive = is_local_pid_alive(pid)
+        if alive is False:
+            return "dead", False
+        if alive is None:
+            return "unknown", False
+        if last_heartbeat_at is not None and self._heartbeat_timeout_sec > 0:
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            if (now_utc - last_heartbeat_at).total_seconds() > self._heartbeat_timeout_sec:
+                return "unknown", False
+        return "alive", False
+
+    def _submit_rerun(self, req_payload: dict, parent_task_id: str) -> tuple[str, str]:
+        gen_req = GenerateRequest.model_validate(req_payload)
+        state = self.submit(gen_req, parent_task_id=parent_task_id)
+        return state.task_id, state.run_id
+
+    def build_recovery_service(
+        self, *, db_error_message: str = ""
+    ) -> TaskRecoveryService:
+        store = (
+            SqlTaskRecoveryStore(self.db_url)
+            if self.db_url and not db_error_message
+            else None
+        )
+        return TaskRecoveryService(
+            store=store,
+            runs_dir=self.runs_dir,
+            liveness_probe=self._probe_worker_liveness,
+            rerun_submitter=self._submit_rerun,
+            db_error_message=db_error_message,
+        )
+
     def get(self, task_id: str) -> TaskState | None:
         with self._lock:
             return self._tasks.get(task_id)
 
+    def get_task_snapshot(self, task_id: str) -> dict | None:
+        state = self.get(task_id)
+        if state is not None:
+            return state.as_dict()
+        if not self.db_url:
+            return None
+        try:
+            store = SqlTaskRecoveryStore(self.db_url)
+            record = store.get_task(task_id)
+            if record is None:
+                return None
+            diag = self.build_recovery_service().diagnose_task(task_id)
+            return _diagnosis_to_snapshot(diag, record)
+        except Exception:  # noqa: BLE001 - 历史投影查询异常不破坏快照接口降级
+            return None
+
     def list_tasks(self, limit: int = 20) -> list[dict]:
         with self._lock:
             states = list(self._tasks.values())
-        states.sort(key=lambda item: item.created_at, reverse=True)
-        return [item.as_dict() for item in states[:limit]]
+        merged: dict[str, dict] = {item.task_id: item.as_dict() for item in states}
+        if self.db_url:
+            try:
+                store = SqlTaskRecoveryStore(self.db_url)
+                service = self.build_recovery_service()
+                records = {rec.task_id: rec for rec in store.list_tasks(limit=limit)}
+                listing = service.list_diagnoses(limit=limit)
+                if listing.db_available:
+                    for diag in listing.items:
+                        if diag.task_id not in merged:
+                            merged[diag.task_id] = _diagnosis_to_snapshot(
+                                diag, records.get(diag.task_id)
+                            )
+            except (RecoveryUnavailable, Exception):  # noqa: BLE001
+                pass
+        rows = list(merged.values())
+        rows.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+        return rows[:limit]
 
     # -- 提交 ------------------------------------------------------------- #
-    def submit(self, request: GenerateRequest) -> TaskState:
+    def submit(
+        self,
+        request: GenerateRequest,
+        *,
+        parent_task_id: str | None = None,
+    ) -> TaskState:
         """登记任务并交给线程池；`run_id` 在此确定，便于前端提前展示目录名。"""
         task_id = uuid.uuid4().hex[:12]
         prefix = run_prefix_for(request.format, request.mode)
@@ -381,17 +550,23 @@ class TaskRegistry:
             run_id=run_dir.name,
             format=request.format,
             fallback_to_laydown=request.fallback_to_laydown,
+            parent_task_id=parent_task_id,
+            customer_override=request.customer_override,
         )
         with self._lock:
             self._tasks[task_id] = state
-        self._persist_task(state)
+        self._persist_task(
+            state,
+            request_json=request.model_dump(mode="json"),
+            touch_heartbeat=True,
+        )
         state.push("queued", STAGE_MESSAGES["queued"])
         try:
             self._executor.submit(self._execute, state, request)
         except RuntimeError as exc:
             message = "任务未能入队，请稍后重试"
             state.push("error", message, error=message, force=True)
-            self._persist_task(state)
+            self._persist_task(state, touch_heartbeat=True)
             try:
                 # 只撤销这次的空目录占用，已有诊断文件时保留现场。
                 run_dir.rmdir()
@@ -401,6 +576,14 @@ class TaskRegistry:
         return state
 
     # -- 执行 ------------------------------------------------------------- #
+    def _heartbeat_loop(
+        self, state: TaskState, stop_event: threading.Event
+    ) -> None:
+        while not stop_event.wait(self._heartbeat_interval_sec):
+            if state.finished:
+                return
+            self._persist_task(state, touch_heartbeat=True)
+
     def _use_application_events(self) -> bool:
         if self._progress_source != "events":
             return False
@@ -414,11 +597,22 @@ class TaskRegistry:
 
     def _execute(self, state: TaskState, request: GenerateRequest) -> None:
         watcher: _RunWatcher | None = None
+        stop_hb = threading.Event()
+        hb_thread: threading.Thread | None = None
         try:
             run_dir = self.runs_dir / state.run_id
             use_events = self._use_application_events()
+            if self.db_url and self._heartbeat_interval_sec > 0:
+                hb_thread = threading.Thread(
+                    target=self._heartbeat_loop,
+                    args=(state, stop_hb),
+                    name=f"hb-{state.task_id}",
+                    daemon=True,
+                )
+                hb_thread.start()
             if use_events:
                 adapter = TaskEventAdapter(state, defer_terminal=True)
+                self._persist_task(state, touch_heartbeat=True)
                 report = self._deploy(
                     request,
                     state.run_id,
@@ -428,28 +622,41 @@ class TaskRegistry:
             else:
                 watcher = _RunWatcher(state, run_dir)
                 state.push("parsing", STAGE_MESSAGES["parsing"])
+                self._persist_task(state, touch_heartbeat=True)
                 watcher.start()
                 report = self._deploy(request, state.run_id)
             if not isinstance(report, dict) or not isinstance(report.get("status"), str):
                 raise ValueError("未返回有效的生成报告")
         except Exception as exc:  # noqa: BLE001 - 任意异常都要转成任务错误事件
+            _stop_heartbeat_safely(stop_hb, hb_thread)
             _stop_watcher_safely(watcher)
             message = f"执行中断，交付结果未知（{type(exc).__name__}）"
             if isinstance(exc, ManifestPublishError):
                 message = "报告发布失败，交付结果未确认，请检查运行目录"
             state.push("error", message, error=message, force=True)
-            self._persist_task(state)
+            self._persist_task(state, touch_heartbeat=True)
             return
+        _stop_heartbeat_safely(stop_hb, hb_thread)
         if watcher is not None:
             _stop_watcher_safely(watcher)
             state.push("evaluating", STAGE_MESSAGES["evaluating"])
+        summary_payload = None
         try:
             outcome = self._persist_scenario(state)
             state.complete(report, outcome)
+            summary_payload = {
+                "status": report.get("status"),
+                "deliverable": state.deliverable,
+                "fail_reason": report.get("fail_reason"),
+                "error_code": report.get("error_code"),
+                "behavior_layer": report.get("behavior_layer"),
+            }
         except Exception as exc:  # noqa: BLE001 - 收尾异常必须显式收敛为 error 终态
             message = f"执行中断，交付结果未知（{type(exc).__name__}）"
             state.push("error", message, error=message, force=True)
-        self._persist_task(state)
+        self._persist_task(
+            state, result_summary_json=summary_payload, touch_heartbeat=True
+        )
 
     def _deploy(
         self,
@@ -504,7 +711,14 @@ class TaskRegistry:
         except Exception:  # noqa: BLE001 - 保存失败不改变生成报告的交付结论
             return SaveOutcome("failed", can_sync=payload is not None)
 
-    def _persist_task(self, state: TaskState) -> None:
+    def _persist_task(
+        self,
+        state: TaskState,
+        *,
+        request_json: dict | None = None,
+        result_summary_json: dict | None = None,
+        touch_heartbeat: bool = False,
+    ) -> None:
         """任务行落库；失败静默，内存任务表始终可用。"""
         if not self.db_url:
             return
@@ -518,13 +732,24 @@ class TaskRegistry:
                     message=state.message,
                     scenario_id=state.scenario_id,
                     error_message=state.error,
+                    run_id=state.run_id,
+                    parent_task_id=state.parent_task_id,
+                    worker_id=self.worker_id,
+                    request_json=request_json,
+                    result_status=state.result_status,
+                    deliverable=state.deliverable,
+                    save_status=state.save_status,
+                    result_summary_json=result_summary_json,
+                    touch_heartbeat=touch_heartbeat,
                 )
         except Exception:  # noqa: BLE001 - 任务表只是审计副本
             return
 
     # -- 生命周期 --------------------------------------------------------- #
     def shutdown(self, wait: bool = False) -> None:
-        """关闭线程池；默认不等待正在跑的仿真，交给进程退出处理。"""
+        """关闭线程池并注销本实例 worker 标识；默认不等待正在跑的仿真。"""
+        with _ACTIVE_WORKERS_LOCK:
+            _ACTIVE_WORKERS.discard(self.worker_id)
         self._executor.shutdown(wait=wait, cancel_futures=False)
 
 

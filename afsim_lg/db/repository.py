@@ -503,15 +503,39 @@ def save_task(
     message: str = "",
     scenario_id: int | None = None,
     error_message: str | None = None,
+    run_id: str | None = None,
+    parent_task_id: str | None = None,
+    worker_id: str | None = None,
+    last_heartbeat_at: Any | None = None,
+    request_json: dict | None = None,
+    result_status: str | None = None,
+    deliverable: bool | None = None,
+    save_status: str | None = None,
+    result_summary_json: dict | None = None,
+    recovery_status: str | None = None,
+    touch_heartbeat: bool = False,
 ) -> ScenarioTask:
-    """写入或更新异步任务行（按 `task_id` 幂等）。"""
+    """写入或更新异步任务行（按 `task_id` 幂等，维护心跳与状态版本号）。"""
+    now = utcnow()
     task = session.execute(
         select(ScenarioTask).where(ScenarioTask.task_id == task_id)
     ).scalar_one_or_none()
     if task is None:
-        task = ScenarioTask(task_id=task_id, stage=stage, progress=progress)
-        task.started_at = utcnow() if stage != "queued" else None
+        task = ScenarioTask(
+            task_id=task_id,
+            stage=stage,
+            progress=progress,
+            state_version=1,
+            created_at=now,
+            updated_at=now,
+        )
+        task.started_at = now if stage != "queued" else None
         session.add(task)
+    else:
+        if task.started_at is None and stage != "queued":
+            task.started_at = now
+        task.state_version = int(task.state_version or 0) + 1
+        task.updated_at = now
     task.stage = stage
     task.progress = max(0, min(100, int(progress)))
     task.message = message[:512]
@@ -519,10 +543,53 @@ def save_task(
         task.scenario_id = scenario_id
     if error_message is not None:
         task.error_message = error_message[:4000]
-    if stage in {"done", "error"}:
-        task.finished_at = utcnow()
+    if run_id is not None:
+        task.run_id = run_id[:64]
+    if parent_task_id is not None:
+        task.parent_task_id = parent_task_id[:64]
+    if worker_id is not None:
+        task.worker_id = worker_id[:128]
+    if last_heartbeat_at is not None:
+        task.last_heartbeat_at = last_heartbeat_at
+    elif touch_heartbeat:
+        task.last_heartbeat_at = now
+    if request_json is not None:
+        task.request_json = request_json
+    if result_status is not None:
+        task.result_status = result_status[:32]
+    if deliverable is not None:
+        task.deliverable = deliverable
+    if save_status is not None:
+        task.save_status = save_status[:32]
+    if result_summary_json is not None:
+        task.result_summary_json = result_summary_json
+    if recovery_status is not None:
+        task.recovery_status = recovery_status[:32]
+    if stage in {"done", "error"} and task.finished_at is None:
+        task.finished_at = now
     session.flush()
     return task
+
+
+def get_task(session: Session, task_id: str) -> ScenarioTask | None:
+    """按 `task_id` 查询持久化任务行。"""
+    return session.execute(
+        select(ScenarioTask).where(ScenarioTask.task_id == task_id)
+    ).scalar_one_or_none()
+
+
+def list_tasks(session: Session, *, limit: int = 50) -> list[ScenarioTask]:
+    """按创建时间倒序分页获取历史任务行。"""
+    capped = max(1, min(200, int(limit)))
+    return list(
+        session.execute(
+            select(ScenarioTask)
+            .order_by(ScenarioTask.created_at.desc(), ScenarioTask.id.desc())
+            .limit(capped)
+        )
+        .scalars()
+        .all()
+    )
 
 
 # --------------------------------------------------------------------------- #

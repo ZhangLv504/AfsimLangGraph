@@ -100,6 +100,72 @@ class TaskSnapshot(TaskResultFields):
     created_at: str = ""
 
 
+class TaskRecoveryOut(BaseModel):
+    """单条任务重启恢复诊断与人工补偿清单。"""
+
+    task_id: str
+    run_id: str | None = None
+    parent_task_id: str | None = None
+    stage: str
+    progress: int
+    message: str = ""
+    error_message: str | None = None
+    worker_id: str | None = None
+    worker_liveness: str
+    last_heartbeat_at: str | None = None
+    state_version: int
+    scenario_id: int | None = None
+    result_status: str | None = None
+    deliverable: bool | None = None
+    save_status: SaveStatus | None = None
+    recovery_status: str | None = None
+    classification: str
+    manifest_state: str
+    manifest_version: int | None = None
+    has_temp_files: bool = False
+    temp_files: list[str] = Field(default_factory=list)
+    diagnostic: str = ""
+    available_actions: list[str] = Field(default_factory=list)
+    can_rerun: bool = False
+    created_at: str = ""
+    finished_at: str | None = None
+
+
+class TaskRecoveryListOut(BaseModel):
+    """历史任务恢复列表；断库时明确标识 `db_available=False`，不伪造记录。"""
+
+    db_available: bool
+    db_message: str = ""
+    total: int = 0
+    items: list[TaskRecoveryOut] = Field(default_factory=list)
+
+
+class TaskRecoveryActionRequest(BaseModel):
+    """人工补偿请求。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal[
+        "backfill_db",
+        "reconcile_projection",
+        "mark_interrupted",
+        "mark_import_failed",
+        "rerun",
+    ]
+
+
+class TaskRecoveryActionOut(BaseModel):
+    """人工补偿执行结果。"""
+
+    action: str
+    changed: bool
+    message: str
+    diagnosis: TaskRecoveryOut
+    scenario_id: int | None = None
+    rerun_task_id: str | None = None
+    rerun_run_id: str | None = None
+
+
 class DevicePropertyOut(BaseModel):
     """单个设备参数：名与渲染文本中的值（无值参数 value 为空串）。"""
 
