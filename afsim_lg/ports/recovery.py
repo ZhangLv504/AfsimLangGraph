@@ -12,6 +12,7 @@ ManifestState = Literal[
     "valid",
     "missing",
     "unreadable",
+    "incomplete",
     "unsupported_version",
     "run_id_mismatch",
     "invalid_path",
@@ -64,6 +65,7 @@ class PersistedTaskRecord:
     finished_at: datetime | None
     created_at: datetime
     updated_at: datetime | None
+    rerun_task_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,7 @@ class RecoveryDiagnosis:
     can_rerun: bool
     created_at: datetime
     finished_at: datetime | None
+    rerun_task_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -208,6 +211,16 @@ class TaskRecoveryStore(Protocol):
         recovery_status: str,
         mark_finished: bool,
     ) -> PersistedTaskRecord: ...
+
+    def claim_rerun(
+        self, task_id: str, expected_version: int, child_task_id: str
+    ) -> PersistedTaskRecord:
+        """原子登记重跑子任务（仅当尚未登记且版本号匹配时成功），防止重复重跑。"""
+        ...
+
+    def release_rerun(self, task_id: str, child_task_id: str) -> None:
+        """重跑提交失败时撤销本次登记（只撤销与 `child_task_id` 一致的登记）。"""
+        ...
 
 
 __all__ = [

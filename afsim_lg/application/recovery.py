@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -30,7 +31,9 @@ from afsim_lg.ports.recovery import (
 LivenessProbe = Callable[
     [str | None, datetime | None], tuple[WorkerLiveness, bool]
 ]
-RerunSubmitter = Callable[[dict[str, Any], str], tuple[str, str]]
+# (原始请求参数, 父任务 ID, 预分配的新任务 ID) -> (新任务 ID, 新运行 ID)
+RerunSubmitter = Callable[[dict[str, Any], str, str], tuple[str, str]]
+TaskUpdateListener = Callable[[PersistedTaskRecord], None]
 
 _VALID_ACTIONS: frozenset[str] = frozenset(
     {
@@ -42,8 +45,13 @@ _VALID_ACTIONS: frozenset[str] = frozenset(
     }
 )
 _IMPORT_FAILURE_STATES: frozenset[str] = frozenset(
-    {"unreadable", "unsupported_version", "run_id_mismatch", "invalid_path"}
+    {"unreadable", "incomplete", "unsupported_version", "run_id_mismatch", "invalid_path"}
 )
+# 生成链路写入最终报告时可能出现的全部结果状态；其余取值视为报告不完整
+_KNOWN_RESULT_STATUSES: frozenset[str] = frozenset(
+    {"passed", "degraded", "approximated", "failed", "unsupported"}
+)
+_DELIVERABLE_STATUSES: frozenset[str] = frozenset({"passed", "degraded", "approximated"})
 _SAFE_TEMP_NAMES: frozenset[str] = frozenset(
     {
         "capabilities.json",
@@ -99,16 +107,55 @@ def _scan_temp_files(run_dir: Path) -> tuple[str, ...]:
     return tuple(found[:20])
 
 
+def _manifest_integrity_problems(data: dict, version: int) -> list[str]:
+    """校验最终报告的最小完整性：结果状态、交付结论与运行标识必须明确且自洽。"""
+    problems: list[str] = []
+    raw_status = data.get("status")
+    status = raw_status.strip() if isinstance(raw_status, str) else ""
+    if status not in _KNOWN_RESULT_STATUSES:
+        problems.append(f"status 缺失或不是已知结果状态（{raw_status!r}）")
+    mission = data.get("mission")
+    if mission is not None and not isinstance(mission, dict):
+        problems.append("mission 不是 JSON 对象")
+    if version >= 2:
+        if "run_id" not in data:
+            problems.append("缺少 run_id")
+        if not isinstance(data.get("deliverable"), bool):
+            problems.append("deliverable 缺失或不是布尔值")
+    elif "deliverable" in data and not isinstance(data["deliverable"], bool):
+        problems.append("deliverable 不是布尔值")
+    if (
+        version == 1
+        and status in _DELIVERABLE_STATUSES
+        and "deliverable" not in data
+        and not isinstance(mission, dict)
+    ):
+        problems.append("v1 报告缺少 deliverable 且缺少 mission 校验对象")
+    if (
+        not problems
+        and data.get("deliverable") is True
+        and status not in _DELIVERABLE_STATUSES
+    ):
+        problems.append(f"deliverable=true 与结果状态 {status!r} 自相矛盾")
+    return problems
+
+
 def inspect_run_artifact(runs_dir: Path, run_id: str | None) -> RunArtifactReport:
-    """只读检查运行目录产物与 `manifest.json` 的可读性及版本归属。"""
+    """只读检查运行目录产物与 `manifest.json` 的可读性、完整性及版本归属。"""
+    if run_id is None or run_id == "":
+        return RunArtifactReport(
+            run_id=run_id,
+            run_dir=None,
+            manifest_state="missing",
+            manifest_error="任务缺少 run_id，无法定位运行目录",
+        )
     if not _is_safe_run_id(run_id):
         return RunArtifactReport(
             run_id=run_id,
             run_dir=None,
             manifest_state="invalid_path",
-            manifest_error="运行标识为空或包含非法路径字符",
+            manifest_error="运行标识包含非法路径字符",
         )
-    assert run_id is not None
     root = Path(runs_dir).resolve()
     target = (root / run_id).resolve()
     if root not in target.parents:
@@ -179,23 +226,31 @@ def inspect_run_artifact(runs_dir: Path, run_id: str | None) -> RunArtifactRepor
                 temp_files=temp_files,
             )
 
-    raw_status = str(data.get("status") or "").strip() or None
-    if "deliverable" in data and isinstance(data["deliverable"], bool):
-        deliverable: bool | None = data["deliverable"]
-    elif raw_status is not None:
-        mission = data.get("mission") if isinstance(data.get("mission"), dict) else {}
-        deliverable = bool(
-            mission.get("ok") and raw_status in {"passed", "degraded", "approximated"}
+    problems = _manifest_integrity_problems(data, version)
+    if problems:
+        return RunArtifactReport(
+            run_id=run_id,
+            run_dir=target,
+            manifest_state="incomplete",
+            manifest_version=version,
+            manifest_error="manifest.json 不完整：" + "；".join(problems),
+            has_temp_files=has_temp,
+            temp_files=temp_files,
         )
+
+    status = str(data["status"]).strip()
+    if isinstance(data.get("deliverable"), bool):
+        deliverable: bool = data["deliverable"]
     else:
-        deliverable = None
+        mission = data.get("mission") if isinstance(data.get("mission"), dict) else {}
+        deliverable = bool(mission.get("ok") and status in _DELIVERABLE_STATUSES)
 
     return RunArtifactReport(
         run_id=run_id,
         run_dir=target,
         manifest_state="valid",
         manifest_version=version,
-        result_status=raw_status,
+        result_status=status,
         deliverable=deliverable,
         fail_reason=str(data.get("fail_reason") or ""),
         error_code=(str(data["error_code"]) if data.get("error_code") is not None else None),
@@ -261,6 +316,39 @@ def is_local_pid_alive(pid: int) -> bool | None:
         return None
 
 
+def _conclusion_conflicts(
+    record: PersistedTaskRecord,
+    artifact: RunArtifactReport,
+    scenario: LinkedScenarioSummary | None,
+) -> list[str]:
+    """列出已记录的交付结论（任务行、方案表）与磁盘报告之间的冲突。"""
+    conflicts: list[str] = []
+    if record.stage == "error":
+        conflicts.append("任务终态已记录为 error")
+    if record.result_status is not None and record.result_status != artifact.result_status:
+        conflicts.append(
+            f"任务记录结果状态 {record.result_status!r} ≠ 报告 {artifact.result_status!r}"
+        )
+    if record.deliverable is not None and record.deliverable != artifact.deliverable:
+        conflicts.append(
+            f"任务记录可交付 {record.deliverable!r} ≠ 报告 {artifact.deliverable!r}"
+        )
+    if scenario is not None:
+        if scenario.status != artifact.result_status:
+            conflicts.append(
+                f"方案表状态 {scenario.status!r} ≠ 报告 {artifact.result_status!r}"
+            )
+        if scenario.deliverable is not None and scenario.deliverable != artifact.deliverable:
+            conflicts.append(
+                f"方案表可交付 {scenario.deliverable!r} ≠ 报告 {artifact.deliverable!r}"
+            )
+        if record.scenario_id is not None and record.scenario_id != scenario.scenario_id:
+            conflicts.append(
+                f"任务关联方案 #{record.scenario_id} ≠ 按运行标识找到的方案 #{scenario.scenario_id}"
+            )
+    return conflicts
+
+
 def classify_task_recovery(
     record: PersistedTaskRecord,
     artifact: RunArtifactReport,
@@ -269,20 +357,29 @@ def classify_task_recovery(
     *,
     owned_by_current: bool = False,
 ) -> RecoveryDiagnosis:
-    """按 §8.2 规则表将任务、产物与数据库状态归类为恢复诊断结论。"""
+    """按 §8.2 规则表将任务、产物与数据库状态归类为恢复诊断结论。
+
+    原则：已记录的交付结论只能被一致的报告确认，不能被改写；重跑只在明确列出
+    `rerun` 动作时允许，且每个原任务只允许登记一次重跑。
+    """
     has_request = bool(
         isinstance(record.request_payload, dict)
         and str(record.request_payload.get("requirement") or "").strip()
     )
     active = record.stage in ACTIVE_TASK_STAGES
+    rerun_done = bool(record.rerun_task_id)
+    rerun_allowed = has_request and not rerun_done
+
+    def _rerun(*base: RecoveryAction) -> tuple[RecoveryAction, ...]:
+        return base + (("rerun",) if rerun_allowed else ())
 
     def _build(
         classification: str,
         diagnostic: str,
         actions: tuple[RecoveryAction, ...],
-        *,
-        can_rerun: bool,
     ) -> RecoveryDiagnosis:
+        if rerun_done:
+            diagnostic = f"{diagnostic}；已登记重跑任务 {record.rerun_task_id}"
         return RecoveryDiagnosis(
             task_id=record.task_id,
             run_id=record.run_id,
@@ -307,24 +404,19 @@ def classify_task_recovery(
             temp_files=artifact.temp_files,
             diagnostic=diagnostic,
             available_actions=actions,
-            can_rerun=can_rerun,
+            can_rerun="rerun" in actions,
             created_at=record.created_at,
             finished_at=record.finished_at,
+            rerun_task_id=record.rerun_task_id,
         )
 
     if active and liveness == "alive":
         if owned_by_current:
-            return _build(
-                "healthy",
-                "任务正在当前服务实例执行中",
-                (),
-                can_rerun=False,
-            )
+            return _build("healthy", "任务正在当前服务实例执行中", ())
         return _build(
             "pending_verification",
             "原执行者仍存活，禁止第二个执行者同时接管或发布结果",
             (),
-            can_rerun=False,
         )
 
     if active and liveness == "unknown":
@@ -332,97 +424,136 @@ def classify_task_recovery(
             "pending_verification",
             "无法判断旧执行者是否存活，暂缓接管或补偿",
             (),
-            can_rerun=False,
         )
 
     if artifact.manifest_state in _IMPORT_FAILURE_STATES:
         detail = artifact.manifest_error or f"报告不可导入（{artifact.manifest_state}）"
+        if scenario is not None or record.scenario_id is not None:
+            linked_id = scenario.scenario_id if scenario is not None else record.scenario_id
+            return _build(
+                "inconsistent",
+                f"{detail}；但数据库已有方案 #{linked_id}，"
+                "禁止标记导入失败或清除方案关联，需人工核对",
+                (),
+            )
         if record.recovery_status == "import_failed" and not active:
-            actions: tuple[RecoveryAction, ...] = ("rerun",) if has_request else ()
             return _build(
                 "import_failed",
                 f"{detail}；已保留原文件并标记导入失败",
-                actions,
-                can_rerun=has_request,
+                _rerun(),
             )
-        actions = ("mark_import_failed", "rerun") if has_request else ("mark_import_failed",)
         return _build(
             "import_failed",
             f"{detail}；已保留原文件等待兼容读取器，禁止按空成功写入数据库",
-            actions,
-            can_rerun=has_request,
+            _rerun("mark_import_failed"),
         )
 
     if artifact.manifest_state == "valid":
+        conflicts = _conclusion_conflicts(record, artifact, scenario)
+        if conflicts:
+            return _build(
+                "inconsistent",
+                "运行报告与已记录的交付结论不一致（" + "；".join(conflicts) + "），"
+                "禁止补录或修复投影改写原结论，需人工核对",
+                (),
+            )
         if scenario is None:
+            if rerun_done:
+                return _build(
+                    "inconsistent",
+                    "原任务已登记重跑，旧运行报告需人工核对后再决定是否补录（避免重复交付）",
+                    (),
+                )
             return _build(
                 "missing_db_record",
                 "运行目录已有完整报告但数据库缺少方案记录，可按原 run_id 幂等补录",
                 ("backfill_db",),
-                can_rerun=has_request,
             )
+        # 旧库任务（无 run_id、未写投影字段）以已关联方案为准，不视为投影失配
+        legacy_linked = (
+            record.run_id is None and record.scenario_id == scenario.scenario_id
+        )
         projection_mismatch = (
             active
             or record.scenario_id != scenario.scenario_id
-            or record.save_status != "saved"
+            or record.stage != "done"
             or (
-                artifact.result_status is not None
-                and record.result_status != artifact.result_status
+                record.save_status != "saved"
+                and not (legacy_linked and record.save_status is None)
             )
-            or (
-                artifact.deliverable is not None
-                and record.deliverable != artifact.deliverable
-            )
+            or (record.result_status is None and not legacy_linked)
+            or (record.deliverable is None and not legacy_linked)
         )
+        if projection_mismatch and rerun_done:
+            return _build(
+                "inconsistent",
+                "原任务已登记重跑，旧任务投影需人工核对后再决定是否修复（避免重复交付）",
+                (),
+            )
         if projection_mismatch:
             return _build(
                 "projection_stale",
                 "运行报告与方案索引均已存在但任务投影未对齐，可只修复任务投影（不改原交付结论）",
                 ("reconcile_projection",),
-                can_rerun=has_request,
             )
-        return _build(
-            "healthy",
-            "任务投影、运行报告与数据库方案记录一致",
-            (),
-            can_rerun=has_request,
-        )
+        return _build("healthy", "任务投影、运行报告与数据库方案记录一致", ())
 
     # artifact.manifest_state == "missing"
     if active:
         temp_hint = "（保留目录内中间产物与诊断文件）" if artifact.has_temp_files else ""
-        actions = ("mark_interrupted", "rerun") if has_request else ("mark_interrupted",)
         return _build(
             "interrupted",
             f"旧执行者已终止且缺少最终报告，任务已中断{temp_hint}",
-            actions,
-            can_rerun=has_request,
+            _rerun("mark_interrupted"),
+        )
+
+    if (
+        scenario is not None
+        and record.scenario_id == scenario.scenario_id
+        and record.stage == "done"
+    ):
+        return _build(
+            "healthy",
+            "任务已关联数据库方案记录，运行目录报告不可用（以数据库方案记录为准）",
+            (),
         )
 
     if record.recovery_status == "interrupted":
-        actions = ("rerun",) if has_request else ()
         return _build(
             "interrupted",
             "任务已标记为中断并保留原运行目录现场，可人工发起重跑（分配新任务与新运行）",
-            actions,
-            can_rerun=has_request,
+            _rerun(),
         )
 
     if record.stage == "error":
-        return _build(
-            "healthy",
-            "任务已按执行中断收敛为 error 终态",
-            (),
-            can_rerun=has_request,
-        )
+        return _build("healthy", "任务已按执行中断收敛为 error 终态", _rerun())
 
     # record.stage == "done" 但缺少 manifest.json
     return _build(
         "inconsistent",
         "任务记录显示已完成但运行目录缺少 manifest.json，无法补录数据库",
         (),
-        can_rerun=has_request,
     )
+
+
+def _deliver_message(artifact: RunArtifactReport) -> str:
+    if artifact.result_status == "degraded":
+        return "已降级交付"
+    if artifact.deliverable is True:
+        return "已交付"
+    if artifact.result_status == "unsupported":
+        return "请求超出支持范围，未交付"
+    return "未交付"
+
+
+def _artifact_summary(artifact: RunArtifactReport) -> dict[str, Any]:
+    return {
+        "status": artifact.result_status,
+        "deliverable": artifact.deliverable,
+        "fail_reason": artifact.fail_reason,
+        "error_code": artifact.error_code,
+        "behavior_layer": artifact.behavior_layer,
+    }
 
 
 class TaskRecoveryService:
@@ -436,12 +567,14 @@ class TaskRecoveryService:
         liveness_probe: LivenessProbe | None = None,
         rerun_submitter: RerunSubmitter | None = None,
         db_error_message: str = "",
+        on_task_updated: TaskUpdateListener | None = None,
     ) -> None:
         self._store = store
         self._runs_dir = Path(runs_dir)
         self._liveness_probe = liveness_probe or (lambda _wid, _hb: ("unknown", False))
         self._rerun_submitter = rerun_submitter
         self._db_error_message = db_error_message
+        self._on_task_updated = on_task_updated
 
     def _require_store(self) -> TaskRecoveryStore:
         if self._store is None:
@@ -449,10 +582,18 @@ class TaskRecoveryService:
             raise RecoveryUnavailable(detail)
         return self._store
 
-    def _build_diagnosis(
+    def _notify(self, record: PersistedTaskRecord) -> None:
+        if self._on_task_updated is None:
+            return
+        try:
+            self._on_task_updated(record)
+        except Exception:  # noqa: BLE001 - 内存投影同步失败不回滚已提交的补偿
+            return
+
+    def _resolve_links(
         self, store: TaskRecoveryStore, record: PersistedTaskRecord
-    ) -> RecoveryDiagnosis:
-        artifact = inspect_run_artifact(self._runs_dir, record.run_id)
+    ) -> tuple[LinkedScenarioSummary | None, str | None]:
+        """解析任务关联方案与实际应检查的运行标识（旧任务缺 run_id 时取自已关联方案）。"""
         scenario: LinkedScenarioSummary | None = None
         if record.run_id and _is_safe_run_id(record.run_id):
             scenario = store.find_scenario_by_run_id(record.run_id)
@@ -462,6 +603,16 @@ class TaskRecoveryService:
                 not record.run_id or candidate.run_id == record.run_id
             ):
                 scenario = candidate
+        effective_run_id = record.run_id
+        if not effective_run_id and scenario is not None:
+            effective_run_id = scenario.run_id
+        return scenario, effective_run_id
+
+    def _build_diagnosis(
+        self, store: TaskRecoveryStore, record: PersistedTaskRecord
+    ) -> RecoveryDiagnosis:
+        scenario, run_id = self._resolve_links(store, record)
+        artifact = inspect_run_artifact(self._runs_dir, run_id)
         liveness, owned = self._liveness_probe(record.worker_id, record.last_heartbeat_at)
         return classify_task_recovery(
             record,
@@ -510,6 +661,13 @@ class TaskRecoveryService:
             raise RecoveryNotFound(f"历史任务不存在：{task_id}")
         return self._build_diagnosis(store, record)
 
+    @staticmethod
+    def _require_action(diagnosis: RecoveryDiagnosis, action: RecoveryAction, label: str) -> None:
+        if action not in diagnosis.available_actions:
+            raise RecoveryConflict(
+                f"当前恢复分类（{diagnosis.classification}）不允许{label}"
+            )
+
     def compensate(self, task_id: str, action: RecoveryAction) -> CompensationResult:
         if action not in _VALID_ACTIONS:
             raise RecoveryValidationError(f"不支持的补偿动作：{action}")
@@ -525,222 +683,248 @@ class TaskRecoveryService:
             raise RecoveryConflict("任务正在活跃执行中，禁止覆盖或人工补偿")
 
         if action == "backfill_db":
-            if diagnosis.classification == "healthy" and diagnosis.scenario_id and diagnosis.save_status == "saved":
-                return CompensationResult(
-                    action=action,
-                    changed=False,
-                    message="任务报告与数据库记录已完整一致（幂等跳过）",
-                    diagnosis=diagnosis,
-                    scenario_id=diagnosis.scenario_id,
-                )
-            if diagnosis.classification != "missing_db_record":
-                raise RecoveryConflict(
-                    f"当前恢复分类（{diagnosis.classification}）不允许执行数据库补录"
-                )
-            artifact = inspect_run_artifact(self._runs_dir, record.run_id)
-            if artifact.manifest_state != "valid" or artifact.run_dir is None:
-                raise RecoveryConflict(artifact.manifest_error or "运行报告不可读取，禁止补录")
-            req_payload = record.request_payload or {}
-            mode = str(req_payload.get("mode") or "").strip() or None
-            fmt = str(req_payload.get("format") or "").strip() or None
-            summary = {
-                "status": artifact.result_status,
-                "deliverable": artifact.deliverable,
-                "fail_reason": artifact.fail_reason,
-                "error_code": artifact.error_code,
-                "behavior_layer": artifact.behavior_layer,
-            }
-            deliver_msg = (
-                "已降级交付"
-                if artifact.result_status == "degraded"
-                else (
-                    "已交付"
-                    if artifact.deliverable is True
-                    else (
-                        "请求超出支持范围，未交付"
-                        if artifact.result_status == "unsupported"
-                        else "未交付"
-                    )
-                )
-            )
-            updated, linked = store.import_run_and_update_task(
-                record.task_id,
-                record.state_version,
-                artifact.run_dir,
-                mode=mode,
-                output_format=fmt,
-                result_status=artifact.result_status,
-                deliverable=artifact.deliverable,
-                result_summary=summary,
-                message=f"{deliver_msg}，报告已补录入库",
-            )
-            new_diag = self._build_diagnosis(store, updated)
-            return CompensationResult(
-                action=action,
-                changed=True,
-                message=f"已按原 run_id={linked.run_id} 幂等补录方案 #{linked.scenario_id}",
-                diagnosis=new_diag,
-                scenario_id=linked.scenario_id,
-            )
-
+            return self._backfill(store, record, diagnosis)
         if action == "reconcile_projection":
-            if diagnosis.classification == "healthy":
-                return CompensationResult(
-                    action=action,
-                    changed=False,
-                    message="任务投影已与运行报告一致（幂等跳过）",
-                    diagnosis=diagnosis,
-                    scenario_id=diagnosis.scenario_id,
-                )
-            if diagnosis.classification != "projection_stale":
-                raise RecoveryConflict(
-                    f"当前恢复分类（{diagnosis.classification}）不允许执行投影核对"
-                )
-            artifact = inspect_run_artifact(self._runs_dir, record.run_id)
-            scenario = (
-                store.find_scenario_by_run_id(record.run_id)
-                if record.run_id and _is_safe_run_id(record.run_id)
-                else None
-            )
-            if scenario is None and record.scenario_id is not None:
-                candidate = store.find_scenario_by_id(record.scenario_id)
-                if candidate is not None and (
-                    not record.run_id or candidate.run_id == record.run_id
-                ):
-                    scenario = candidate
-            if scenario is None or artifact.manifest_state != "valid":
-                raise RecoveryConflict("缺少有效的方案记录或报告，无法修复任务投影")
-            summary = {
-                "status": artifact.result_status,
-                "deliverable": artifact.deliverable,
-                "fail_reason": artifact.fail_reason,
-                "error_code": artifact.error_code,
-                "behavior_layer": artifact.behavior_layer,
-            }
-            deliver_msg = (
-                "已降级交付"
-                if artifact.result_status == "degraded"
-                else (
-                    "已交付"
-                    if artifact.deliverable is True
-                    else (
-                        "请求超出支持范围，未交付"
-                        if artifact.result_status == "unsupported"
-                        else "未交付"
-                    )
-                )
-            )
-            updated = store.update_task_projection(
-                record.task_id,
-                record.state_version,
-                stage="done",
-                progress=100,
-                message=f"{deliver_msg}，报告已入库（已核对任务投影）",
-                error_message=None,
-                scenario_id=scenario.scenario_id,
-                result_status=artifact.result_status,
-                deliverable=artifact.deliverable,
-                save_status="saved",
-                result_summary=summary,
-                recovery_status="reconciled",
-                mark_finished=True,
-            )
-            new_diag = self._build_diagnosis(store, updated)
-            return CompensationResult(
-                action=action,
-                changed=True,
-                message=f"已按既定报告核对并修复任务投影，关联方案 #{scenario.scenario_id} 原结论未改动",
-                diagnosis=new_diag,
-                scenario_id=scenario.scenario_id,
-            )
-
+            return self._reconcile(store, record, diagnosis)
         if action == "mark_interrupted":
-            if diagnosis.classification != "interrupted":
-                raise RecoveryConflict(
-                    f"当前恢复分类（{diagnosis.classification}）不允许标记为中断"
-                )
-            if record.stage == "error" and record.recovery_status == "interrupted":
-                return CompensationResult(
-                    action=action,
-                    changed=False,
-                    message="任务已标记为中断（幂等跳过）",
-                    diagnosis=diagnosis,
-                )
-            msg = "服务重启后旧执行者已终止且缺少最终报告，任务已中断（保留原目录现场）"
-            updated = store.update_task_projection(
-                record.task_id,
-                record.state_version,
-                stage="error",
-                progress=100,
-                message=msg,
-                error_message=msg,
-                scenario_id=None,
-                result_status=None,
-                deliverable=None,
-                save_status=None,
-                result_summary=None,
-                recovery_status="interrupted",
-                mark_finished=True,
-            )
-            new_diag = self._build_diagnosis(store, updated)
-            return CompensationResult(
-                action=action,
-                changed=True,
-                message="已将中断任务收敛为兼容 error 终态并保留运行目录现场",
-                diagnosis=new_diag,
-            )
-
+            return self._mark_interrupted(store, record, diagnosis)
         if action == "mark_import_failed":
-            if diagnosis.classification != "import_failed":
-                raise RecoveryConflict(
-                    f"当前恢复分类（{diagnosis.classification}）不允许标记为导入失败"
-                )
-            if record.stage == "error" and record.recovery_status == "import_failed":
-                return CompensationResult(
-                    action=action,
-                    changed=False,
-                    message="任务已标记为报告导入失败（幂等跳过）",
-                    diagnosis=diagnosis,
-                )
-            artifact = inspect_run_artifact(self._runs_dir, record.run_id)
-            err_detail = artifact.manifest_error or "报告不可读取或版本不受支持"
-            msg = f"报告导入失败，已保留原文件等待兼容读取器：{err_detail}"
-            updated = store.update_task_projection(
-                record.task_id,
-                record.state_version,
-                stage="error",
-                progress=100,
-                message=msg[:512],
-                error_message=err_detail[:4000],
-                scenario_id=None,
-                result_status=None,
-                deliverable=None,
-                save_status="failed",
-                result_summary=None,
-                recovery_status="import_failed",
-                mark_finished=True,
-            )
-            new_diag = self._build_diagnosis(store, updated)
-            return CompensationResult(
-                action=action,
-                changed=True,
-                message="已标记导入失败并保留原报告文件（未向方案表写入空成功记录）",
-                diagnosis=new_diag,
-            )
+            return self._mark_import_failed(store, record, diagnosis)
+        return self._rerun(store, record, diagnosis)
 
-        # action == "rerun"
-        if not diagnosis.can_rerun or not record.request_payload:
-            raise RecoveryConflict("当前任务不具备安全重跑条件或缺少原始请求参数")
+    # -- 各补偿动作 ------------------------------------------------------- #
+    def _backfill(
+        self,
+        store: TaskRecoveryStore,
+        record: PersistedTaskRecord,
+        diagnosis: RecoveryDiagnosis,
+    ) -> CompensationResult:
+        if (
+            diagnosis.classification == "healthy"
+            and diagnosis.scenario_id
+            and diagnosis.save_status == "saved"
+        ):
+            self._notify(record)
+            return CompensationResult(
+                action="backfill_db",
+                changed=False,
+                message="任务报告与数据库记录已完整一致（幂等跳过）",
+                diagnosis=diagnosis,
+                scenario_id=diagnosis.scenario_id,
+            )
+        self._require_action(diagnosis, "backfill_db", "执行数据库补录")
+        artifact = inspect_run_artifact(self._runs_dir, record.run_id)
+        if artifact.manifest_state != "valid" or artifact.run_dir is None:
+            raise RecoveryConflict(artifact.manifest_error or "运行报告不可读取，禁止补录")
+        req_payload = record.request_payload or {}
+        mode = str(req_payload.get("mode") or "").strip() or None
+        fmt = str(req_payload.get("format") or "").strip() or None
+        updated, linked = store.import_run_and_update_task(
+            record.task_id,
+            record.state_version,
+            artifact.run_dir,
+            mode=mode,
+            output_format=fmt,
+            result_status=artifact.result_status,
+            deliverable=artifact.deliverable,
+            result_summary=_artifact_summary(artifact),
+            message=f"{_deliver_message(artifact)}，报告已补录入库",
+        )
+        self._notify(updated)
+        return CompensationResult(
+            action="backfill_db",
+            changed=True,
+            message=f"已按原 run_id={linked.run_id} 幂等补录方案 #{linked.scenario_id}",
+            diagnosis=self._build_diagnosis(store, updated),
+            scenario_id=linked.scenario_id,
+        )
+
+    def _reconcile(
+        self,
+        store: TaskRecoveryStore,
+        record: PersistedTaskRecord,
+        diagnosis: RecoveryDiagnosis,
+    ) -> CompensationResult:
+        if diagnosis.classification == "healthy":
+            self._notify(record)
+            return CompensationResult(
+                action="reconcile_projection",
+                changed=False,
+                message="任务投影已与运行报告一致（幂等跳过）",
+                diagnosis=diagnosis,
+                scenario_id=diagnosis.scenario_id,
+            )
+        self._require_action(diagnosis, "reconcile_projection", "执行投影核对")
+        scenario, run_id = self._resolve_links(store, record)
+        artifact = inspect_run_artifact(self._runs_dir, run_id)
+        if scenario is None or artifact.manifest_state != "valid":
+            raise RecoveryConflict("缺少有效的方案记录或报告，无法修复任务投影")
+        updated = store.update_task_projection(
+            record.task_id,
+            record.state_version,
+            stage="done",
+            progress=100,
+            message=f"{_deliver_message(artifact)}，报告已入库（已核对任务投影）",
+            error_message=None,
+            scenario_id=scenario.scenario_id,
+            result_status=artifact.result_status,
+            deliverable=artifact.deliverable,
+            save_status="saved",
+            result_summary=_artifact_summary(artifact),
+            recovery_status="reconciled",
+            mark_finished=True,
+        )
+        self._notify(updated)
+        return CompensationResult(
+            action="reconcile_projection",
+            changed=True,
+            message=f"已按既定报告核对并修复任务投影，关联方案 #{scenario.scenario_id} 原结论未改动",
+            diagnosis=self._build_diagnosis(store, updated),
+            scenario_id=scenario.scenario_id,
+        )
+
+    def _mark_interrupted(
+        self,
+        store: TaskRecoveryStore,
+        record: PersistedTaskRecord,
+        diagnosis: RecoveryDiagnosis,
+    ) -> CompensationResult:
+        if (
+            diagnosis.classification == "interrupted"
+            and record.stage == "error"
+            and record.recovery_status == "interrupted"
+        ):
+            self._notify(record)
+            return CompensationResult(
+                action="mark_interrupted",
+                changed=False,
+                message="任务已标记为中断（幂等跳过）",
+                diagnosis=diagnosis,
+            )
+        self._require_action(diagnosis, "mark_interrupted", "标记为中断")
+        msg = "服务重启后旧执行者已终止且缺少最终报告，任务已中断（保留原目录现场）"
+        updated = store.update_task_projection(
+            record.task_id,
+            record.state_version,
+            stage="error",
+            progress=100,
+            message=msg,
+            error_message=msg,
+            scenario_id=None,
+            result_status=None,
+            deliverable=None,
+            save_status=None,
+            result_summary=None,
+            recovery_status="interrupted",
+            mark_finished=True,
+        )
+        self._notify(updated)
+        return CompensationResult(
+            action="mark_interrupted",
+            changed=True,
+            message="已将中断任务收敛为兼容 error 终态并保留运行目录现场",
+            diagnosis=self._build_diagnosis(store, updated),
+        )
+
+    def _mark_import_failed(
+        self,
+        store: TaskRecoveryStore,
+        record: PersistedTaskRecord,
+        diagnosis: RecoveryDiagnosis,
+    ) -> CompensationResult:
+        if (
+            diagnosis.classification == "import_failed"
+            and record.stage == "error"
+            and record.recovery_status == "import_failed"
+        ):
+            self._notify(record)
+            return CompensationResult(
+                action="mark_import_failed",
+                changed=False,
+                message="任务已标记为报告导入失败（幂等跳过）",
+                diagnosis=diagnosis,
+            )
+        self._require_action(diagnosis, "mark_import_failed", "标记为导入失败")
+        scenario, run_id = self._resolve_links(store, record)
+        if scenario is not None or record.scenario_id is not None:
+            raise RecoveryConflict("数据库已有关联方案记录，禁止标记导入失败或清除方案关联")
+        artifact = inspect_run_artifact(self._runs_dir, run_id)
+        err_detail = artifact.manifest_error or "报告不可读取或版本不受支持"
+        msg = f"报告导入失败，已保留原文件等待兼容读取器：{err_detail}"
+        updated = store.update_task_projection(
+            record.task_id,
+            record.state_version,
+            stage="error",
+            progress=100,
+            message=msg[:512],
+            error_message=err_detail[:4000],
+            scenario_id=None,
+            result_status=None,
+            deliverable=None,
+            save_status="failed",
+            result_summary=None,
+            recovery_status="import_failed",
+            mark_finished=True,
+        )
+        self._notify(updated)
+        return CompensationResult(
+            action="mark_import_failed",
+            changed=True,
+            message="已标记导入失败并保留原报告文件（未向方案表写入空成功记录）",
+            diagnosis=self._build_diagnosis(store, updated),
+        )
+
+    def _existing_rerun_result(
+        self, store: TaskRecoveryStore, record: PersistedTaskRecord
+    ) -> CompensationResult:
+        child_id = record.rerun_task_id
+        assert child_id
+        child = store.get_task(child_id)
+        return CompensationResult(
+            action="rerun",
+            changed=False,
+            message=f"原任务已登记重跑任务 {child_id}（幂等跳过，不重复创建）",
+            diagnosis=self._build_diagnosis(store, record),
+            rerun_task_id=child_id,
+            rerun_run_id=child.run_id if child is not None else None,
+        )
+
+    def _rerun(
+        self,
+        store: TaskRecoveryStore,
+        record: PersistedTaskRecord,
+        diagnosis: RecoveryDiagnosis,
+    ) -> CompensationResult:
+        if record.rerun_task_id:
+            return self._existing_rerun_result(store, record)
+        self._require_action(diagnosis, "rerun", "人工重跑")
+        if not record.request_payload:
+            raise RecoveryConflict("当前任务缺少原始请求参数，无法安全重跑")
         if self._rerun_submitter is None:
             raise RecoveryUnavailable("当前服务未配置人工重跑提交器")
-        new_task_id, new_run_id = self._rerun_submitter(
-            dict(record.request_payload), record.task_id
-        )
+
+        child_task_id = uuid.uuid4().hex[:12]
+        claimed = store.claim_rerun(record.task_id, record.state_version, child_task_id)
+        if claimed.rerun_task_id != child_task_id:
+            # 并发请求已抢先登记重跑：返回既有子任务，绝不再创建第二个
+            return self._existing_rerun_result(store, claimed)
+        try:
+            new_task_id, new_run_id = self._rerun_submitter(
+                dict(record.request_payload), record.task_id, child_task_id
+            )
+        except Exception as exc:
+            try:
+                store.release_rerun(record.task_id, child_task_id)
+            except RecoveryUnavailable:
+                pass
+            if isinstance(exc, (RecoveryConflict, RecoveryUnavailable)):
+                raise
+            raise RecoveryUnavailable(f"重跑任务提交失败：{exc}") from exc
         return CompensationResult(
-            action=action,
+            action="rerun",
             changed=True,
             message=f"已分配新任务 {new_task_id}（{new_run_id}）执行重跑，原目录与原记录未改动",
-            diagnosis=diagnosis,
+            diagnosis=self._build_diagnosis(store, claimed),
             rerun_task_id=new_task_id,
             rerun_run_id=new_run_id,
         )
@@ -750,6 +934,7 @@ __all__ = [
     "LivenessProbe",
     "RerunSubmitter",
     "TaskRecoveryService",
+    "TaskUpdateListener",
     "classify_task_recovery",
     "inspect_run_artifact",
     "is_local_pid_alive",

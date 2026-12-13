@@ -83,6 +83,29 @@ logger = logging.getLogger(__name__)
 
 _ACTIVE_WORKERS_LOCK = threading.Lock()
 _ACTIVE_WORKERS: set[str] = set()
+# 本进程内各 worker 标识仍在执行（含已入队未开始）的任务；`shutdown(wait=False)`
+# 后线程仍会继续跑完，存活判定必须以实际执行中的任务为准，而非注册表。
+_RUNNING_TASKS: dict[str, set[str]] = {}
+
+
+def _mark_running(worker_id: str, task_id: str) -> None:
+    with _ACTIVE_WORKERS_LOCK:
+        _RUNNING_TASKS.setdefault(worker_id, set()).add(task_id)
+
+
+def _unmark_running(worker_id: str, task_id: str) -> None:
+    with _ACTIVE_WORKERS_LOCK:
+        running = _RUNNING_TASKS.get(worker_id)
+        if running is None:
+            return
+        running.discard(task_id)
+        if not running:
+            _RUNNING_TASKS.pop(worker_id, None)
+
+
+def _local_worker_alive(worker_id: str) -> bool:
+    with _ACTIVE_WORKERS_LOCK:
+        return worker_id in _ACTIVE_WORKERS or bool(_RUNNING_TASKS.get(worker_id))
 
 
 def _default_worker_id() -> str:
@@ -237,6 +260,56 @@ class TaskState:
         with self.lock:
             return list(self.events[since:]), self.finished
 
+    def apply_persisted(self, record: PersistedTaskRecord) -> None:
+        """人工补偿提交后把数据库投影同步到内存任务表、快照与 SSE 终态事件。
+
+        终态只发布一次：若最后一条已是终态事件则原位替换，避免重放时读到两个终态。
+        """
+        with self.lock:
+            target_stage = record.stage
+            target_progress = max(0, min(100, int(record.progress)))
+            target_message = record.message
+            target_error = record.error_message
+            target_scenario_id = record.scenario_id
+            target_result_status = record.result_status
+            target_deliverable = record.deliverable
+            target_save_status = (
+                record.save_status  # type: ignore[assignment]
+                if record.save_status in {"saved", "disabled", "failed"}
+                else None
+            )
+            target_db_saved = target_save_status == "saved" and record.scenario_id is not None
+            terminal = target_stage in {"done", "error"}
+            target_finished = self.finished or terminal
+            if (
+                self.stage == target_stage
+                and self.progress == target_progress
+                and self.message == target_message
+                and self.error == target_error
+                and self.scenario_id == target_scenario_id
+                and self.result_status == target_result_status
+                and self.deliverable == target_deliverable
+                and self.save_status == target_save_status
+                and self.db_saved == target_db_saved
+                and self.finished == target_finished
+            ):
+                return
+            self.stage = target_stage
+            self.progress = target_progress
+            self.message = target_message
+            self.error = target_error
+            self.scenario_id = target_scenario_id
+            self.result_status = target_result_status
+            self.deliverable = target_deliverable
+            self.save_status = target_save_status
+            self.db_saved = target_db_saved
+            self.finished = target_finished
+            event = {**self._fields_locked(), "timestamp": _now_text()}
+            if terminal and self.events and self.events[-1]["stage"] in {"done", "error"}:
+                self.events[-1] = event
+            else:
+                self.events.append(event)
+
     def as_dict(self) -> dict:
         with self.lock:
             return {
@@ -387,7 +460,8 @@ def _diagnosis_to_snapshot(
         "message": message,
         "error": diag.error_message,
         "scenario_id": diag.scenario_id,
-        "db_saved": diag.save_status == "saved",
+        "db_saved": diag.save_status == "saved"
+        or (diag.save_status is None and diag.scenario_id is not None),
         "save_status": diag.save_status,
         "result_status": diag.result_status,
         "deliverable": diag.deliverable,
@@ -442,7 +516,7 @@ class TaskRegistry:
         if self._worker_liveness is not None:
             return self._worker_liveness(worker_id, last_heartbeat_at)
         if worker_id == self.worker_id:
-            return "alive", True
+            return ("alive", True) if _local_worker_alive(worker_id) else ("dead", False)
         parsed = parse_worker_id(worker_id)
         if parsed is None:
             return "unknown", False
@@ -451,9 +525,7 @@ class TaskRegistry:
         if host != local_host:
             return "unknown", False
         if pid == os.getpid():
-            with _ACTIVE_WORKERS_LOCK:
-                active = worker_id in _ACTIVE_WORKERS
-            return ("alive" if active else "dead"), False
+            return ("alive" if _local_worker_alive(worker_id) else "dead"), False
         alive = is_local_pid_alive(pid)
         if alive is False:
             return "dead", False
@@ -465,10 +537,17 @@ class TaskRegistry:
                 return "unknown", False
         return "alive", False
 
-    def _submit_rerun(self, req_payload: dict, parent_task_id: str) -> tuple[str, str]:
+    def _submit_rerun(
+        self, req_payload: dict, parent_task_id: str, new_task_id: str
+    ) -> tuple[str, str]:
         gen_req = GenerateRequest.model_validate(req_payload)
-        state = self.submit(gen_req, parent_task_id=parent_task_id)
+        state = self.submit(gen_req, parent_task_id=parent_task_id, task_id=new_task_id)
         return state.task_id, state.run_id
+
+    def _apply_recovered_record(self, record: PersistedTaskRecord) -> None:
+        state = self.get(record.task_id)
+        if state is not None:
+            state.apply_persisted(record)
 
     def build_recovery_service(
         self, *, db_error_message: str = ""
@@ -484,6 +563,7 @@ class TaskRegistry:
             liveness_probe=self._probe_worker_liveness,
             rerun_submitter=self._submit_rerun,
             db_error_message=db_error_message,
+            on_task_updated=self._apply_recovered_record,
         )
 
     def get(self, task_id: str) -> TaskState | None:
@@ -534,9 +614,13 @@ class TaskRegistry:
         request: GenerateRequest,
         *,
         parent_task_id: str | None = None,
+        task_id: str | None = None,
     ) -> TaskState:
         """登记任务并交给线程池；`run_id` 在此确定，便于前端提前展示目录名。"""
-        task_id = uuid.uuid4().hex[:12]
+        task_id = (task_id or "").strip() or uuid.uuid4().hex[:12]
+        with self._lock:
+            if task_id in self._tasks:
+                raise TaskSubmissionError("任务标识冲突，请稍后重试")
         prefix = run_prefix_for(request.format, request.mode)
         try:
             run_dir = reserve_run_dir(self.runs_dir, new_run_id(prefix))
@@ -555,15 +639,17 @@ class TaskRegistry:
         )
         with self._lock:
             self._tasks[task_id] = state
-        self._persist_task(
-            state,
-            request_json=request.model_dump(mode="json"),
-            touch_heartbeat=True,
-        )
-        state.push("queued", STAGE_MESSAGES["queued"])
+        _mark_running(self.worker_id, task_id)
         try:
+            self._persist_task(
+                state,
+                request_json=request.model_dump(mode="json"),
+                touch_heartbeat=True,
+            )
+            state.push("queued", STAGE_MESSAGES["queued"])
             self._executor.submit(self._execute, state, request)
         except RuntimeError as exc:
+            _unmark_running(self.worker_id, task_id)
             message = "任务未能入队，请稍后重试"
             state.push("error", message, error=message, force=True)
             self._persist_task(state, touch_heartbeat=True)
@@ -596,6 +682,12 @@ class TaskRegistry:
         return True
 
     def _execute(self, state: TaskState, request: GenerateRequest) -> None:
+        try:
+            self._execute_inner(state, request)
+        finally:
+            _unmark_running(self.worker_id, state.task_id)
+
+    def _execute_inner(self, state: TaskState, request: GenerateRequest) -> None:
         watcher: _RunWatcher | None = None
         stop_hb = threading.Event()
         hb_thread: threading.Thread | None = None
@@ -747,7 +839,10 @@ class TaskRegistry:
 
     # -- 生命周期 --------------------------------------------------------- #
     def shutdown(self, wait: bool = False) -> None:
-        """关闭线程池并注销本实例 worker 标识；默认不等待正在跑的仿真。"""
+        """关闭线程池并注销本实例 worker 标识；默认不等待正在跑的仿真。
+
+        仍在执行的任务在其线程结束前始终被判定为存活，禁止被接管或标记中断。
+        """
         with _ACTIVE_WORKERS_LOCK:
             _ACTIVE_WORKERS.discard(self.worker_id)
         self._executor.shutdown(wait=wait, cancel_futures=False)

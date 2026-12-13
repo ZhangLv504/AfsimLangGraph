@@ -129,6 +129,7 @@ class TaskRecoveryOut(BaseModel):
     can_rerun: bool = False
     created_at: str = ""
     finished_at: str | None = None
+    rerun_task_id: str | None = None
 
 
 class TaskRecoveryListOut(BaseModel):

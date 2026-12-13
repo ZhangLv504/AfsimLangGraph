@@ -327,6 +327,7 @@ class ScenarioTask(Base):
     save_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     result_summary_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     recovery_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    rerun_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     state_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     started_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(TS_TYPE, nullable=True)

@@ -91,6 +91,7 @@ def _diagnosis_out(item: RecoveryDiagnosis) -> TaskRecoveryOut:
             if item.finished_at is not None
             else None
         ),
+        rerun_task_id=item.rerun_task_id,
     )
 
 
