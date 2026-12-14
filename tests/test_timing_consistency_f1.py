@@ -393,6 +393,67 @@ def test_prior_round_score_text_duration():
     assert guess_duration("评分达到90分，仿真60秒") == 60.0
 
 
+# --- 第五轮复核：连续纯时间子句 / 系词空格 / 后置句界 / 兜底选时 ---
+
+
+def test_consecutive_pure_time_clauses_bind_backward_each():
+    spec = _spec("仿真60秒，第一次识别车牌，时间在第10秒，第二次识别车牌，时间在第90秒")
+    times = [item["time_sec"] for item in _sequence_value(spec)["action_times"]]
+    assert times == [10.0, 90.0]
+    assert [i["time_sec"] for i in _timed_overflows(spec, _laydown())] == [90.0]
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "仿真时长为 2 分，第150秒识别路标",
+        "仿真时长 为 2 分，第150秒识别路标",
+    ],
+    ids=["cue-with-copula", "space-before-copula"],
+)
+def test_duration_cue_with_space_before_copula(requirement):
+    spec = _spec(requirement)
+    duration = next(f.value["duration_sec"] for f in spec.timing if f.kind == "duration")
+    assert duration == 120.0
+    assert [i["time_sec"] for i in _timed_overflows(spec, _laydown(duration_sec=120.0))] == [150.0]
+    checks = {c["name"]: c for c in _requirement_checks(spec, _laydown(duration_sec=120.0))}
+    assert checks["需求时长"]["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "sep",
+    ["。", "；", "\n"],
+    ids=["period", "semicolon", "newline"],
+)
+def test_postposed_time_never_crosses_sentence_boundary(sep):
+    spec = _spec(f"仿真60秒，识别车牌{sep}第90秒，日志自动清除")
+    assert "action_times" not in _sequence_value(spec)
+    assert _timed_overflows(spec, _laydown()) == []
+
+
+@pytest.mark.parametrize(
+    "requirement,expected",
+    [
+        ("仿真60s，第90秒识别路标", 60.0),
+        ("仿真1min30秒", 90.0),
+        ("第90秒识别站牌，仿真60秒", 60.0),
+        ("日志保留300秒，仿真60秒", 60.0),
+    ],
+    ids=["latin-duration-first", "latin-composite", "event-before-duration", "retention-before-duration"],
+)
+def test_guess_duration_prefers_cued_duration(requirement, expected):
+    assert guess_duration(requirement) == expected
+
+
+def test_latin_duration_extracted_in_spec_and_keeps_sequence():
+    spec = _spec("仿真60s，第90秒识别路标")
+    duration = next(f.value["duration_sec"] for f in spec.timing if f.kind == "duration")
+    assert duration == 60.0
+    assert _sequence_value(spec)["action_times"][0]["time_sec"] == 90.0
+    spec2 = _spec("仿真1min30秒")
+    assert next(f.value["duration_sec"] for f in spec2.timing if f.kind == "duration") == 90.0
+
+
 # --- 通用溢出判定：需求事实来源 ---
 
 

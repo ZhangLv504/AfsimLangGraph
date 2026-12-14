@@ -231,13 +231,14 @@ def guess_duration(requirement: str) -> float | None:
     Returns:
         换算成秒的时长；没有可识别的时长时返回 None。
     """
-    # 中文时间与需求抽取共用同一语境校验（组合求和、单字分/时语境、度分秒角度排除），
-    # 保证同一明确时长在两条路径下结果一致；无中文时间表达式时回退英文单位分量。
-    from afsim_lg.domain.requirement.raw import _time_expressions
+    # 时长选择与需求抽取统一：优先时长引入语境（仿真/运行/想定/持续）的明确时长
+    # （中英文与组合时间同一判定），其次才取文本中第一个时间表达式；
+    # 事件时刻、保留时长等非时长时间不得冒充仿真时长。
+    from afsim_lg.domain.requirement.raw import _duration_target, _time_expressions
 
-    expressions = _time_expressions(requirement)
-    if expressions:
-        return expressions[0][0]
+    cued = _duration_target(requirement)
+    if cued is not None:
+        return cued
 
     def _valid(match, *, contiguous: bool = False) -> bool:
         if re.search(r"\d+(?:\.\d+)?\s*度\s*$", requirement[: match.start()]):
@@ -252,29 +253,38 @@ def guess_duration(requirement: str) -> float | None:
             return False
         if contiguous:
             return True
-        prefix = requirement[: match.start()].rstrip(" \t").rstrip("为是")
+        prefix = requirement[: match.start()].rstrip(" \t").rstrip("为是 \t")
         return prefix.endswith(
             ("第", "在", "于", "仿真", "运行", "想定", "持续", "时长", "时间", "时刻")
         )
 
-    first = next(
-        (m for m in _TIME_TOKEN_RE.finditer(requirement) if _valid(m)), None
-    )
-    if first is None:
-        return None
-    total = float(first.group(1)) * DURATION_FACTOR[first.group(2).lower()]
-    # 组合时间（如「1h30min」）相邻分量须整体求和，只取第一组连续时间分量
-    cursor = first.end()
-    while True:
-        probe = cursor
-        while probe < len(requirement) and requirement[probe] in " \t":
-            probe += 1
-        nxt = _TIME_TOKEN_RE.match(requirement, probe)
-        if nxt is None or not _valid(nxt, contiguous=True):
-            break
-        total += float(nxt.group(1)) * DURATION_FACTOR[nxt.group(2).lower()]
-        cursor = nxt.end()
-    return total
+    def _first_group() -> tuple[int, float] | None:
+        first = next(
+            (m for m in _TIME_TOKEN_RE.finditer(requirement) if _valid(m)), None
+        )
+        if first is None:
+            return None
+        total = float(first.group(1)) * DURATION_FACTOR[first.group(2).lower()]
+        cursor = first.end()
+        while True:
+            probe = cursor
+            while probe < len(requirement) and requirement[probe] in " \t":
+                probe += 1
+            nxt = _TIME_TOKEN_RE.match(requirement, probe)
+            if nxt is None or not _valid(nxt, contiguous=True):
+                break
+            total += float(nxt.group(1)) * DURATION_FACTOR[nxt.group(2).lower()]
+            cursor = nxt.end()
+        return first.start(), total
+
+    expressions = _time_expressions(requirement)
+    latin_first = _first_group()
+    if expressions and latin_first:
+        cn_seconds, cn_start, _cn_end = expressions[0]
+        return cn_seconds if cn_start <= latin_first[0] else latin_first[1]
+    if expressions:
+        return expressions[0][0]
+    return latin_first[1] if latin_first else None
 
 
 def fallback_contract(requirement: str, error: str) -> ScenarioContract:

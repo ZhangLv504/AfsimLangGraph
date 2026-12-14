@@ -470,8 +470,8 @@ def _time_match_is_valid(segment: str, start: int, end: int) -> bool:
     if not components:
         return False
     prefix = segment[:start].rstrip(" \t")
-    # 「仿真时长为 2 分」中 为/是 只是系词，语境判定须先剥离后再看引入词
-    prefix_core = prefix.rstrip("为是")
+    # 「仿真时长 为 2 分」中 为/是 只是系词（可带空格），语境判定须先剥离系词与空格再看引入词
+    prefix_core = prefix.rstrip("为是 \t")
     for index, comp in enumerate(components):
         unit = comp.group(2)
         if unit in ("秒", "分钟", "小时"):
@@ -529,7 +529,7 @@ def _pure_temporal_clause(text: str) -> tuple[float, int, int] | None:
     seconds, tstart, tend = expressions[-1]
     # 纯时间子句的表达式须带定位语境：前缀定位词、系词谓语（时间为…）或后缀后/时
     prefix = text[:tstart].rstrip(" \t")
-    prefix_core = prefix.rstrip("为是")
+    prefix_core = prefix.rstrip("为是 \t")
     suffix = text[tend:].lstrip(" \t")
     located = (
         prefix.endswith(("第", "在", "于"))
@@ -555,7 +555,7 @@ def _classify_pre_segment(segment: str, action_words=()) -> tuple[float, int] | 
         return None
     prefix = segment[:tstart].rstrip(" \t")
     has_di = prefix.endswith("第")
-    prefix_core = prefix.rstrip("为是")
+    prefix_core = prefix.rstrip("为是 \t")
     if not has_di and prefix_core.endswith(_DURATION_CUE_SUFFIXES):
         return None
     suffix_marker = gap.lstrip(" \t").startswith(("后", "时", "时刻"))
@@ -616,6 +616,16 @@ def _point_time_before(raw: str, position: int, action_words=()) -> tuple[float,
     pure = _pure_temporal_clause(raw[prev_start:prev_end])
     if pure is None:
         return None
+    # 纯时间子句若紧跟在另一动作子句之后（如「第一次识别车牌，时间在第10秒，
+    # 第二次识别…」），它已是前一动作的后置时刻，不得再向前绑定到当前动作
+    if prev_start > sent_start and action_words:
+        pp_end = prev_start - 1
+        pp_start = max(
+            [sent_start - 1]
+            + [raw.rfind(sep, sent_start, pp_end) for sep in _CLAUSE_SEPARATORS]
+        ) + 1
+        if any(word in raw[pp_start:pp_end] for word in action_words):
+            return None
     seconds, tstart, _tend = pure
     classified = _classify_pre_segment(raw[prev_start:prev_end], action_words)
     if classified is not None:
@@ -636,12 +646,76 @@ DURATION_COMPOSITE_RE = re.compile(
 )
 
 
-def _duration_target(requirement: str) -> float | None:
-    """需求写明仿真时长时返回秒数；没写返回 None。组合时间（如「1分30秒」）整体求和。"""
+_LATIN_TIME_TOKEN_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(secs|sec|mins|min|hours|hour|hrs|hr|s|m|h)(?![a-z])",
+    re.IGNORECASE,
+)
+_LATIN_TIME_FACTOR = {
+    "s": 1.0, "sec": 1.0, "secs": 1.0,
+    "m": 60.0, "min": 60.0, "mins": 60.0,
+    "h": 3600.0, "hr": 3600.0, "hrs": 3600.0, "hour": 3600.0, "hours": 3600.0,
+}
+_LATIN_DURATION_CUE_RE = re.compile(
+    r"(?:仿真|运行|想定|持续)\s*(?:时长|时间)?\s*(?:为|是)?\s*"
+)
+
+
+def _latin_duration_at(requirement: str, position: int) -> tuple[float, int] | None:
+    """时长引入语境后的英文（可混中文全称秒）连续分量求和，如「60s」「1min30秒」。"""
+    total = 0.0
+    found = False
+    probe = position
+    while probe < len(requirement):
+        while probe < len(requirement) and requirement[probe] in " \t":
+            probe += 1
+        match = _LATIN_TIME_TOKEN_RE.match(requirement, probe)
+        if match is not None:
+            total += float(match.group(1)) * _LATIN_TIME_FACTOR[match.group(2).lower()]
+            found = True
+            probe = match.end()
+            continue
+        cn = TIME_TOKEN_RE.match(requirement, probe)
+        if cn is not None and cn.group(2) in ("秒", "分钟", "小时"):
+            total += _to_seconds(float(cn.group(1)), cn.group(2))
+            found = True
+            probe = cn.end()
+            continue
+        break
+    return (total, probe) if found else None
+
+
+def _duration_match(requirement: str) -> tuple[float, int, int] | None:
+    """时长引入命中的 (秒数, 引用起, 引用止)，中文与英文取最早命中者。
+
+   _span 覆盖引入词到最后一个时间分量，供抽取事实引用定位（英文时长同样有引用，
+    不再因中文正则失配而整段时机事实丢失）。无引入语境时返回 None。
+    """
+    candidates: list[tuple[int, float, int, int]] = []
     for match in DURATION_COMPOSITE_RE.finditer(requirement):
         if _time_match_is_valid(requirement, match.start(1), match.end(1)):
-            return _composite_seconds(match.group(1))
-    return None
+            seconds = _composite_seconds(match.group(1))
+            if seconds is not None:
+                candidates.append((match.start(), seconds, match.start(), match.end()))
+    for match in _LATIN_DURATION_CUE_RE.finditer(requirement):
+        found = _latin_duration_at(requirement, match.end())
+        if found is not None:
+            total, token_end = found
+            candidates.append((match.start(), total, match.start(), token_end))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    _start, seconds, ref_start, ref_end = candidates[0]
+    return seconds, ref_start, ref_end
+
+
+def _duration_target(requirement: str) -> float | None:
+    """需求写明仿真时长时返回秒数；没写返回 None。
+
+    中文与英文时长引入语境（仿真/运行/想定/持续）取最早命中者，组合时间
+    （如「1分30秒」「1min30秒」）整体求和；无引入语境的事件时刻不冒充时长。
+    """
+    found = _duration_match(requirement)
+    return found[0] if found is not None else None
 
 
 class WavePlan(NamedTuple):

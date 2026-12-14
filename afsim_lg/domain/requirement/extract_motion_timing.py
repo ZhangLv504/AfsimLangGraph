@@ -7,8 +7,6 @@ from afsim_lg.domain.requirement.model import MotionFact, TimingFact
 from afsim_lg.domain.requirement.raw import (
     COMPASS,
     DETOUR_WORDS,
-    DURATION_COMPOSITE_RE,
-    DURATION_RE,
     EXPLICIT_HEADING_RE,
     HEADING_DEGREE_RE,
     HEADING_PHRASE_RE,
@@ -24,7 +22,7 @@ from afsim_lg.domain.requirement.raw import (
     WAVE_INTERVAL_RE,
     WAVE_RE,
     WAVE_TIME_RE,
-    _duration_target,
+    _duration_match,
     _per_wave,
     _point_time_before,
     _pure_temporal_clause,
@@ -90,7 +88,8 @@ def _action_time_after(raw: str, end: int) -> tuple[float, int] | None:
             elif tail[:1] in ("后", "时"):
                 quote_end += 1
             return seconds, quote_end
-    if clause_end >= len(raw):
+    # 跨子句回绑只允许逗号分隔（同句内）；句号/分号/换行是句界，不得跨界归属
+    if clause_end >= len(raw) or raw[clause_end] not in ("，", ","):
         return None
     next_start = clause_end + 1
     ends = [idx for sep in _CLAUSE_SEPS if (idx := raw.find(sep, next_start)) >= 0]
@@ -285,14 +284,14 @@ def extract_motion(raw: str) -> list[MotionFact]:
 def extract_timing(raw: str) -> list[TimingFact]:
     """抽取仿真时长、波次参数与事件顺序。"""
     facts: list[TimingFact] = []
-    duration = _duration_target(raw)
-    if duration is not None:
-        match = DURATION_COMPOSITE_RE.search(raw) or DURATION_RE.search(raw)
+    duration_match = _duration_match(raw)
+    if duration_match is not None:
+        duration, ref_start, ref_end = duration_match
         facts.append(
             TimingFact(
                 kind="duration",
                 value={"duration_sec": duration},
-                ref=source_ref(raw, match.start(), match.end()),
+                ref=source_ref(raw, ref_start, ref_end),
             )
         )
     plan = _wave_plan(raw)
