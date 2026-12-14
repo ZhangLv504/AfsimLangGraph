@@ -454,6 +454,51 @@ def test_latin_duration_extracted_in_spec_and_keeps_sequence():
     assert next(f.value["duration_sec"] for f in spec2.timing if f.kind == "duration") == 90.0
 
 
+# --- 第六轮复核：连续前置纯时间子句 / 中英文混合时长 ---
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "仿真60秒，在第10秒，识别路标，在第90秒，识别站牌",
+        "仿真60秒，在第10秒，识别路标，在第90秒识别站牌",
+        "仿真60秒，在第10秒识别路标，在第90秒识别站牌",
+    ],
+    ids=["both-leading-clauses", "second-leading-same-clause", "both-same-clause"],
+)
+def test_consecutive_leading_pure_time_clauses_bind_forward(requirement):
+    spec = _spec(requirement)
+    times = [item["time_sec"] for item in _sequence_value(spec)["action_times"]]
+    assert times == [10.0, 90.0]
+    assert [i["time_sec"] for i in _timed_overflows(spec, _laydown())] == [90.0]
+
+
+def test_predicate_vs_adverbial_pure_clause_direction():
+    # 谓语式纯时间子句归前一动作，状语式归后一动作，交替出现互不争用
+    spec = _spec("仿真60秒，第一次识别车牌，时间在第10秒，在第90秒，第二次识别车牌")
+    times = [item["time_sec"] for item in _sequence_value(spec)["action_times"]]
+    assert times == [10.0, 90.0]
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "仿真1分钟30秒，第75秒识别路标",
+        "仿真1min30s，第75秒识别路标",
+        "仿真1min30秒，第75秒识别路标",
+        "仿真1分钟30s，第75秒识别路标",
+    ],
+    ids=["cn-cn", "en-en", "en-cn", "cn-en"],
+)
+def test_mixed_language_composite_duration_consistent(requirement):
+    spec = _spec(requirement)
+    duration = next(f.value["duration_sec"] for f in spec.timing if f.kind == "duration")
+    assert duration == 90.0
+    assert guess_duration(requirement) == 90.0
+    # 75 秒事件在 90 秒时长内：无超时披露
+    assert _timed_overflows(spec, _laydown(duration_sec=90.0)) == []
+
+
 # --- 通用溢出判定：需求事实来源 ---
 
 

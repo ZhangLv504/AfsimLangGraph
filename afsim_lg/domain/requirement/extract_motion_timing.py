@@ -23,6 +23,7 @@ from afsim_lg.domain.requirement.raw import (
     WAVE_RE,
     WAVE_TIME_RE,
     _duration_match,
+    _is_predicate_time_clause,
     _per_wave,
     _point_time_before,
     _pure_temporal_clause,
@@ -98,6 +99,12 @@ def _action_time_after(raw: str, end: int) -> tuple[float, int] | None:
     if pure is None:
         return None
     seconds, _tstart, tend = pure
+    # 状语式纯时间子句（「在第90秒」）归属其后的动作，不回绑前一动作；
+    # 仅当它位于句末（其后无同句子句）时才可回绑。谓语式（「时间在第90秒」）
+    # 则回绑前一动作，与前置方向互斥不争用。
+    if not _is_predicate_time_clause(raw[next_start:next_end], _tstart):
+        if next_end < len(raw) and raw[next_end] in ("，", ","):
+            return None
     quote_end = next_start + tend
     tail = raw[quote_end:next_end]
     if tail.startswith("时刻"):

@@ -544,6 +544,16 @@ def _pure_temporal_clause(text: str) -> tuple[float, int, int] | None:
     return seconds, tstart, tend
 
 
+def _is_predicate_time_clause(text: str, tstart: int) -> bool:
+    """纯时间子句是谓语式（「时间在第N秒」）还是状语式（「在第N秒」）。
+
+    谓语式以时间/时刻为主语陈述时刻，归属紧邻的前一动作；状语式只是时间
+    状语，归属紧随其后的动作。两者位于两动作之间时由此决定唯一归属方向。
+    """
+    prefix = text[:tstart]
+    return "时间" in prefix or "时刻" in prefix
+
+
 def _classify_pre_segment(segment: str, action_words=()) -> tuple[float, int] | None:
     """单个逗号子句内的前置时刻判定：(秒数, 子句内引句起始)。"""
     expressions = _time_expressions(segment)
@@ -616,9 +626,15 @@ def _point_time_before(raw: str, position: int, action_words=()) -> tuple[float,
     pure = _pure_temporal_clause(raw[prev_start:prev_end])
     if pure is None:
         return None
-    # 纯时间子句若紧跟在另一动作子句之后（如「第一次识别车牌，时间在第10秒，
-    # 第二次识别…」），它已是前一动作的后置时刻，不得再向前绑定到当前动作
-    if prev_start > sent_start and action_words:
+    seconds, tstart, _tend = pure
+    # 谓语式纯时间子句若紧跟在另一动作子句之后（如「第一次识别车牌，时间在第10秒，
+    # 第二次识别…」），它已是前一动作的后置时刻，不得再向前绑定到当前动作；
+    # 状语式纯时间子句（「在第90秒，识别站牌」）则只向前绑定，不受此限
+    if (
+        prev_start > sent_start
+        and action_words
+        and _is_predicate_time_clause(raw[prev_start:prev_end], tstart)
+    ):
         pp_end = prev_start - 1
         pp_start = max(
             [sent_start - 1]
@@ -626,7 +642,6 @@ def _point_time_before(raw: str, position: int, action_words=()) -> tuple[float,
         ) + 1
         if any(word in raw[pp_start:pp_end] for word in action_words):
             return None
-    seconds, tstart, _tend = pure
     classified = _classify_pre_segment(raw[prev_start:prev_end], action_words)
     if classified is not None:
         return seconds, prev_start + classified[1]
@@ -703,7 +718,9 @@ def _duration_match(requirement: str) -> tuple[float, int, int] | None:
             candidates.append((match.start(), total, match.start(), token_end))
     if not candidates:
         return None
-    candidates.sort(key=lambda item: item[0])
+    # 同一引入词起点上中英文候选并存时取跨度最长者（「1分钟30s」须整体求和，
+    # 不得被只消费中文分量的短候选截断）；不同起点仍按出现顺序取最早者
+    candidates.sort(key=lambda item: (item[0], -item[3]))
     _start, seconds, ref_start, ref_end = candidates[0]
     return seconds, ref_start, ref_end
 
