@@ -41,8 +41,14 @@ _RULES: tuple[tuple[tuple[str, ...], str, str, RetryAction], ...] = (
     (("批次", "波次", "时长", "变速"), "TIMING_MISMATCH", "platforms[*].wave_count", "repair"),
     (("卫星", "轨道"), "ORBIT_MISMATCH", "platforms[*].orbit_alt_km", "repair"),
     (("探测", "干扰", "通信", "火力", "事件", "命中", "毁伤", "指标", "雷达", "反辐射", "直瞄", "链路", "压制", "侦察"), "EVENT_EXPECTATION", "events", "repair"),
+    # 需求自相矛盾（S1-CON-02）：不是平台结构问题，不进修复轮，也不能落到
+    # 通用“需求不符”口径，否则明细会给出“可回灌修复”的错误建议。
+    (("需求矛盾", "需求互斥"), "REQUIREMENT_CONFLICT", "requirement", "abort"),
     (("需求",), "REQUIREMENT_MISMATCH", "platforms[*]", "repair"),
 )
+
+# 需求矛盾只要求确认，不提供任何可回灌补丁字段。
+_CONFLICT_CODES = frozenset({"REQUIREMENT_CONFLICT"})
 
 _PATCH_FIELDS: dict[str, tuple[str, ...]] = {
     "BEHAVIOR_COMPILER": (),
@@ -58,6 +64,7 @@ _PATCH_FIELDS: dict[str, tuple[str, ...]] = {
     "TIMING_MISMATCH": ("wave_count", "wave_interval_sec", "wave_intervals", "wave_start_sec"),
     "ORBIT_MISMATCH": ("route", "orbit_alt_km", "orbit_incl_deg", "orbit_ecc", "orbit_tle"),
     "EVENT_EXPECTATION": ("equipment", "route", "weapon_quantity", "weapon_range_km", "commander"),
+    "REQUIREMENT_CONFLICT": (),
     "CHECK_FAILED": (),
 }
 
@@ -104,6 +111,9 @@ def retry_policy(issues: list[Issue], mission_ok: bool) -> RetryPolicy:
         return RetryPolicy("abort", "没有可修复的结构问题") if not mission_ok else RetryPolicy("skip", "验收通过")
     actions = {next(action for words, code, path, action in _RULES if code == issue.code) for issue in issues if issue.code != "CHECK_FAILED"}
     if "abort" in actions:
+        # 矛盾需求没有可回灌的补丁，重试原因要说清“改模型无用”，否则诊断会误导向修复轮。
+        if actions == {"abort"} and all(issue.code in _CONFLICT_CODES for issue in issues):
+            return RetryPolicy("abort", "需求本身矛盾，回灌模型无法修复")
         return RetryPolicy("abort", "渲染或能力边界问题不能回灌模型修复")
     if actions == {"skip"}:
         return RetryPolicy("skip", "行为片段失败由行为层自行重试")

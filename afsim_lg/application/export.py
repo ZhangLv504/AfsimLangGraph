@@ -174,14 +174,20 @@ def _capabilities_summary(manifest: dict) -> dict:
     blocking = data.get("blocking")
     blocking = blocking if isinstance(blocking, dict) else {}
 
-    def _length(value: Any) -> int:
+    def _count(value: Any) -> int:
+        # 现行 manifest 存整数计数，历史报告存明细列表；只认列表会一律导出 0
+        # （2026-12-15 复核 P2-02，S1-CON-01 同样可复现）。
+        if isinstance(value, bool):
+            return 0
+        if isinstance(value, int):
+            return max(value, 0)
         return len(value) if isinstance(value, list) else 0
 
     return {
-        "unsupported": _length(data.get("unsupported")),
-        "approximated": _length(data.get("approximated")),
-        "blocking_hard": _length(blocking.get("hard")),
-        "blocking_soft": _length(blocking.get("soft")),
+        "unsupported": _count(data.get("unsupported")),
+        "approximated": _count(data.get("approximated")),
+        "blocking_hard": _count(blocking.get("hard")),
+        "blocking_soft": _count(blocking.get("soft")),
     }
 
 

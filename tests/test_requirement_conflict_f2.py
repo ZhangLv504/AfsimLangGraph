@@ -17,6 +17,8 @@ from afsim_lg.adapters.models.fake import FakeGateway
 from afsim_lg.application import GenerationDeps, GenerationRequest, GenerationService
 from afsim_lg.config import get_settings
 from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
+from afsim_lg.domain.requirement.extract_formation import extract_formation
+from afsim_lg.issues import classify_check, patch_context, retry_policy
 from afsim_lg.laydown.capability import scan
 
 # 样本原文：S1-CON-02（矛盾需求，静默与连续搜索同一时段互斥）
@@ -137,3 +139,56 @@ def test_capability_hard_block_keeps_original_wording(tmp_path: Path):
     assert result.report["error_code"] == "CAPABILITY_HARD_UNSUPPORTED"
     assert result.report["fail_reason"].startswith("能力边界不支持：")
     assert [item["name"] for item in result.report["checks"]] == ["能力边界"]
+
+
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "全程保持队形",
+        "全程保持 队形",
+        "全程保持间距",
+        "全程保持10米间距",
+        "全程保持固定间距",
+        "全程保持 10 米 固定 间距",
+        "全程保持原有相对位置",
+        "保持 队形",
+    ],
+)
+def test_holding_survives_space_number_and_modifier(clause: str):
+    """复核 P1-01：插空格、数值或修饰词后保持要求不得丢失（两处抽取同口径）。"""
+    text = f"红方 4 架战斗机以楔形编队飞行，{clause}，仿真 180 秒"
+
+    assert "formation_holding" in [flag.category for flag in extract_capability_flags(text)]
+    facts = extract_formation(text)
+    assert facts and all(fact.holding for fact in facts)
+
+
+@pytest.mark.parametrize("clause", ["全程保持高度", "全程保持雷达静默", "全程保持"])
+def test_holding_still_rejects_non_formation_objects(clause: str):
+    """复核 P1-01：对象词表之外的“全程保持”不得回退成动态保持要求。"""
+    text = f"红方 4 架战斗机以楔形编队飞行，{clause}，仿真 180 秒"
+
+    assert "formation_holding" not in [
+        flag.category for flag in extract_capability_flags(text)
+    ]
+    facts = extract_formation(text)
+    assert facts and not any(fact.holding for fact in facts)
+
+
+def test_conflict_issue_matches_top_level_error_code(tmp_path: Path):
+    """复核 P2-01：明细 code/path/重试建议必须与顶层 REQUIREMENT_CONFLICT 一致。"""
+    service = GenerationService(deps=_deps(tmp_path))
+
+    result = service.generate(GenerationRequest(requirement=CONFLICT_TEXT, mode="laydown"))
+
+    report = result.report
+    assert report["error_code"] == "REQUIREMENT_CONFLICT"
+    assert [item["code"] for item in report["issues"]] == ["REQUIREMENT_CONFLICT"]
+    assert [item["path"] for item in report["issues"]] == ["requirement"]
+    assert [item["code"] for item in report["checks"]] == ["REQUIREMENT_CONFLICT"]
+
+    issue = classify_check(report["checks"][0])
+    policy = retry_policy([issue], mission_ok=False)
+    assert policy.action == "abort"
+    assert "矛盾" in policy.reason
+    assert patch_context(None, [issue]) == {}

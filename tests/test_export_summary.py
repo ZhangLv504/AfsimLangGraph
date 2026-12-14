@@ -363,3 +363,33 @@ def test_cli_export_summary_prints_and_reports_exit_codes(
     assert cli.main(["export-summary", "laydown-cli", "--out", str(out)]) == 0
     capsys.readouterr()
     assert json.loads(out.read_text(encoding="utf-8"))["export_version"] == EXPORT_VERSION
+
+def test_integer_capability_counts_are_exported(tmp_path) -> None:
+    """P2-02：manifest 存整数计数时导出摘要不得归零，历史列表格式仍兼容。"""
+    run_dir = tmp_path / "laydown-20261215-120000"
+    _write_run(
+        run_dir,
+        _v2_manifest(
+            run_id="laydown-20261215-120000",
+            capabilities={
+                "unsupported": 1,
+                "approximated": 1,
+                "blocking": {"hard": 1, "soft": 0},
+            },
+        ),
+    )
+
+    summary = build_run_summary(run_dir)
+
+    assert summary["capabilities"] == {
+        "unsupported": 1,
+        "approximated": 1,
+        "blocking_hard": 1,
+        "blocking_soft": 0,
+    }
+    assert build_run_summary(run_dir)["capabilities"] != {
+        "unsupported": 0,
+        "approximated": 0,
+        "blocking_hard": 0,
+        "blocking_soft": 0,
+    }

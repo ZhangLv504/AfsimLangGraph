@@ -3,6 +3,7 @@
 import re
 
 from afsim_lg.domain.requirement.common import side_at, source_ref
+from afsim_lg.domain.requirement.extract_formation import _HOLDING_RE
 from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.extract_units import extract_units
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
@@ -97,14 +98,9 @@ _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "巡逻区域尺寸不解析，当前只生成按速度/时长估算的闭环",
     ),
     (
-        # 「全程保持」本身是通用持续状语（“全程保持雷达静默”“全程保持高度”），
-        # 只有后接编队对象时才表示动态队形保持；否则会把 EMCON/高度类要求
-        # 误判成编队能力，进而触发动态保持白名单的误失败。
-        re.compile(
-            r"(队形保持|保持(?:楔形|横队|纵队|菱形|梯队|编队)?(?:队形|编队|阵型)|"
-            r"动态保持|全程保持(?:队形|编队|阵型|相对位置|站位|间距)|转弯保持|"
-            r"跟随长机|随长机(?:飞行|机动|转弯)|长机跟随)"
-        ),
+        # 与队形事实抽取共用 `extract_formation._HOLDING_RE`：单一口径才不会在
+        # 收紧对象词表时与事实层分叉（2026-12-15 复核 P1-01）。
+        _HOLDING_RE,
         "formation_holding",
         "静态初始队形已支持几何摆位，但飞行中动态保持/跟随长机未建模",
     ),
