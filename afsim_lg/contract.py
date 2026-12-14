@@ -231,18 +231,34 @@ def guess_duration(requirement: str) -> float | None:
     Returns:
         换算成秒的时长；没有可识别的时长时返回 None。
     """
-    match = _TIME_TOKEN_RE.search(requirement)
-    if not match:
+    def _valid(match) -> bool:
+        unit = match.group(2).lower()
+        if unit in DURATION_FACTOR and unit not in ("分", "时"):
+            return True
+        nxt = requirement[match.end() :].lstrip(" \t")[:1]
+        if nxt.isdigit():
+            return True
+        if nxt in "队舰艇人员支营连排班段区子析解间候速":
+            return False
+        prefix = requirement[: match.start()].rstrip(" \t")
+        return prefix.endswith(
+            ("第", "在", "于", "仿真", "运行", "想定", "持续", "时长", "时间")
+        )
+
+    first = next(
+        (m for m in _TIME_TOKEN_RE.finditer(requirement) if _valid(m)), None
+    )
+    if first is None:
         return None
-    total = float(match.group(1)) * DURATION_FACTOR[match.group(2).lower()]
+    total = float(first.group(1)) * DURATION_FACTOR[first.group(2).lower()]
     # 组合时间（如「1分30秒」）相邻分量须整体求和，只取第一组连续时间分量
-    cursor = match.end()
+    cursor = first.end()
     while True:
         probe = cursor
         while probe < len(requirement) and requirement[probe] in " \t":
             probe += 1
         nxt = _TIME_TOKEN_RE.match(requirement, probe)
-        if nxt is None:
+        if nxt is None or not _valid(nxt):
             break
         total += float(nxt.group(1)) * DURATION_FACTOR[nxt.group(2).lower()]
         cursor = nxt.end()

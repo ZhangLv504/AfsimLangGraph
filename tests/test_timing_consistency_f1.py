@@ -24,6 +24,7 @@ from afsim_lg.domain.requirement.model import (
     SourceRef,
     TimingFact,
 )
+from afsim_lg.domain.requirement.raw import _speed_events, _time_expressions
 from afsim_lg.domain.tactics import ActionSpec, BehaviorRule, Selector, TriggerSpec
 from afsim_lg.laydown import build
 from afsim_lg.laydown.schema import (
@@ -181,6 +182,106 @@ def test_composite_time_consistent_across_legacy_paths():
     assert _legacy_duration_target("仿真 1 分 30 秒") == 90.0
     events = _legacy_speed_events("红方战斗机第 1 分 30 秒加速到 900 公里/小时")
     assert events and events[0][0] == 90.0
+
+
+# --- 第三轮复核：主语/修饰语间隔、转向跨子句、单字时/分 ---
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "第 300 秒红方战斗机开火，仿真 60 秒",
+        "在第 300 秒，我方战斗机开火，仿真 60 秒",
+        "第 300 秒时红方战斗机开火，仿真 60 秒",
+        "第 300 秒立即开火，仿真 60 秒",
+        "红方战斗机在第 300 秒开火，仿真 60 秒",
+    ],
+    ids=["subject-after-time", "comma-subject", "time-point-subject", "modifier", "subject-before-time"],
+)
+def test_point_time_with_subject_or_modifier_between(requirement):
+    spec = _spec(requirement)
+    assert _sequence_value(spec)["action_times"][0]["time_sec"] == 300.0
+    assert [i["time_sec"] for i in _timed_overflows(spec, _laydown())] == [300.0]
+
+
+def test_point_time_with_subject_stays_normal_within_duration():
+    spec = _spec("第 30 秒红方战斗机开火，仿真 60 秒")
+    assert _timed_overflows(spec, _laydown()) == []
+
+
+def test_speed_event_time_with_subject_between():
+    spec = _spec("第 300 秒红方战斗机加速到 900 公里/小时，仿真 60 秒")
+    fact = next(f for f in spec.motion if f.kind == "speed_event")
+    assert fact.value["time_sec"] == 300.0
+    assert _speed_events("第 300 秒红方战斗机加速到 900 公里/小时")[0][0] == 300.0
+
+
+def test_postposed_time_with_modifier_between():
+    spec = _spec("红方战斗机巡逻，仿真 60 秒，开火时间大约在第 300 秒")
+    assert _sequence_value(spec)["action_times"][0]["time_sec"] == 300.0
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "红方战斗机巡逻 300 秒，转向正北，仿真 600 秒",
+        "红方战斗机持续巡逻 300 秒转向正北，仿真 600 秒",
+    ],
+    ids=["cross-clause-duration", "duration-complement"],
+)
+def test_turn_delay_does_not_borrow_other_clause_duration(requirement):
+    spec = _spec(requirement)
+    turn = next(f for f in spec.motion if f.kind == "turn")
+    assert "delay_sec" not in turn.value
+
+
+@pytest.mark.parametrize(
+    "requirement,delay",
+    [
+        ("红方战斗机巡逻，60 秒后转向正北，仿真 240 秒", 60.0),
+        ("红方战斗机在第 60 秒转向正北，仿真 240 秒", 60.0),
+        ("红方战斗机巡逻 300 秒后转向正北，仿真 600 秒", 300.0),
+    ],
+    ids=["elapsed", "ordinal-point", "elapsed-after-duration"],
+)
+def test_turn_delay_own_clause_point_time(requirement, delay):
+    spec = _spec(requirement)
+    turn = next(f for f in spec.motion if f.kind == "turn")
+    assert turn.value["delay_sec"] == delay
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "红方第 3 分队巡逻",
+        "第 2 时段红方战斗机巡逻",
+        "北纬 30 度 20 分 00 秒空域",
+        "得分 90 分后返航",
+    ],
+    ids=["detachment", "period", "angle-dms", "score"],
+)
+def test_single_char_units_do_not_parse_non_time_numbers(text):
+    assert _time_expressions(text) == []
+
+
+def test_single_char_units_still_parse_real_times():
+    assert _time_expressions("第 30 分开火")[0][0] == 1800.0
+    assert _time_expressions("仿真 2 分钟")[0][0] == 120.0
+    assert _time_expressions("第 1 分 30 秒开火")[0][0] == 90.0
+    assert _time_expressions("持续 1 小时 30 分")[0][0] == 5400.0
+
+
+def test_non_time_numbers_do_not_create_action_times_or_durations():
+    spec = _spec("红方 1 架战斗机巡逻，红方第 3 分队开火，仿真 60 秒")
+    assert "action_times" not in _sequence_value(spec)
+    assert guess_duration("红方第3分队巡逻，仿真300秒") == 300.0
+    assert _legacy_speed_events("红方第 3 分队加速到 900 公里/小时") == []
+
+
+def test_dms_coordinates_do_not_create_action_time():
+    spec = _spec("红方战斗机在北纬 30 度 20 分 00 秒空域巡逻开火，仿真 60 秒")
+    assert "action_times" not in _sequence_value(spec)
+    assert _timed_overflows(spec, _laydown()) == []
 
 
 # --- 通用溢出判定：需求事实来源 ---

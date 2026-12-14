@@ -442,14 +442,122 @@ def _composite_seconds(text: str) -> float | None:
     return total if found else None
 
 
+# 单字「分/时」单独成单位时，紧跟这些字构成的是非时间复合词（如分队、时段），须排除。
+_BARE_TIME_UNIT_BLOCKERS = frozenset("队舰艇人员支营连排班段区子析解间候速")
+
+# 直接受持续时间语义支配的引入词：其后的时长表达式是持续量而非动作时刻。
+_DURATION_CUE_SUFFIXES = (
+    "仿真时长", "仿真时间", "运行时长", "运行时间", "持续时长", "持续时间",
+    "想定时长", "想定时间", "总时长", "仿真", "运行", "想定",
+    "共计", "总计", "一共", "长达", "持续",
+)
+_GAP_CONNECTIVES = ("然后", "随后", "接着", "紧接着", "开始", "实施", "进行", "触发", "后", "时", "时刻", "并", "且", "再次", "又", "再", "目标")
+_BARE_PREFIX_WORDS = ("然后", "随后", "接着", "紧接着", "先", *SIDE_TERMS)
+
+_ANGLE_BEFORE_RE = re.compile(r"\d+(?:\.\d+)?\s*度\s*$")
+
+
+def _time_match_is_valid(segment: str, start: int, end: int) -> bool:
+    """单字「分/时」与度分秒角度须按语境甄别，非时间数值不得冒充时间表达式。
+
+    全称单位（秒/分钟/小时）恒为时间；单字分/时有后续数字分量（组合连写）时为时间，
+    紧跟复合词字（队/段/区…）时为非时间，前置定位词（第/在/于）或时长引入语境下例外成立。
+    度数紧后的表达式是角度分秒（如北纬 30 度 20 分 00 秒），整体排除。
+    """
+    if _ANGLE_BEFORE_RE.search(segment[:start]):
+        return False
+    components = list(TIME_TOKEN_RE.finditer(segment[start:end]))
+    if not components:
+        return False
+    prefix = segment[:start].rstrip(" \t")
+    for index, comp in enumerate(components):
+        unit = comp.group(2)
+        if unit in ("秒", "分钟", "小时"):
+            continue
+        comp_end = start + comp.end()
+        nxt = segment[start + comp.end() : end].lstrip(" \t")[:1] or segment[comp_end:].lstrip(" \t")[:1]
+        if nxt.isdigit():
+            continue
+        if nxt in _BARE_TIME_UNIT_BLOCKERS:
+            return False
+        if index > 0:
+            continue
+        if prefix.endswith(("第", "在", "于")) or prefix.endswith(_DURATION_CUE_SUFFIXES):
+            continue
+        return False
+    return True
+
+
 def _time_expressions(segment: str) -> list[tuple[float, int, int]]:
     """列出文本片段中的组合时间表达式：[(秒数, 起始下标, 结束下标)]，按出现顺序。"""
     expressions: list[tuple[float, int, int]] = []
     for match in _COMPOSITE_TIME_RE.finditer(segment):
+        if not _time_match_is_valid(segment, match.start(), match.end()):
+            continue
         seconds = _composite_seconds(match.group(0))
         if seconds is not None:
             expressions.append((seconds, match.start(), match.end()))
     return expressions
+
+
+def _remove_words(text: str, words) -> str:
+    for word in sorted(set(words), key=len, reverse=True):
+        text = text.replace(word, "")
+    return text.strip(" \t")
+
+
+def _point_time_before(raw: str, position: int, action_words=()) -> tuple[float, int] | None:
+    """动作/事件词之前的绝对时刻：(秒数, 引句起始下标)；无定位时刻时返回 None。
+
+    统一口径供序列动作、转向延迟与变速事件共用，避免不同路径判定不一致：
+    - 定位语法（第N…、在/于N…、N…后/时）引出的时刻恒成立，时刻与动作之间的
+      主语、修饰语或其他动作词不影响归属（只看同句内最近的时间表达式）；
+    - 直接受持续时间语义支配的裸时长与「N…内」区间上界不是动作时刻；
+    - 无定位标记的裸时刻仅在同一逗号子句内、子句起始处成立。
+    """
+    sent_start = max(
+        (raw.rfind(sep, 0, position) for sep in ("。", "；", ";", "\n")),
+        default=-1,
+    ) + 1
+    segment = raw[sent_start:position]
+    expressions = _time_expressions(segment)
+    if not expressions:
+        return None
+    seconds, tstart, tend = expressions[-1]
+    gap = segment[tend:]
+    if gap.lstrip(" \t").startswith("内"):
+        return None
+    prefix = segment[:tstart].rstrip(" \t")
+    has_di = prefix.endswith("第")
+    if not has_di and prefix.endswith(_DURATION_CUE_SUFFIXES):
+        return None
+    suffix_marker = gap.lstrip(" \t").startswith(("后", "时", "时刻"))
+    if has_di or prefix.endswith(("在", "于")) or suffix_marker:
+        quote_start = sent_start + tstart
+        while quote_start > sent_start and raw[quote_start - 1] in "在于第 \t":
+            quote_start -= 1
+        while quote_start < sent_start + tstart and raw[quote_start] in " \t":
+            quote_start += 1
+        return seconds, quote_start
+    comma_start = max(
+        (segment.rfind(sep, 0, tstart) for sep in ("，", ",")),
+        default=-1,
+    ) + 1
+    if tstart < comma_start:
+        return None
+    if _remove_words(gap, [*action_words, *_GAP_CONNECTIVES]):
+        return None
+    bare = segment[comma_start:tstart].rstrip(" \t")
+    changed = True
+    while changed:
+        changed = False
+        for word in _BARE_PREFIX_WORDS:
+            if bare.endswith(word):
+                bare = bare[: -len(word)].rstrip(" \t")
+                changed = True
+    if not bare:
+        return seconds, sent_start + tstart
+    return None
 
 
 DURATION_COMPOSITE_RE = re.compile(
@@ -461,10 +569,10 @@ DURATION_COMPOSITE_RE = re.compile(
 
 def _duration_target(requirement: str) -> float | None:
     """需求写明仿真时长时返回秒数；没写返回 None。组合时间（如「1分30秒」）整体求和。"""
-    match = DURATION_COMPOSITE_RE.search(requirement)
-    if not match:
-        return None
-    return _composite_seconds(match.group(1))
+    for match in DURATION_COMPOSITE_RE.finditer(requirement):
+        if _time_match_is_valid(requirement, match.start(1), match.end(1)):
+            return _composite_seconds(match.group(1))
+    return None
 
 
 class WavePlan(NamedTuple):
@@ -564,33 +672,42 @@ SPEED_EVENT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_SPEED_EVENT_COMPOSITE_RE = re.compile(
-    r"(?:第|在)?\s*(" + _COMPOSITE_TIME_PATTERN + r")\s*(?:时|后|时刻)?\s*"
-    r"(?:加速|减速|提速|降速|加速到|减速到|"
+_SPEED_CHANGE_RE = re.compile(
+    r"(?:加速到|减速到|加速|减速|提速|降速|"
     r"速度(?:变|改|调整)?(?:为|到))\s*(?:到|至|为)?\s*"
     r"(\d+(?:\.\d+)?)\s*(马赫|Mach|公里/小时|公里每小时|千米/小时|km/h|节|kts?)",
     re.IGNORECASE,
 )
 
+_SPEED_CHANGE_WORDS = ("加速到", "减速到", "加速", "减速", "提速", "降速", "速度")
+
 MACH_TO_KTS = 573.0
 
 
 def _speed_events(requirement: str) -> list[tuple[float, float, str, int]]:
-    """抽出需求里的中途变速事件。时刻为组合时间时（如「第 1 分 30 秒加速」）整体求和。"""
+    """抽出需求里的中途变速事件。
+
+    时刻经统一的前置时刻判定（`_point_time_before`）取得，与序列动作、转向延迟
+    同口径：定位语法引出的时刻成立（主语/修饰语间隔不影响），组合时间整体求和，
+    持续时间表达式不冒充变速时刻。
+    """
     events: list[tuple[float, float, str, int]] = []
-    for match in _SPEED_EVENT_COMPOSITE_RE.finditer(requirement):
-        seconds = _composite_seconds(match.group(1))
-        if seconds is None:
+    for match in _SPEED_CHANGE_RE.finditer(requirement):
+        found = _point_time_before(requirement, match.start(), _SPEED_CHANGE_WORDS)
+        if found is None:
             continue
-        value = float(match.group(2))
-        unit = match.group(3).lower()
+        seconds, quote_start = found
+        value = float(match.group(1))
+        unit = match.group(2).lower()
         if unit.startswith(("马赫", "mach")):
             knots = value * MACH_TO_KTS
         elif unit.startswith(("节", "kt")):
             knots = value
         else:
             knots = value / 1.852
-        events.append((seconds, round(knots, 1), match.group(0), match.start()))
+        events.append(
+            (seconds, round(knots, 1), requirement[quote_start : match.end()], quote_start)
+        )
     return events
 
 

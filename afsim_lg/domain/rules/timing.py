@@ -5,8 +5,8 @@ from typing import NamedTuple
 
 from afsim_lg.domain.requirement import RequirementSpec
 from afsim_lg.domain.requirement.raw import (
-    _COMPOSITE_TIME_PATTERN,
-    _composite_seconds,
+    _duration_target,
+    _speed_events,
 )
 from afsim_lg.domain.rules.geometry import _point_bearing, _point_distance
 from afsim_lg.domain.rules.quantities import CN_NUMBERS, _side_before
@@ -67,21 +67,6 @@ DEFAULT_WAVE_INTERVAL_SEC = 30.0
 def _to_seconds(value: float, unit: str) -> float:
     """把需求里的时间单位统一成秒。"""
     return value * TIME_UNITS[unit]
-
-
-_DURATION_COMPOSITE_RE = re.compile(
-    r"(?:仿真|运行|想定|持续)\s*(?:时长|时间)?\s*(?:为|是)?\s*("
-    + _COMPOSITE_TIME_PATTERN
-    + r")"
-)
-
-
-def _duration_target(requirement: str) -> float | None:
-    """需求写明仿真时长时返回秒数；没写返回 None。组合时间（如「1分30秒」）整体求和。"""
-    match = _DURATION_COMPOSITE_RE.search(requirement)
-    if not match:
-        return None
-    return _composite_seconds(match.group(1))
 
 
 class WavePlan(NamedTuple):
@@ -359,53 +344,12 @@ def _apply_speed_values(
         )
 
 
-# 中途变速：“第 180 秒加速到 0.9 马赫”“120 秒后减速到 500 公里/小时”。
-# 只认带时刻的写法；不带时刻的“以 900 公里/小时飞行”由 `_apply_speed` 处理。
-SPEED_EVENT_RE = re.compile(
-    r"(?:第|在)?\s*(\d+(?:\.\d+)?)\s*(秒|分钟|分)\s*(?:时|后|时刻)?\s*"
-    r"(?:加速|减速|提速|降速|加速到|减速到|"
-    r"速度(?:变|改|调整)?(?:为|到))\s*(?:到|至|为)?\s*"
-    r"(\d+(?:\.\d+)?)\s*(马赫|Mach|公里/小时|公里每小时|千米/小时|km/h|节|kts?)",
-    re.IGNORECASE,
-)
-
-_SPEED_EVENT_COMPOSITE_RE = re.compile(
-    r"(?:第|在)?\s*(" + _COMPOSITE_TIME_PATTERN + r")\s*(?:时|后|时刻)?\s*"
-    r"(?:加速|减速|提速|降速|加速到|减速到|"
-    r"速度(?:变|改|调整)?(?:为|到))\s*(?:到|至|为)?\s*"
-    r"(\d+(?:\.\d+)?)\s*(马赫|Mach|公里/小时|公里每小时|千米/小时|km/h|节|kts?)",
-    re.IGNORECASE,
-)
-
+# 中途变速事件的时刻抽取与需求抽取层统一走 `raw._speed_events`
+# （组合时间整体求和、定位语法判定），本模块只保留航路插点应用逻辑，
+# 不再维护第二套变速时刻正则，避免不同路径结果不一致。
 
 # 1 马赫按 11 km 标准大气折算（573 kt）；用海平面 661 kt 会把巡航段算快 15%
 MACH_TO_KTS = 573.0
-
-
-def _speed_events(requirement: str) -> list[tuple[float, float, str, int]]:
-    """抽出需求里的中途变速事件。
-
-    Args:
-        requirement: 用户原始需求。
-
-    Returns:
-        (时刻秒, 目标速度节, 原文, 起始下标) 列表，按出现顺序。
-    """
-    events: list[tuple[float, float, str, int]] = []
-    for match in _SPEED_EVENT_COMPOSITE_RE.finditer(requirement):
-        seconds = _composite_seconds(match.group(1))
-        if seconds is None:
-            continue
-        value = float(match.group(2))
-        unit = match.group(3).lower()
-        if unit.startswith(("马赫", "mach")):
-            knots = value * MACH_TO_KTS
-        elif unit.startswith(("节", "kt")):
-            knots = value
-        else:
-            knots = value / 1.852
-        events.append((seconds, round(knots, 1), match.group(0), match.start()))
-    return events
 
 
 def _apply_speed_events(laydown: Laydown, requirement: str) -> None:

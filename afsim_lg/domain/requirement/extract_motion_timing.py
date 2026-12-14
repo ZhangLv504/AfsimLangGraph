@@ -26,6 +26,7 @@ from afsim_lg.domain.requirement.raw import (
     WAVE_TIME_RE,
     _duration_target,
     _per_wave,
+    _point_time_before,
     _speed_events,
     _time_expressions,
     _wave_absolute_times,
@@ -41,26 +42,23 @@ from afsim_lg.domain.requirement.vocab import (
 
 
 def _turn_delay(raw: str, position: int) -> tuple[float, int] | None:
-    """按现行转向规则取动作前 14 字内的延迟；组合时间（如「1分30秒后」）整体求和。"""
-    window_start = max(0, position - 14)
-    expressions = _time_expressions(raw[window_start:position])
-    if not expressions:
-        return None
-    seconds, start, _end = expressions[-1]
-    return seconds, window_start + start
+    """转向延迟经统一前置时刻判定取得：只认本子句/同句定位时刻，跨子句持续时间不引用。"""
+    return _point_time_before(
+        raw, position, ("转向", "掉头", "转弯", "回转", "调头")
+    )
 
 
 _CLAUSE_SEPS = ("，", "。", "；", ";", ",", "\n")
+_SENTENCE_SEPS = ("。", "；", ";", "\n")
 
-# 时刻须由定位语法引出（第N秒/在N秒/N秒后）；直接受持续时间支配的裸时长不是动作时刻。
-_DURATION_CUE_SUFFIXES = (
-    "仿真时长", "仿真时间", "运行时长", "运行时间", "持续时长", "持续时间",
-    "想定时长", "想定时间", "总时长", "仿真", "运行", "想定",
-    "共计", "总计", "一共", "长达", "持续",
+# 后置时刻的定位标记须紧贴时间表达式（「时刻为第…」「发生在第…」）；仅以标记后缀判定，
+# 标记与时刻之间的修饰语（大约/约等）不影响归属，不逐词枚举间隔内容。
+_POST_TIME_SUFFIXES = (
+    "时刻为第", "时间为第", "时刻在第", "时间在第", "发生在第", "发生于第",
+    "开始于第", "定在第", "为第", "是第", "在第", "于第",
+    "时刻为", "时间为", "时刻在", "时间在", "时刻是", "时间是",
+    "发生在", "发生于", "开始于", "定在",
 )
-_GAP_CONNECTIVES = ("然后", "随后", "接着", "紧接着", "开始", "实施", "进行", "触发", "后", "时", "时刻", "并", "且", "再次", "又", "再", "目标")
-_BARE_PREFIX_WORDS = ("然后", "随后", "接着", "紧接着", "先", "红方", "蓝方", "绿方", "白方", "我方", "敌方")
-_POST_TIME_MARKERS = ("发生在", "发生于", "开始于", "时刻", "时间", "定在", "在第", "于第", "第", "的", "在", "于", "为", "是", "时")
 
 
 def _clause_bounds(raw: str, position: int) -> tuple[int, int]:
@@ -69,62 +67,17 @@ def _clause_bounds(raw: str, position: int) -> tuple[int, int]:
     return start, min(ends) if ends else len(raw)
 
 
-def _remove_words(text: str, words) -> str:
-    for word in sorted(set(words), key=len, reverse=True):
-        text = text.replace(word, "")
-    return text.strip(" \t")
-
-
-def _action_time_before(raw: str, position: int, action_words) -> tuple[float, int] | None:
-    """动作词之前的绝对时刻（「第 300 秒开火」「300 秒后开火」）；持续时间表达式不算时刻。"""
-    clause_start, _clause_end = _clause_bounds(raw, position)
-    segment = raw[clause_start:position]
-    expressions = _time_expressions(segment)
-    if not expressions:
-        return None
-    seconds, tstart, tend = expressions[-1]
-    gap = segment[tend:]
-    if gap.lstrip(" \t").startswith("内"):
-        return None
-    if _remove_words(gap, [*action_words, *_GAP_CONNECTIVES]):
-        return None
-    prefix = segment[:tstart].rstrip(" \t")
-    has_di = prefix.endswith("第")
-    if not has_di and prefix.endswith(_DURATION_CUE_SUFFIXES):
-        return None
-    suffix_marker = gap.lstrip(" \t").startswith(("后", "时", "时刻"))
-    if has_di or prefix.endswith(("在", "于")) or suffix_marker:
-        quote_start = clause_start + tstart
-        while quote_start > clause_start and raw[quote_start - 1] in "在于第 \t":
-            quote_start -= 1
-        while quote_start < clause_start + tstart and raw[quote_start] in " \t":
-            quote_start += 1
-        return seconds, quote_start
-    bare = prefix
-    changed = True
-    while changed:
-        changed = False
-        for word in _BARE_PREFIX_WORDS:
-            if bare.endswith(word):
-                bare = bare[: -len(word)].rstrip(" \t")
-                changed = True
-    if not bare:
-        return seconds, clause_start + tstart
-    return None
-
-
 def _action_time_after(raw: str, end: int) -> tuple[float, int] | None:
-    """动作词之后同子句的时刻表述（「开火时刻为第 300 秒」「开火发生在第 300 秒」）。"""
-    _clause_start, clause_end = _clause_bounds(raw, end)
-    segment = raw[end:clause_end]
+    """动作词之后同句的时刻表述（「开火时刻为第 300 秒」「开火发生在第 300 秒」）。"""
+    ends = [idx for sep in _SENTENCE_SEPS if (idx := raw.find(sep, end)) >= 0]
+    segment = raw[end : min(ends) if ends else len(raw)]
     for seconds, tstart, tend in _time_expressions(segment):
-        gap = segment[:tstart]
+        compact = segment[:tstart].replace(" ", "").replace("\t", "")
         suffix = segment[tend:].lstrip(" \t")
-        if "时长" in gap or suffix.startswith("内"):
+        if compact.endswith("时长") or suffix.startswith("内"):
             continue
-        if _remove_words(gap, _POST_TIME_MARKERS):
-            continue
-        if gap.strip(" \t") or suffix.startswith(("后", "时", "时刻")):
+        located = compact.endswith(_POST_TIME_SUFFIXES) or compact.endswith(("在", "于"))
+        if located or (not compact and suffix.startswith(("后", "时", "时刻"))):
             quote_end = end + tend
             tail = segment[tend:]
             if tail.startswith("时刻"):
@@ -137,7 +90,7 @@ def _action_time_after(raw: str, end: int) -> tuple[float, int] | None:
 
 def _occurrence_time(raw: str, start: int, end: int, action_words) -> tuple[float, int, int] | None:
     """单个动作出现位置的时刻（优先前置表述，其次后置表述）：(秒数, 引句起, 引句止)。"""
-    before = _action_time_before(raw, start, action_words)
+    before = _point_time_before(raw, start, action_words)
     if before is not None:
         seconds, quote_start = before
         return seconds, quote_start, end
