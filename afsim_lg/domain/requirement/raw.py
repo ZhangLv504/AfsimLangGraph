@@ -470,6 +470,8 @@ def _time_match_is_valid(segment: str, start: int, end: int) -> bool:
     if not components:
         return False
     prefix = segment[:start].rstrip(" \t")
+    # 「仿真时长为 2 分」中 为/是 只是系词，语境判定须先剥离后再看引入词
+    prefix_core = prefix.rstrip("为是")
     for index, comp in enumerate(components):
         unit = comp.group(2)
         if unit in ("秒", "分钟", "小时"):
@@ -482,7 +484,7 @@ def _time_match_is_valid(segment: str, start: int, end: int) -> bool:
             return False
         if index > 0:
             continue
-        if prefix.endswith(("第", "在", "于")) or prefix.endswith(_DURATION_CUE_SUFFIXES):
+        if prefix_core.endswith(("第", "在", "于", "时间", "时刻")) or prefix_core.endswith(_DURATION_CUE_SUFFIXES):
             continue
         return False
     return True
@@ -506,20 +508,44 @@ def _remove_words(text: str, words) -> str:
     return text.strip(" \t")
 
 
-def _point_time_before(raw: str, position: int, action_words=()) -> tuple[float, int] | None:
-    """动作/事件词之前的绝对时刻：(秒数, 引句起始下标)；无定位时刻时返回 None。
+_CLAUSE_SEPARATORS = ("，", ",", "。", "；", ";", "\n")
+_SENTENCE_SEPARATORS = ("。", "；", ";", "\n")
+_TEMPORAL_CLAUSE_MARKERS = (
+    "时刻", "时间", "发生在", "发生于", "开始于", "发生", "开始", "定在",
+    "在第", "于第", "第", "在", "于", "为", "是", "的", "后", "时",
+)
 
-    统一口径供序列动作、转向延迟与变速事件共用，避免不同路径判定不一致：
-    - 定位语法（第N…、在/于N…、N…后/时）引出的时刻恒成立，时刻与动作之间的
-      主语、修饰语或其他动作词不影响归属（只看同句内最近的时间表达式）；
-    - 直接受持续时间语义支配的裸时长与「N…内」区间上界不是动作时刻；
-    - 无定位标记的裸时刻仅在同一逗号子句内、子句起始处成立。
+
+def _pure_temporal_clause(text: str) -> tuple[float, int, int] | None:
+    """子句是否只是纯时间状语（无独立主语/事件）：返回其时间表达式 (秒数, 起, 止)。
+
+    依据是结构而非词汇枚举：删去时间表达式与定位标记后子句残余为空。
+    如「在第300秒」「时间为第90秒」为纯时间子句；「日志在第90秒自动清除」
+    删去后残余「日志自动清除」，不是纯时间子句，不得被相邻事件引用。
     """
-    sent_start = max(
-        (raw.rfind(sep, 0, position) for sep in ("。", "；", ";", "\n")),
-        default=-1,
-    ) + 1
-    segment = raw[sent_start:position]
+    expressions = _time_expressions(text)
+    if not expressions:
+        return None
+    seconds, tstart, tend = expressions[-1]
+    # 纯时间子句的表达式须带定位语境：前缀定位词、系词谓语（时间为…）或后缀后/时
+    prefix = text[:tstart].rstrip(" \t")
+    prefix_core = prefix.rstrip("为是")
+    suffix = text[tend:].lstrip(" \t")
+    located = (
+        prefix.endswith(("第", "在", "于"))
+        or prefix_core.endswith(("时间", "时刻"))
+        or suffix.startswith(("后", "时", "时刻"))
+    )
+    if not located:
+        return None
+    residual = _remove_words(text[:tstart] + text[tend:], _TEMPORAL_CLAUSE_MARKERS)
+    if residual:
+        return None
+    return seconds, tstart, tend
+
+
+def _classify_pre_segment(segment: str, action_words=()) -> tuple[float, int] | None:
+    """单个逗号子句内的前置时刻判定：(秒数, 子句内引句起始)。"""
     expressions = _time_expressions(segment)
     if not expressions:
         return None
@@ -529,25 +555,20 @@ def _point_time_before(raw: str, position: int, action_words=()) -> tuple[float,
         return None
     prefix = segment[:tstart].rstrip(" \t")
     has_di = prefix.endswith("第")
-    if not has_di and prefix.endswith(_DURATION_CUE_SUFFIXES):
+    prefix_core = prefix.rstrip("为是")
+    if not has_di and prefix_core.endswith(_DURATION_CUE_SUFFIXES):
         return None
     suffix_marker = gap.lstrip(" \t").startswith(("后", "时", "时刻"))
     if has_di or prefix.endswith(("在", "于")) or suffix_marker:
-        quote_start = sent_start + tstart
-        while quote_start > sent_start and raw[quote_start - 1] in "在于第 \t":
+        quote_start = tstart
+        while quote_start > 0 and segment[quote_start - 1] in "在于第 \t":
             quote_start -= 1
-        while quote_start < sent_start + tstart and raw[quote_start] in " \t":
+        while quote_start < tstart and segment[quote_start] in " \t":
             quote_start += 1
         return seconds, quote_start
-    comma_start = max(
-        (segment.rfind(sep, 0, tstart) for sep in ("，", ",")),
-        default=-1,
-    ) + 1
-    if tstart < comma_start:
-        return None
     if _remove_words(gap, [*action_words, *_GAP_CONNECTIVES]):
         return None
-    bare = segment[comma_start:tstart].rstrip(" \t")
+    bare = segment[:tstart].rstrip(" \t")
     changed = True
     while changed:
         changed = False
@@ -556,8 +577,56 @@ def _point_time_before(raw: str, position: int, action_words=()) -> tuple[float,
                 bare = bare[: -len(word)].rstrip(" \t")
                 changed = True
     if not bare:
-        return seconds, sent_start + tstart
+        return seconds, tstart
     return None
+
+
+def _point_time_before(raw: str, position: int, action_words=()) -> tuple[float, int] | None:
+    """动作/事件词之前的绝对时刻：(秒数, 引句起始下标)；无定位时刻时返回 None。
+
+    统一口径供序列动作、转向延迟与变速事件共用，避免不同路径判定不一致：
+    - 时刻归属以逗号子句为单位：本子句内的定位时刻（第N…、在/于N…、N…后/时）
+      恒成立，时刻与动作之间的主语、修饰语或其他动作词不影响归属；
+    - 本子句无时刻时，仅当紧邻的前一子句是纯时间子句（无独立事件）时才可
+      向后绑定（如「在第300秒，我方…开火」），含自身事件的子句时刻不外借，
+      避免把前一事件的后置时刻误绑到当前事件；
+    - 直接受持续时间语义支配的裸时长与「N…内」区间上界不是动作时刻；
+    - 无定位标记的裸时刻仅在本子句起始处成立。
+    """
+    sent_start = max(
+        (raw.rfind(sep, 0, position) for sep in _SENTENCE_SEPARATORS),
+        default=-1,
+    ) + 1
+    clause_start = max(
+        [sent_start - 1]
+        + [raw.rfind(sep, sent_start, position) for sep in _CLAUSE_SEPARATORS]
+    ) + 1
+    local = raw[clause_start:position]
+    found = _classify_pre_segment(local, action_words)
+    if found is not None:
+        seconds, quote_start = found
+        return seconds, clause_start + quote_start
+    if clause_start <= sent_start:
+        return None
+    prev_end = clause_start - 1
+    prev_start = max(
+        [sent_start - 1]
+        + [raw.rfind(sep, sent_start, prev_end) for sep in _CLAUSE_SEPARATORS]
+    ) + 1
+    pure = _pure_temporal_clause(raw[prev_start:prev_end])
+    if pure is None:
+        return None
+    seconds, tstart, _tend = pure
+    classified = _classify_pre_segment(raw[prev_start:prev_end], action_words)
+    if classified is not None:
+        return seconds, prev_start + classified[1]
+    # 「时间为第N秒」类系词小句：定位由谓语本身给出，引句从时间词起
+    quote_start = prev_start + tstart
+    while quote_start > prev_start and raw[quote_start - 1] in "在于第为是 \t":
+        quote_start -= 1
+    while quote_start < prev_start + tstart and raw[quote_start] in " \t":
+        quote_start += 1
+    return seconds, quote_start
 
 
 DURATION_COMPOSITE_RE = re.compile(

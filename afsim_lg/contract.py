@@ -231,18 +231,30 @@ def guess_duration(requirement: str) -> float | None:
     Returns:
         换算成秒的时长；没有可识别的时长时返回 None。
     """
-    def _valid(match) -> bool:
+    # 中文时间与需求抽取共用同一语境校验（组合求和、单字分/时语境、度分秒角度排除），
+    # 保证同一明确时长在两条路径下结果一致；无中文时间表达式时回退英文单位分量。
+    from afsim_lg.domain.requirement.raw import _time_expressions
+
+    expressions = _time_expressions(requirement)
+    if expressions:
+        return expressions[0][0]
+
+    def _valid(match, *, contiguous: bool = False) -> bool:
+        if re.search(r"\d+(?:\.\d+)?\s*度\s*$", requirement[: match.start()]):
+            return False
         unit = match.group(2).lower()
         if unit in DURATION_FACTOR and unit not in ("分", "时"):
             return True
         nxt = requirement[match.end() :].lstrip(" \t")[:1]
         if nxt.isdigit():
             return True
-        if nxt in "队舰艇人员支营连排班段区子析解间候速":
+        if nxt and nxt in "队舰艇人员支营连排班段区子析解间候速":
             return False
-        prefix = requirement[: match.start()].rstrip(" \t")
+        if contiguous:
+            return True
+        prefix = requirement[: match.start()].rstrip(" \t").rstrip("为是")
         return prefix.endswith(
-            ("第", "在", "于", "仿真", "运行", "想定", "持续", "时长", "时间")
+            ("第", "在", "于", "仿真", "运行", "想定", "持续", "时长", "时间", "时刻")
         )
 
     first = next(
@@ -251,14 +263,14 @@ def guess_duration(requirement: str) -> float | None:
     if first is None:
         return None
     total = float(first.group(1)) * DURATION_FACTOR[first.group(2).lower()]
-    # 组合时间（如「1分30秒」）相邻分量须整体求和，只取第一组连续时间分量
+    # 组合时间（如「1h30min」）相邻分量须整体求和，只取第一组连续时间分量
     cursor = first.end()
     while True:
         probe = cursor
         while probe < len(requirement) and requirement[probe] in " \t":
             probe += 1
         nxt = _TIME_TOKEN_RE.match(requirement, probe)
-        if nxt is None or not _valid(nxt):
+        if nxt is None or not _valid(nxt, contiguous=True):
             break
         total += float(nxt.group(1)) * DURATION_FACTOR[nxt.group(2).lower()]
         cursor = nxt.end()

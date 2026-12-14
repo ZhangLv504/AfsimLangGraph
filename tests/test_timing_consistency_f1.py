@@ -284,6 +284,115 @@ def test_dms_coordinates_do_not_create_action_time():
     assert _timed_overflows(spec, _laydown()) == []
 
 
+# --- 第四轮复核：多后置时刻绑定 / 时长单字单位 / 后置跨子句 / 兜底一致性 ---
+
+
+@pytest.mark.parametrize(
+    "sep",
+    ["，", "。", "；", "\n"],
+    ids=["comma", "period", "semicolon", "newline"],
+)
+def test_multiple_postposed_times_bind_to_own_occurrences(sep):
+    spec = _spec(f"仿真60秒，第一次识别发生在第10秒{sep}第二次识别发生在第90秒")
+    times = [item["time_sec"] for item in _sequence_value(spec)["action_times"]]
+    assert times == [10.0, 90.0]
+    assert [i["time_sec"] for i in _timed_overflows(spec, _laydown())] == [90.0]
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "仿真2分，第150秒识别路标",
+        "仿真时长为2分钟，第150秒识别路标",
+        "仿真时长为2分，第150秒识别路标",
+    ],
+    ids=["bare-fen", "full-minute", "duration-cue-bare-fen"],
+)
+def test_simu_duration_bare_fen_variants_all_extracted(requirement):
+    spec = _spec(requirement)
+    duration = next(f.value["duration_sec"] for f in spec.timing if f.kind == "duration")
+    assert duration == 120.0
+    assert [i["time_sec"] for i in _timed_overflows(spec, _laydown(duration_sec=120.0))] == [150.0]
+    assert guess_duration(requirement) == 120.0
+
+
+def test_postposed_time_does_not_borrow_other_clause():
+    spec = _spec("仿真60秒，识别车牌，日志在第90秒自动清除")
+    assert "action_times" not in _sequence_value(spec)
+    assert _timed_overflows(spec, _laydown()) == []
+
+
+def test_postposed_pure_time_clause_still_binds_back():
+    spec = _spec("仿真60秒，识别车牌，时间在第90秒")
+    assert _sequence_value(spec)["action_times"][0]["time_sec"] == 90.0
+
+
+@pytest.mark.parametrize(
+    "requirement,expected",
+    [
+        ("仿真2分", 120.0),
+        ("仿真2分。", 120.0),
+        ("运行1小时30分", 5400.0),
+        ("北纬30度20分00秒，仿真60秒", 60.0),
+    ],
+    ids=["bare-fen", "bare-fen-period", "hour-plus-bare-fen", "angle-then-duration"],
+)
+def test_duration_extraction_and_fallback_agree(requirement, expected):
+    spec, error = extract_requirement_spec(requirement)
+    assert error == ""
+    extracted = next(
+        (f.value["duration_sec"] for f in spec.timing if f.kind == "duration"), None
+    )
+    if "仿真" in requirement or "运行" in requirement:
+        assert extracted == expected
+    assert guess_duration(requirement) == expected
+
+
+@pytest.mark.parametrize(
+    "requirement,action_times,turn_delays,speed_times",
+    [
+        ("仿真60秒，第20秒识别路标，第90秒识别站牌", [20.0, 90.0], [], []),
+        ("仿真60秒，120秒后转向正北", [], [120.0], []),
+        ("120秒后转向正北，仿真60秒", [], [120.0], []),
+        ("仿真60秒，日志保留300秒并识别文件类型", [], [], []),
+        ("仿真60秒，第1分30秒识别车牌", [90.0], [], []),
+        ("仿真60秒，第90秒自动识别站牌", [90.0], [], []),
+        ("仿真60秒，第90秒车辆识别站牌", [90.0], [], []),
+        ("仿真60秒，第90秒只识别一次", [90.0], [], []),
+        ("仿真60秒，日志保留5分钟，车辆转向正北", [], [], []),
+        ("仿真60秒，车辆到达站点2时转向正北", [], [], []),
+        ("仿真60秒，温度达到20时加速到50公里/小时", [], [], []),
+    ],
+    ids=[
+        "r1-two-identifications", "r1-turn-duration-first", "r1-turn-reordered",
+        "r1-retention-not-moment", "r1-composite-identification",
+        "r2-auto-modifier", "r2-vehicle-subject", "r2-only-once",
+        "r2-retention-vs-turn", "r2-station-number", "r2-temperature-when",
+    ],
+)
+def test_prior_round_original_texts(requirement, action_times, turn_delays, speed_times):
+    spec = _spec(requirement)
+    value = _sequence_value(spec) if any(f.kind == "sequence" for f in spec.timing) else {}
+    got_times = [item["time_sec"] for item in value.get("action_times", [])]
+    assert got_times == action_times
+    got_turns = [
+        f.value["delay_sec"] for f in spec.motion
+        if f.kind == "turn" and "delay_sec" in f.value
+    ]
+    assert got_turns == turn_delays
+    got_speeds = [
+        f.value["time_sec"] for f in spec.motion if f.kind == "speed_event"
+    ]
+    assert got_speeds == speed_times
+
+
+def test_prior_round_score_text_duration():
+    spec = _spec("评分达到90分，仿真60秒")
+    duration = next(f.value["duration_sec"] for f in spec.timing if f.kind == "duration")
+    assert duration == 60.0
+    assert guess_duration("评分达到90分，仿真60秒") == 60.0
+
+
 # --- 通用溢出判定：需求事实来源 ---
 
 

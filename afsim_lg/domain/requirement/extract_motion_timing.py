@@ -27,6 +27,7 @@ from afsim_lg.domain.requirement.raw import (
     _duration_target,
     _per_wave,
     _point_time_before,
+    _pure_temporal_clause,
     _speed_events,
     _time_expressions,
     _wave_absolute_times,
@@ -49,7 +50,6 @@ def _turn_delay(raw: str, position: int) -> tuple[float, int] | None:
 
 
 _CLAUSE_SEPS = ("，", "。", "；", ";", ",", "\n")
-_SENTENCE_SEPS = ("。", "；", ";", "\n")
 
 # 后置时刻的定位标记须紧贴时间表达式（「时刻为第…」「发生在第…」）；仅以标记后缀判定，
 # 标记与时刻之间的修饰语（大约/约等）不影响归属，不逐词枚举间隔内容。
@@ -68,9 +68,14 @@ def _clause_bounds(raw: str, position: int) -> tuple[int, int]:
 
 
 def _action_time_after(raw: str, end: int) -> tuple[float, int] | None:
-    """动作词之后同句的时刻表述（「开火时刻为第 300 秒」「开火发生在第 300 秒」）。"""
-    ends = [idx for sep in _SENTENCE_SEPS if (idx := raw.find(sep, end)) >= 0]
-    segment = raw[end : min(ends) if ends else len(raw)]
+    """动作词之后的时刻表述（「开火时刻为第 300 秒」「开火发生在第 300 秒」）。
+
+    归属以子句为单位：本子句内的后置时刻直接归属；跨子句时仅当紧邻的下一
+    子句是纯时间子句（无独立主语/事件）才回绑，如「识别车牌，时间在第90秒」；
+    下一子句含自身事件（如「日志在第90秒自动清除」）时不得误绑到当前动作。
+    """
+    _clause_start, clause_end = _clause_bounds(raw, end)
+    segment = raw[end:clause_end]
     for seconds, tstart, tend in _time_expressions(segment):
         compact = segment[:tstart].replace(" ", "").replace("\t", "")
         suffix = segment[tend:].lstrip(" \t")
@@ -85,7 +90,22 @@ def _action_time_after(raw: str, end: int) -> tuple[float, int] | None:
             elif tail[:1] in ("后", "时"):
                 quote_end += 1
             return seconds, quote_end
-    return None
+    if clause_end >= len(raw):
+        return None
+    next_start = clause_end + 1
+    ends = [idx for sep in _CLAUSE_SEPS if (idx := raw.find(sep, next_start)) >= 0]
+    next_end = min(ends) if ends else len(raw)
+    pure = _pure_temporal_clause(raw[next_start:next_end])
+    if pure is None:
+        return None
+    seconds, _tstart, tend = pure
+    quote_end = next_start + tend
+    tail = raw[quote_end:next_end]
+    if tail.startswith("时刻"):
+        quote_end += 2
+    elif tail[:1] in ("后", "时"):
+        quote_end += 1
+    return seconds, quote_end
 
 
 def _occurrence_time(raw: str, start: int, end: int, action_words) -> tuple[float, int, int] | None:
