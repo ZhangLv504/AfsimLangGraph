@@ -118,6 +118,10 @@ from afsim_lg.ports.model import (
 # 留 10% 余量吸收 AFSIM 自己的浮点收尾（实测 end_time 120 s 写成 120.001）。
 TRUNCATION_TOLERANCE = 0.9
 
+# 硬拦里属于“需求自相矛盾”的类别：报错文案与错误码要区分于能力缺口，
+# 入口拿到的是“请确认以哪一项为准”，而不是“项目不支持该能力”。
+_CONFLICT_CATEGORIES = frozenset({"emcon_conflict"})
+
 logger = logging.getLogger(__name__)
 
 
@@ -1036,6 +1040,11 @@ class GenerationService:
 
         if hard_unsupported:
             detail = capability.detail(hard_unsupported)
+            # 需求自相矛盾（如同时要求静默与连续搜索）不是能力缺口：报告必须
+            # 直接要求确认，不能与“能力边界不支持”混为一谈（S1-CON-02）。
+            conflict_only = all(
+                item.category in _CONFLICT_CATEGORIES for item in hard_unsupported
+            )
             laydown = Laydown(scenario=resolved.requirement.strip()[:100])
             (run_dir / "laydown.json").write_text(
                 laydown.model_dump_json(indent=1), encoding="utf-8"
@@ -1043,15 +1052,21 @@ class GenerationService:
             _write_decisions(run_dir, laydown)
             outcome = ReportOutcome(
                 "unsupported" if resolved.explicit_mode is not None else "failed",
-                f"能力边界不支持：{detail}",
-                error_code="CAPABILITY_HARD_UNSUPPORTED",
+                f"{'需求矛盾' if conflict_only else '能力边界不支持'}：{detail}",
+                error_code=(
+                    "REQUIREMENT_CONFLICT"
+                    if conflict_only
+                    else "CAPABILITY_HARD_UNSUPPORTED"
+                ),
             )
             report = build_manifest(
                 context,
                 laydown,
                 capability.as_dict(),
                 outcome,
-                check=_check("能力边界", False, detail),
+                check=_check(
+                    "需求矛盾" if conflict_only else "能力边界", False, detail
+                ),
             )
             published = publish_manifest(run_dir, report)
             return GenerationResult.from_report(

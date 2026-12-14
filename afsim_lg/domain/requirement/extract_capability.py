@@ -2,7 +2,7 @@
 
 import re
 
-from afsim_lg.domain.requirement.common import source_ref
+from afsim_lg.domain.requirement.common import side_at, source_ref
 from afsim_lg.domain.requirement.extract_iads import extract_iads
 from afsim_lg.domain.requirement.extract_units import extract_units
 from afsim_lg.domain.requirement.model import CapabilityFlagFact
@@ -97,9 +97,13 @@ _APPROXIMATED_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
         "巡逻区域尺寸不解析，当前只生成按速度/时长估算的闭环",
     ),
     (
+        # 「全程保持」本身是通用持续状语（“全程保持雷达静默”“全程保持高度”），
+        # 只有后接编队对象时才表示动态队形保持；否则会把 EMCON/高度类要求
+        # 误判成编队能力，进而触发动态保持白名单的误失败。
         re.compile(
             r"(队形保持|保持(?:楔形|横队|纵队|菱形|梯队|编队)?(?:队形|编队|阵型)|"
-            r"动态保持|全程保持|转弯保持|跟随长机|随长机(?:飞行|机动|转弯)|长机跟随)"
+            r"动态保持|全程保持(?:队形|编队|阵型|相对位置|站位|间距)|转弯保持|"
+            r"跟随长机|随长机(?:飞行|机动|转弯)|长机跟随)"
         ),
         "formation_holding",
         "静态初始队形已支持几何摆位，但飞行中动态保持/跟随长机未建模",
@@ -147,6 +151,22 @@ _EMCON_EXIT_RE = re.compile(
     r"(?:后|之后|时|时刻)?.{0,10}(?:开启|打开|恢复|开机|TurnOn)",
     re.IGNORECASE,
 )
+# 同一时段“静默”与“连续主动搜索”互斥：这是需求自相矛盾，不是能力缺口，
+# 必须显式要求确认，不能静默择一生成（S1-CON-02）。
+_EMCON_SILENT_RE = re.compile(r"(电磁静默|无线电静默|雷达静默|关闭雷达|关雷达|雷达关机)")
+_RADAR_ACTIVE_RE = re.compile(
+    r"(?:开启|打开|开机|启动|启用)(?:雷达|搜索)|雷达(?:开机|搜索)|"
+    r"(?:连续|持续|不断|不停)(?:开启|进行)?(?:雷达)?搜索|主动搜索"
+)
+# 只认显式同时性；先后关系（“之后/随后/再”）与绝对时刻作用域都按合法时序处理。
+_SIMULTANEOUS_RE = re.compile(r"(同时|同一时间|同一时段|一并|与此同时)")
+_SEQUENCE_RE = re.compile(r"(之后|随后|然后|接着|继而|再|先)")
+_TIME_SCOPE_RE = re.compile(
+    r"(?:第?\s*\d+(?:\.\d+)?\s*(?:秒|分钟|min|s)\s*(?:前|内|后|之后|之前|时)|"
+    r"(?:发现|探测|进入射程|临空|接敌|一旦).{0,12}?(?:后|之后|时|再))"
+)
+# 被否定的搜索词（“关闭雷达搜索”）不是主动搜索证据。
+_SEARCH_NEGATED_RE = re.compile(r"(关闭|停止|取消|暂停|中断|结束)")
 _ARTILLERY_WORDS = re.compile(
     r"(自行火炮|自行榴弹炮|榴弹炮|加农炮|间瞄|(?<!火箭)炮兵)"
 )
@@ -484,6 +504,57 @@ def _emcon_flags(raw: str) -> list[CapabilityFlagFact]:
     ]
 
 
+def _emcon_conflict_flags(raw: str) -> list[CapabilityFlagFact]:
+    """识别“同一时段既要求静默、又要求连续主动搜索”的需求自相矛盾。
+
+    只在原文给出显式同时性（“同时/同一时段/一并”）时成立：出现先后标记
+    （“之后/随后/再”）或绝对时刻作用域（“第 60 秒后开机”）属于合法时序，
+    不判冲突；双方阵营可确认且不同时也不判冲突（蓝方搜索不违反红方静默）。
+    命中即按硬拦处置，让入口直接要求确认，而不是静默择一生成。
+    """
+    silent_hits = list(_EMCON_SILENT_RE.finditer(raw))
+    active_hits = list(_RADAR_ACTIVE_RE.finditer(raw))
+    if not silent_hits or not active_hits:
+        return []
+    flags: list[CapabilityFlagFact] = []
+    for silent in silent_hits:
+        for active in active_hits:
+            if _SEARCH_NEGATED_RE.search(raw[max(0, active.start() - 6) : active.start()]):
+                continue
+            if silent.start() < active.start():
+                between = raw[silent.end() : active.start()]
+                span = (silent.start(), active.end())
+            else:
+                between = raw[active.end() : silent.start()]
+                span = (active.start(), silent.end())
+            if not (
+                _SIMULTANEOUS_RE.search(between)
+                or _SIMULTANEOUS_RE.search(raw[max(0, span[0] - 8) : span[0]])
+            ):
+                continue
+            if _SEQUENCE_RE.search(between):
+                continue
+            if _TIME_SCOPE_RE.search(raw[max(0, span[0] - 12) : span[1]]):
+                continue
+            silent_side = side_at(raw, silent.start())
+            active_side = side_at(raw, active.start())
+            if silent_side and active_side and silent_side != active_side:
+                continue
+            flags.append(
+                _flag(
+                    raw,
+                    "unsupported",
+                    "emcon_conflict",
+                    "同一时段同时要求雷达静默与连续主动雷达搜索，两项要求互斥，"
+                    "无法在同一想定内同时满足；请确认以哪一项为准后再生成",
+                    span,
+                    blocking="hard",
+                )
+            )
+            break
+    return flags
+
+
 _AIR_COOP_TRACKER_RE = re.compile(
     r"(预警机|空警|战斗机|侦察机|无人机|awacs|e-?2d|e-?3g|kj-?\d+)",
     re.IGNORECASE,
@@ -547,6 +618,7 @@ def extract_capability_flags(raw: str) -> list[CapabilityFlagFact]:
     )
     flags.extend(_weapon_model_flags(raw))
     flags.extend(_emcon_flags(raw))
+    flags.extend(_emcon_conflict_flags(raw))
     unique: list[CapabilityFlagFact] = []
     seen: set[tuple[str, str, int, int]] = set()
     for flag in flags:
