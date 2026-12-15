@@ -13,7 +13,7 @@ from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
 
 
 def test_default_roles_cover_all_five_domains_without_polluting_prompt_roles():
-    assert len(ROLES) == 40
+    assert len(ROLES) == 41
     assert default_role_for("air").key == "default_air"
     assert default_role_for("surface").key == "default_surface"
     assert default_role_for("ground", mobile=False).key == "default_ground_static"

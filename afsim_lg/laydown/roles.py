@@ -190,6 +190,16 @@ ROLES: tuple[Role, ...] = (
         "space", (), (0.0, 0.0), (0.0, 0.0),
     ),
     Role(
+        # 机场只做平台层：跑道、起降与停机坪作业不在模型里，与航母同一取舍
+        "airbase", "机场",
+        # 别名按长度降序：role_by_name 取最长命中，“空军基地”不该退化成“基地”
+        ("空军基地", "航空基地", "机场设施", "机场", "airfield", "airbase", "airport"),
+        # 机场是地面固定设施。目录缺这一项时，模型写的 airfield 只能用 domain
+        # 决定的默认角色，实测按 surface 退成“通用水面平台”：渲染成舰船、被海
+        # 陆检查当舰处理，还要参与整场景入海平移
+        "ground", ("radar", "comm"), (0.0, 0.0), (0.0, 0.0),
+    ),
+    Role(
         "radar_site", "雷达站",
         ("雷达站", "地面雷达", "radar station", "radar site"),
         # 固定站点走地面 mover：用 WSF_SURFACE_MOVER 会把雷达站当成舰船，
@@ -260,6 +270,13 @@ ROLES: tuple[Role, ...] = (
 )
 
 ROLE_BY_KEY = {role.key: role for role in ROLES}
+# 别名词 → 角色：模型常把角色写成需求里的说法（`airfield`／`驱逐舰`）而不是
+# 目录 key。只做等值命中，不做子串猜测，仍是确定性查表
+ROLE_BY_ALIAS: dict[str, Role] = {}
+for _role in ROLES:
+    for _alias in _role.aliases:
+        ROLE_BY_ALIAS.setdefault(_alias.strip().lower(), _role)
+del _role, _alias
 DEFAULT_FALLBACK_ROLES: tuple[Role, ...] = (
     Role(
         "default_air", "通用空中平台", (),
@@ -305,9 +322,20 @@ REQUIRED_ROLE_WORDS = tuple(
 
 
 def role_by_key(key: str | None) -> Role | None:
-    """按 key 取角色；未知时查表外中性默认角色，仍无返回 None。"""
+    """按 key 取角色；key 写成别名词（`airfield`／`驱逐舰`）时同样命中。
+
+    只做等值匹配：模型把角色写成需求原文的说法时（实测 `airfield`），早先一律
+    算未知角色、按 domain 回退默认角色，机场就这样退成了通用水面平台。别名表
+    与 key 表分开查，未知写法仍然返回 None 交给回退逻辑留痕。
+    """
     normalized = (key or "").strip().lower()
-    return ROLE_BY_KEY.get(normalized) or DEFAULT_ROLE_BY_KEY.get(normalized)
+    if not normalized:
+        return None
+    return (
+        ROLE_BY_KEY.get(normalized)
+        or DEFAULT_ROLE_BY_KEY.get(normalized)
+        or ROLE_BY_ALIAS.get(normalized)
+    )
 
 
 def is_default_role(key: str | None) -> bool:

@@ -503,6 +503,36 @@ def _upgrade_declared_roles(laydown: Laydown, requirement: str) -> None:
         )
 
 
+def _drop_tle_identifier_mention(laydown: Laydown, platform: PlatformSpec) -> None:
+    """清掉“型号提及”其实就是本平台两行根数里的标识符的情形（如 `20580U`）。
+
+    TLE 第 1 行的 `20580U` 是星号与国际编号，不是需求点名的装备型号。它在原文
+    里确实出现（就在那两行根数内），因此能通过“型号必须在原文出现”的锚定，
+    随后又必在机型/资产库里查不到，最终被记成一条 `DEFAULT_FALLBACK`——轨道
+    参数明明全来自根数，报告却说“使用角色默认配置”，属误报降级。
+    判定只用结构化字段：把空白去掉后做大小写无感的子串比对——提及出现在本平台
+    自己的 TLE 行里，即为 TLE 标识（这里刻意不做标点归一与正则，规则层保持
+    “可确定性复算、不碰原文”的约束）。
+
+    Args:
+        laydown: 部署结构，就地改 `auto_notes`。
+        platform: 待检查的平台。
+    """
+    mention = (platform.model_mention or "").strip()
+    if not mention or not platform.orbit_tle:
+        return
+    tle_text = " ".join(line for line in platform.orbit_tle if isinstance(line, str))
+    mention_key = "".join(mention.casefold().split())
+    tle_key = "".join(tle_text.casefold().split())
+    if not mention_key or mention_key not in tle_key:
+        return
+    platform.model_mention = None
+    _append_note_once(
+        laydown,
+        f"{platform.name} 按两行根数部署，型号提及「{mention}」是 TLE 标识，不作为点名型号",
+    )
+
+
 def _apply_models(laydown: Laydown, requirement: str) -> None:
     """按机型补角色、域、固有传感器与飞行包线。
 
@@ -523,6 +553,7 @@ def _apply_models(laydown: Laydown, requirement: str) -> None:
         requirement: 用户原始需求，用于确认型号确实是用户点名的。
     """
     for platform in laydown.platforms:
+        _drop_tle_identifier_mention(laydown, platform)
         model = model_by_key(platform.model) or model_by_name(platform.name)
         if model is None:
             if platform.model:
@@ -578,7 +609,7 @@ def _apply_roles(laydown: Laydown) -> None:
             eq_text = "/".join(role.equipment) or "几何传感器"
             if raw_role:
                 reason = (
-                    f"{platform.name} 角色「{raw_role}」不在 40 种角色目录中，"
+                    f"{platform.name} 角色「{raw_role}」不在 {len(ROLES)} 种角色目录中，"
                     f"已按 {platform.domain} 域回退默认角色 {role.key}（装备 {eq_text}）"
                 )
             else:
@@ -936,6 +967,7 @@ def _apply_models_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             unit_assets_by_side.setdefault(unit.side, set()).add(unit.asset_key)
     catalog = None
     for platform in laydown.platforms:
+        _drop_tle_identifier_mention(laydown, platform)
         pending_model_fallback: str | None = None
         pending_mention_fallback: str | None = None
         pending_ambiguous_note: str | None = None
