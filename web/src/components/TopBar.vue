@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import CompareResultModal from './CompareResultModal.vue'
 import DocumentWorkspace from './DocumentWorkspace.vue'
 import MetricsModal from './MetricsModal.vue'
 import { useDocuments } from '@/stores/documents'
@@ -16,6 +17,7 @@ const ui = useUiStore()
 const documents = useDocuments()
 const workspace = ref<InstanceType<typeof DocumentWorkspace>>()
 const metricsModal = ref<InstanceType<typeof MetricsModal>>()
+const compareResultModal = ref<InstanceType<typeof CompareResultModal>>()
 
 // 后端顶层 status 只含 mission/Ollama（数据库是可选能力单列在 checks 里），
 // 灯要把 database.ok 一起算进去，否则 MySQL 断开时仍显示绿色就绪
@@ -91,6 +93,13 @@ async function syncWorkspace(): Promise<void> {
         {{ ui.compareOpen ? '关闭对比' : '并排对比' }}
       </button>
 
+      <button
+        class="btn btn-ghost"
+        @click="compareResultModal?.open(scenario.selectedId, ui.compareId)"
+      >
+        结果对比
+      </button>
+
       <button class="btn" :disabled="scenario.syncing" @click="syncWorkspace">
         {{ scenario.syncing ? '同步中…' : '同步本地库' }}
       </button>
@@ -114,6 +123,7 @@ async function syncWorkspace(): Promise<void> {
   </header>
   <DocumentWorkspace ref="workspace" />
   <MetricsModal ref="metricsModal" />
+  <CompareResultModal ref="compareResultModal" />
 </template>
 
 <style scoped>
