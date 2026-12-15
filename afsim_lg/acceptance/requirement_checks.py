@@ -66,6 +66,9 @@ EQUIPMENT_OPTIONS = {
     "esm_or_eoir": frozenset({"esm", "eoir"}),
 }
 
+# 指挥链角色：平台总数核对时豁免（IADS 层级与通信根节点由结构补齐，不是多生）
+CHAIN_ROLES = frozenset({"command_post", "iads_cmdr"})
+
 
 def _platform_role(platform: PlatformSpec):
     role = role_by_key(platform.role) or role_by_name(platform.name)
@@ -91,16 +94,69 @@ def _declared_counts(spec: RequirementSpec) -> dict[tuple[str, str], int]:
 
 
 def _platform_count_hint(spec: RequirementSpec) -> int:
+    """需求平台总数提示：原文计数口径与抽取事实口径取大，两处口径对齐后再核对。
+
+    解析/归一化按原文计数口径（`spec.platform_count_hint`）决定要补到多少个平台，
+    验收若只拿“抽到的单位数量之和”当基准，长文本里漏抽几个单位就会把正常补位
+    判成多生（S1-LNG-01/02）。编制与地面车辆按编成展开，两者都不核对总数。
+    """
     if any(
         fact.category in {"organization", "ground_vehicle"}
         for fact in spec.capability_flags
     ):
         return 0
-    return sum(
+    declared = sum(
         unit.count or 0
         for unit in spec.units
         if unit.role_key != "battalion"
     )
+    return max(declared, spec.platform_count_hint or 0)
+
+
+def _count_less_roles(spec: RequirementSpec) -> dict[str, set[str]]:
+    """原文提到但没给数量的（阵营, 角色）：只能核对“有没有”，不能核对“几个”。"""
+    roles: dict[str, set[str]] = {}
+    for unit in spec.units:
+        if unit.count is None and unit.side is not None:
+            roles.setdefault(unit.side, set()).add(unit.role_key)
+    return roles
+
+
+def _role_is_counted(role, counted: set[str]) -> bool:
+    """平台角色是否与某个角色互为覆盖（侦察卫星也算卫星）。"""
+    if role is None:
+        return False
+    if role.key in counted:
+        return True
+    if any(key in role.covers for key in counted):
+        return True
+    for key in counted:
+        declared_role = role_by_key(key)
+        if declared_role is not None and role.key in declared_role.covers:
+            return True
+    return False
+
+
+def _unverified_instances(spec: RequirementSpec, laydown: Laydown) -> int:
+    """无法与“需求数”比较的实例数：原文只写存在未写数量、角色是通用回退、或指挥链补齐。
+
+    回退角色（`default_*`，S1-LNG-04 的机场）与“原文没写几个”的平台都核对不了
+    数量；指挥链角色（`CHAIN_ROLES`）由 IADS 层级与通信根节点补齐，也不是多生。
+    真正的重复平台会落在“原文给了数量、实际却更多”或“原文根本没提这个角色”的
+    平台上，这两类不在豁免里，仍会被报出来。
+    """
+    implicit = _count_less_roles(spec)
+    total = 0
+    for platform in laydown.platforms:
+        role = _platform_role(platform)
+        if (
+            role is None
+            or role.key.startswith("default_")
+            or role.key in CHAIN_ROLES
+            or _role_is_counted(role, implicit.get(platform.side, set()))
+        ):
+            total += total_instances(platform)
+    return total
 
 
 def _role_count_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
@@ -596,13 +652,19 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
                 f"需求数到 {hint} 个平台，部署 {actual} 个",
             )
         )
-        if actual > hint:
+        unverified = _unverified_instances(spec, laydown)
+        explained = actual - unverified
+        if explained > hint:
+            detail = f"需求约 {hint} 个实例，实际部署 {actual} 个"
+            if unverified:
+                detail += f"（其中 {unverified} 个平台原文未给数量，已排除）"
+            detail += f"，仍有 {explained - hint} 个未解释实例，可能存在多生或重复平台"
             checks.append(
                 {
                     "name": "平台数量",
                     "ok": True,
                     "severity": "warning",
-                    "detail": f"需求约 {hint} 个实例，实际部署 {actual} 个，可能存在多生或重复平台",
+                    "detail": detail,
                 }
             )
     checks += _role_count_checks(spec, laydown)

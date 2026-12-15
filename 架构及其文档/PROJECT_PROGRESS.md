@@ -6,7 +6,7 @@
 - **工程进度**　Stage-2、ENG-02 与 B/S 走查已完成。工程演进 M1–M4 已完成，M4.3 已通过独立复核。详见[长期架构设计与分阶段实施手册](01-架构与设计/长期架构设计与分阶段实施手册.md) §13.16–§13.22。
 - **使用决策（2026-12-13）**　用户确认当前使用单机版，M5（多用户与独立执行进程）暂不实施，保留未来升级选项。
 - **阻塞与注意点**　无代码阻塞。注意：文档内多处数字（gold 条数、角色/机型数、pytest 项数）为各阶段当时口径且相互不一致，冲突时以 `tests/nlu/gold.json` 与代码为准，需实跑的数字不得写成静态事实；历史阶段文档中的数字为当时口径，不回改。7 项曾缺失 `@pytest.mark.engine` 的真引擎用例已补齐标记，其中 `test_formation_holding.py::test_deploy_pure_laydown_runs_holding_check` 在离线无 Ollama 时仍为既有基线问题；此外 `afsim_lg/application/generation.py`（约 1,576 行）内部阶段待后续渐进拆分。本地 `models/`（3D 模型，分发受限）与 `.archify/` 工具产物不入库，已加入 `.gitignore`。
-- **下一步**　继续使用单机版。S1 真实使用基线首轮 40 条复跑已完成（见 [S1基线样本与运行记录](02-使用与运维/S1基线样本与运行记录.md) §8）；F1 经六轮修复与复核（§9～§14）已收口，F2 已修复并完成复核修复（§15～§16），F3 已修复并真实复测（§17），其独立复核修复见 §18（待复核）；之后按 F4 → F6 → F5 逐项处理，用户确认前不自动进入下一项，满意度列待人工填写。未来有升级需求时，再按实施手册 §9 与 §12 评估 M5。
+- **下一步**　继续使用单机版。S1 真实使用基线首轮 40 条复跑已完成（见 [S1基线样本与运行记录](02-使用与运维/S1基线样本与运行记录.md) §8）；F1 经六轮修复与复核（§9～§14）已收口，F2 已修复并完成复核修复（§15～§16），F3 已修复并通过独立复核修复（§17～§18），F4 已修复并真实复测（§19，待复核）；之后按 F6 → F5 逐项处理，用户确认前不自动进入下一项，满意度列待人工填写。未来有升级需求时，再按实施手册 §9 与 §12 评估 M5。
 
 ## 里程碑
 
@@ -26,6 +26,8 @@
 - [ ] 后续能力（按阶段 47 交接版顺序，由用户选定）：定向攻击接近几何、R9 多营/新想定族（EMCON/目标已毁豁免口径已由 ENG-02 完成，见最近变更）
 
 ## 最近变更
+
+- 2026-12-15　F4 修复完成（待独立复核，未进入 F6）：S1 复跑中 5 条样本被「平台数量」warning 误报多生（LNG-01 1→10、LNG-02 2→5、LNG-04 22→23、MUL-04 4→5、UNS-04 8→9），而 `laydown.json` 实例数与 §4 人工复计数一致，问题在核对口径。根因两处——① 生产与验收两套口径：解析/归一化按原文计数 `spec.platform_count_hint`（`laydown/count_hint.py`）补位，验收 `_platform_count_hint` 却只累加抽到的单位数量之和，长文本漏抽单位即基准偏低；② “实际 > 估算”直接当多生，没区分多出的平台本来有没有数量事实。现改为：① `_platform_count_hint` 取 `max(抽到的数量和, spec.platform_count_hint)`，与解析侧同源（编制、地面车辆仍按编成展开不核对总数）；② 新增 `_count_less_roles` / `_role_is_counted` / `_unverified_instances` / `CHAIN_ROLES`，把原文没给数量的实例先从实际数扣除再比较（`count is None` 的角色、`default_*` 回退角色、`command_post`/`iads_cmdr` 指挥链补齐），warning 文案写明扣除了几个、还剩几个未解释实例；真正重复（多出的实例落在原文给了数量、或原文根本没提的角色上）仍报。验证：新增 `tests/test_platform_count_f4.py` 8 项，分块回归合计 726 passed、0 failed（156+279+133+158），`lint-imports` 9/9；40 条基线回扫「平台数量」warning 5 → 0、「需求数量」失败 0 → 0；真实复测 `s1-f4-lng-01` passed（需求 10/部署 10）、`s1-f4-lng-02` passed（5/5）、`s1-f4-lng-04` degraded（22/23，1 个机场回退被排除，状态与基线一致）、`s1-f4-mul-04` passed（4/5，多出指挥所原文未给数量），四条均无 warning。详见 [S1基线样本与运行记录](02-使用与运维/S1基线样本与运行记录.md) §19。
 
 - 2026-12-15　F3 独立复核修复完成（待第二轮复核，未进入 F4）：复核 3 条 P1 + 2 条 P2 全部处置——① P1-01 `DEFAULT_POSITION` 对已声明坐标的场景误报（`S1-LNG-01` 五域度分秒坐标齐全却被判“未声明”）：位置判据改为看**原文**——`spec.positions` 与 `iter_declared_points(spec.raw)` 并集、声明点前后双向归属阵营、`正东/以北…公里` 方位距离短语、平台坐标与声明点 ≤0.01° 匹配，措辞区分“原文未声明坐标”与“原文坐标未覆盖该平台”；② P1-02 数量矛盾按阵营混算漏报（1 艘航母替 3 架战斗机补足）：`subset_count_conflicts` 改为按量词分领域合计（架=空中、艘=水面/水下、辆/门/台/部=地面、颗=轨道），阵营归属不到一律不判；③ P1-03 数量矛盾只写 warning、`辆` 等量词不命中 `anaphora` 时静默 `passed`：现同时写入 `degradations`（`REQUIREMENT_COUNT_CONFLICT` / `requirement_consistency`）并把 `passed`/`approximated` 降为 `degraded`（可交付性不变，warning 与 degradation 共用措辞）；④ P2-01 输出顺序改由 `_ORDER` 固定（位置→间距→航路→巡逻区）、坐标按半球输出 `N/S`、`E/W`；⑤ P2-02 §17 移到 §16 之后，文档“阵营归属不到不判”与代码一致。验证：`test_disclosure_f3.py` 23 项 + `test_application_generation.py` 新增 1 项，回归合计 682 passed、0 failed，`lint-imports` 9/9；真实复测 VAG-01 passed（位置只剩 blue_fighter）、VAG-04 passed、CON-03 degraded（新增 `REQUIREMENT_COUNT_CONFLICT` 降级记录）、新增坦克样例由 `passed` 转 `degraded`、新增航母样例判出 `total=2/subset=3`；40 条回扫 `DEFAULT_POSITION` 命中 13 条（均为“接近/远距离/无坐标”的默认落位）、`S1-LNG-01` 不再命中、数量矛盾仍仅 S1-CON-03。详见 [S1基线样本与运行记录](02-使用与运维/S1基线样本与运行记录.md) §18。
 
