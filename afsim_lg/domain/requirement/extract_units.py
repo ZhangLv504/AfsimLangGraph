@@ -21,7 +21,7 @@ from afsim_lg.domain.requirement.raw import (
 )
 from afsim_lg.domain.requirement.vocab import COMMANDER_RE
 from afsim_lg.laydown.platforms import MODELS, model_by_name
-from afsim_lg.laydown.roles import ROLES, role_by_key
+from afsim_lg.laydown.roles import ROLES, is_landmark_mention, role_by_key
 from afsim_lg.ports.model import ModelGateway, validate_structured
 
 
@@ -56,7 +56,8 @@ units 必须按原文出现顺序输出；不同阵营、不同平台短语各�
 """
 
 _NUMBER = r"[0-9]+|[一二两三四五六七八九十]+"
-_COUNT_RE = re.compile(rf"(?P<number>{_NUMBER})\s*(?P<classifier>架|艘|辆|台|部|门|颗|个)")
+# 座/处/栋是设施量词（“1 座机场”）：同样是在数平台，不能只让原文计数看见、单位事实看不见
+_COUNT_RE = re.compile(rf"(?P<number>{_NUMBER})\s*(?P<classifier>架|艘|辆|台|部|门|颗|个|座|处|栋)")
 _PER_UNIT_RE = re.compile(
     rf"每(?:个)?连\s*(?:装备|配属|编有|有)?\s*(?P<number>{_NUMBER})\s*(?:辆|门|台|部)"
 )
@@ -119,7 +120,7 @@ _CORPUS_TAIL_STOP_RE = re.compile(
     r"(?:在|从|向|往|于|与|和|、|，|。|；|;|配备|搭载|携带|挂载|执行|进行|实施|起飞|巡逻|飞行|航行|潜航|部署|接近|警戒|探测|发射|拦截|突防|编队|分|每)"
 )
 _QUOTE_LEAD_QTY_RE = re.compile(
-    r"^(?:红方|我方|蓝方|敌方|绿方|白方)?\s*(?:\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
+    r"^(?:红方|我方|蓝方|敌方|绿方|白方)?\s*(?:\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个|座|处|栋)\s*"
 )
 
 
@@ -649,11 +650,22 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
                 continue
             pattern = re.compile(
                 r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
-                r"[\u4e00-\u9fa5]{0,6}?" + re.escape(alias)
+                r"(?P<gap>[\u4e00-\u9fa5]{0,6}?)" + re.escape(alias)
             )
             for match in pattern.finditer(requirement):
                 lead = requirement[max(0, match.start() - 3) : match.start()]
                 if any(word in lead for word in ROLE_COUNT_EXCLUDES if word != "另"):
+                    continue
+                # 量词与角色词之间夹着另一个平台或并列连词时，数量属于前面那个平台：
+                # 否则“2 架战斗机从机场起飞”会被拼成 role_key=airbase 的候选并在
+                # _role_words 因 quote 同时含 fighter 与 airbase 抛错，整条需求硬失败
+                gap = match.group("gap")
+                if _mentioned_roles(gap) or re.search(r"[和与及]", gap):
+                    continue
+                alias_start = match.end() - len(alias)
+                if role.key == "airbase" and is_landmark_mention(
+                    requirement, alias_start, match.end()
+                ):
                     continue
                 if role.key == "command_post" and "防空" in match.group(0):
                     continue
@@ -709,17 +721,21 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
                     continue
                 if any(per.start() <= match.start() < per.end() for per in per_unit_matches):
                     continue
+                if role.key == "airbase" and is_landmark_mention(
+                    requirement, match.start(), match.end()
+                ):
+                    # “从机场起飞 / 飞往机场 / 在机场附近”是地标，不是要部署机场
+                    continue
                 lead = requirement[max(0, match.start() - 8) : match.start()]
                 if any(word in lead for word in ROLE_COUNT_EXCLUDES):
                     continue
                 start = match.start()
                 wider = requirement[max(0, start - 20) : start]
-                counted = re.search(
-                    r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)",
-                    wider,
-                )
+                counted_matches = list(_COUNT_RE.finditer(wider))
+                counted = counted_matches[-1] if counted_matches else None
                 if counted:
-                    # 数量词与角色词之间不能夹着另一个平台或分隔标点，避免跨单位借用数量
+                    # 数量词与角色词之间不能夹着另一个平台或分隔标点，避免跨单位借用数量；
+                    # 取最近的一个量词，“2 架战斗机、1 座机场”里的“1 座”才属于机场
                     gap = wider[counted.end() :]
                     if not _mentioned_roles(gap) and not re.search(
                         r"[，。；;、和与及]", gap

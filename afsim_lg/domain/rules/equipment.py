@@ -503,6 +503,30 @@ def _upgrade_declared_roles(laydown: Laydown, requirement: str) -> None:
         )
 
 
+def _tle_identifier_tokens(orbit_tle: list[str]) -> set[str]:
+    """两行根数里可当“标识符”的完整词元（小写）。
+
+    按空白分词后做等值集合，不做跨字段拼接：两行 TLE 连起来去空白后，`B20`
+    （`90037B` 尾部 + `20216…` 开头）、`37B`（`90037B` 片段）这类巧合子串
+    都会命中，把正文里真正点名的型号静默清掉。第 1 行的星号与分类字母在
+    标准写法里连写为 `20580U`；若被空格拆成 `20580 U`，相邻两段拼接后同样
+    算标识，同时登记去掉分类字母的星号 `20580`。
+    """
+    tokens: set[str] = set()
+    for index, line in enumerate(orbit_tle):
+        if not isinstance(line, str):
+            continue
+        parts = line.casefold().split()
+        tokens.update(parts)
+        if index == 0 and len(parts) >= 2 and parts[0] == "1":
+            satellite = parts[1]
+            if satellite and satellite[-1].isalpha():
+                tokens.add(satellite[:-1])
+            if len(parts) >= 3 and len(parts[2]) == 1 and parts[2].isalpha():
+                tokens.add(satellite + parts[2])
+    return tokens
+
+
 def _drop_tle_identifier_mention(laydown: Laydown, platform: PlatformSpec) -> None:
     """清掉“型号提及”其实就是本平台两行根数里的标识符的情形（如 `20580U`）。
 
@@ -510,9 +534,10 @@ def _drop_tle_identifier_mention(laydown: Laydown, platform: PlatformSpec) -> No
     里确实出现（就在那两行根数内），因此能通过“型号必须在原文出现”的锚定，
     随后又必在机型/资产库里查不到，最终被记成一条 `DEFAULT_FALLBACK`——轨道
     参数明明全来自根数，报告却说“使用角色默认配置”，属误报降级。
-    判定只用结构化字段：把空白去掉后做大小写无感的子串比对——提及出现在本平台
-    自己的 TLE 行里，即为 TLE 标识（这里刻意不做标点归一与正则，规则层保持
-    “可确定性复算、不碰原文”的约束）。
+    判定只用结构化字段：把提及与 TLE 行各自按空白切成词元后做大小写无感的
+    等值比对，提及等于本平台 TLE 里的某个完整词元（或第 1 行被空格拆开的
+    星号/分类字母组合）才算 TLE 标识（这里刻意不做标点归一与正则，规则层
+    保持“可确定性复算、不碰原文”的约束）。
 
     Args:
         laydown: 部署结构，就地改 `auto_notes`。
@@ -521,10 +546,8 @@ def _drop_tle_identifier_mention(laydown: Laydown, platform: PlatformSpec) -> No
     mention = (platform.model_mention or "").strip()
     if not mention or not platform.orbit_tle:
         return
-    tle_text = " ".join(line for line in platform.orbit_tle if isinstance(line, str))
     mention_key = "".join(mention.casefold().split())
-    tle_key = "".join(tle_text.casefold().split())
-    if not mention_key or mention_key not in tle_key:
+    if not mention_key or mention_key not in _tle_identifier_tokens(platform.orbit_tle):
         return
     platform.model_mention = None
     _append_note_once(

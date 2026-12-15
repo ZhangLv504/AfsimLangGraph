@@ -148,7 +148,7 @@ def test_unbacked_fallback_role_warns():
 
 
 def test_facility_declaration_raises_hint_without_exemption():
-    """“1 座机场”抽不成单位事实，但确实数了一个平台：靠抬高上限豁免，不靠角色放行。"""
+    """“1 座机场”在单位事实侧带出 count=1（F5 复核修复），上限为 3，不靠角色豁免。"""
     spec, _ = extract_requirement_spec("红方 1 座机场、2 架战斗机巡逻，仿真 120 秒")
     laydown = _laydown(
         [
@@ -158,6 +158,7 @@ def test_facility_declaration_raises_hint_without_exemption():
         ]
     )
 
+    assert [(u.role_key, u.count) for u in spec.units] == [("airbase", 1), ("fighter", 2)]
     assert _platform_count_hint(spec) == 3
     assert _unverified_instances(spec, laydown) == 0
     assert _by_name(_requirement_checks(spec, laydown), "平台数量") == []

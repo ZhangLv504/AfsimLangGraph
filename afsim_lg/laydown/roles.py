@@ -8,7 +8,10 @@ prompt、校验与渲染就共用同一份定义。
 未来要接可视化界面时，这张表也可以直接变成“可拖拽机型库”。
 """
 
+import re
 from dataclasses import dataclass
+
+from afsim_lg.constants import SIDE_TERMS
 
 
 @dataclass(frozen=True)
@@ -390,15 +393,60 @@ def role_by_name(name: str) -> Role | None:
     return best[1] if best else None
 
 
+# 地标/起降点语境：角色词前紧贴这些方位、趋向词，或后紧贴这些方位后缀时，
+# 说的是“从哪起飞 / 飞往哪 / 在哪附近”，不是要部署一个该角色平台。
+_LANDMARK_BEFORE = (
+    "从", "自", "由", "往", "向", "到", "至", "在", "于", "离", "距",
+    "返回", "飞往", "飞向", "驶往", "驶向", "开往", "开向", "抵达", "到达",
+    "降落", "着陆", "撤离", "离开", "靠近", "接近", "逼近", "撤回", "回到",
+)
+_LANDMARK_AFTER = (
+    "附近", "周边", "周围", "一带", "上空", "起降", "起飞", "降落", "着陆", "方向",
+)
+_EXPLICIT_COUNT_BEFORE_RE = re.compile(
+    r"(?:\d+|[一二两三四五六七八九十]+)\s*(?:座|处|栋|个|架|艘|辆|台|部|门|颗)\s*$"
+)
+_EXPLICIT_COUNT_AFTER_RE = re.compile(
+    r"^(?:\d+|[一二两三四五六七八九十]+)\s*(?:座|处|栋|个)"
+)
+
+
+def is_landmark_mention(text: str, start: int, end: int) -> bool:
+    """角色词是否只作地标/起降点出现（“从机场起飞”“飞往机场”“在机场附近”）。
+
+    这类提及说的是起飞点、目的地或参照位置，不是要部署一个该角色平台；
+    显式数量（“1 座机场”“机场 1 座”）或直接作主语的“红方机场”不算地标。
+    """
+    before = text[max(0, start - 6) : start].rstrip()
+    after = text[end : end + 4].lstrip()
+    if _EXPLICIT_COUNT_BEFORE_RE.search(before) or _EXPLICIT_COUNT_AFTER_RE.match(after):
+        return False
+    for side_word in SIDE_TERMS:
+        if before.endswith(side_word):
+            before = before[: -len(side_word)].rstrip()
+            break
+    if any(before.endswith(word) for word in _LANDMARK_BEFORE):
+        return True
+    return any(after.startswith(word) for word in _LANDMARK_AFTER)
+
+
 def role_mentioned(requirement: str, role: Role) -> bool:
     """需求是否点名了这个角色（中英文写法都算）。
 
     “反坦克导弹发射车”里含“坦克”，但那不是坦克平台；做角色覆盖检查时要
     先把“反坦克”这一类修饰剥掉，否则会被误判成“需求还点名了坦克”。
+    机场常作起降地标出现（“从机场起飞”“在机场附近”），这类提及不算点名部署，
+    否则模型没为它建平台就会被语义检查判“需求提到机场但没有 airbase 平台”。
     """
     text = requirement
     if role.key == "tank":
         text = text.replace("反坦克", "")
+    if role.key == "airbase":
+        return any(
+            not is_landmark_mention(text, match.start(), match.end())
+            for alias in role.aliases
+            for match in re.finditer(re.escape(alias), text)
+        )
     return any(alias in text for alias in role.aliases)
 
 
