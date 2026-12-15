@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { Mode, OutputFormat } from '@/api/types'
+import { api } from '@/api/client'
+import type { Mode, OutputFormat, RequirementPreview } from '@/api/types'
+import RequirementPreviewCard from '@/components/RequirementPreviewCard.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { STAGE_LABELS, STAGE_ORDER, useTaskStore } from '@/stores/task'
@@ -19,12 +21,21 @@ const format = ref<OutputFormat>('single')
 const fallbackToLaydown = ref(true)
 const customerOverride = ref('')
 
+const preview = ref<RequirementPreview | null>(null)
+const previewSource = ref('')
+const previewing = ref(false)
+const previewError = ref('')
+const previewStale = computed(
+  () => preview.value !== null && previewSource.value !== requirement.value.trim(),
+)
+
 const samples = [
   '红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在 31 度北 123 度东空域警戒；仿真 300 秒',
   '红方防空营在 32 度北 118 度东部署，配 1 部预警雷达、1 部火控雷达与 1 个导弹连；蓝方 4 架战斗机从 30 度北 124 度东来袭；仿真 600 秒',
   '蓝方 1 颗侦察卫星在 550 公里高度 60 度倾角轨道过顶，红方 1 艘驱逐舰在 29 度北 122 度东海域巡逻；仿真 900 秒',
 ]
 
+const canPreview = computed(() => requirement.value.trim().length > 0 && !previewing.value)
 const canSubmit = computed(() => requirement.value.trim().length > 0 && !task.running)
 const stageIndex = computed(() => STAGE_ORDER.indexOf(task.stage))
 const deliveryLabel = computed(() => {
@@ -36,6 +47,21 @@ const saveLabel = computed(() => {
   if (!task.saveStatus) return task.stage === 'error' ? '未确认' : '未入库'
   return { saved: '已入库', failed: '入库失败', disabled: '未启用' }[task.saveStatus]
 })
+
+async function runPreview(): Promise<void> {
+  const text = requirement.value.trim()
+  if (!text || previewing.value) return
+  previewing.value = true
+  previewError.value = ''
+  try {
+    preview.value = await api.previewRequirement(text)
+    previewSource.value = text
+  } catch (cause) {
+    previewError.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    previewing.value = false
+  }
+}
 
 async function submit(): Promise<void> {
   if (!canSubmit.value) return
@@ -122,9 +148,24 @@ async function openResult(): Promise<void> {
       />
     </div>
 
-    <button class="btn btn-primary submit" :disabled="!canSubmit" @click="submit">
-      {{ task.running ? '生成中…' : '提交生成' }}
-    </button>
+    <div class="actions">
+      <button class="btn" :disabled="!canPreview" @click="runPreview">
+        {{ previewing ? '解析中…' : '预览需求' }}
+      </button>
+      <button class="btn btn-primary submit" :disabled="!canSubmit" @click="submit">
+        {{ task.running ? '生成中…' : '提交生成' }}
+      </button>
+    </div>
+    <p class="preview-hint muted">预览只做确定性解析，不调用模型；简单需求可直接提交生成。</p>
+    <p v-if="previewError" class="message error" role="alert">{{ previewError }}</p>
+    <RequirementPreviewCard
+      v-if="preview"
+      :preview="preview"
+      :stale="previewStale"
+      :disabled="task.running"
+      @confirm="submit"
+      @refresh="runPreview"
+    />
 
     <div v-if="task.taskId" class="progress-card">
       <div class="progress-head">
@@ -227,6 +268,23 @@ async function openResult(): Promise<void> {
   width: 100%;
   justify-content: center;
   padding: 8px;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.actions .btn {
+  justify-content: center;
+  padding: 8px;
+}
+
+.preview-hint {
+  margin: -4px 0 0;
+  font-size: 10.5px;
+  line-height: 1.5;
 }
 
 .progress-card {

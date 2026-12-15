@@ -11,6 +11,7 @@ import type {
   Health,
   LinkedRun,
   MetricsBaseline,
+  RequirementPreview,
   Revision,
   RevisionDiff,
   RunDiagnostics,
@@ -159,6 +160,11 @@ export const api = {
     request<TaskCreated>('/api/scenarios/generate', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  previewRequirement: (requirement: string) =>
+    request<RequirementPreview>('/api/scenarios/preview', {
+      method: 'POST',
+      body: JSON.stringify({ requirement }),
     }),
   task: (taskId: string) => request<TaskSnapshot>(`/api/tasks/${taskId}`),
   metricsBaseline: (query: Query = {}) =>

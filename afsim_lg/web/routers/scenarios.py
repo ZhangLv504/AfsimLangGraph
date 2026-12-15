@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
+from afsim_lg.application.preview import build_requirement_preview
 from afsim_lg.db.engine import configured_url, recovering_schema_error, session_scope
 from afsim_lg.db.repository import (
     MAX_EVENTS,
@@ -36,6 +37,8 @@ from afsim_lg.web.schemas import (
     EventListOut,
     EventOut,
     GenerateRequest,
+    RequirementPreviewOut,
+    RequirementPreviewRequest,
     ScenarioDetailOut,
     ScenarioListOut,
     ScenarioPatch,
@@ -99,6 +102,12 @@ def _safe_run_dir(request: Request, run_dir: str) -> Path:
     if not run_dir or (root not in target.parents and target != root):
         raise HTTPException(status_code=400, detail="运行目录不在受管范围内")
     return target
+
+
+@router.post("/api/scenarios/preview", response_model=RequirementPreviewOut)
+def preview_requirement_route(payload: RequirementPreviewRequest) -> RequirementPreviewOut:
+    """生成前只读预览：确定性需求事实与能力边界扫描，不调模型、不写运行目录。"""
+    return RequirementPreviewOut.model_validate(build_requirement_preview(payload.requirement))
 
 
 @router.post("/api/scenarios/generate", response_model=TaskCreated)

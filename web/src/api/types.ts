@@ -286,6 +286,53 @@ export interface GeneratePayload {
   customer_override?: string | null
 }
 
+export interface PreviewUnit {
+  side: string | null
+  side_label: string
+  role_key: string
+  role_label: string
+  count: number | null
+  model_word: string | null
+  quote: string
+}
+
+export interface PreviewMarker {
+  severity: string
+  kind: string
+  code: string
+  title: string
+  detail: string
+  quote: string
+}
+
+export interface PreviewCapability {
+  status: string
+  category: string
+  blocking: string
+  text: string
+  reason: string
+}
+
+export interface PreviewSummary {
+  unit_count: number
+  declared_count: number
+  side_count: number
+  duration_sec: number | null
+  duration_is_default: boolean
+  blocking: string
+  unsupported: number
+  approximated: number
+  has_conflicts: boolean
+}
+
+export interface RequirementPreview {
+  requirement: string
+  units: PreviewUnit[]
+  markers: PreviewMarker[]
+  capabilities: PreviewCapability[]
+  summary: PreviewSummary
+}
+
 export interface BaselineGroupKey {
   code_commit: string
   config_digest: string

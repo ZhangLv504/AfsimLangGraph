@@ -60,6 +60,63 @@ class TaskCreated(BaseModel):
     stage: str = "queued"
 
 
+class RequirementPreviewRequest(BaseModel):
+    """生成前只读预览请求。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requirement: str = Field(min_length=1, max_length=4000, description="自然语言需求")
+
+
+class PreviewUnitOut(BaseModel):
+    side: str | None = None
+    side_label: str = ""
+    role_key: str
+    role_label: str = ""
+    count: int | None = None
+    model_word: str | None = None
+    quote: str = ""
+
+
+class PreviewMarkerOut(BaseModel):
+    severity: str
+    kind: str
+    code: str
+    title: str
+    detail: str = ""
+    quote: str = ""
+
+
+class PreviewCapabilityOut(BaseModel):
+    status: str
+    category: str
+    blocking: str
+    text: str = ""
+    reason: str = ""
+
+
+class PreviewSummaryOut(BaseModel):
+    unit_count: int = 0
+    declared_count: int = 0
+    side_count: int = 0
+    duration_sec: float | None = None
+    duration_is_default: bool = False
+    blocking: str = "none"
+    unsupported: int = 0
+    approximated: int = 0
+    has_conflicts: bool = False
+
+
+class RequirementPreviewOut(BaseModel):
+    """生成前只读预览：确定性识别结果、需确认事项、能力边界与摘要。"""
+
+    requirement: str
+    units: list[PreviewUnitOut] = Field(default_factory=list)
+    markers: list[PreviewMarkerOut] = Field(default_factory=list)
+    capabilities: list[PreviewCapabilityOut] = Field(default_factory=list)
+    summary: PreviewSummaryOut
+
+
 class TaskResultFields(BaseModel):
     """执行阶段、报告结论、数据库保存状态各自独立。"""
 

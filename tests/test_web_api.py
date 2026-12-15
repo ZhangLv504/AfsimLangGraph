@@ -146,6 +146,63 @@ def test_health_and_metadata(client: TestClient):
     assert meta["side_colors"]["red"] == "#ef4444"
 
 
+def test_requirement_preview_is_read_only_and_flags_risks(
+    client: TestClient, runs_dir: Path
+):
+    """S3-2 预览：确定性抽取、歧义/缺失/默认值/冲突标记，不落盘、不新增方案。"""
+    before_files = sorted(p.relative_to(runs_dir).as_posix() for p in runs_dir.rglob("*"))
+    before_total = client.get("/api/scenarios", params={"limit": 100}).json()["total"]
+
+    def preview(text: str) -> dict:
+        response = client.post("/api/scenarios/preview", json={"requirement": text})
+        assert response.status_code == 200
+        return response.json()
+
+    simple = preview(
+        "红方 2 架战斗机在 30 度北 120 度东空域巡逻，"
+        "蓝方 1 架预警机在 31 度北 123 度东空域警戒；仿真 300 秒"
+    )
+    assert [
+        (u["side_label"], u["role_label"], u["count"]) for u in simple["units"]
+    ] == [("红方", "战斗机", 2), ("蓝方", "预警机", 1)]
+    assert simple["summary"]["duration_sec"] == 300.0
+    assert simple["summary"]["duration_is_default"] is False
+    assert simple["summary"]["blocking"] == "none"
+    assert simple["markers"] == []
+
+    missing = preview("红方 2 架战斗机巡逻")
+    missing_codes = {marker["code"] for marker in missing["markers"]}
+    assert {"PREVIEW_DEFAULT_DURATION", "PREVIEW_DEFAULT_POSITION"} <= missing_codes
+    assert missing["summary"]["duration_sec"] == 300.0
+    assert missing["summary"]["duration_is_default"] is True
+
+    conflict = preview("雷达静默，同时连续开启雷达搜索，仿真 120 秒")
+    assert conflict["summary"]["has_conflicts"] is True
+    assert conflict["summary"]["blocking"] == "hard"
+    assert "REQUIREMENT_CONFLICT" in {m["code"] for m in conflict["markers"]}
+    assert "emcon_conflict" not in {c["category"] for c in conflict["capabilities"]}
+
+    count_conflict = preview("红方共 2 架战斗机，其中 3 架执行突击，仿真 120 秒")
+    assert "REQUIREMENT_COUNT_CONFLICT" in {m["code"] for m in count_conflict["markers"]}
+
+    organization = preview("红方 1 个合成营在 34.1 度北 119.5 度东集结，仿真 600 秒")
+    assert organization["summary"]["blocking"] == "soft"
+    assert any(
+        c["status"] == "unsupported" and c["category"] == "organization"
+        for c in organization["capabilities"]
+    )
+
+    non_scene = preview("今天天气怎么样")
+    assert "PREVIEW_NO_UNITS" in {m["code"] for m in non_scene["markers"]}
+
+    assert client.post("/api/scenarios/preview", json={"requirement": ""}).status_code == 422
+
+    after_files = sorted(p.relative_to(runs_dir).as_posix() for p in runs_dir.rglob("*"))
+    after_total = client.get("/api/scenarios", params={"limit": 100}).json()["total"]
+    assert after_files == before_files
+    assert after_total == before_total
+
+
 def test_db_startup_error_recovers_without_restart(
     tmp_path: Path, runs_dir: Path, monkeypatch: pytest.MonkeyPatch
 ):
