@@ -2,7 +2,7 @@
 
 三件事：
 1. 验收基准与解析/归一化用同一口径（原文计数 + 抽到的单位数量取大）；
-2. 原文没给数量的平台（含角色回落）不参与“多生”判断；
+2. 原文没给数量的平台（`count is None`）与 IADS 结构补齐的指挥节点不参与“多生”判断；
 3. 真正的重复部署仍要报，平台少于需求仍要判失败。
 """
 
@@ -129,8 +129,8 @@ def test_unmentioned_role_platform_still_warns():
     assert "实际部署 3 个" in warnings[0]["detail"]
 
 
-def test_unresolved_role_platform_is_exempt():
-    """角色未识别的平台（型号/角色回退）无法核对数量，不参与多生判断。"""
+def test_unbacked_fallback_role_warns():
+    """原文连设施都没提就多出一座回退平台：不能按角色类别无条件豁免。"""
     spec, _ = extract_requirement_spec("红方 1 架预警机在 30 度北 120 度东巡逻，仿真 300 秒")
     laydown = _laydown(
         [
@@ -141,7 +141,25 @@ def test_unresolved_role_platform_is_exempt():
         ]
     )
 
-    assert _unverified_instances(spec, laydown) == 1
+    assert _unverified_instances(spec, laydown) == 0
+    warnings = _by_name(_requirement_checks(spec, laydown), "平台数量")
+    assert len(warnings) == 1
+    assert "仍有 1 个未解释实例" in warnings[0]["detail"]
+
+
+def test_facility_declaration_raises_hint_without_exemption():
+    """“1 座机场”抽不成单位事实，但确实数了一个平台：靠抬高上限豁免，不靠角色放行。"""
+    spec, _ = extract_requirement_spec("红方 1 座机场、2 架战斗机巡逻，仿真 120 秒")
+    laydown = _laydown(
+        [
+            _fighter(count=2),
+            {"name": "red_airfield", "side": "red", "role": "default_surface", "domain": "surface",
+             "count": 1, "route": [{"lat": 31.0, "lon": 121.0, "alt_m": 0.0, "speed_kts": 0.0}]},
+        ]
+    )
+
+    assert _platform_count_hint(spec) == 3
+    assert _unverified_instances(spec, laydown) == 0
     assert _by_name(_requirement_checks(spec, laydown), "平台数量") == []
 
 

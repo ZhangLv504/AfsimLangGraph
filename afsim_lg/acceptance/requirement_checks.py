@@ -9,6 +9,7 @@ from afsim_lg.acceptance.spec_utils import (
     _point_distance,
 )
 from afsim_lg.domain.requirement import RequirementSpec
+from afsim_lg.domain.requirement.raw import extract_facility_count
 from afsim_lg.domain.tactics import TACTIC_MACROS
 from afsim_lg.laydown.platforms import MODELS
 from afsim_lg.laydown.render import (
@@ -66,7 +67,7 @@ EQUIPMENT_OPTIONS = {
     "esm_or_eoir": frozenset({"esm", "eoir"}),
 }
 
-# 指挥链角色：平台总数核对时豁免（IADS 层级与通信根节点由结构补齐，不是多生）
+# 指挥链角色：只在“完整 IADS 由结构补齐、原文没逐个点名”时豁免（不是多生）
 CHAIN_ROLES = frozenset({"command_post", "iads_cmdr"})
 
 
@@ -93,24 +94,40 @@ def _declared_counts(spec: RequirementSpec) -> dict[tuple[str, str], int]:
     return counts
 
 
-def _platform_count_hint(spec: RequirementSpec) -> int:
-    """需求平台总数提示：原文计数口径与抽取事实口径取大，两处口径对齐后再核对。
-
-    解析/归一化按原文计数口径（`spec.platform_count_hint`）决定要补到多少个平台，
-    验收若只拿“抽到的单位数量之和”当基准，长文本里漏抽几个单位就会把正常补位
-    判成多生（S1-LNG-01/02）。编制与地面车辆按编成展开，两者都不核对总数。
-    """
-    if any(
+def _skips_total_count(spec: RequirementSpec) -> bool:
+    """编制与地面车辆按编成展开，不核对平台总数。"""
+    return any(
         fact.category in {"organization", "ground_vehicle"}
         for fact in spec.capability_flags
-    ):
+    )
+
+
+def _declared_platform_total(spec: RequirementSpec) -> int:
+    """抽取事实口径的需求平台数：抽到的单位数量之和（营/连编制另算）。"""
+    if _skips_total_count(spec):
         return 0
-    declared = sum(
+    return sum(
         unit.count or 0
         for unit in spec.units
         if unit.role_key != "battalion"
     )
-    return max(declared, spec.platform_count_hint or 0)
+
+
+def _platform_count_hint(spec: RequirementSpec) -> int:
+    """多生软告警用的需求总数上限：原文计数口径与抽取事实口径取大。
+
+    原文计数（`spec.platform_count_hint`，`raw.extract_platform_count_hint`）是字面
+    扫描，长文本里漏抽几个单位时它比抽取口径更全，补位才不会被当成多生；
+    但它也会数进“1 座机场”这类抽不成单位事实的设施，所以再加上设施量词。
+    **这个值是软告警上限，不能拿去做「需求数量」硬检查**：字面扫描剩余误差会让
+    正常部署被判失败。
+    """
+    declared = _declared_platform_total(spec)
+    raw = spec.platform_count_hint or 0
+    if raw:
+        # 座/处/栋不在 COUNT_RE 里，单独补齐；原文按“各/分别”写时 hint 为 0，不补
+        raw += extract_facility_count(spec.raw or "")
+    return max(declared, raw)
 
 
 def _count_less_roles(spec: RequirementSpec) -> dict[str, set[str]]:
@@ -119,6 +136,14 @@ def _count_less_roles(spec: RequirementSpec) -> dict[str, set[str]]:
     for unit in spec.units:
         if unit.count is None and unit.side is not None:
             roles.setdefault(unit.side, set()).add(unit.role_key)
+    return roles
+
+
+def _counted_roles(spec: RequirementSpec) -> dict[str, set[str]]:
+    """原文给了数量的（阵营, 角色）：这些角色必须参与总数比较，不能豁免。"""
+    roles: dict[str, set[str]] = {}
+    for side, role_key in _declared_counts(spec):
+        roles.setdefault(side, set()).add(role_key)
     return roles
 
 
@@ -137,24 +162,35 @@ def _role_is_counted(role, counted: set[str]) -> bool:
     return False
 
 
-def _unverified_instances(spec: RequirementSpec, laydown: Laydown) -> int:
-    """无法与“需求数”比较的实例数：原文只写存在未写数量、角色是通用回退、或指挥链补齐。
+def _iads_structure(spec: RequirementSpec) -> bool:
+    """原文构造成了 IADS 层级：指挥节点由结构补齐，原文通常不逐个点名。"""
+    return bool(spec.iads)
 
-    回退角色（`default_*`，S1-LNG-04 的机场）与“原文没写几个”的平台都核对不了
-    数量；指挥链角色（`CHAIN_ROLES`）由 IADS 层级与通信根节点补齐，也不是多生。
-    真正的重复平台会落在“原文给了数量、实际却更多”或“原文根本没提这个角色”的
-    平台上，这两类不在豁免里，仍会被报出来。
+
+def _unverified_instances(spec: RequirementSpec, laydown: Laydown) -> int:
+    """无法与“需求数”比较的实例数，只在“实际比需求多”时先扣除再判断。
+
+    能豁免的只有两类：
+
+    - 原文只写存在、没写数量（`count is None`）的角色——只能核对有没有；
+    - IADS 结构里由层级补齐的指挥节点（`CHAIN_ROLES`）——原文通常不逐个点名。
+
+    **原文已经给了数量的角色不豁免**：否则 `hint` 侧算过一遍、`actual` 侧又扣一遍，
+    同角色多出来的实例会被静默吞掉。原文根本没提的平台、以及角色未识别的平台同样
+    不豁免：这类平台上没有可核对的数量依据，只能靠软告警提示。
     """
+    counted = _counted_roles(spec)
     implicit = _count_less_roles(spec)
+    iads_structure = _iads_structure(spec)
     total = 0
     for platform in laydown.platforms:
         role = _platform_role(platform)
-        if (
-            role is None
-            or role.key.startswith("default_")
-            or role.key in CHAIN_ROLES
-            or _role_is_counted(role, implicit.get(platform.side, set()))
-        ):
+        if _role_is_counted(role, counted.get(platform.side, set())):
+            continue
+        if _role_is_counted(role, implicit.get(platform.side, set())):
+            total += total_instances(platform)
+            continue
+        if role is not None and role.key in CHAIN_ROLES and iads_structure:
             total += total_instances(platform)
     return total
 
@@ -642,16 +678,19 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
                 )
             )
 
-    hint = _platform_count_hint(spec)
-    if hint:
-        actual = sum(total_instances(platform) for platform in laydown.platforms)
+    needed = _declared_platform_total(spec)
+    actual = sum(total_instances(platform) for platform in laydown.platforms)
+    if needed:
+        # 硬检查只认抽取事实口径：原文计数含字面扫描误差，拿来当门槛会把正常部署判失败
         checks.append(
             _check(
                 "需求数量",
-                actual >= hint,
-                f"需求数到 {hint} 个平台，部署 {actual} 个",
+                actual >= needed,
+                f"需求数到 {needed} 个平台，部署 {actual} 个",
             )
         )
+    hint = _platform_count_hint(spec)
+    if hint:
         unverified = _unverified_instances(spec, laydown)
         explained = actual - unverified
         if explained > hint:

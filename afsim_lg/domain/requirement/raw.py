@@ -27,6 +27,16 @@ MISSILE_QTY_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*枚")
 COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*(?:架|个|部|艘|辆|台|门|颗)")
 COUNT_EXCLUDES = ("目标", "批", "波次", "枚", "次", "条", "发", "架次")
 
+# 量词后面跟的是这些词时，数到的不是平台：“3 个航路点”“2 个空域”“3 个阶段”。
+# 只列多字词：单字词（连/营/旅）会和“防空营”这类平台名互相误伤。
+COUNT_NON_PLATFORM_TAILS = COUNT_EXCLUDES + (
+    "航路点", "航路", "航线", "空域", "区域", "阶段", "方向",
+    "梯队", "波段", "批次", "周期", "任务",
+)
+
+# 设施量词：“1 座机场”确实数了一个平台，但座/处/栋不在 COUNT_RE 里，抽不成单位事实
+FACILITY_COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*(?:座|处|栋)")
+
 WEAPON_RANGE_RE = re.compile(
     r"(?:射程|打击距离|攻击距离|交战距离|拦截距离)\s*(?:约|为|是)?\s*"
     r"(\d+(?:\.\d+)?)\s*(?:公里|千米|km)"
@@ -127,11 +137,32 @@ def _side_before(requirement: str, pos: int) -> str | None:
     return max(hits)[1] if hits else None
 
 
+def _is_platform_count(requirement: str, match: re.Match) -> bool:
+    """字面“N + 量词”是否在数平台，而不是航路点/空域/阶段这类非平台对象。"""
+    tail = requirement[match.end() : match.end() + 3]
+    if any(word in tail for word in COUNT_NON_PLATFORM_TAILS):
+        return False
+    lead = requirement[max(0, match.start() - 3) : match.start()]
+    return not any(word in lead for word in ("每批", "每波", "每次", "其中", "前者", "后者"))
+
+
 def extract_platform_count_hint(
     requirement: str,
     capability_flags: list[CapabilityFlagFact] | None = None,
 ) -> int:
-    """按现行诊断口径抽取平台总数提示；只供归一化留痕使用。"""
+    """原文平台总数提示：解析补位、归一化留痕与验收软告警共用这一份实现。
+
+    编制、地面车辆、完整 IADS 与“各/分别 N 架”这类写法不按平台总数统计，返回 0。
+    其余按“N + 平台量词”字面累加，`COUNT_NON_PLATFORM_TAILS` 里的非平台对象不数。
+
+    Args:
+        requirement: 用户原始需求。
+        capability_flags: 已算好的能力边界事实；为空时现算，避免重复扫描。
+
+    Returns:
+        原文数到的平台总数；无法按平台统计时返回 0。
+    """
+    from afsim_lg.domain.requirement.extract_iads import extract_iads
     from afsim_lg.laydown.organization import plan_organizations
 
     if capability_flags is None:
@@ -149,15 +180,25 @@ def extract_platform_count_hint(
         requirement,
     ):
         return 0
+    if any(fact.complete for fact in extract_iads(requirement)):
+        return 0
     if plan_organizations(requirement, _side_before):
         return 0
     total = 0
     for match in COUNT_RE.finditer(requirement):
-        tail = requirement[match.end() : match.end() + 2]
-        if any(word in tail for word in COUNT_EXCLUDES):
+        if not _is_platform_count(requirement, match):
             continue
+        raw = match.group(1)
+        total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
+    return total
+
+
+def extract_facility_count(requirement: str) -> int:
+    """原文按“座/处/栋”声明、但抽不成单位事实的设施数量（如“1 座机场”）。"""
+    total = 0
+    for match in FACILITY_COUNT_RE.finditer(requirement):
         lead = requirement[max(0, match.start() - 3) : match.start()]
-        if any(word in lead for word in ("每批", "每波", "每次", "其中", "前者", "后者")):
+        if any(word in lead for word in ("每", "各", "分别", "其中")):
             continue
         raw = match.group(1)
         total += int(raw) if raw.isdigit() else CN_NUMBERS[raw]
