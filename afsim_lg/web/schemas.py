@@ -67,6 +67,14 @@ class RequirementPreviewRequest(BaseModel):
 
     requirement: str = Field(min_length=1, max_length=4000, description="自然语言需求")
 
+    @model_validator(mode="after")
+    def _validate_requirement(self) -> "RequirementPreviewRequest":
+        cleaned = self.requirement.strip()
+        if not cleaned:
+            raise ValueError("需求不能为空")
+        self.requirement = cleaned
+        return self
+
 
 class PreviewUnitOut(BaseModel):
     side: str | None = None

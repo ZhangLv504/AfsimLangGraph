@@ -181,6 +181,23 @@ def test_requirement_preview_is_read_only_and_flags_risks(
     assert conflict["summary"]["blocking"] == "hard"
     assert "REQUIREMENT_CONFLICT" in {m["code"] for m in conflict["markers"]}
     assert "emcon_conflict" not in {c["category"] for c in conflict["capabilities"]}
+    assert conflict["summary"]["unsupported"] == 0
+    assert conflict["summary"]["approximated"] == sum(
+        1 for c in conflict["capabilities"] if c["status"] == "approximated"
+    )
+
+    timed = preview(
+        "红方 2 架战斗机在 30 度北 120 度东巡逻，第 300 秒开火，仿真 60 秒"
+    )
+    assert timed["summary"]["has_conflicts"] is True
+    assert "TIMED_EVENT_BEYOND_DURATION" in {m["code"] for m in timed["markers"]}
+    assert any(
+        m["title"] == "时间矛盾" and "300" in m["detail"] and "60" in m["detail"]
+        for m in timed["markers"]
+    )
+
+    spacing = preview("红方 2 架战斗机编队飞行，间距 5 公里，仿真 300 秒")
+    assert "PREVIEW_DEFAULT_POSITION" in {m["code"] for m in spacing["markers"]}
 
     count_conflict = preview("红方共 2 架战斗机，其中 3 架执行突击，仿真 120 秒")
     assert "REQUIREMENT_COUNT_CONFLICT" in {m["code"] for m in count_conflict["markers"]}
@@ -191,11 +208,15 @@ def test_requirement_preview_is_read_only_and_flags_risks(
         c["status"] == "unsupported" and c["category"] == "organization"
         for c in organization["capabilities"]
     )
+    assert organization["summary"]["unsupported"] == sum(
+        1 for c in organization["capabilities"] if c["status"] == "unsupported"
+    )
 
     non_scene = preview("今天天气怎么样")
     assert "PREVIEW_NO_UNITS" in {m["code"] for m in non_scene["markers"]}
 
     assert client.post("/api/scenarios/preview", json={"requirement": ""}).status_code == 422
+    assert client.post("/api/scenarios/preview", json={"requirement": "   "}).status_code == 422
 
     after_files = sorted(p.relative_to(runs_dir).as_posix() for p in runs_dir.rglob("*"))
     after_total = client.get("/api/scenarios", params={"limit": 100}).json()["total"]

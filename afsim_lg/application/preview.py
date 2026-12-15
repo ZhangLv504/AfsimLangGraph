@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from afsim_lg.acceptance.requirement_checks import _timed_overflows
 from afsim_lg.constants import SIDE_WORDS
 from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.domain.requirement.extract_units import subset_count_conflicts
 from afsim_lg.laydown.capability import scan
 from afsim_lg.laydown.roles import role_by_key
+from afsim_lg.laydown.schema import Laydown
 
 DEFAULT_DURATION_SEC = 300.0
 
@@ -167,7 +169,24 @@ def build_requirement_preview(requirement: str) -> dict[str, Any]:
             )
         )
 
-    if spec.units and not spec.positions and not spec.relations:
+    # F1 时间一致性：绝对动作时刻/转向/变速/波次超出仿真时长；空平台只核对需求侧事实
+    for overflow in _timed_overflows(
+        spec, Laydown(duration_sec=float(duration_sec), platforms=[])
+    ):
+        conflict_markers.append(
+            _marker(
+                "error",
+                "conflict",
+                "TIMED_EVENT_BEYOND_DURATION",
+                "时间矛盾",
+                overflow["detail"],
+            )
+        )
+
+    has_position_relation = any(
+        fact.relation != "formation_spacing" for fact in spec.relations
+    )
+    if spec.units and not spec.positions and not has_position_relation:
         markers.append(
             _marker(
                 "info",
@@ -193,8 +212,12 @@ def build_requirement_preview(requirement: str) -> dict[str, Any]:
             "duration_sec": duration_sec,
             "duration_is_default": duration_is_default,
             "blocking": blocking,
-            "unsupported": len(report.unsupported),
-            "approximated": len(report.approximated),
+            "unsupported": sum(
+                1 for item in capabilities if item["status"] == "unsupported"
+            ),
+            "approximated": sum(
+                1 for item in capabilities if item["status"] == "approximated"
+            ),
             "has_conflicts": bool(conflict_markers),
         },
     }

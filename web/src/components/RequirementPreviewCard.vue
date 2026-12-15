@@ -69,6 +69,9 @@ function capabilityClass(status: string): string {
         仿真时长 {{ preview.summary.duration_sec ?? 300 }} s
         <template v-if="preview.summary.duration_is_default">（默认）</template>
       </span>
+      <span v-if="preview.summary.has_conflicts" class="chip err-chip">
+        含冲突
+      </span>
       <span v-if="preview.summary.approximated" class="chip warn-chip">
         近似 {{ preview.summary.approximated }}
       </span>
@@ -267,6 +270,11 @@ function capabilityClass(status: string): string {
 .side.green {
   color: #86efac;
   background: rgba(34, 197, 94, 0.16);
+}
+
+.side.white {
+  color: #e2e8f0;
+  background: rgba(226, 232, 240, 0.16);
 }
 
 .side.unknown {

@@ -46,6 +46,15 @@ const SAMPLE_PREVIEW = {
       model_word: null,
       quote: '预警机',
     },
+    {
+      side: 'white',
+      side_label: '白方',
+      role_key: 'frigate',
+      role_label: '护卫舰',
+      count: 1,
+      model_word: null,
+      quote: '1 艘护卫舰',
+    },
   ],
   markers: [
     {
@@ -75,13 +84,13 @@ const SAMPLE_PREVIEW = {
     },
   ],
   summary: {
-    unit_count: 2,
-    declared_count: 2,
-    side_count: 1,
+    unit_count: 3,
+    declared_count: 3,
+    side_count: 2,
     duration_sec: 120,
     duration_is_default: false,
     blocking: 'hard',
-    unsupported: 1,
+    unsupported: 0,
     approximated: 1,
     has_conflicts: true,
   },
@@ -100,10 +109,13 @@ test('预览卡片 SSR：展示平台、需确认事项、能力边界与确认�
   assert.match(html, /需求解析预览/)
   assert.match(html, /只读预览：不调用模型、不写运行目录/)
   assert.match(html, /预计硬拦/)
+  assert.match(html, /含冲突/)
   assert.match(html, /红方/)
   assert.match(html, /战斗机/)
   assert.match(html, /×2/)
   assert.match(html, /未写数量/)
+  assert.match(html, /white side/)
+  assert.match(html, /白方/)
   assert.match(html, /需求互斥/)
   assert.match(html, /默认仿真时长/)
   assert.match(html, /能力边界提示/)

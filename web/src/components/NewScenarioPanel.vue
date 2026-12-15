@@ -37,6 +37,9 @@ const samples = [
 
 const canPreview = computed(() => requirement.value.trim().length > 0 && !previewing.value)
 const canSubmit = computed(() => requirement.value.trim().length > 0 && !task.running)
+const previewActionsDisabled = computed(
+  () => task.running || previewing.value || requirement.value.trim().length === 0,
+)
 const stageIndex = computed(() => STAGE_ORDER.indexOf(task.stage))
 const deliveryLabel = computed(() => {
   if (task.deliverable == null) return '未知'
@@ -162,7 +165,7 @@ async function openResult(): Promise<void> {
       v-if="preview"
       :preview="preview"
       :stale="previewStale"
-      :disabled="task.running"
+      :disabled="previewActionsDisabled"
       @confirm="submit"
       @refresh="runPreview"
     />
