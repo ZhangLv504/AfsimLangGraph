@@ -1,7 +1,7 @@
 // S3-3-1 运行结果对比：把两个方案的摘要/检查/告警/降级/平台构成/模型调用整理成并排差异。
 // 纯函数、不依赖 Vue 与浏览器 API，便于测试。
 
-import type { RunDiagnostics, ScenarioDetail } from '@/api/types'
+import type { CheckItem, RunDiagnostics, ScenarioDetail } from '@/api/types'
 
 export interface CompareRow {
   label: string
@@ -11,7 +11,7 @@ export interface CompareRow {
 }
 
 export type CheckState = 'passed' | 'failed' | 'missing'
-export type CheckDirection = 'fixed' | 'regressed' | 'added' | 'removed' | 'changed'
+export type CheckDirection = 'fixed' | 'regressed' | 'added' | 'removed'
 
 export interface CheckChange {
   name: string
@@ -143,17 +143,43 @@ function platformCounts(
   return result
 }
 
-function checkState(check?: { ok: boolean }): CheckState {
-  if (!check) return 'missing'
-  return check.ok ? 'passed' : 'failed'
+const MISSION_RUN_FIELDS = ['exit_code', 'elapsed_sec', 'timed_out', 'environment_errors'] as const
+
+function missionStatus(detail: ScenarioDetail): string {
+  const manifest = asRecord(detail.manifest)
+  const mission = asRecord(manifest?.['mission'])
+  const hasRunFields = mission
+    ? MISSION_RUN_FIELDS.some((key) => key in mission)
+    : false
+  if (hasRunFields) return mission?.['ok'] === true ? '成功' : '失败'
+  if (mission?.['ok'] === true) return '成功'
+  if (!detail.attempts) return '未执行'
+  return detail.mission_ok ? '成功' : '失败'
+}
+
+function mergeDetails(details: string[]): string {
+  const unique: string[] = []
+  for (const detail of details) {
+    const text = (detail || '').trim()
+    if (text && !unique.includes(text)) unique.push(text)
+  }
+  return unique.join('；')
+}
+
+function summarizeGroup(checks: CheckItem[], name: string): { state: CheckState; detail: string } {
+  const matched = checks.filter((item) => item.name === name)
+  if (!matched.length) return { state: 'missing', detail: '' }
+  const failed = matched.filter((item) => !item.ok)
+  if (failed.length) {
+    return { state: 'failed', detail: mergeDetails(failed.map((item) => item.detail)) }
+  }
+  return { state: 'passed', detail: mergeDetails(matched.map((item) => item.detail)) }
 }
 
 function directionFor(left: CheckState, right: CheckState): CheckDirection {
   if (left === 'missing') return 'added'
   if (right === 'missing') return 'removed'
-  if (left === 'failed' && right === 'passed') return 'fixed'
-  if (left === 'passed' && right === 'failed') return 'regressed'
-  return 'changed'
+  return left === 'failed' ? 'fixed' : 'regressed'
 }
 
 export function compareScenarioResults(
@@ -173,7 +199,7 @@ export function compareScenarioResults(
   addRow('格式', left.format || left.chain || '—', right.format || right.chain || '—')
   addRow('平台数量', String(left.platform_count ?? 0), String(right.platform_count ?? 0))
   addRow('尝试次数', String(left.attempts ?? 0), String(right.attempts ?? 0))
-  addRow('仿真任务', left.mission_ok ? '成功' : '失败', right.mission_ok ? '成功' : '失败')
+  addRow('仿真任务', missionStatus(left), missionStatus(right))
   addRow(
     '仿真时长',
     `${Math.round(Number(left.duration_sec) || 0)} s`,
@@ -211,21 +237,19 @@ export function compareScenarioResults(
   const changes: CheckChange[] = []
   const sameFailed: SameFailedCheck[] = []
   for (const name of checkNames) {
-    const l = (left.checks ?? []).find((item) => item.name === name)
-    const r = (right.checks ?? []).find((item) => item.name === name)
-    const ls = checkState(l)
-    const rs = checkState(r)
-    if (ls !== rs) {
+    const l = summarizeGroup(left.checks ?? [], name)
+    const r = summarizeGroup(right.checks ?? [], name)
+    if (l.state !== r.state) {
       changes.push({
         name,
-        left: ls,
-        right: rs,
-        direction: directionFor(ls, rs),
-        leftDetail: l?.detail ?? '',
-        rightDetail: r?.detail ?? '',
+        left: l.state,
+        right: r.state,
+        direction: directionFor(l.state, r.state),
+        leftDetail: l.detail,
+        rightDetail: r.detail,
       })
-    } else if (ls === 'failed') {
-      sameFailed.push({ name, leftDetail: l?.detail ?? '', rightDetail: r?.detail ?? '' })
+    } else if (l.state === 'failed') {
+      sameFailed.push({ name, leftDetail: l.detail, rightDetail: r.detail })
     }
   }
 

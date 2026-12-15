@@ -30,6 +30,8 @@ const options = computed<ScenarioSummary[]>(() => {
   const map = new Map<number, ScenarioSummary>()
   for (const item of scenario.items) map.set(item.id, item)
   if (scenario.current) map.set(scenario.current.id, scenario.current)
+  if (left.value) map.set(left.value.id, left.value)
+  if (right.value) map.set(right.value.id, right.value)
   return [...map.values()]
 })
 
@@ -44,6 +46,29 @@ const comparison = computed(() =>
     : null,
 )
 
+const localizedOverview = computed(() => {
+  const rows = comparison.value?.overview ?? []
+  return rows.map((row) => {
+    if (row.label === '状态') {
+      return { ...row, left: catalog.statusLabel(row.left), right: catalog.statusLabel(row.right) }
+    }
+    if (row.label === '模式') {
+      return { ...row, left: catalog.modeLabel(row.left), right: catalog.modeLabel(row.right) }
+    }
+    if (row.label === '格式') {
+      return { ...row, left: catalog.formatLabel(row.left), right: catalog.formatLabel(row.right) }
+    }
+    if (row.label === '行为层') {
+      return {
+        ...row,
+        left: catalog.behaviorLayerLabel(row.left),
+        right: catalog.behaviorLayerLabel(row.right),
+      }
+    }
+    return row
+  })
+})
+
 const checkCounts = computed(() => {
   const rows = comparison.value?.checks.changes ?? []
   return {
@@ -51,7 +76,6 @@ const checkCounts = computed(() => {
     regressed: rows.filter((item) => item.direction === 'regressed').length,
     added: rows.filter((item) => item.direction === 'added').length,
     removed: rows.filter((item) => item.direction === 'removed').length,
-    changed: rows.filter((item) => item.direction === 'changed').length,
   }
 })
 
@@ -60,7 +84,6 @@ const directionLabels: Record<CheckDirection, string> = {
   regressed: '回归',
   added: '新增检查项',
   removed: '移除检查项',
-  changed: '状态变化',
 }
 
 function stateLabel(state: CheckState): string {
@@ -220,7 +243,7 @@ defineExpose({ open, load })
               </thead>
               <tbody>
                 <tr
-                  v-for="row in comparison.overview"
+                  v-for="row in localizedOverview"
                   :key="row.label"
                   :class="{ changed: row.changed }"
                 >

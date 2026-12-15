@@ -191,6 +191,61 @@ test('结果对比：修复项、两侧共同失败与模型调用诊断', () =>
   assert.equal(overview['模型调用失败'].changed, true)
 })
 
+test('结果对比：同名多项检查按组聚合，不因第一条通过漏报失败与回归', () => {
+  const left = scenario({
+    checks: [
+      { name: '通信链路', ok: true, severity: 'error', detail: '红方通信正常' },
+      { name: '通信链路', ok: true, severity: 'error', detail: '蓝方通信正常' },
+      { name: '平台数量', ok: true, severity: 'error', detail: '红方数量一致' },
+      { name: '平台数量', ok: true, severity: 'error', detail: '蓝方数量一致' },
+    ],
+  })
+  const right = scenario({
+    id: 2,
+    run_id: 'run-b',
+    checks: [
+      { name: '通信链路', ok: true, severity: 'error', detail: '红方通信正常' },
+      { name: '通信链路', ok: false, severity: 'error', detail: '蓝方通信断链' },
+      { name: '平台数量', ok: true, severity: 'error', detail: '红方数量一致' },
+      { name: '平台数量', ok: false, severity: 'error', detail: '蓝方多出平台' },
+    ],
+  })
+
+  const result = util.compareScenarioResults(left, right)
+  const changes = Object.fromEntries(result.checks.changes.map((row) => [row.name, row]))
+  assert.equal(changes['通信链路'].direction, 'regressed')
+  assert.equal(changes['通信链路'].left, 'passed')
+  assert.equal(changes['通信链路'].right, 'failed')
+  assert.equal(changes['通信链路'].leftDetail, '红方通信正常；蓝方通信正常')
+  assert.equal(changes['通信链路'].rightDetail, '蓝方通信断链')
+  assert.equal(changes['平台数量'].direction, 'regressed')
+  assert.equal(changes['平台数量'].rightDetail, '蓝方多出平台')
+})
+
+test('结果对比：早期拦截未运行仿真时显示未执行', () => {
+  const left = scenario({
+    status: 'unsupported',
+    deliverable: false,
+    attempts: 0,
+    mission_ok: false,
+    manifest: {
+      warnings: [],
+      degradations: [],
+      fail_reason: '需求矛盾：雷达静默同时开启搜索',
+      mission: { ok: false, errors: ['需求矛盾：雷达静默同时开启搜索'] },
+    },
+    checks: [],
+    platforms: [],
+  })
+  const right = scenario({ id: 2, run_id: 'run-b' })
+
+  const result = util.compareScenarioResults(left, right)
+  const overview = Object.fromEntries(result.overview.map((row) => [row.label, row]))
+  assert.equal(overview['仿真任务'].left, '未执行')
+  assert.equal(overview['仿真任务'].right, '成功')
+  assert.equal(overview['仿真任务'].changed, true)
+})
+
 test('运行结果对比弹窗可安全 SSR 渲染', async () => {
   const app = createSSRApp(CompareResultModal)
   app.use(createPinia())
