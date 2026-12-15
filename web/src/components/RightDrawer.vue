@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ChecksPanel from '@/components/ChecksPanel.vue'
 import DetailPanel from '@/components/DetailPanel.vue'
+import ExplanationPanel from '@/components/ExplanationPanel.vue'
 import SourcePanel from '@/components/SourcePanel.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
@@ -12,6 +13,7 @@ const ui = useUiStore()
 
 const tabs = [
   { key: 'detail', label: '平台详情' },
+  { key: 'explain', label: '结果解释' },
   { key: 'checks', label: '验收检查' },
   { key: 'source', label: '工程源码' },
 ] as const
@@ -51,6 +53,7 @@ const tabs = [
       <div v-if="!scenario.current" class="empty">先在左侧选择一个历史方案，或提交新的想定</div>
       <template v-else>
         <DetailPanel v-if="ui.rightTab === 'detail'" />
+        <ExplanationPanel v-else-if="ui.rightTab === 'explain'" />
         <ChecksPanel v-else-if="ui.rightTab === 'checks'" />
         <SourcePanel v-else />
       </template>

@@ -4,7 +4,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
 export type LeftTab = 'new' | 'history' | 'force'
-export type RightTab = 'detail' | 'checks' | 'source'
+export type RightTab = 'detail' | 'explain' | 'checks' | 'source'
 
 export const useUiStore = defineStore('ui', () => {
   const leftTab = ref<LeftTab>('history')
