@@ -387,9 +387,3 @@ def test_integer_capability_counts_are_exported(tmp_path) -> None:
         "blocking_hard": 1,
         "blocking_soft": 0,
     }
-    assert build_run_summary(run_dir)["capabilities"] != {
-        "unsupported": 0,
-        "approximated": 0,
-        "blocking_hard": 0,
-        "blocking_soft": 0,
-    }
