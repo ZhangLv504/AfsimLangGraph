@@ -718,3 +718,41 @@ def test_count_conflict_degrades_status_and_records_degradation(tmp_path: Path):
     assert len(warnings) == 1
     assert "总数 2" in warnings[0]["detail"] and "其中 3 辆" in warnings[0]["detail"]
     assert warnings[0]["detail"] == res.report["degradations"][0]["detail"]
+
+
+def test_evidence_records_events_bytes_and_parse_sec(tmp_path: Path):
+    """事件文件体积与解析耗时必须写进 evidence，否则长尾耗时无法从运行目录追溯。"""
+    service = GenerationService(deps=_offline_deps(tmp_path))
+
+    res = service.generate(
+        GenerationRequest(
+            requirement="红方 1 架战斗机和蓝方 1 架战斗机对向巡逻，仿真 120 秒",
+            mode="laydown",
+        )
+    )
+
+    evidence = res.report["evidence"]
+    # 与磁盘上的事件文件字节数一致（假 run_mission 写的是 "mock_evt"，换行符随平台）
+    evt_file = res.run_dir / "output" / "events.evt"
+    assert evidence["events_bytes"] == evt_file.stat().st_size
+    assert evidence["events_bytes"] > 0
+    assert isinstance(evidence["events_parse_sec"], float)
+    assert evidence["events_parse_sec"] >= 0.0
+
+
+def test_evidence_records_zero_events_when_no_evt_file(tmp_path: Path):
+    """没有事件文件时应记 0，不能沿用上一轮或抛错。"""
+    deps = _offline_deps(tmp_path)
+    deps = replace(deps, find_evt=lambda run_dir: None)
+    service = GenerationService(deps=deps)
+
+    res = service.generate(
+        GenerationRequest(
+            requirement="红方 1 架战斗机和蓝方 1 架战斗机对向巡逻，仿真 120 秒",
+            mode="laydown",
+        )
+    )
+
+    evidence = res.report["evidence"]
+    assert evidence["events_bytes"] == 0
+    assert evidence["events_parse_sec"] == 0.0

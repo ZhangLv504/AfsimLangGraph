@@ -95,7 +95,7 @@ def test_single_line_and_continued_records_are_equivalent(tmp_path: Path):
     multi = parse_evt(multi_path)
     single = parse_evt(single_path)
 
-    assert (multi.counts, single.counts) == (single.counts, multi.counts)
+    assert multi.counts == single.counts
     assert multi.detections == single.detections
     assert multi.detect_attempts == single.detect_attempts
     assert multi.messages == single.messages

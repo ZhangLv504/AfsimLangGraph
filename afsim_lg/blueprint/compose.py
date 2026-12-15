@@ -412,6 +412,8 @@ def _compose_legacy(
         ]
     main.append("event_output")
     main.append("   file output/events.evt")
+    # 与单文件格式保持一致：事件只换排版不换内容，物理行数降到与记录数同级
+    main.append("   print_single_line_per_event true")
     main += [f"   enable {name}" for name in event_names]
     main.append("end_event_output")
     main.append("")

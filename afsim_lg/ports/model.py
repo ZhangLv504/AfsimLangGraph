@@ -272,8 +272,13 @@ class InstrumentedGateway:
     ) -> dict[str, Any]:
         t0 = time.monotonic()
         self._last_ok_structured = None
+        # 只有真正进到底层适配器才读它的指标：预算耗尽时 remaining_timeout() 会
+        # 先抛异常，此时适配器的 last_metrics 仍是上一次调用的值，照读会把这笔
+        # 没发出去的请求记成“有 token 消耗”。
+        dispatched = False
         try:
             effective_timeout = self._recorder.remaining_timeout(timeout)
+            dispatched = True
             result = self._inner.structured(
                 system,
                 user,
@@ -292,7 +297,7 @@ class InstrumentedGateway:
                 elapsed_sec=time.monotonic() - t0,
                 ok=False,
                 error_category=category,
-                metrics=self._inner_metrics(),
+                metrics=self._inner_metrics() if dispatched else {},
             )
             raise
         item = self._recorder.record(
@@ -317,8 +322,10 @@ class InstrumentedGateway:
         timeout: float = 600,
     ) -> str:
         t0 = time.monotonic()
+        dispatched = False
         try:
             effective_timeout = self._recorder.remaining_timeout(timeout)
+            dispatched = True
             result = self._inner.text(
                 system,
                 user,
@@ -336,7 +343,7 @@ class InstrumentedGateway:
                 elapsed_sec=time.monotonic() - t0,
                 ok=False,
                 error_category=category,
-                metrics=self._inner_metrics(),
+                metrics=self._inner_metrics() if dispatched else {},
             )
             raise
         self._recorder.record(
@@ -350,9 +357,16 @@ class InstrumentedGateway:
         return result
 
     def _inner_metrics(self) -> dict[str, Any]:
-        """取底层适配器上报的最近一次调用指标；适配器不支持时返回空字典。"""
+        """取底层适配器上报的本次调用指标；取走即清空，避免下一次误读旧值。"""
         metrics = getattr(self._inner, "last_metrics", None)
-        return dict(metrics) if isinstance(metrics, dict) else {}
+        if not isinstance(metrics, dict):
+            return {}
+        snapshot = dict(metrics)
+        try:
+            self._inner.last_metrics = {}
+        except AttributeError:  # 适配器把该属性设为只读时保持原样
+            pass
+        return snapshot
 
 
 def validate_structured(

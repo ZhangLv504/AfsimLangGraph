@@ -115,6 +115,11 @@ def chat(
     if not isinstance(body, dict):
         raise ModelOutputError("invalid JSON response envelope")
 
+    # 指标必须在任何抛错分支之前落地：输出被 num_predict 截断、或回复为空，
+    # 正是最需要看 done_reason / output_tokens / output_sec 的场景。
+    if metrics is not None:
+        metrics.update(_timing_metrics(body))
+
     content = body.get("message", {}).get("content", "")
     if not isinstance(content, str) or not content.strip():
         # 空回复按调用失败处理，让上层收口而不是把它当成有效输出
@@ -124,8 +129,6 @@ def chat(
             json.loads(content)
         except json.JSONDecodeError as exc:
             raise ModelOutputError(exc, truncated=True) from exc
-    if metrics is not None:
-        metrics.update(_timing_metrics(body))
     return content
 
 
