@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { api } from '@/api/client'
+import type { ScenarioSummary } from '@/api/types'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDocuments } from '@/stores/documents'
 import { useScenarioStore } from '@/stores/scenario'
 import { useUiStore } from '@/stores/ui'
+import { packageFileName, saveBlob } from '@/utils/runPackage'
 
 const catalog = useCatalogStore()
 const docs = useDocuments()
@@ -11,6 +14,7 @@ const scenario = useScenarioStore()
 const ui = useUiStore()
 
 const keyword = ref(scenario.filters.keyword)
+const packagingId = ref<number | null>(null)
 let debounce = 0
 
 watch(keyword, (value) => {
@@ -49,6 +53,20 @@ function formatTime(value: string | null): string {
 async function remove(id: number, runId: string): Promise<void> {
   if (!window.confirm(`删除记录 ${runId}？磁盘产物会保留。`)) return
   await scenario.remove(id, false)
+}
+
+async function downloadPackage(item: ScenarioSummary): Promise<void> {
+  if (packagingId.value !== null) return
+  packagingId.value = item.id
+  try {
+    const { blob, filename } = await api.downloadPackage(item.id)
+    saveBlob(blob, packageFileName(filename || item.run_id))
+    ui.notify(`工程包已开始下载：${item.run_id}`)
+  } catch (cause) {
+    ui.notify(cause instanceof Error ? cause.message : String(cause), 'error')
+  } finally {
+    packagingId.value = null
+  }
 }
 </script>
 
@@ -119,11 +137,21 @@ async function remove(id: number, runId: string): Promise<void> {
         </div>
         <div class="row-foot muted">
           <span>{{ formatTime(item.created_at) }}</span>
-          <button class="btn btn-ghost tiny" :disabled="docs.busy"
-            @click.stop="docs.requestedRun = { scenario_id: item.id, run_id: item.run_id }">复制为文档</button>
-          <button class="btn btn-ghost tiny" @click.stop="remove(item.id, item.run_id)">
-            删除
-          </button>
+          <div class="row-actions">
+            <button
+              class="btn btn-ghost tiny"
+              :disabled="packagingId !== null"
+              :title="`下载工程包 ${packageFileName(item.run_id)}`"
+              @click.stop="downloadPackage(item)"
+            >
+              {{ packagingId === item.id ? '打包中…' : '工程包' }}
+            </button>
+            <button class="btn btn-ghost tiny" :disabled="docs.busy"
+              @click.stop="docs.requestedRun = { scenario_id: item.id, run_id: item.run_id }">复制为文档</button>
+            <button class="btn btn-ghost tiny" @click.stop="remove(item.id, item.run_id)">
+              删除
+            </button>
+          </div>
         </div>
       </li>
     </ul>
@@ -249,8 +277,17 @@ async function remove(id: number, runId: string): Promise<void> {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 6px;
   font-size: 11px;
   margin-top: 3px;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
 }
 
 .tiny {

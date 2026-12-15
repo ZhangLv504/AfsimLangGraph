@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.orm import Session
 
 from afsim_lg.application.preview import build_requirement_preview
@@ -30,6 +30,13 @@ from afsim_lg.db.repository import (
 from afsim_lg.db.sync import sync_runs
 from afsim_lg.viz.czml import build_czml
 from afsim_lg.web.devices import parse_run_devices
+from afsim_lg.web.packages import (
+    ARTIFACT_WHITELIST,
+    PackageError,
+    build_package_zip,
+    content_disposition,
+    package_filename,
+)
 from afsim_lg.web.task_runner import TaskSubmissionError
 from afsim_lg.web.schemas import (
     ArtifactOut,
@@ -49,24 +56,6 @@ from afsim_lg.web.schemas import (
 )
 
 router = APIRouter(tags=["scenarios"])
-
-# 只读预览白名单：运行目录里可能有客户组件与二进制产物，一律不暴露
-ARTIFACT_WHITELIST = (
-    "main.txt",
-    "globals.txt",
-    "behavior.txt",
-    "main.wizard.txt",
-    "laydown.json",
-    "manifest.json",
-    "capabilities.json",
-    "decisions.json",
-    "contract.json",
-    "wizard_view.json",
-    "mission_stdout.log",
-    "mission.log",
-    "laydown_error.txt",
-    "requirement_spec.json",
-)
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -418,3 +407,31 @@ def artifact_content_route(
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"读取失败：{exc}") from exc
     return PlainTextResponse(text, media_type="text/plain; charset=utf-8")
+
+
+@router.get("/api/scenarios/{scenario_id}/package")
+def scenario_package_route(
+    request: Request,
+    scenario_id: int,
+    session: Session = Depends(get_session),
+) -> Response:
+    """只读下载工程包：白名单产物打 zip，不暴露客户组件与二进制大文件。"""
+    scenario = _load(session, scenario_id)
+    if not str(scenario.run_dir or "").strip():
+        raise HTTPException(status_code=404, detail="该方案没有关联运行目录")
+    root = _safe_run_dir(request, scenario.run_dir)
+    try:
+        payload = build_package_zip(root)
+    except PackageError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"工程包打包失败：{exc}") from exc
+    filename = package_filename(scenario.run_id or root.name)
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": content_disposition(filename),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

@@ -8,9 +8,13 @@
 
 from __future__ import annotations
 
+import io
 import json
+import shutil
 import time
+import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -378,6 +382,117 @@ def test_artifacts_whitelist(client: TestClient):
     assert blocked.status_code == 403
     traversal = client.get(f"/api/scenarios/{scenario_id}/artifacts/..%2Fsecret.txt")
     assert traversal.status_code in {403, 404}
+
+
+def test_scenario_package_whitelist_readonly_and_errors(
+    client: TestClient, runs_dir: Path
+):
+    """S3-3-2 工程包：只打白名单文本产物，不暴露客户组件/二进制，读取前后运行目录不变。"""
+    from afsim_lg.web.packages import content_disposition, package_filename
+
+    assert package_filename("  ") == "scenario.zip"
+    assert package_filename("a/b:c.zip") == "a_b_c.zip"
+    fallback_header = content_disposition("蓝图-客户雷达.zip")
+    fallback_header.encode("ascii")
+    assert 'filename="scenario.zip"' in fallback_header
+
+    synced = client.post("/api/scenarios/sync-workspace", json={"limit": 10}).json()
+    assert synced["imported"] == 2
+
+    scenario_id = client.get(
+        "/api/scenarios", params={"keyword": "laydown-api-1"}
+    ).json()["items"][0]["id"]
+    run_dir = runs_dir / "laydown-api-1"
+
+    # 白名单外文件：客户组件、派生客户覆盖、蓝图组件、事件/图片二进制、隐藏文件与模型留痕
+    (run_dir / "customer").mkdir()
+    (run_dir / "customer" / "my_radar.txt").write_text("CUSTOMER SECRET", encoding="utf-8")
+    (run_dir / "components").mkdir()
+    (run_dir / "components" / "customer_overrides.txt").write_text(
+        "derived", encoding="utf-8"
+    )
+    (run_dir / "components" / "radar_x.txt").write_text("preset", encoding="utf-8")
+    (run_dir / "output" / "events.aer").write_bytes(b"\x00\x01binary")
+    (run_dir / "wizard-view.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (run_dir / ".env").write_text("SECRET=1", encoding="utf-8")
+    (run_dir / "model_calls.json").write_text("{}", encoding="utf-8")
+    # 额外白名单文本产物应进入压缩包
+    (run_dir / "globals.txt").write_text("globals content", encoding="utf-8")
+    (run_dir / "behavior.txt").write_text("behavior content", encoding="utf-8")
+    (run_dir / "mission.log").write_text("mission log", encoding="utf-8")
+    (run_dir / "decisions.json").write_text("{}", encoding="utf-8")
+
+    def snapshot(root: Path) -> dict[str, bytes]:
+        return {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
+        }
+
+    before = snapshot(run_dir)
+    response = client.get(f"/api/scenarios/{scenario_id}/package")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/zip")
+    disposition = response.headers["content-disposition"]
+    assert "attachment" in disposition
+    assert "laydown-api-1.zip" in disposition
+
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = archive.namelist()
+        assert names == [
+            "main.txt",
+            "globals.txt",
+            "behavior.txt",
+            "laydown.json",
+            "manifest.json",
+            "decisions.json",
+            "mission.log",
+        ]
+        assert archive.read("main.txt").decode("utf-8") == before["main.txt"].decode(
+            "utf-8"
+        )
+    assert all(
+        not name.startswith(("customer/", "components/", "output/")) for name in names
+    )
+    assert ".env" not in names
+    assert "model_calls.json" not in names
+    assert "wizard-view.png" not in names
+    assert snapshot(run_dir) == before
+
+    # 中文 run_id：响应头仍为 ASCII，文件名通过 RFC 5987 下发
+    chinese_dir = write_run(runs_dir, "蓝图-客户雷达")
+    client.post("/api/scenarios/sync-workspace", json={"limit": 10})
+    chinese_id = client.get(
+        "/api/scenarios", params={"keyword": "蓝图-客户雷达"}
+    ).json()["items"][0]["id"]
+    chinese = client.get(f"/api/scenarios/{chinese_id}/package")
+    assert chinese.status_code == 200
+    chinese_disposition = chinese.headers["content-disposition"]
+    assert chinese_disposition.isascii()
+    assert "filename*=UTF-8''" in chinese_disposition
+    encoded = chinese_disposition.split("filename*=UTF-8''", 1)[1]
+    assert unquote(encoded) == "蓝图-客户雷达.zip"
+
+    # 运行目录已移除 -> 404
+    shutil.rmtree(chinese_dir)
+    missing = client.get(f"/api/scenarios/{chinese_id}/package")
+    assert missing.status_code == 404
+    assert "运行目录不存在" in missing.json()["detail"]
+
+    # 只剩白名单外文件 -> 404，不拿客户组件/事件文件凑包
+    empty_dir = runs_dir / "laydown-api-2"
+    for name in ("main.txt", "laydown.json", "manifest.json"):
+        (empty_dir / name).unlink()
+    (empty_dir / "customer").mkdir()
+    (empty_dir / "customer" / "secret.txt").write_text("x", encoding="utf-8")
+    empty_id = client.get(
+        "/api/scenarios", params={"keyword": "laydown-api-2"}
+    ).json()["items"][0]["id"]
+    empty = client.get(f"/api/scenarios/{empty_id}/package")
+    assert empty.status_code == 404
+    assert "白名单" in empty.json()["detail"]
+
+    assert client.get("/api/scenarios/9999/package").status_code == 404
 
 
 def test_patch_and_delete(client: TestClient):

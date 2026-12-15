@@ -14,7 +14,8 @@
     "test:diagnostics": "node --test tests/diagnostics.test.mjs",
     "test:explanation": "node --test tests/explanation.test.mjs",
     "test:preview": "node --test tests/requirement-preview.test.mjs",
-    "test:compare": "node --test tests/compare-result.test.mjs"
+    "test:compare": "node --test tests/compare-result.test.mjs",
+    "test:package": "node --test tests/package.test.mjs"
   },
   "dependencies": {
     "cesium": "^1.126.0",

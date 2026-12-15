@@ -329,7 +329,8 @@ CREATE TABLE IF NOT EXISTS `scenario_tasks` (
 | `DELETE` | `/api/scenarios/{id}` | 删除数据库方案记录（可选参数 `delete_files=false` 默认保留磁盘产物） |
 | `GET` | `/api/scenarios/{id}/czml` | 返回或实时构建该方案的 CZML 数组（支持查询参数 `?include_events=true`） |
 | `GET` | `/api/scenarios/{id}/events` | 分页/按类型获取 `scenario_events`（供时间轴列表与事件跳转） |
-| `GET` | `/api/scenarios/{id}/artifacts/{filename}` | 只读预览运行目录产物（白名单见 `web/routers/scenarios.py` 的 `ARTIFACT_WHITELIST`，含 `main.txt`/`globals.txt`/`behavior.txt`/各 JSON/日志等 14 类） |
+| `GET` | `/api/scenarios/{id}/artifacts/{filename}` | 只读预览运行目录产物（白名单见 `web/packages.py` 的 `ARTIFACT_WHITELIST`，由 `web/routers/scenarios.py` 导入复用，含 `main.txt`/`globals.txt`/`behavior.txt`/各 JSON/日志等 14 类） |
+| `GET` | `/api/scenarios/{id}/package` | 只读下载工程包（同一 `ARTIFACT_WHITELIST` 白名单文本产物打 zip，不含客户组件与二进制大文件；`Content-Disposition` 带 ASCII 回退与 UTF-8 文件名） |
 | `POST` | `/api/scenarios/sync-workspace` | 扫描本地 `workspace/runs/` 并同步导入 `afsim_bs_db`，返回新增/跳过数量 |
 
 ### 7.2 并发与任务调度规范

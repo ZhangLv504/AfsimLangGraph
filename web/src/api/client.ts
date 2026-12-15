@@ -1,5 +1,6 @@
 // REST + SSE 客户端。开发期走 Vite 代理，生产期同源，因此 BASE 默认为空。
 
+import { parseDownloadFilename } from '@/utils/runPackage'
 import type {
   Artifact,
   CatalogMeta,
@@ -51,6 +52,21 @@ function withQuery(path: string, query?: Query): string {
   return text ? `${BASE}${path}?${text}` : `${BASE}${path}`
 }
 
+async function readError(response: Response): Promise<ApiError> {
+  let detail = `${response.status} ${response.statusText}`
+  let payload: unknown
+  try {
+    const data = await response.json()
+    payload = data?.detail
+    if (typeof data?.detail === 'string') detail = data.detail
+    else if (typeof data?.detail?.message === 'string') detail = data.detail.message
+    else if (data?.detail) detail = JSON.stringify(data.detail)
+  } catch {
+    /* 非 JSON 错误体保持状态码文案 */
+  }
+  return new ApiError(response.status, detail, payload)
+}
+
 async function request<T>(
   path: string,
   options: RequestInit & { query?: Query } = {},
@@ -64,22 +80,18 @@ async function request<T>(
       ...(init.headers ?? {}),
     },
   })
-  if (!response.ok) {
-    let detail = `${response.status} ${response.statusText}`
-    let payload: unknown
-    try {
-      const data = await response.json()
-      payload = data?.detail
-      if (typeof data?.detail === 'string') detail = data.detail
-      else if (typeof data?.detail?.message === 'string') detail = data.detail.message
-      else if (data?.detail) detail = JSON.stringify(data.detail)
-    } catch {
-      /* 非 JSON 错误体保持状态码文案 */
-    }
-    throw new ApiError(response.status, detail, payload)
-  }
+  if (!response.ok) throw await readError(response)
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
+}
+
+async function requestBlob(path: string): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetch(`${BASE}${path}`)
+  if (!response.ok) throw await readError(response)
+  return {
+    blob: await response.blob(),
+    filename: parseDownloadFilename(response.headers.get('Content-Disposition')),
+  }
 }
 
 const documents = '/api/documents'
@@ -155,6 +167,7 @@ export const api = {
     if (!response.ok) throw new ApiError(response.status, await response.text())
     return response.text()
   },
+  downloadPackage: (id: number) => requestBlob(`/api/scenarios/${id}/package`),
 
   generate: (body: GeneratePayload) =>
     request<TaskCreated>('/api/scenarios/generate', {
