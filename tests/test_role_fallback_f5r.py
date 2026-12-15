@@ -7,6 +7,9 @@
   `_unverified_instances` 里扣一次，多生平台被静默吞掉；
 - P2-02：TLE 标识判定用去空白后的整串子串比对，`B20`/`37B`/`0-5` 这类
   跨字段或片段巧合会误清真正点名的型号。
+第二轮复核又补两处遗漏：
+- `另有 1 座机场` 与 `红方与蓝方各 1 座机场` 两处量词正则没跟着补设施量词；
+- `机场设施` 与 `机场` 重叠别名让短别名在长别名内部二次命中，绕过地标判定。
 """
 
 from __future__ import annotations
@@ -84,6 +87,34 @@ def test_landmark_airport_does_not_break_unit_extraction(requirement: str):
     ]
 
 
+OVERLAPPING_LANDMARK_SENTENCES = [
+    "红方 2 架战斗机从东部机场设施起飞，仿真 300 秒",
+    "红方 2 架战斗机在北部机场设施附近巡逻，仿真 300 秒",
+    "红方 2 架战斗机飞经机场设施上空巡逻，仿真 300 秒",
+    "红方 2 架战斗机从机场设施起飞，仿真 300 秒",
+]
+
+
+@pytest.mark.parametrize("requirement", OVERLAPPING_LANDMARK_SENTENCES)
+def test_overlapping_airbase_alias_landmark_is_not_extracted(requirement: str):
+    """“机场设施”按最长别名整体判定地标，短别名“机场”不再在其内部二次命中。"""
+    spec, error = extract_requirement_spec(requirement)
+
+    assert error == ""
+    assert [(u.side, u.role_key, u.count) for u in spec.units] == [
+        ("red", "fighter", 2)
+    ]
+
+
+def test_overlapping_airbase_alias_landmark_is_not_role_mention():
+    """地标语境下长别名命中即跳过，短别名的内部命中不能把角色又算成点名。"""
+    airbase = role_by_key("airbase")
+    assert airbase is not None
+    for requirement in OVERLAPPING_LANDMARK_SENTENCES:
+        assert not role_mentioned(requirement, airbase), requirement
+    assert role_mentioned("红方 1 座机场设施，仿真 120 秒", airbase)
+
+
 def test_carrier_takeoff_no_longer_borrows_fighter_count():
     """同一跨角色借数机制在“从航母起飞”上也存在：不再把 2 架战斗机拼给航母。"""
     spec, error = extract_requirement_spec("红方 2 架战斗机从航母起飞，仿真 300 秒")
@@ -132,6 +163,50 @@ def test_explicit_facility_quantity_is_a_counted_unit():
         ("fighter", 2),
     ]
     assert _platform_count_hint(spec) == 3
+
+
+@pytest.mark.parametrize(
+    "requirement, expected",
+    [
+        (
+            "红方 2 架战斗机，另有 1 座机场，仿真 120 秒",
+            [("red", "fighter", 2), ("red", "airbase", 1)],
+        ),
+        (
+            "红方 2 架战斗机，另有 1 处雷达站，仿真 120 秒",
+            [("red", "fighter", 2), ("red", "radar_site", 1)],
+        ),
+        (
+            "红方 2 架战斗机，另有 1 栋通信枢纽，仿真 120 秒",
+            [("red", "fighter", 2), ("red", "comm_hub", 1)],
+        ),
+    ],
+)
+def test_alternate_branch_accepts_facility_classifiers(requirement: str, expected):
+    """“另有 1 座机场”走唯一放行“另”的带量词分支，设施量词必须同样被识别。"""
+    spec, error = extract_requirement_spec(requirement)
+
+    assert error == ""
+    assert [(u.side, u.role_key, u.count) for u in spec.units] == expected
+
+
+@pytest.mark.parametrize(
+    "requirement, role_key",
+    [
+        ("红方与蓝方各 1 座机场，仿真 120 秒", "airbase"),
+        ("红方与蓝方各 1 处雷达站，仿真 120 秒", "radar_site"),
+        ("红方与蓝方各 1 栋通信枢纽，仿真 120 秒", "comm_hub"),
+    ],
+)
+def test_per_side_facility_quantity_is_extracted(requirement: str, role_key: str):
+    """“红方与蓝方各 1 座机场”由“各”分支按设施量词拆成两方各 1 个实例。"""
+    spec, error = extract_requirement_spec(requirement)
+
+    assert error == ""
+    assert [(u.side, u.role_key, u.count) for u in spec.units] == [
+        ("red", role_key, 1),
+        ("blue", role_key, 1),
+    ]
 
 
 def test_extra_platform_is_not_swallowed_after_facility_count():
@@ -214,6 +289,17 @@ def test_tle_identifier_tokens_are_cleared(mention: str):
 
     assert laydown.platforms[0].model_mention is None
     assert any("TLE 标识" in note for note in laydown.auto_notes)
+
+
+@pytest.mark.parametrize("mention", ["0", "1", "2", "u"])
+def test_single_char_tle_tokens_are_not_identifiers(mention: str):
+    """TLE 的行号与单字符分类字母不是装备型号，不能被当成标识符清空。"""
+    laydown = _tle_laydown(mention)
+
+    _drop_tle_identifier_mention(laydown, laydown.platforms[0])
+
+    assert laydown.platforms[0].model_mention == mention
+    assert laydown.auto_notes == []
 
 
 def test_spaced_tle_satellite_number_is_cleared():

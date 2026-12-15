@@ -34,7 +34,8 @@ COUNT_NON_PLATFORM_TAILS = COUNT_EXCLUDES + (
     "梯队", "波段", "批次", "周期", "任务",
 )
 
-# 设施量词：“1 座机场”确实数了一个平台，但座/处/栋不在 COUNT_RE 里，抽不成单位事实
+# 设施量词：“1 座机场”这类设施数量单独扫描；raw.COUNT_RE 刻意不含座/处/栋（单位
+# 事实侧由 extract_units._COUNT_RE 计入 count=1），验收上限再把它补在原文计数上
 FACILITY_COUNT_RE = re.compile(r"(\d+|[一二两三四五六七八九十])\s*(?:座|处|栋)")
 
 WEAPON_RANGE_RE = re.compile(
@@ -194,7 +195,7 @@ def extract_platform_count_hint(
 
 
 def extract_facility_count(requirement: str) -> int:
-    """原文按“座/处/栋”声明、但抽不成单位事实的设施数量（如“1 座机场”）。"""
+    """原文按“座/处/栋”声明的设施数量（如“1 座机场”），给验收上限补位。"""
     total = 0
     for match in FACILITY_COUNT_RE.finditer(requirement):
         lead = requirement[max(0, match.start() - 3) : match.start()]

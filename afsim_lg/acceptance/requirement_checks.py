@@ -118,14 +118,15 @@ def _platform_count_hint(spec: RequirementSpec) -> int:
 
     原文计数（`spec.platform_count_hint`，`raw.extract_platform_count_hint`）是字面
     扫描，长文本里漏抽几个单位时它比抽取口径更全，补位才不会被当成多生；
-    但它也会数进“1 座机场”这类抽不成单位事实的设施，所以再加上设施量词。
+    `raw.COUNT_RE` 只认架/艘/辆…，按座/处/栋声明的设施要再补 `extract_facility_count`
+    才与单位事实口径对齐。
     **这个值是软告警上限，不能拿去做「需求数量」硬检查**：字面扫描剩余误差会让
     正常部署被判失败。
     """
     declared = _declared_platform_total(spec)
     raw = spec.platform_count_hint or 0
     if raw:
-        # 座/处/栋不在 COUNT_RE 里，单独补齐；原文按“各/分别”写时 hint 为 0，不补
+        # raw.COUNT_RE 不含座/处/栋，单独补齐；原文按“各/分别”写时 hint 为 0，不补
         raw += extract_facility_count(spec.raw or "")
     return max(declared, raw)
 

@@ -510,14 +510,15 @@ def _tle_identifier_tokens(orbit_tle: list[str]) -> set[str]:
     （`90037B` 尾部 + `20216…` 开头）、`37B`（`90037B` 片段）这类巧合子串
     都会命中，把正文里真正点名的型号静默清掉。第 1 行的星号与分类字母在
     标准写法里连写为 `20580U`；若被空格拆成 `20580 U`，相邻两段拼接后同样
-    算标识，同时登记去掉分类字母的星号 `20580`。
+    算标识，同时登记去掉分类字母的星号 `20580`。单字符词元（行号 `0`/`1`/`2`
+    与分类字母 `U`）不可能是装备型号，不收入集合。
     """
     tokens: set[str] = set()
     for index, line in enumerate(orbit_tle):
         if not isinstance(line, str):
             continue
         parts = line.casefold().split()
-        tokens.update(parts)
+        tokens.update(part for part in parts if len(part) >= 2)
         if index == 0 and len(parts) >= 2 and parts[0] == "1":
             satellite = parts[1]
             if satellite and satellite[-1].isalpha():

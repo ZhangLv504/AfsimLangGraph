@@ -21,7 +21,12 @@ from afsim_lg.domain.requirement.raw import (
 )
 from afsim_lg.domain.requirement.vocab import COMMANDER_RE
 from afsim_lg.laydown.platforms import MODELS, model_by_name
-from afsim_lg.laydown.roles import ROLES, is_landmark_mention, role_by_key
+from afsim_lg.laydown.roles import (
+    ROLES,
+    alias_pattern,
+    is_landmark_mention,
+    role_by_key,
+)
 from afsim_lg.ports.model import ModelGateway, validate_structured
 
 
@@ -56,8 +61,12 @@ units 必须按原文出现顺序输出；不同阵营、不同平台短语各�
 """
 
 _NUMBER = r"[0-9]+|[一二两三四五六七八九十]+"
-# 座/处/栋是设施量词（“1 座机场”）：同样是在数平台，不能只让原文计数看见、单位事实看不见
-_COUNT_RE = re.compile(rf"(?P<number>{_NUMBER})\s*(?P<classifier>架|艘|辆|台|部|门|颗|个|座|处|栋)")
+# 平台量词统一一处定义：座/处/栋是设施量词（“1 座机场”），同样是在数平台，
+# 不能只让原文计数看见、单位事实看不见，也不能只在部分正则里补
+_PLATFORM_CLASSIFIERS = r"架|艘|辆|台|部|门|颗|个|座|处|栋"
+_COUNT_RE = re.compile(
+    rf"(?P<number>{_NUMBER})\s*(?P<classifier>{_PLATFORM_CLASSIFIERS})"
+)
 _PER_UNIT_RE = re.compile(
     rf"每(?:个)?连\s*(?:装备|配属|编有|有)?\s*(?P<number>{_NUMBER})\s*(?:辆|门|台|部)"
 )
@@ -120,7 +129,7 @@ _CORPUS_TAIL_STOP_RE = re.compile(
     r"(?:在|从|向|往|于|与|和|、|，|。|；|;|配备|搭载|携带|挂载|执行|进行|实施|起飞|巡逻|飞行|航行|潜航|部署|接近|警戒|探测|发射|拦截|突防|编队|分|每)"
 )
 _QUOTE_LEAD_QTY_RE = re.compile(
-    r"^(?:红方|我方|蓝方|敌方|绿方|白方)?\s*(?:\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个|座|处|栋)\s*"
+    rf"^(?:红方|我方|蓝方|敌方|绿方|白方)?\s*(?:\d+|[一二两三四五六七八九十]+)\s*(?:{_PLATFORM_CLASSIFIERS})\s*"
 )
 
 
@@ -612,7 +621,7 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
             candidates.append((match.start(), match.end(), 3, model.role, match.group(0)))
     # 量词后直接出现非内置表型号（如“1 架苏-57”）时，由资产库确定性解析其角色
     qty_prefix_re = re.compile(
-        r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
+        rf"(\d+|[一二两三四五六七八九十]+)\s*(?:{_PLATFORM_CLASSIFIERS})\s*"
     )
     for match in qty_prefix_re.finditer(requirement):
         lead = requirement[max(0, match.start() - 3) : match.start()]
@@ -645,12 +654,17 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
                 continue
             candidates.append((match.start(), match.end(), 2, role_key, match.group(0)))
     for role in ROLES:
-        for alias in role.aliases:
-            if alias.isascii():
-                continue
+        aliases = [alias for alias in role.aliases if not alias.isascii()]
+        if role.key == "airbase":
+            # 重叠别名（“机场设施”含“机场”）按最长优先一次匹配完，短别名
+            # 不再进长别名内部二次命中，否则地标判定看到的后缀会变成“设施起飞”
+            alias_exprs = [f"(?P<alias>{alias_pattern(tuple(aliases)).pattern})"]
+        else:
+            alias_exprs = [f"(?P<alias>{re.escape(alias)})" for alias in aliases]
+        for alias_expr in alias_exprs:
             pattern = re.compile(
-                r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
-                r"(?P<gap>[\u4e00-\u9fa5]{0,6}?)" + re.escape(alias)
+                rf"(\d+|[一二两三四五六七八九十]+)\s*(?:{_PLATFORM_CLASSIFIERS})\s*"
+                rf"(?P<gap>[\u4e00-\u9fa5]{{0,6}}?)" + alias_expr
             )
             for match in pattern.finditer(requirement):
                 lead = requirement[max(0, match.start() - 3) : match.start()]
@@ -662,7 +676,7 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
                 gap = match.group("gap")
                 if _mentioned_roles(gap) or re.search(r"[和与及]", gap):
                     continue
-                alias_start = match.end() - len(alias)
+                alias_start = match.start("alias")
                 if role.key == "airbase" and is_landmark_mention(
                     requirement, alias_start, match.end()
                 ):
@@ -680,13 +694,16 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
                 candidates.append((match.start(), match.end(), 2, role.key, match.group(0)))
     side_pattern = r"(?:红方|我方|蓝方|敌方|绿方|白方)"
     for role in ROLES:
-        for alias in role.aliases:
-            if alias.isascii():
-                continue
+        aliases = [alias for alias in role.aliases if not alias.isascii()]
+        if role.key == "airbase":
+            alias_exprs = [f"(?:{alias_pattern(tuple(aliases)).pattern})"]
+        else:
+            alias_exprs = [re.escape(alias) for alias in aliases]
+        for alias_expr in alias_exprs:
             pattern = re.compile(
                 side_pattern + r"(?:与|和|、)" + side_pattern + r"各\s*"
-                r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*"
-                + re.escape(alias)
+                + rf"(\d+|[一二两三四五六七八九十]+)\s*(?:{_PLATFORM_CLASSIFIERS})\s*"
+                + alias_expr
             )
             for match in pattern.finditer(requirement):
                 candidates.append((match.start(), match.end(), 4, role.key, match.group(0)))
@@ -707,16 +724,23 @@ def _deterministic_payloads(requirement: str) -> list[UnitFactPayload]:
             candidates.append((match.start(), match.end(), 2, "radar_site", match.group(0)))
     for word, role_key in (("飞机", "fighter"), ("干扰机", "ew_aircraft")):
         pattern = re.compile(
-            r"(\d+|[一二两三四五六七八九十]+)\s*(?:架|艘|辆|台|部|门|颗|个)\s*" + re.escape(word)
+            rf"(\d+|[一二两三四五六七八九十]+)\s*(?:{_PLATFORM_CLASSIFIERS})\s*" + re.escape(word)
         )
         for match in pattern.finditer(requirement):
             if _side_before(requirement, match.start()):
                 candidates.append((match.start(), match.end(), 2, role_key, match.group(0)))
     for role in ROLES:
-        for alias in role.aliases:
-            if alias.isascii() or alias in {"营", "连", "旅", "团", "批"}:
-                continue
-            for match in re.finditer(re.escape(alias), requirement):
+        aliases = [
+            alias
+            for alias in role.aliases
+            if not alias.isascii() and alias not in {"营", "连", "旅", "团", "批"}
+        ]
+        if role.key == "airbase":
+            patterns = [alias_pattern(tuple(aliases))]
+        else:
+            patterns = [re.compile(re.escape(alias)) for alias in aliases]
+        for pattern in patterns:
+            for match in pattern.finditer(requirement):
                 if re.match(r"\s*(?:营|连|旅|团|批)", requirement[match.end() :]):
                     continue
                 if any(per.start() <= match.start() < per.end() for per in per_unit_matches):

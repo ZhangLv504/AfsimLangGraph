@@ -430,6 +430,17 @@ def is_landmark_mention(text: str, start: int, end: int) -> bool:
     return any(after.startswith(word) for word in _LANDMARK_AFTER)
 
 
+def alias_pattern(aliases: tuple[str, ...]) -> re.Pattern[str]:
+    """按长度降序拼成单条别名正则，做非重叠最长匹配。
+
+    别名存在包含关系时（“机场设施”含“机场”），逐个别名 finditer 会让短别名
+    在长别名内部二次命中：地标判定只看到后缀“设施起飞”，漏掉真正的地标语境，
+    把长别名已经跳过的话又当普通提及算回来。
+    """
+    ordered = sorted(aliases, key=len, reverse=True)
+    return re.compile("|".join(re.escape(alias) for alias in ordered))
+
+
 def role_mentioned(requirement: str, role: Role) -> bool:
     """需求是否点名了这个角色（中英文写法都算）。
 
@@ -444,8 +455,7 @@ def role_mentioned(requirement: str, role: Role) -> bool:
     if role.key == "airbase":
         return any(
             not is_landmark_mention(text, match.start(), match.end())
-            for alias in role.aliases
-            for match in re.finditer(re.escape(alias), text)
+            for match in alias_pattern(role.aliases).finditer(text)
         )
     return any(alias in text for alias in role.aliases)
 
