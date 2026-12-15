@@ -196,6 +196,31 @@ def _unverified_instances(spec: RequirementSpec, laydown: Laydown) -> int:
     return total
 
 
+def _undeclared_platforms(spec: RequirementSpec, laydown: Laydown) -> list[str]:
+    """列出不在 spec.units 覆盖范围内的平台名，供「平台数量」软告警定位。
+
+    豁免口径与 `_unverified_instances` 一致：原文给了数量或只写存在（count is None）
+    的角色，以及 IADS 结构补齐的指挥节点都不算嫌疑；其余平台（原文未声明的角色、
+    角色未识别、按角色覆盖关系也未命中的部署）按出现顺序去重返回平台名。
+    只用于告警文案，不参与数量判定，也不改变状态。
+    """
+    counted = _counted_roles(spec)
+    implicit = _count_less_roles(spec)
+    iads_structure = _iads_structure(spec)
+    names: list[str] = []
+    for platform in laydown.platforms:
+        role = _platform_role(platform)
+        if _role_is_counted(role, counted.get(platform.side, set())):
+            continue
+        if _role_is_counted(role, implicit.get(platform.side, set())):
+            continue
+        if role is not None and role.key in CHAIN_ROLES and iads_structure:
+            continue
+        if platform.name not in names:
+            names.append(platform.name)
+    return names
+
+
 def _role_count_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
     """按（阵营, 角色）核对数量：少给与多给都算不一致。"""
     declared = _declared_counts(spec)
@@ -699,6 +724,9 @@ def _requirement_checks(spec: RequirementSpec, laydown: Laydown) -> list[dict]:
             if unverified:
                 detail += f"（其中 {unverified} 个平台原文未给数量，已排除）"
             detail += f"，仍有 {explained - hint} 个未解释实例，可能存在多生或重复平台"
+            suspects = _undeclared_platforms(spec, laydown)
+            if suspects:
+                detail += "；疑似原文未声明：" + "、".join(suspects)
             checks.append(
                 {
                     "name": "平台数量",

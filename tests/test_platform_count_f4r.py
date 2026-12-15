@@ -125,6 +125,84 @@ def test_hallucinated_chain_role_without_iads_warns():
     warnings = _by_name(_requirement_checks(spec, laydown), "平台数量")
     assert len(warnings) == 1
     assert "仍有 1 个未解释实例" in warnings[0]["detail"]
+    assert "疑似原文未声明：red_cp" in warnings[0]["detail"]
+
+
+def test_warning_points_out_undeclared_platform_names():
+    """多生告警点名不在 spec.units 覆盖范围内的平台，已声明角色不列入嫌疑清单。"""
+    spec, error = extract_requirement_spec(
+        "红方 2 架战斗机、蓝方 1 艘潜艇巡逻，仿真 120 秒"
+    )
+    assert error == ""
+    laydown = _laydown(
+        [
+            _fighter(),
+            {
+                "name": "blue_submarine",
+                "side": "blue",
+                "role": "submarine",
+                "domain": "subsurface",
+                "count": 1,
+                "route": [{"lat": 30.0, "lon": 121.0, "alt_m": -50.0, "speed_kts": 8.0}],
+            },
+            {
+                "name": "red_submarine",
+                "side": "red",
+                "role": "submarine",
+                "domain": "subsurface",
+                "count": 1,
+                "route": [{"lat": 30.5, "lon": 121.5, "alt_m": -50.0, "speed_kts": 8.0}],
+            },
+            _destroyer("red_destroyer"),
+        ]
+    )
+
+    warnings = _by_name(_requirement_checks(spec, laydown), "平台数量")
+    assert len(warnings) == 1
+    assert warnings[0]["ok"] is True and warnings[0]["severity"] == "warning"
+    assert "疑似原文未声明：red_submarine、red_destroyer" in warnings[0]["detail"]
+    assert "blue_submarine" not in warnings[0]["detail"]
+    assert "red_fighter" not in warnings[0]["detail"]
+
+
+def test_warning_suspects_exclude_count_less_and_chain_roles():
+    """原文只写存在（count is None）的角色与 IADS 补齐节点不列入嫌疑平台名。"""
+    spec, _ = extract_requirement_spec("红方 2 架战斗机、指挥所各一处，仿真 60 秒")
+    laydown = _laydown(
+        [
+            _fighter(),
+            _ground("red_cp", "command_post"),
+            _ground("red_awacs", "awacs"),
+            _ground("red_extra_post", "default_ground_static"),
+        ]
+    )
+
+    warnings = _by_name(_requirement_checks(spec, laydown), "平台数量")
+    assert len(warnings) == 1
+    assert "疑似原文未声明：red_awacs、red_extra_post" in warnings[0]["detail"]
+    assert "red_cp" not in warnings[0]["detail"]
+
+    iads_spec, _ = extract_requirement_spec(IADS_TEXT)
+    iads_laydown = _laydown(
+        [
+            _ground("red_sam_battalion", "sam_battalion", count=1),
+            _ground("red_cp", "command_post"),
+            _ground("red_ew_radar", "ew_radar"),
+            _ground("red_acq_radar", "acq_radar"),
+            _ground("red_ttr", "ttr"),
+            _ground("red_launcher", "sam_launcher"),
+            _ground("red_iads_cmdr", "iads_cmdr"),
+            _ground("red_extra_1", "default_ground_static"),
+            _ground("red_extra_2", "default_ground_static"),
+            _ground("red_extra_3", "default_ground_static"),
+        ]
+    )
+
+    iads_warnings = _by_name(_requirement_checks(iads_spec, iads_laydown), "平台数量")
+    assert len(iads_warnings) == 1
+    assert "疑似原文未声明：red_extra_1、red_extra_2、red_extra_3" in iads_warnings[0]["detail"]
+    for exempt in ("red_cp", "red_iads_cmdr", "red_ew_radar"):
+        assert exempt not in iads_warnings[0]["detail"]
 
 
 def test_hallucinated_fallback_role_warns():
@@ -136,6 +214,7 @@ def test_hallucinated_fallback_role_warns():
     warnings = _by_name(_requirement_checks(spec, laydown), "平台数量")
     assert len(warnings) == 1
     assert "仍有 3 个未解释实例" in warnings[0]["detail"]
+    assert "疑似原文未声明：red_facility" in warnings[0]["detail"]
 
 
 def test_iads_structure_chain_node_is_exempt():
