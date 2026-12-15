@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -161,6 +161,9 @@ class ModelCallRecord:
     elapsed_sec: float
     ok: bool
     error_category: str = ""
+    # 预填/生成 token 与耗时（Ollama 自报）。长尾耗时是「提示太长」还是
+    # 「输出太长」只能靠这组数分开，缺失时为空字典。
+    metrics: dict[str, Any] = field(default_factory=dict)
 
 
 class ModelCallRecorder:
@@ -191,6 +194,7 @@ class ModelCallRecorder:
         elapsed_sec: float,
         ok: bool,
         error_category: str = "",
+        metrics: dict[str, Any] | None = None,
     ) -> ModelCallRecord:
         with self._lock:
             item = ModelCallRecord(
@@ -202,6 +206,7 @@ class ModelCallRecorder:
                 elapsed_sec=round(max(0.0, elapsed_sec), 4),
                 ok=ok,
                 error_category=error_category,
+                metrics=dict(metrics or {}),
             )
             self._records.append(item)
             return item
@@ -287,6 +292,7 @@ class InstrumentedGateway:
                 elapsed_sec=time.monotonic() - t0,
                 ok=False,
                 error_category=category,
+                metrics=self._inner_metrics(),
             )
             raise
         item = self._recorder.record(
@@ -295,6 +301,7 @@ class InstrumentedGateway:
             purpose=self._purpose,
             elapsed_sec=time.monotonic() - t0,
             ok=True,
+            metrics=self._inner_metrics(),
         )
         self._last_ok_structured = item.call_index
         return result
@@ -329,6 +336,7 @@ class InstrumentedGateway:
                 elapsed_sec=time.monotonic() - t0,
                 ok=False,
                 error_category=category,
+                metrics=self._inner_metrics(),
             )
             raise
         self._recorder.record(
@@ -337,8 +345,14 @@ class InstrumentedGateway:
             purpose=self._purpose,
             elapsed_sec=time.monotonic() - t0,
             ok=True,
+            metrics=self._inner_metrics(),
         )
         return result
+
+    def _inner_metrics(self) -> dict[str, Any]:
+        """取底层适配器上报的最近一次调用指标；适配器不支持时返回空字典。"""
+        metrics = getattr(self._inner, "last_metrics", None)
+        return dict(metrics) if isinstance(metrics, dict) else {}
 
 
 def validate_structured(

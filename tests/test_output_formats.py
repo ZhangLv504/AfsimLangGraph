@@ -26,9 +26,9 @@ SINGLE_ONLY_EVENT_ENABLE = "enable SIMULATION_INITIALIZING CreateGroups"
 SINGLE_TREE = ["main.txt"]
 SINGLE_SUMMARY = {
     "main.txt": {
-        "sha256": "93f1999888a1b6d570f3313268d17e683ef0040c85d897edcb7f49cdb7d9bfd4",
-        "lines": 269,
-        "bytes": 7419,
+        "sha256": "0231350fa61fbf7b2cf3cc89dbf3bdb21764cd7b315e3f69033cbb59ba868f1e",
+        "lines": 270,
+        "bytes": 7455,
     }
 }
 SINGLE_COUNTERS = {

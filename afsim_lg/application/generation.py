@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import time
 import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -747,11 +748,22 @@ def run_attempt(
             STAGE_EVALUATING, _stage_msg(STAGE_EVALUATING), attempt=attempt_no
         )
     evt_path = _dep(deps, "find_evt", find_evt)(run_dir)
-    summary = _dep(deps, "parse_evt", parse_evt)(evt_path) if evt_path else None
+    # 事件文件的体积与解析耗时是长尾耗时的两个直接来源（LNG-04 单文件曾达
+    # 217 MB / 解析 4 s），留痕后才能判断下一轮该优化引擎还是优化提示词。
+    events_bytes = 0
+    events_parse_sec = 0.0
+    summary = None
+    if evt_path:
+        events_bytes = evt_path.stat().st_size if evt_path.is_file() else 0
+        started = time.perf_counter()
+        summary = _dep(deps, "parse_evt", parse_evt)(evt_path)
+        events_parse_sec = round(time.perf_counter() - started, 3)
     contract = _contract_of(laydown)
     checks, evidence = _dep(deps, "evaluate", evaluate)(
         contract, _files_text(files), summary
     )
+    evidence["events_bytes"] = events_bytes
+    evidence["events_parse_sec"] = events_parse_sec
     evidence["orbit_samples"] = _dep(deps, "parse_orbit_states", parse_orbit_states)(
         mission_output
     )

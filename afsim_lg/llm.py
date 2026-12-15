@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import httpx
 
@@ -33,6 +34,7 @@ def chat(
     num_predict: int = 4096,
     timeout: float = 600,
     settings: Settings | None = None,
+    metrics: dict[str, Any] | None = None,
 ) -> str:
     """调用 Ollama 对话接口并返回助手文本（传输层零重试）。
 
@@ -47,6 +49,8 @@ def chat(
         num_predict: 单次生成的最大 token 数。
         timeout: 请求超时秒数。
         settings: 可选独立配置快照，避免依赖进程级缓存或环境变量。
+        metrics: 非空时就地写入本次调用的预填/生成计数与耗时（Ollama 自报），
+            用于给长尾耗时留下可复核的口径；不改变返回值。
 
     Returns:
         模型回复的纯文本。
@@ -120,4 +124,31 @@ def chat(
             json.loads(content)
         except json.JSONDecodeError as exc:
             raise ModelOutputError(exc, truncated=True) from exc
+    if metrics is not None:
+        metrics.update(_timing_metrics(body))
     return content
+
+
+def _timing_metrics(body: dict) -> dict[str, Any]:
+    """把 Ollama 返回体里的计时字段整理成秒级指标（缺失即不写入）。"""
+    result: dict[str, Any] = {}
+    for key, target in (
+        ("load_duration", "load_sec"),
+        ("prompt_eval_duration", "prompt_sec"),
+        ("eval_duration", "output_sec"),
+        ("total_duration", "total_sec"),
+    ):
+        value = body.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result[target] = round(float(value) / 1e9, 3)
+    for key, target in (
+        ("prompt_eval_count", "prompt_tokens"),
+        ("eval_count", "output_tokens"),
+    ):
+        value = body.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            result[target] = value
+    done_reason = body.get("done_reason")
+    if isinstance(done_reason, str) and done_reason:
+        result["done_reason"] = done_reason
+    return result

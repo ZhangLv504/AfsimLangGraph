@@ -6,8 +6,10 @@
 - 平台阵营只在 `PLATFORM_ADDED` 事件里出现，按阵营过滤事件依赖它。
 """
 
+import copy
 import re
-from collections import Counter
+import threading
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -210,7 +212,9 @@ def time_to_seconds(value: str) -> float:
 def read_records(text: str) -> tuple[list[str], int]:
     """把续行合并成完整记录。
 
-    反斜杠结尾表示消息未结束；空行只用于分隔记录，不参与拼接。
+    反斜杠结尾表示消息未结束；空行结束当前记录，不参与拼接。合并用列表收拢
+    再一次性 `join`，避免逐行做字符串拼接——217 MB 的 evt 有 200 多万物理行，
+    逐行拼接的开销比正则匹配本身还大。
 
     Args:
         text: evt 文件全文。
@@ -219,31 +223,46 @@ def read_records(text: str) -> tuple[list[str], int]:
         记录列表与解析失败计数。
     """
     records: list[str] = []
-    buffer = ""
     # 这里只负责合并续行；无法解析的记录由 parse_evt 按正则失败计数
     parse_errors = 0
+    buffer: list[str] = []
     for raw in text.splitlines():
         line = raw.rstrip()
-        if not buffer and not line.strip():
+        if not line:
+            # 空行是记录分隔符：残留缓冲先落盘，保持与原实现一致
+            if buffer:
+                records.append(" ".join(buffer))
+                buffer = []
             continue
-        is_continuation = line.endswith("\\")
-        chunk = line[:-1].rstrip() if is_continuation else line.strip()
-        buffer = f"{buffer} {chunk}".strip() if buffer else chunk
-        if is_continuation:
+        if line.endswith("\\"):
+            buffer.append(line[:-1].strip())
             continue
+        chunk = line.strip()
         if buffer:
-            records.append(buffer)
-            buffer = ""
+            buffer.append(chunk)
+            records.append(" ".join(buffer))
+            buffer = []
+        else:
+            records.append(chunk)
     if buffer:
-        records.append(buffer)
+        records.append(" ".join(buffer))
     return records, parse_errors
 
 
-def parse_evt(path: Path) -> EvtSummary:
-    """解析 evt 文件并统计关键事件。
+# 解析缓存：一次任务里同一 evt 会被主链路与入库/同步各解析一次，保留最近几份
+# 结果即可覆盖「生成 → 落库」与「批量重建索引」两种重复解析场景。
+_CACHE_LIMIT = 3
+_CACHE: "OrderedDict[tuple[str, int, int], EvtSummary]" = OrderedDict()
+_CACHE_LOCK = threading.Lock()
 
-    探测按 (传感器平台, 目标) 去重以保持既有计数口径；`sensor_detections`
-    另按 (传感器平台, 目标, 传感器) 保留证据，供传感器专属验收使用。
+
+def parse_evt(path: Path) -> EvtSummary:
+    """解析 evt 文件并统计关键事件（同一文件只读一次盘）。
+
+    长时长多平台场景的 evt 可达 200 MB 以上，单次解析约 4 s；而一次任务里
+    主链路（生成）与入库/同步（`payload_from_run`）会各解析一次同一文件。
+    这里按「绝对路径 + 文件大小 + 纳秒级 mtime」缓存解析结果，第二次调用直接
+    复用，文件被重写则自动失效。返回对象是缓存副本，调用方可随意改动。
 
     Args:
         path: evt 文件路径。
@@ -251,9 +270,44 @@ def parse_evt(path: Path) -> EvtSummary:
     Returns:
         事件计数、平台阵营映射与交战明细。
     """
+    key = _cache_key(path)
+    if key is not None:
+        with _CACHE_LOCK:
+            cached = _CACHE.get(key)
+            if cached is not None:
+                _CACHE.move_to_end(key)
+                return copy.deepcopy(cached)
+    summary = _parse_evt_file(path)
+    if key is not None:
+        with _CACHE_LOCK:
+            # 缓存里存的是副本：返回值归调用方所有，改动不会污染后续复用
+            _CACHE[key] = copy.deepcopy(summary)
+            while len(_CACHE) > _CACHE_LIMIT:
+                _CACHE.popitem(last=False)
+    return summary
+
+
+def clear_evt_cache() -> None:
+    """清空解析缓存（测试与长跑进程显式释放内存时使用）。"""
+    with _CACHE_LOCK:
+        _CACHE.clear()
+
+
+def _cache_key(path: Path) -> tuple[str, int, int] | None:
+    """缓存键：路径、大小与纳秒级 mtime；文件不可读时返回 None（不缓存）。"""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
+
+
+def _parse_evt_file(path: Path) -> EvtSummary:
+    """解析 evt 文件并统计关键事件（不做缓存，缓存见 `parse_evt`）。"""
+
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        records, errors = read_records(handle.read())
     summary = EvtSummary(path=str(path))
-    text = path.read_text(encoding="utf-8", errors="replace")
-    records, errors = read_records(text)
     summary.parse_errors = errors
     # 去重键：detections 按 (平台, 目标)，sensor_detections 再加传感器；毁伤按被毁平台
     seen_detections: set[tuple[str, str]] = set()
@@ -269,7 +323,9 @@ def parse_evt(path: Path) -> EvtSummary:
         timestamp = time_to_seconds(time_text)
         summary.last_time_sec = max(summary.last_time_sec, timestamp)
         summary.counts[event] += 1
-        tokens = rest.split()
+        # 证据只用到前三个标记（主体、对象、武器），截断切分避免长记录上
+        # 反复分配几十个 token——事件明细动辄几十万条，这里省下的是主要耗时
+        tokens = rest.split(None, 3)
         if not tokens:
             continue
 

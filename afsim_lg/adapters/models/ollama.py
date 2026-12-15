@@ -24,6 +24,8 @@ class OllamaGateway:
         self._profile = profile
         self._model = model
         self._settings = settings
+        # 最近一次调用的预填/生成计数与耗时：InstrumentedGateway 读它落盘留痕
+        self.last_metrics: dict[str, Any] = {}
 
     @property
     def profile(self) -> ModelProfile:
@@ -58,6 +60,8 @@ class OllamaGateway:
             kwargs["model"] = self._model
         if self._settings is not None:
             kwargs["settings"] = self._settings
+        self.last_metrics = {}
+        kwargs["metrics"] = self.last_metrics
         raw = chat(system, user, **kwargs)
         return decode_json_object(raw)
 
@@ -81,4 +85,6 @@ class OllamaGateway:
             kwargs["model"] = self._model
         if self._settings is not None:
             kwargs["settings"] = self._settings
+        self.last_metrics = {}
+        kwargs["metrics"] = self.last_metrics
         return chat(system, user, **kwargs)

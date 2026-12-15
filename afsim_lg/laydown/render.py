@@ -192,7 +192,15 @@ def build_ir(laydown: Laydown) -> Scenario:
             "LOCAL_TRACK_UPDATED",
             "LOCAL_TRACK_DROPPED",
         ]
-    event_lines = ["event_output", "   file output/events.evt"]
+    # 单行输出：事件仍是同一条记录，只是不再用反斜杠续行。长时长场景的 evt
+    # 物理行数会从百万级降到与记录数同级，解析与人工排查都更省。
+    # AFSIM 官方《Making Constructive Sims Run Faster》明确：事件选择与格式
+    # 只影响 I/O，不影响仿真结果。
+    event_lines = [
+        "event_output",
+        "   file output/events.evt",
+        "   print_single_line_per_event true",
+    ]
     event_lines += [f"   enable {name}" for name in event_names]
     event_lines += ["end_event_output", ""]
     lines += event_lines
