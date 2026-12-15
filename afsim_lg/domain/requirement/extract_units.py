@@ -3,7 +3,8 @@
 import re
 
 from afsim_lg.assets import default_catalog
-from afsim_lg.domain.requirement.common import role_at, side_ref, source_ref
+from afsim_lg.constants import SIDE_WORDS
+from afsim_lg.domain.requirement.common import role_at, side_at, side_ref, source_ref
 from afsim_lg.domain.requirement.model import (
     RequirementSpec,
     RequirementSpecPayload,
@@ -778,3 +779,38 @@ def aggregate_unit_counts(
         key = (unit.side, unit.role_key, unit.model_key)
         counts[key] = counts.get(key, 0) + unit.count
     return counts
+
+
+_SUBSET_COUNT_RE = re.compile(
+    rf"其中\s*(?P<number>{_NUMBER})\s*(?P<classifier>架|艘|辆|台|部|门|颗|个)"
+)
+
+
+def subset_count_conflicts(spec: RequirementSpec, requirement: str) -> list[dict]:
+    """找出“共 N 架……其中 M 架”里子集大于总数的矛盾（S1-CON-03）。
+
+    只判确定矛盾（M > 该阵营总数）：总数取同阵营 unit 数量之和，阵营按“其中”
+    之前最近的阵营词归属。子集不大于总数、或该阵营没有任何数量事实时不判——
+    缺事实不是矛盾。返回值只描述原文冲突，调用方只能披露，不得据此改数量。
+    """
+    conflicts: list[dict] = []
+    for match in _SUBSET_COUNT_RE.finditer(requirement):
+        subset = _number(match.group("number"))
+        side = side_at(requirement, match.start())
+        total = sum(
+            unit.count or 0
+            for unit in spec.units
+            if unit.count and (side is None or unit.side == side)
+        )
+        if total <= 0 or subset <= total:
+            continue
+        conflict = {
+            "side": side,
+            "side_label": SIDE_WORDS.get(side or "", "该方"),
+            "total": total,
+            "subset": subset,
+            "quote": match.group(0),
+        }
+        if conflict not in conflicts:
+            conflicts.append(conflict)
+    return conflicts

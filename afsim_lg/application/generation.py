@@ -66,6 +66,7 @@ from afsim_lg.domain.requirement import (
     write_requirement_spec,
 )
 from afsim_lg.domain.requirement.extract_capability import extract_capability_flags
+from afsim_lg.domain.requirement.extract_units import subset_count_conflicts
 from afsim_lg.issues import annotate_checks, issues_from_attempt, retry_policy
 from afsim_lg.laydown.behavior import check_fragment
 from afsim_lg.laydown.behavior import describe as describe_behavior
@@ -78,6 +79,7 @@ from afsim_lg.laydown.behavior_compiler import (
     parse_atomic_behaviors,
 )
 from afsim_lg.laydown.capability import CapabilityReport, ClauseSpan, ResidualAudit, scan
+from afsim_lg.laydown.disclosure import default_disclosures
 from afsim_lg.laydown.fallback_synth import degradations_from_laydown
 from afsim_lg.laydown.normalize import _normalize, _write_decisions
 from afsim_lg.laydown.parse import _prepare_behaviors, _semantic_problem, parse_laydown
@@ -311,6 +313,33 @@ def _apply_capability_checks(
         if check:
             attempt["checks"].append(check)
             attempt["passed"] = False
+
+
+def _disclosure_checks(
+    laydown: Laydown, spec: RequirementSpec, requirement: str
+) -> list[dict]:
+    """默认取值与数量矛盾的显式披露（F3）：只加 warning，不改变生成结果。
+
+    默认位置/间距/航路/区域尺寸来自 `laydown.disclosure`；数量矛盾来自原文
+    “其中 N 架”与同阵营总数比较。两类都必须出现在最终报告里
+    （S1-VAG-01/VAG-04/CON-03），并且都不参与坐标或数量修正。
+    """
+    checks = [
+        _check(item["name"], True, item["detail"], severity="warning", code=item["code"])
+        for item in default_disclosures(laydown, spec)
+    ]
+    for conflict in subset_count_conflicts(spec, requirement):
+        checks.append(
+            _check(
+                "数量矛盾",
+                True,
+                f"输入矛盾：{conflict['side_label']}总数 {conflict['total']}，"
+                f"但「{conflict['quote']}」已超出总数；按总数生成，未自行修正数量",
+                severity="warning",
+                code="REQUIREMENT_COUNT_CONFLICT",
+            )
+        )
+    return checks
 
 
 def _files_text(files: dict[str, str]) -> str:
@@ -742,6 +771,7 @@ def run_attempt(
     if requirement_spec is None:
         raise ValueError("Spec 验收必须由 deploy 传入唯一 RequirementSpec")
     checks += _requirement_checks(requirement_spec, laydown)
+    checks += _disclosure_checks(laydown, requirement_spec, requirement)
     checks += _equipment_checks(requirement_spec, laydown)
     checks += _geometry_checks(requirement_spec, laydown, routes)
     if compiled is None and not laydown.behaviors and not omit_behavior:
