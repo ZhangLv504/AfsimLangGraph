@@ -684,3 +684,37 @@ def test_meta_override_preserves_real_result_context_and_legacy_report_dict(
     assert direct.run_dir == Path()
     assert direct.status == "failed"
     assert direct.deliverable is False
+
+
+def test_count_conflict_degrades_status_and_records_degradation(tmp_path: Path):
+    """数量矛盾必须进 degradations 并把状态降为 degraded，不能静默 passed（P1-03）。"""
+    payload = {
+        "scenario": "坦克部署",
+        "duration_sec": 120,
+        "platforms": [
+            {
+                "name": "red_tank",
+                "side": "red",
+                "domain": "ground",
+                "role": "tank",
+                "count": 2,
+                "route": [{"lat": 34.0, "lon": 119.0, "alt_m": 0.0, "speed_kts": 0.0}],
+            }
+        ],
+    }
+    service = GenerationService(deps=_offline_deps(tmp_path, payload=payload))
+
+    res = service.generate(
+        GenerationRequest(
+            requirement="红方 2 辆主战坦克在 34 度北 119 度东部署，其中 3 辆前出，仿真 120 秒",
+            mode="laydown",
+        )
+    )
+
+    assert res.status == "degraded"
+    assert res.deliverable is True
+    assert [item["code"] for item in res.report["degradations"]] == ["REQUIREMENT_COUNT_CONFLICT"]
+    warnings = [item for item in res.report["warnings"] if item["code"] == "REQUIREMENT_COUNT_CONFLICT"]
+    assert len(warnings) == 1
+    assert "总数 2" in warnings[0]["detail"] and "其中 3 辆" in warnings[0]["detail"]
+    assert warnings[0]["detail"] == res.report["degradations"][0]["detail"]

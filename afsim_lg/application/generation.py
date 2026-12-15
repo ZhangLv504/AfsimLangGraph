@@ -315,13 +315,21 @@ def _apply_capability_checks(
             attempt["passed"] = False
 
 
+def _count_conflict_detail(conflict: dict) -> str:
+    """数量矛盾的统一措辞：warning 与 degradation 必须一字不差。"""
+    return (
+        f"输入矛盾：{conflict['side_label']}总数 {conflict['total']}，"
+        f"但「{conflict['quote']}」已超出总数；按总数生成，未自行修正数量"
+    )
+
+
 def _disclosure_checks(
     laydown: Laydown, spec: RequirementSpec, requirement: str
 ) -> list[dict]:
     """默认取值与数量矛盾的显式披露（F3）：只加 warning，不改变生成结果。
 
     默认位置/间距/航路/区域尺寸来自 `laydown.disclosure`；数量矛盾来自原文
-    “其中 N 架”与同阵营总数比较。两类都必须出现在最终报告里
+    “其中 N 架”与同阵营同类总数比较。两类都必须出现在最终报告里
     （S1-VAG-01/VAG-04/CON-03），并且都不参与坐标或数量修正。
     """
     checks = [
@@ -333,8 +341,7 @@ def _disclosure_checks(
             _check(
                 "数量矛盾",
                 True,
-                f"输入矛盾：{conflict['side_label']}总数 {conflict['total']}，"
-                f"但「{conflict['quote']}」已超出总数；按总数生成，未自行修正数量",
+                _count_conflict_detail(conflict),
                 severity="warning",
                 code="REQUIREMENT_COUNT_CONFLICT",
             )
@@ -1697,6 +1704,16 @@ class GenerationService:
                     "source": item["source"],
                 }
             )
+        count_conflicts = subset_count_conflicts(requirement_spec, resolved.requirement)
+        for item in count_conflicts:
+            degradations.append(
+                {
+                    "code": "REQUIREMENT_COUNT_CONFLICT",
+                    "stage": "requirement_consistency",
+                    "detail": _count_conflict_detail(item),
+                    "source": "requirement_spec",
+                }
+            )
 
         mission_ok = bool(attempt["mission"].get("ok"))
         passed = not parse_error and attempt["passed"]
@@ -1722,6 +1739,9 @@ class GenerationService:
             status = "approximated"
         else:
             status = "passed" if passed else "failed"
+        # 输入自相矛盾（数量子集大于总数）已按总数生成，可交付但不算“干净通过”
+        if status in {"passed", "approximated"} and count_conflicts:
+            status = "degraded"
         fail_code, fail_reason = _fail_summary(
             status,
             attempt["checks"],

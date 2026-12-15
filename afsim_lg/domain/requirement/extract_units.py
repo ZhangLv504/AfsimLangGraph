@@ -785,28 +785,55 @@ _SUBSET_COUNT_RE = re.compile(
     rf"其中\s*(?P<number>{_NUMBER})\s*(?P<classifier>架|艘|辆|台|部|门|颗|个)"
 )
 
+# 量词只能与同类单位相加：架=空中、艘=水面/水下、辆/门/台/部=地面、颗=轨道。
+# 「个」等通用量词不设限，按该阵营全部单位合计。
+_CLASSIFIER_DOMAINS: dict[str, frozenset[str]] = {
+    "架": frozenset({"air"}),
+    "艘": frozenset({"surface", "subsurface"}),
+    "辆": frozenset({"ground"}),
+    "门": frozenset({"ground"}),
+    "台": frozenset({"ground"}),
+    "部": frozenset({"ground"}),
+    "颗": frozenset({"space"}),
+}
+
+
+def _unit_domain(unit: UnitFact) -> str | None:
+    """取单位所属领域；角色未知时返回 None（按“类别不明，不排除”处理）。"""
+    role = role_by_key(unit.role_key or "")
+    return role.domain if role is not None else None
+
 
 def subset_count_conflicts(spec: RequirementSpec, requirement: str) -> list[dict]:
-    """找出“共 N 架……其中 M 架”里子集大于总数的矛盾（S1-CON-03）。
+    """找出“共 N 架……其中 M 架”里子集大于同类总数的矛盾（S1-CON-03）。
 
-    只判确定矛盾（M > 该阵营总数）：总数取同阵营 unit 数量之和，阵营按“其中”
-    之前最近的阵营词归属。子集不大于总数、或该阵营没有任何数量事实时不判——
-    缺事实不是矛盾。返回值只描述原文冲突，调用方只能披露，不得据此改数量。
+    只判确定矛盾（M > 该阵营同类单位数量之和）：阵营按“其中”之前最近的阵营词
+    归属，同类按量词对应的领域筛（架只算空中，艘只算水面/水下，颗只算轨道）。
+    子集不大于总数、阵营归属不到、或该阵营没有数量事实时不判——缺事实不是矛盾。
+    返回值只描述原文冲突，调用方只能披露，不得据此改数量。
     """
     conflicts: list[dict] = []
     for match in _SUBSET_COUNT_RE.finditer(requirement):
         subset = _number(match.group("number"))
         side = side_at(requirement, match.start())
-        total = sum(
-            unit.count or 0
-            for unit in spec.units
-            if unit.count and (side is None or unit.side == side)
-        )
+        if side is None:
+            continue
+        classifier = match.group("classifier")
+        allowed = _CLASSIFIER_DOMAINS.get(classifier)
+        total = 0
+        for unit in spec.units:
+            if not unit.count or unit.side != side:
+                continue
+            domain = _unit_domain(unit)
+            if allowed is not None and domain is not None and domain not in allowed:
+                continue
+            total += unit.count
         if total <= 0 or subset <= total:
             continue
         conflict = {
             "side": side,
-            "side_label": SIDE_WORDS.get(side or "", "该方"),
+            "side_label": SIDE_WORDS.get(side, "该方"),
+            "classifier": classifier,
             "total": total,
             "subset": subset,
             "quote": match.group(0),
