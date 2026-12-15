@@ -165,12 +165,19 @@ def _assert_iads_chain_ok(laydown: Laydown, evt) -> list[dict]:
 
 
 def _assignments_for(evt_text: str, platform_name: str) -> int:
-    lines = evt_text.splitlines()
-    count = 0
-    for index, line in enumerate(lines):
-        if "BM_ASSIGNMENT_CREATION" in line and platform_name in "\n".join(lines[index : index + 7]):
-            count += 1
-    return count
+    """按完整事件记录统计针对 platform_name 的 BM_ASSIGNMENT_CREATION。
+
+    事件输出走单行格式后，一条记录就是一行；按物理行开窗会把后续无关的
+    探测/状态事件误算进来，因此先用 read_records 合并续行再按整条记录匹配。
+    """
+    from afsim_lg.afsim.evt import read_records
+
+    records, _ = read_records(evt_text)
+    return sum(
+        1
+        for record in records
+        if "BM_ASSIGNMENT_CREATION" in record and platform_name in record
+    )
 
 
 def test_normalize_count_hint_note_idempotent():
