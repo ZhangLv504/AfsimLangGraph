@@ -9,6 +9,7 @@ import { useUiStore } from '@/stores/ui'
 import {
   buildResultExplanation,
   splitSuspectSegments,
+  suspectFocusTarget,
   type SuggestionCategory,
 } from '@/utils/resultExplanation'
 
@@ -55,7 +56,8 @@ function locate(name: string): void {
   if (!platform) return
   ui.leftOpen = true
   ui.leftTab = 'force'
-  scene.focus(platform.name)
+  // 多实例声明在地图上没有同名实体，定位到首个实例（与 DetailPanel/ForceTree 同口径）
+  scene.focus(suspectFocusTarget(platform))
 }
 
 function isSelected(name: string): boolean {

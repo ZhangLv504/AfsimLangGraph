@@ -1,7 +1,8 @@
 // S3-1 结果解释：把 manifest / checks / 诊断整理成用户可读的分类视图。
 // 纯函数、不依赖 Vue 与浏览器 API，便于 SSR 和 node:test 直接验证。
 
-import type { CheckItem, RunDiagnostics, ScenarioDetail } from '@/api/types'
+import type { CheckItem, Platform, RunDiagnostics, ScenarioDetail } from '@/api/types'
+import { instanceNames } from '@/utils/platform'
 
 export type SuggestionCategory = '修改输入' | '检查配置' | '检查运行环境'
 
@@ -69,6 +70,9 @@ const DEFAULT_CODES = new Set([
   'DEFAULT_ROUTE',
   'DEFAULT_PATROL_AREA',
 ])
+// F3 四个默认取值告警名：精确匹配，避免“默认角色兜底”被 startsWith('默认') 误归入默认取值
+const DEFAULT_NAMES = new Set(['默认位置', '默认间距', '默认航路', '默认巡逻区'])
+const MISSION_RUN_FIELDS = ['exit_code', 'elapsed_sec', 'timed_out', 'environment_errors'] as const
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -131,7 +135,14 @@ function parseWarnings(
 }
 
 function isDefaultWarning(warning: ExplanationWarning): boolean {
-  return DEFAULT_CODES.has(warning.code) || warning.name.startsWith('默认')
+  return DEFAULT_CODES.has(warning.code) || DEFAULT_NAMES.has(warning.name)
+}
+
+/** 疑似平台的聚焦目标：多实例声明取首个实例名，与 ForceTree/DetailPanel 的地图实体口径一致。 */
+export function suspectFocusTarget(
+  platform: Pick<Platform, 'name' | 'count'>,
+): string {
+  return instanceNames(platform as Platform)[0] ?? platform.name
 }
 
 export function buildResultExplanation(
@@ -182,8 +193,25 @@ export function buildResultExplanation(
     .filter((check) => !check.ok)
     .map((check) => ({ name: check.name, detail: check.detail }))
   const mission = asRecord(manifest?.['mission'])
-  const missionOk = mission?.['ok']
-  const missionErrors = asTextList(mission?.['errors'])
+  // 早期拦截/解析失败时后端只写占位 mission（ok=false + 与 fail_reason 相同的 errors），
+  // mission.exe 从未运行；有运行字段、ok=true 或 attempts>0 且存在非占位错误/无错误才视为真执行。
+  const missionRunFields = mission
+    ? MISSION_RUN_FIELDS.some((key) => key in mission)
+    : false
+  const rawMissionErrors = mission ? asTextList(mission['errors']) : []
+  const filteredMissionErrors = rawMissionErrors.filter(
+    (error) => error.trim() !== '' && error.trim() !== failReason.trim(),
+  )
+  const attemptsPositive = typeof detail.attempts === 'number' && detail.attempts > 0
+  const missionExecuted = Boolean(
+    mission &&
+      (missionRunFields ||
+        mission['ok'] === true ||
+        (attemptsPositive &&
+          (rawMissionErrors.length === 0 || filteredMissionErrors.length > 0))),
+  )
+  const missionErrors = missionExecuted ? filteredMissionErrors : []
+  const missionFailed = missionExecuted && (mission?.['ok'] === false || missionErrors.length > 0)
   const laydown = asRecord(detail.laydown)
   const autoNotes = asTextList(laydown?.['auto_notes'])
 
@@ -230,6 +258,9 @@ export function buildResultExplanation(
   if (defaults.length) {
     add('修改输入', '如需精确定位、间距、航路或巡逻区，请在需求中明确坐标与尺寸；当前已按默认值补全并披露')
   }
+  if (warnings.some((item) => item.name === '默认角色兜底')) {
+    add('修改输入', '核对需求中的角色/型号写法，必要时改为目录内的角色或点名具体型号，避免触发默认角色兜底')
+  }
   if (warnings.some((item) => item.name === '平台数量') && !suspects.length) {
     add('修改输入', '核对部署平台数量与原文是否一致，剔除重复或多余平台')
   }
@@ -245,7 +276,7 @@ export function buildResultExplanation(
       `检查模型服务与模型配置：本次运行有 ${model.failedCalls} 次模型调用失败（共 ${model.totalCalls} 次）`,
     )
   }
-  if (missionOk === false || missionErrors.length > 0) {
+  if (missionFailed) {
     add('检查运行环境', '检查 AFSIM mission.exe、运行目录权限与磁盘空间（仿真未成功或存在运行错误）')
   }
 

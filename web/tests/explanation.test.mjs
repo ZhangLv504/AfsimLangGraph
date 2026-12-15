@@ -171,3 +171,98 @@ test('旧报告无 manifest.warnings 时回退 checks 中的 warning 项', () =>
   assert.equal(explanation.warnings[0].detail, SUSPECT_DETAIL)
   assert.equal(explanation.suspects[0].name, 'red_submarine')
 })
+
+test('早期拦截未运行仿真：占位 mission 不展示仿真错误，也不建议检查运行环境', () => {
+  const failReason = '需求矛盾：雷达静默，同时连续开启雷达搜索'
+  const detail = sampleDetail({
+    status: 'unsupported',
+    deliverable: false,
+    attempts: 0,
+    requirement_text: '雷达静默同时连续搜索',
+    laydown: null,
+    manifest: {
+      warnings: [],
+      degradations: [],
+      fail_reason: failReason,
+      mission: { ok: false, errors: [failReason] },
+    },
+    checks: [],
+    platforms: [],
+  })
+
+  const explanation = util.buildResultExplanation(detail)
+
+  assert.equal(explanation.failReason, failReason)
+  assert.deepEqual(explanation.missionErrors, [])
+  assert.equal(
+    explanation.suggestions.some((item) => item.category === '检查运行环境'),
+    false,
+  )
+  assert.equal(
+    explanation.suggestions.filter((item) => item.text.includes(failReason)).length,
+    1,
+  )
+})
+
+test('多实例疑似平台定位目标取首个实例名', () => {
+  assert.equal(util.suspectFocusTarget({ name: 'red_awacs', count: 2 }), 'red_awacs_1')
+  assert.equal(util.suspectFocusTarget({ name: 'red_submarine', count: 1 }), 'red_submarine')
+})
+
+test('默认角色兜底归入风险与告警，不作为默认取值给出坐标建议', () => {
+  const detail = sampleDetail({
+    manifest: {
+      warnings: [
+        {
+          name: '默认角色兜底',
+          code: '',
+          detail: 'red_airfield 角色「airfield」不在 41 种角色目录中，已按 ground 域回退默认角色 default_ground_static',
+        },
+      ],
+      degradations: [],
+      fail_reason: '',
+      mission: { ok: true, errors: [] },
+    },
+    checks: [],
+  })
+
+  const explanation = util.buildResultExplanation(detail)
+
+  assert.equal(explanation.defaults.length, 0)
+  assert.equal(explanation.warnings.length, 1)
+  assert.equal(explanation.warnings[0].name, '默认角色兜底')
+  assert.equal(
+    explanation.suggestions.some((item) => item.text.includes('坐标')),
+    false,
+  )
+  assert.ok(
+    explanation.suggestions.some((item) => item.text.includes('默认角色兜底')),
+  )
+})
+
+test('面板 SSR 渲染：早期拦截只显示失败原因，不出现仿真错误分区文案', async () => {
+  const failReason = '原文没有可部署实体依据：command_post 的角色/型号都未在需求中点名'
+  const detail = sampleDetail({
+    status: 'failed',
+    deliverable: false,
+    attempts: 0,
+    laydown: null,
+    manifest: {
+      warnings: [],
+      degradations: [],
+      fail_reason: failReason,
+      mission: { ok: false, errors: [failReason] },
+    },
+    checks: [],
+    platforms: [],
+  })
+  const pinia = createPinia()
+  const scenario = useScenarioStore(pinia)
+  scenario.current = detail
+  const app = createSSRApp(ExplanationPanel)
+  app.use(pinia)
+  const html = await renderToString(app)
+  assert.match(html, /失败原因/)
+  assert.doesNotMatch(html, /仿真错误/)
+  assert.doesNotMatch(html, /检查 AFSIM mission\.exe/)
+})
