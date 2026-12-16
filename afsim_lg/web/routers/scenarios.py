@@ -23,6 +23,7 @@ from afsim_lg.db.repository import (
     list_events,
     list_platforms,
     list_scenarios,
+    list_tags,
     patch_scenario,
     scenario_detail,
     scenario_summary,
@@ -52,6 +53,8 @@ from afsim_lg.web.schemas import (
     ScenarioListOut,
     ScenarioPatch,
     ScenarioSummaryOut,
+    ScenarioTagListOut,
+    ScenarioTagOut,
     SyncRequest,
     SyncResultOut,
     TaskCreated,
@@ -126,6 +129,7 @@ def list_scenarios_route(
     ),
     side: str | None = Query(default=None, description="red/blue/green/white"),
     keyword: str | None = Query(default=None, description="标题/需求/运行号/标签模糊匹配"),
+    tag: str | None = Query(default=None, description="单个标签精确匹配（逗号分隔的完整标签项）"),
     favorite_only: bool = Query(default=False),
     limit: int = Query(default=20, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -140,6 +144,7 @@ def list_scenarios_route(
         side=side,
         keyword=keyword,
         favorite_only=favorite_only,
+        tag=tag,
         limit=limit,
         offset=offset,
     )
@@ -149,6 +154,14 @@ def list_scenarios_route(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/api/scenarios/tags", response_model=ScenarioTagListOut)
+def list_scenario_tags_route(
+    session: Session = Depends(get_session),
+) -> ScenarioTagListOut:
+    """常用标签统计（按方案数倒序），供历史面板独立标签筛选。"""
+    return ScenarioTagListOut(items=[ScenarioTagOut(**row) for row in list_tags(session)])
 
 
 @router.post("/api/scenarios/sync-workspace", response_model=SyncResultOut)

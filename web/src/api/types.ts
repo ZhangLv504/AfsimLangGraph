@@ -166,6 +166,32 @@ export interface ScenarioList {
   offset: number
 }
 
+export interface ScenarioTag {
+  tag: string
+  count: number
+}
+
+export interface ScenarioTagList {
+  items: ScenarioTag[]
+}
+
+export interface ScenarioTemplate {
+  id: string
+  name: string
+  requirement: string
+  mode: Mode
+  format: OutputFormat
+  created_at: string
+  updated_at: string
+}
+
+export interface ScenarioTemplateCreate {
+  name: string
+  requirement: string
+  mode: Mode
+  format: OutputFormat
+}
+
 export interface EventItem {
   id: number
   sim_time_sec: number

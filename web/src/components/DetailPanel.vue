@@ -10,10 +10,15 @@ import {
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { useSceneStore } from '@/stores/scene'
+import { useTemplatesStore } from '@/stores/templates'
+import { useUiStore } from '@/stores/ui'
+import { templateDraftFromScenario } from '@/utils/templates'
 
 const catalog = useCatalogStore()
 const scenario = useScenarioStore()
 const scene = useSceneStore()
+const templates = useTemplatesStore()
+const ui = useUiStore()
 
 const current = computed(() => scenario.current)
 const mission = computed(() => {
@@ -72,6 +77,23 @@ async function saveTags(): Promise<void> {
   const parts = tagsDraft.value.split(/[,，、\s]+/).map((item) => item.trim())
   const tags = [...new Set(parts.filter(Boolean))]
   await scenario.updateTags(tags)
+}
+
+// 把当前历史方案的需求原文、模式与格式存为常用模板（供新建想定一键套用）
+async function saveAsTemplate(): Promise<void> {
+  const detail = current.value
+  if (!detail) return
+  const suggested = (detail.title || detail.run_id || '我的模板').slice(0, 40)
+  const input = window.prompt('保存为常用模板，输入模板名称：', suggested)
+  if (input === null) return
+  const payload = templateDraftFromScenario(detail, input)
+  if (!payload) {
+    ui.notify('该方案没有需求原文，无法保存为模板', 'error')
+    return
+  }
+  const saved = await templates.save(payload)
+  if (saved) ui.notify(`模板已保存：${saved.name}`)
+  else if (templates.error) ui.notify(templates.error, 'error')
 }
 </script>
 
@@ -133,7 +155,10 @@ async function saveTags(): Promise<void> {
     </div>
 
     <div v-if="current.requirement_text" class="requirement">
-      <div class="section-title">需求原文</div>
+      <div class="section-title req-head">
+        <span>需求原文</span>
+        <button class="btn btn-ghost tiny" @click="saveAsTemplate">存为常用模板</button>
+      </div>
       <p>{{ current.requirement_text }}</p>
     </div>
 
@@ -275,6 +300,20 @@ async function saveTags(): Promise<void> {
   font-size: 12px;
   color: #cbd5e1;
   line-height: 1.6;
+}
+
+.req-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.req-head .tiny {
+  padding: 0 6px;
+  font-size: 11px;
+  border: 0;
+  white-space: nowrap;
 }
 
 .alert {

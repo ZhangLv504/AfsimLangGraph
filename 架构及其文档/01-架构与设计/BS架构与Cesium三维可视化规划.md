@@ -66,6 +66,7 @@
 ### 2.2 双存储职责边界
 - **MySQL（`afsim_bs_db`）**：存储可检索的结构化数据（方案摘要、平台坐标与装备、检查项、关键事件摘要、任务状态、收藏与标签）及轻量 JSON 快照。
 - **文件系统（`workspace/runs/<run_id>/`）**：保留原始 AFSIM 工程目录（`main.txt`、`components/`、`customer/`）、完整仿真日志（`mission_stdout.log`）与全量原始事件文件（`output/events.evt`、`output/events.aer`）。
+- **本地 JSON（`workspace/templates.json`）**：常用想定模板（`id/name/requirement/mode/format/created_at/updated_at`，`schema_version=1`），由 `afsim_lg/application/templates.py` 的 `TemplateStore` 原子写入；不新增数据库表、不依赖数据库连接，数据库未配置时模板接口仍可用，不进入 `manifest.json` 与导出契约。
 
 ---
 
@@ -87,6 +88,7 @@ AfsimLangGraph/
 │  │  ├─ __init__.py
 │  │  ├─ icons.py                # 复用 wizard_view.py 映射，输出前端军标/模型 icon_key
 │  │  └─ czml.py                 # Laydown + EvtSummary → 标准 CZML 文档
+│  ├─ application/               # 应用服务层（含 templates.py：TemplateStore，workspace/templates.json 原子读写）
 │  └─ web/                       # [新增] FastAPI B/S 后端
 │     ├─ __init__.py
 │     ├─ app.py                  # FastAPI 实例、CORS、静态托管 web/dist、生命周期管理
@@ -94,7 +96,8 @@ AfsimLangGraph/
 │     ├─ task_runner.py          # 线程池任务调度与 SSE 事件队列
 │     └─ routers/
 │        ├─ config.py            # GET /api/config/cesium, GET /api/catalog/meta
-│        ├─ scenarios.py         # 方案生成、列表、详情、CZML、产物预览、同步
+│        ├─ scenarios.py         # 方案生成、列表、标签统计、详情、CZML、产物预览、工程包、同步
+│        ├─ templates.py         # 常用模板 GET/POST /api/templates, DELETE /api/templates/{id}
 │        └─ tasks.py             # SSE 任务进度流
 ├─ web/                          # [新增] 前端工程（与 afsim_lg 平级）
 │  ├─ package.json
@@ -323,15 +326,19 @@ CREATE TABLE IF NOT EXISTS `scenario_tasks` (
 | `GET` | `/api/catalog/meta` | 复用 `ui_data.py`，返回链路枚举、模式说明、角色目录、机型/资产统计、第 3 梯队门禁状态 |
 | `POST` | `/api/scenarios/generate` | 提交生成请求（`requirement`, `chain`, `mode`, `customer_override`），创建 `scenario_tasks` 记录并入队，返回 `{task_id}` |
 | `GET` | `/api/tasks/{task_id}/stream` | **SSE 流**：实时推送阶段变化（`queued → parsing → normalizing → rendering → simulating → evaluating → done/error`）与最终 `scenario_id` |
-| `GET` | `/api/scenarios` | 分页查询历史方案（支持 `status`、`side`、`chain`、`keyword`、`favorite_only` 筛选） |
+| `GET` | `/api/scenarios` | 分页查询历史方案（支持 `status`、`side`、`chain`、`mode`、`format`、`keyword`、`favorite_only` 与独立 `tag` 筛选；`tag` 为单个标签精确匹配，按逗号边界比对，避免子串误命中） |
+| `GET` | `/api/scenarios/tags` | 常用标签统计 `{items: [{tag, count}]}`（按方案数倒序、同数按名称升序），供历史面板标签云与点击过滤 |
 | `GET` | `/api/scenarios/{id}` | 获取单个方案完整元数据（摘要、平台列表、检查项列表、能力边界、行为审计、决策留痕） |
-| `PATCH` | `/api/scenarios/{id}` | 更新标题、收藏状态（`is_favorite`）或标签（`tags`） |
+| `PATCH` | `/api/scenarios/{id}` | 更新标题、收藏状态（`is_favorite`）或标签（`tags`，写库前统一去空白/去空项/去重并以英文逗号连接） |
 | `DELETE` | `/api/scenarios/{id}` | 删除数据库方案记录（可选参数 `delete_files=false` 默认保留磁盘产物） |
 | `GET` | `/api/scenarios/{id}/czml` | 返回或实时构建该方案的 CZML 数组（支持查询参数 `?include_events=true`） |
 | `GET` | `/api/scenarios/{id}/events` | 分页/按类型获取 `scenario_events`（供时间轴列表与事件跳转） |
 | `GET` | `/api/scenarios/{id}/artifacts/{filename}` | 只读预览运行目录产物（白名单见 `web/packages.py` 的 `ARTIFACT_WHITELIST`，由 `web/routers/scenarios.py` 导入复用，含 `main.txt`/`globals.txt`/`behavior.txt`/各 JSON/日志等 14 类） |
 | `GET` | `/api/scenarios/{id}/package` | 只读下载工程包（同一 `ARTIFACT_WHITELIST` 白名单文本产物打 zip，不含客户组件与二进制大文件；`Content-Disposition` 带 ASCII 回退与 UTF-8 文件名） |
 | `POST` | `/api/scenarios/sync-workspace` | 扫描本地 `workspace/runs/` 并同步导入 `afsim_bs_db`，返回新增/跳过数量 |
+| `GET` | `/api/templates` | 列出常用模板（`id/name/requirement/mode/format/created_at/updated_at`，最近更新在前）；落盘 `workspace/templates.json`，不依赖数据库 |
+| `POST` | `/api/templates` | 保存常用模板（`name`、`requirement`、`mode`、`format`；同名覆盖保留原 `id` 与 `created_at` 并置顶；上限 100 个，文件损坏返回 500） |
+| `DELETE` | `/api/templates/{template_id}` | 删除常用模板，返回 `{deleted, id}`，不存在 404 |
 
 ### 7.2 并发与任务调度规范
 - 由于本地 Ollama 模型与 `mission.exe` 均占较高 CPU/显存，后端 `task_runner.py` 使用有界线程池（默认 `max_workers=1` 串行排队，可通过 `AFSIM_WEB_MAX_WORKERS` 调整），防止并发压垮本机推理或仿真超时。

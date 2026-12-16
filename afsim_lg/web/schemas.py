@@ -125,6 +125,59 @@ class RequirementPreviewOut(BaseModel):
     summary: PreviewSummaryOut
 
 
+class ScenarioTemplateCreate(BaseModel):
+    """保存常用模板：名称 + 需求原文 + 模式 + 格式。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80, description="模板名称")
+    requirement: str = Field(min_length=1, max_length=4000, description="需求原文")
+    mode: Mode = Field(default="laydown", description="laydown/tactic")
+    format: OutputFormat = Field(default="single", description="single/blueprint")
+
+    @model_validator(mode="after")
+    def _validate_fields(self) -> "ScenarioTemplateCreate":
+        self.name = " ".join(self.name.split())
+        if not self.name:
+            raise ValueError("模板名称不能为空")
+        self.requirement = self.requirement.strip()
+        if not self.requirement:
+            raise ValueError("需求原文不能为空")
+        return self
+
+
+class ScenarioTemplateOut(BaseModel):
+    """常用模板条目。"""
+
+    id: str
+    name: str
+    requirement: str
+    mode: Mode
+    format: OutputFormat
+    created_at: str
+    updated_at: str
+
+
+class TemplateDeleteOut(BaseModel):
+    """删除常用模板结果。"""
+
+    deleted: bool
+    id: str
+
+
+class ScenarioTagOut(BaseModel):
+    """标签及其方案数（历史标签筛选）。"""
+
+    tag: str
+    count: int
+
+
+class ScenarioTagListOut(BaseModel):
+    """常用标签列表：按方案数倒序、同数按名称排序。"""
+
+    items: list[ScenarioTagOut] = Field(default_factory=list)
+
+
 class TaskResultFields(BaseModel):
     """执行阶段、报告结论、数据库保存状态各自独立。"""
 

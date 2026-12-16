@@ -9,12 +9,14 @@ import type {
   EventItem,
   ScenarioDetail,
   ScenarioSummary,
+  ScenarioTag,
   SyncResult,
 } from '@/api/types'
 
 export const useScenarioStore = defineStore('scenario', () => {
   const items = ref<ScenarioSummary[]>([])
   const total = ref(0)
+  const tags = ref<ScenarioTag[]>([])
   const filters = reactive({
     status: '',
     chain: '',
@@ -22,6 +24,7 @@ export const useScenarioStore = defineStore('scenario', () => {
     format: '',
     side: '',
     keyword: '',
+    tag: '',
     favoriteOnly: false,
     limit: 30,
     offset: 0,
@@ -65,6 +68,7 @@ export const useScenarioStore = defineStore('scenario', () => {
         format: filters.format || undefined,
         side: filters.side || undefined,
         keyword: filters.keyword || undefined,
+        tag: filters.tag || undefined,
         favorite_only: filters.favoriteOnly || undefined,
         limit: filters.limit,
         offset: filters.offset,
@@ -72,10 +76,20 @@ export const useScenarioStore = defineStore('scenario', () => {
       items.value = reset ? page.items : [...items.value, ...page.items]
       total.value = page.total
       error.value = ''
+      if (reset) void loadTags()
     } catch (cause) {
       fail(cause)
     } finally {
       loadingList.value = false
+    }
+  }
+
+  // 常用标签统计：失败不阻断方案列表（例如旧库/断库时列表本身也会单独报错）
+  async function loadTags(): Promise<void> {
+    try {
+      tags.value = (await api.listScenarioTags()).items
+    } catch {
+      tags.value = []
     }
   }
 
@@ -150,6 +164,7 @@ export const useScenarioStore = defineStore('scenario', () => {
       current.value.tags = updated.tags
       const row = items.value.find((item) => item.id === updated.id)
       if (row) row.tags = updated.tags
+      void loadTags()
       flash('标签已更新')
     } catch (cause) {
       fail(cause)
@@ -205,6 +220,7 @@ export const useScenarioStore = defineStore('scenario', () => {
   return {
     items,
     total,
+    tags,
     filters,
     current,
     selectedId,
@@ -219,6 +235,7 @@ export const useScenarioStore = defineStore('scenario', () => {
     notice,
     hasMore,
     loadList,
+    loadTags,
     loadMore,
     select,
     refreshCurrent,

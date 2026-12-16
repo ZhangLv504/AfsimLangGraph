@@ -20,6 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from afsim_lg import __version__
+from afsim_lg.application.templates import TemplateStore
 from afsim_lg.config import get_settings
 from afsim_lg.db.engine import configured_url, dispose_all, init_schema
 from afsim_lg.web.routers import config as config_router
@@ -27,6 +28,7 @@ from afsim_lg.web.routers import documents as documents_router
 from afsim_lg.web.routers import metrics as metrics_router
 from afsim_lg.web.routers import scenarios as scenarios_router
 from afsim_lg.web.routers import tasks as tasks_router
+from afsim_lg.web.routers import templates as templates_router
 from afsim_lg.web.task_runner import TaskRegistry
 
 # 开发期 Vite 默认端口；生产期同源访问，不需要 CORS
@@ -71,6 +73,7 @@ def create_app(
     runs_dir: str | Path | None = None,
     static_dir: str | Path | None = None,
     max_workers: int | None = None,
+    templates_path: str | Path | None = None,
 ) -> FastAPI:
     """组装 FastAPI 应用。
 
@@ -79,6 +82,7 @@ def create_app(
         runs_dir: 覆盖 `workspace/runs`，测试用临时目录。
         static_dir: 前端产物目录；默认 `web/dist`，不存在时不挂载。
         max_workers: 任务线程池大小；默认取 `AFSIM_WEB_MAX_WORKERS`。
+        templates_path: 覆盖常用模板 JSON 路径；默认 `workspace/templates.json`。
 
     Returns:
         可直接交给 uvicorn 的应用实例。
@@ -88,6 +92,11 @@ def create_app(
     resolved_db = configured_url(db_url)
     resolved_runs = Path(runs_dir) if runs_dir is not None else settings.runs_dir
     workers = max_workers if max_workers is not None else settings.web_max_workers
+    resolved_templates = (
+        Path(templates_path)
+        if templates_path is not None
+        else settings.workspace_root / "templates.json"
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -118,6 +127,7 @@ def create_app(
         except Exception as exc:  # noqa: BLE001 - 数据库不可用不阻塞服务启动
             app.state.db_error = f"数据库初始化失败：{type(exc).__name__}: {exc}"
     app.state.runs_dir = resolved_runs
+    app.state.templates = TemplateStore(resolved_templates)
     app.state.registry = TaskRegistry(
         max_workers=workers, db_url=resolved_db, runs_dir=resolved_runs
     )
@@ -127,6 +137,7 @@ def create_app(
     app.include_router(metrics_router.router)
     app.include_router(scenarios_router.router)
     app.include_router(tasks_router.router)
+    app.include_router(templates_router.router)
 
     dist = Path(static_dir) if static_dir is not None else settings.web_dist
     if (dist / "index.html").is_file():

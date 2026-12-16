@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '@/api/client'
-import type { Mode, OutputFormat, RequirementPreview } from '@/api/types'
+import type { Mode, OutputFormat, RequirementPreview, ScenarioTemplate } from '@/api/types'
 import RequirementPreviewCard from '@/components/RequirementPreviewCard.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useScenarioStore } from '@/stores/scenario'
 import { STAGE_LABELS, STAGE_ORDER, useTaskStore } from '@/stores/task'
+import { useTemplatesStore } from '@/stores/templates'
 import { useUiStore } from '@/stores/ui'
+import { templateName } from '@/utils/templates'
 
 const task = useTaskStore()
 const catalog = useCatalogStore()
 const scenario = useScenarioStore()
+const templates = useTemplatesStore()
 const ui = useUiStore()
 
 const requirement = ref(
@@ -28,6 +31,14 @@ const previewError = ref('')
 const previewStale = computed(
   () => preview.value !== null && previewSource.value !== requirement.value.trim(),
 )
+const templateDraftName = ref('')
+const canSaveTemplate = computed(
+  () => requirement.value.trim().length > 0 && !templates.saving,
+)
+
+onMounted(() => {
+  void templates.load()
+})
 
 const samples = [
   '红方 2 架战斗机在 30 度北 120 度东空域巡逻，蓝方 1 架预警机在 31 度北 123 度东空域警戒；仿真 300 秒',
@@ -64,6 +75,43 @@ async function runPreview(): Promise<void> {
   } finally {
     previewing.value = false
   }
+}
+
+// 套用模板会改写需求/模式/格式，旧预览与模型视角的确认状态一并作废
+function applyTemplate(item: ScenarioTemplate): void {
+  requirement.value = item.requirement
+  mode.value = item.mode
+  format.value = item.format
+  fallbackToLaydown.value = true
+  customerOverride.value = ''
+  preview.value = null
+  previewSource.value = ''
+  previewError.value = ''
+  previewing.value = false
+  ui.notify(`已套用模板：${item.name}`)
+}
+
+async function saveTemplate(): Promise<void> {
+  if (!canSaveTemplate.value) return
+  const name = templateName(templateDraftName.value, requirement.value.trim().slice(0, 24))
+  const saved = await templates.save({
+    name,
+    requirement: requirement.value.trim(),
+    mode: mode.value,
+    format: format.value,
+  })
+  if (saved) {
+    templateDraftName.value = ''
+    ui.notify(`模板已保存：${saved.name}`)
+  } else if (templates.error) {
+    ui.notify(templates.error, 'error')
+  }
+}
+
+async function removeTemplate(item: ScenarioTemplate): Promise<void> {
+  if (!window.confirm(`删除模板「${item.name}」？`)) return
+  if (await templates.remove(item.id)) ui.notify(`已删除模板：${item.name}`)
+  else if (templates.error) ui.notify(templates.error, 'error')
 }
 
 async function submit(): Promise<void> {
@@ -105,6 +153,43 @@ async function openResult(): Promise<void> {
       >
         示例 {{ index + 1 }}
       </button>
+    </div>
+
+    <div class="field template-box">
+      <div class="template-head">
+        <label>常用模板</label>
+        <span class="muted">{{ templates.items.length }} 个</span>
+      </div>
+      <div class="template-save">
+        <input
+          v-model="templateDraftName"
+          class="input"
+          maxlength="80"
+          placeholder="模板名称（可选，留空取需求开头）"
+        />
+        <button class="btn" :disabled="!canSaveTemplate" @click="saveTemplate">
+          {{ templates.saving ? '保存中…' : '保存为模板' }}
+        </button>
+      </div>
+      <div v-if="templates.items.length" class="template-list">
+        <div v-for="item in templates.items" :key="item.id" class="template-item">
+          <div class="template-info">
+            <div class="template-title">{{ item.name }}</div>
+            <div class="template-meta muted">
+              {{ catalog.modeLabel(item.mode) }} · {{ catalog.formatLabel(item.format) }}
+            </div>
+            <div class="template-req muted" :title="item.requirement">{{ item.requirement }}</div>
+          </div>
+          <div class="template-actions">
+            <button class="btn tiny" @click="applyTemplate(item)">套用</button>
+            <button class="btn btn-ghost tiny" @click="removeTemplate(item)">删除</button>
+          </div>
+        </div>
+      </div>
+      <p v-else class="template-empty muted">
+        {{ templates.loading ? '模板加载中…' : '暂无模板：可把当前需求保存为模板，或从历史方案详情存为模板。' }}
+      </p>
+      <p v-if="templates.error" class="message error" role="alert">{{ templates.error }}</p>
     </div>
 
     <div class="field">
@@ -233,6 +318,107 @@ async function openResult(): Promise<void> {
 .sample {
   cursor: pointer;
   border-style: dashed;
+}
+
+.template-box {
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: rgba(9, 16, 27, 0.55);
+  gap: 6px;
+}
+
+.template-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+}
+
+.template-save {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+
+.template-save .input {
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: rgba(9, 16, 27, 0.9);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.template-save .btn {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.template-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.template-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(8, 15, 26, 0.7);
+}
+
+.template-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.template-title {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.template-meta {
+  font-size: 10.5px;
+  margin-top: 1px;
+}
+
+.template-req {
+  font-size: 10.5px;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.template-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: none;
+}
+
+.template-actions .tiny {
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+.template-empty {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .radio-group {

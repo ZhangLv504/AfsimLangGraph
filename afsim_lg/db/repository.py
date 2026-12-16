@@ -743,6 +743,37 @@ def list_scenarios_by_run_ids(
 # --------------------------------------------------------------------------- #
 # 查询
 # --------------------------------------------------------------------------- #
+def split_tags(text: str | None) -> list[str]:
+    """逗号分隔标签串 → 去空白、去重后的标签列表（兼容历史带空格写法）。"""
+    items: list[str] = []
+    for raw in str(text or "").split(","):
+        tag = raw.strip()
+        if tag and tag not in items:
+            items.append(tag)
+    return items
+
+
+def normalize_tags(text: str | None) -> str:
+    """写库前统一口径：去首尾空格、去空项、去重、固定英文逗号连接。"""
+    return ",".join(split_tags(text))[:255]
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _tag_condition(tag: str):
+    """单个标签精确匹配：必须是逗号分隔串中的完整一项，避免子串误命中。"""
+    escaped = _escape_like(tag)
+    like = lambda pattern: Scenario.tags.like(pattern, escape="\\")  # noqa: E731
+    return (
+        like(escaped)
+        | like(f"{escaped},%")
+        | like(f"%,{escaped}")
+        | like(f"%,{escaped},%")
+    )
+
+
 def _filters(
     *,
     status: str | None,
@@ -752,6 +783,7 @@ def _filters(
     side: str | None,
     keyword: str | None,
     favorite_only: bool,
+    tag: str | None = None,
 ) -> list:
     conditions = []
     if status:
@@ -777,6 +809,8 @@ def _filters(
             | Scenario.run_id.like(pattern)
             | Scenario.tags.like(pattern)
         )
+    if tag and tag.strip():
+        conditions.append(_tag_condition(tag.strip()))
     if side:
         # 阵营是平台级属性：存在该阵营平台的方案才算命中
         conditions.append(
@@ -800,6 +834,7 @@ def list_scenarios(
     side: str | None = None,
     keyword: str | None = None,
     favorite_only: bool = False,
+    tag: str | None = None,
     limit: int = 20,
     offset: int = 0,
 ) -> tuple[Sequence[Scenario], int]:
@@ -816,6 +851,7 @@ def list_scenarios(
         side=side,
         keyword=keyword,
         favorite_only=favorite_only,
+        tag=tag,
     )
     total = session.execute(
         select(func.count(Scenario.id)).where(*conditions)
@@ -832,6 +868,19 @@ def list_scenarios(
         .all()
     )
     return rows, int(total)
+
+
+def list_tags(session: Session) -> list[dict]:
+    """统计全部方案的标签频次：按方案数倒序、同数按名称升序，供独立标签筛选。"""
+    rows = session.execute(
+        select(Scenario.tags).where(Scenario.tags != "")
+    ).scalars()
+    counts: dict[str, int] = {}
+    for text in rows:
+        for tag in split_tags(text):
+            counts[tag] = counts.get(tag, 0) + 1
+    ordered = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    return [{"tag": tag, "count": count} for tag, count in ordered]
 
 
 def get_scenario(
@@ -867,7 +916,7 @@ def patch_scenario(
     if is_favorite is not None:
         scenario.is_favorite = bool(is_favorite)
     if tags is not None:
-        scenario.tags = tags[:255]
+        scenario.tags = normalize_tags(tags)
     scenario.updated_at = utcnow()
     session.flush()
     return scenario
@@ -985,7 +1034,7 @@ def scenario_summary(scenario: Scenario) -> dict:
         "platform_count": scenario.platform_count,
         "mission_ok": scenario.mission_ok,
         "is_favorite": scenario.is_favorite,
-        "tags": [item for item in scenario.tags.split(",") if item],
+        "tags": split_tags(scenario.tags),
         "created_at": _iso(scenario.created_at),
         "updated_at": _iso(scenario.updated_at),
     }

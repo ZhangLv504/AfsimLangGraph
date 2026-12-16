@@ -31,9 +31,22 @@ watch(
     scenario.filters.mode,
     scenario.filters.format,
     scenario.filters.favoriteOnly,
+    scenario.filters.tag,
   ],
   () => scenario.loadList(),
 )
+
+function toggleTag(tag: string): void {
+  scenario.filters.tag = scenario.filters.tag === tag ? '' : tag
+}
+
+function filterByTag(tag: string): void {
+  scenario.filters.tag = tag
+}
+
+function clearTag(): void {
+  scenario.filters.tag = ''
+}
 
 onMounted(async () => {
   if (!catalog.meta) await catalog.load()
@@ -74,7 +87,7 @@ async function downloadPackage(item: ScenarioSummary): Promise<void> {
 <template>
   <div class="panel">
     <div class="filters">
-      <input v-model="keyword" class="input" placeholder="搜索标题 / 需求 / 运行号" />
+      <input v-model="keyword" class="input" placeholder="搜索标题 / 需求 / 运行号 / 标签" />
       <div class="filter-row">
         <select v-model="scenario.filters.status" class="select">
           <option value="">全部状态</option>
@@ -101,6 +114,31 @@ async function downloadPackage(item: ScenarioSummary): Promise<void> {
           <option value="single">单文件（single）</option>
           <option value="blueprint">三层蓝图（blueprint）</option>
         </select>
+      </div>
+      <div v-if="scenario.tags.length || scenario.filters.tag" class="tag-filter">
+        <div class="tag-filter-head">
+          <span class="muted">标签筛选</span>
+          <button
+            v-if="scenario.filters.tag"
+            class="btn btn-ghost tiny clear-tag"
+            @click="clearTag"
+          >
+            清除标签：{{ scenario.filters.tag }} ✕
+          </button>
+        </div>
+        <div v-if="scenario.tags.length" class="tag-cloud">
+          <button
+            v-for="item in scenario.tags"
+            :key="item.tag"
+            class="chip tag-chip"
+            :class="{ active: scenario.filters.tag === item.tag }"
+            :title="`筛选标签「${item.tag}」`"
+            @click="toggleTag(item.tag)"
+          >
+            #{{ item.tag }}<span class="tag-count">{{ item.count }}</span>
+          </button>
+        </div>
+        <p v-else class="muted tag-empty">当前没有可选标签</p>
       </div>
     </div>
 
@@ -135,6 +173,18 @@ async function downloadPackage(item: ScenarioSummary): Promise<void> {
           <span>{{ catalog.formatLabel(item.format || item.chain) }}</span>
           <span>{{ item.platform_count }} 平台</span>
           <span>{{ Math.round(item.duration_sec) }}s</span>
+        </div>
+        <div v-if="item.tags.length" class="row-tags">
+          <button
+            v-for="tag in item.tags"
+            :key="tag"
+            class="chip tag-chip tiny-chip"
+            :class="{ active: scenario.filters.tag === tag }"
+            :title="`按标签「${tag}」筛选`"
+            @click.stop="filterByTag(tag)"
+          >
+            #{{ tag }}
+          </button>
         </div>
         <div class="row-foot muted">
           <span>{{ formatTime(item.created_at) }}</span>
@@ -205,6 +255,86 @@ async function downloadPackage(item: ScenarioSummary): Promise<void> {
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.tag-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(9, 16, 27, 0.5);
+}
+
+.tag-filter-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.tag-cloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(56, 189, 248, 0.1);
+  color: #bae6fd;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.tag-chip:hover {
+  border-color: var(--accent);
+}
+
+.tag-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #04121f;
+  font-weight: 600;
+}
+
+.tag-count {
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.tiny-chip {
+  padding: 0 6px;
+  font-size: 10px;
+}
+
+.clear-tag {
+  padding: 0 6px;
+  border: 0;
+  font-size: 11px;
+  color: #fca5a5;
+}
+
+.tag-empty {
+  margin: 0;
+  font-size: 11px;
+}
+
+.row-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
 }
 
 .summary {

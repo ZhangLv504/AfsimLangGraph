@@ -582,6 +582,65 @@ def test_patch_and_delete(client: TestClient):
     assert client.get(f"/api/scenarios/{scenario_id}").status_code == 404
 
 
+def test_tag_exact_filter_and_tag_cloud(client: TestClient):
+    """S3-3-3：tag 参数按完整标签精确匹配，避免子串误命中；标签统计供历史面板筛选。"""
+    client.post("/api/scenarios/sync-workspace", json={"limit": 10})
+    rows = client.get("/api/scenarios").json()["items"]
+    assert len(rows) == 2
+    first, second = rows[0], rows[1]
+
+    # 写库前统一口径：去空白、去重、空标签丢弃
+    normalized = client.patch(
+        f"/api/scenarios/{first['id']}",
+        json={"tags": "空战, 红方 ,空战,, "},
+    ).json()
+    assert normalized["tags"] == ["空战", "红方"]
+    client.patch(f"/api/scenarios/{second['id']}", json={"tags": "空战演练,蓝方"})
+
+    exact = client.get("/api/scenarios", params={"tag": "空战"}).json()
+    assert [item["id"] for item in exact["items"]] == [first["id"]]
+    assert exact["total"] == 1
+    rehearsal = client.get("/api/scenarios", params={"tag": "空战演练"}).json()
+    assert [item["id"] for item in rehearsal["items"]] == [second["id"]]
+    assert rehearsal["total"] == 1
+
+    # 首尾/中间标签都能命中，且仅命中一项
+    client.patch(f"/api/scenarios/{second['id']}", json={"tags": "蓝方,空战演练,红方演练"})
+    mid = client.get("/api/scenarios", params={"tag": "空战演练"}).json()
+    assert [item["id"] for item in mid["items"]] == [second["id"]]
+    tail = client.get("/api/scenarios", params={"tag": "红方演练"}).json()
+    assert [item["id"] for item in tail["items"]] == [second["id"]]
+    head = client.get("/api/scenarios", params={"tag": "蓝方"}).json()
+    assert [item["id"] for item in head["items"]] == [second["id"]]
+
+    # LIKE 通配符按字面量处理，不能把 '%' 当通配符命中所有标签
+    assert client.get("/api/scenarios", params={"tag": "%"}).json()["total"] == 0
+    assert client.get("/api/scenarios", params={"tag": "_"}).json()["total"] == 0
+
+    # 与其它筛选组合（tag + status + keyword），且 keyword 仍保持模糊搜索
+    combined = client.get(
+        "/api/scenarios", params={"tag": "红方", "status": "passed", "keyword": "laydown-api"}
+    ).json()
+    assert [item["id"] for item in combined["items"]] == [first["id"]]
+    assert client.get("/api/scenarios", params={"tag": "红方", "status": "failed"}).json()["total"] == 0
+    keyword = client.get("/api/scenarios", params={"keyword": "空战"}).json()
+    assert keyword["total"] == 2
+
+    cloud = client.get("/api/scenarios/tags").json()["items"]
+    counts = {item["tag"]: item["count"] for item in cloud}
+    assert counts == {"空战": 1, "空战演练": 1, "红方": 1, "蓝方": 1, "红方演练": 1}
+    # 同数按名称升序（稳定的字典序）
+    one_count = [item["tag"] for item in cloud if item["count"] == 1]
+    assert one_count == sorted(one_count)
+
+
+def test_scenario_tags_require_database(tmp_path: Path, runs_dir: Path):
+    app = create_app(db_url="", runs_dir=runs_dir)
+    with TestClient(app) as test_client:
+        assert test_client.get("/api/scenarios/tags").status_code == 503
+    dispose_all()
+
+
 def test_generate_rejects_bad_payload(client: TestClient):
     assert client.post("/api/scenarios/generate", json={"requirement": ""}).status_code == 422
     assert (

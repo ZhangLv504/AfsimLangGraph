@@ -21,6 +21,9 @@ import type {
   ScenarioDetail,
   ScenarioList,
   ScenarioSummary,
+  ScenarioTagList,
+  ScenarioTemplate,
+  ScenarioTemplateCreate,
   SyncResult,
   TaskCreated,
   TaskEvent,
@@ -128,6 +131,17 @@ export const api = {
   catalog: () => request<CatalogMeta>('/api/catalog/meta'),
 
   listScenarios: (query: Query) => request<ScenarioList>('/api/scenarios', { query }),
+  listScenarioTags: () => request<ScenarioTagList>('/api/scenarios/tags'),
+  listTemplates: () => request<ScenarioTemplate[]>('/api/templates'),
+  saveTemplate: (body: ScenarioTemplateCreate) =>
+    request<ScenarioTemplate>('/api/templates', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteTemplate: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   getScenario: (id: number) => request<ScenarioDetail>(`/api/scenarios/${id}`),
   patchScenario: (
     id: number,
