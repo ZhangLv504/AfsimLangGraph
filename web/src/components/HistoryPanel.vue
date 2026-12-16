@@ -60,8 +60,9 @@ async function downloadPackage(item: ScenarioSummary): Promise<void> {
   packagingId.value = item.id
   try {
     const { blob, filename } = await api.downloadPackage(item.id)
-    saveBlob(blob, packageFileName(filename || item.run_id))
-    ui.notify(`工程包已开始下载：${item.run_id}`)
+    const targetName = packageFileName(filename || item.run_id)
+    saveBlob(blob, targetName)
+    ui.notify(`工程包已开始下载：${targetName}`)
   } catch (cause) {
     ui.notify(cause instanceof Error ? cause.message : String(cause), 'error')
   } finally {

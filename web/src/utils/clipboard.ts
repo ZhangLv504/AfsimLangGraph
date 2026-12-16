@@ -11,18 +11,19 @@ export async function copyText(text: string): Promise<boolean> {
     /* 非安全上下文或权限被拒：继续尝试兜底方案 */
   }
   if (typeof document === 'undefined') return false
+  const area = document.createElement('textarea')
+  area.value = text
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
   try {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.setAttribute('readonly', '')
-    area.style.position = 'fixed'
-    area.style.opacity = '0'
-    document.body.appendChild(area)
     area.select()
-    const ok = document.execCommand('copy')
-    area.remove()
-    return ok
+    area.setSelectionRange?.(0, text.length)
+    return document.execCommand('copy')
   } catch {
     return false
+  } finally {
+    area.remove()
   }
 }

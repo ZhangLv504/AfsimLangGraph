@@ -59,12 +59,28 @@ test('工程包文件名清洗与 Content-Disposition 解析', () => {
   assert.equal(pkg.packageFileName('s1-batch02-s1-con-01'), 's1-batch02-s1-con-01.zip')
   assert.equal(pkg.packageFileName('蓝图/客户:雷达'), '蓝图_客户_雷达.zip')
   assert.equal(pkg.packageFileName('  '), 'scenario.zip')
+  assert.equal(pkg.packageFileName('. .'), 'scenario.zip')
+  assert.equal(pkg.packageFileName('foo .'), 'foo.zip')
   assert.equal(pkg.packageFileName('a.zip'), 'a.zip')
   assert.equal(
     pkg.parseDownloadFilename(
       "attachment; filename=\"scenario.zip\"; filename*=UTF-8''%E8%93%9D%E5%9B%BE.zip",
     ),
     '蓝图.zip',
+  )
+  assert.equal(
+    pkg.parseDownloadFilename(
+      "attachment; filename*=UTF-8'zh-CN'%E8%93%9D%E5%9B%BE.zip",
+    ),
+    '蓝图.zip',
+  )
+  assert.equal(
+    pkg.parseDownloadFilename('attachment; xfilename="wrong.zip"; filename="right.zip"'),
+    'right.zip',
+  )
+  assert.equal(
+    pkg.parseDownloadFilename("attachment; filename*=UTF-8''%20%20; filename=\"fallback.zip\""),
+    'fallback.zip',
   )
   assert.equal(pkg.parseDownloadFilename('attachment; filename="a b.zip"'), 'a b.zip')
   assert.equal(pkg.parseDownloadFilename(null), '')
@@ -74,9 +90,44 @@ test('工程包文件名清洗与 Content-Disposition 解析', () => {
   )
 })
 
-test('剪贴板复制：空文本返回 false，无 document 环境不抛错', async () => {
+test('剪贴板复制：空文本返回 false，无 document 环境不抛错，失败时清理临时节点', async (t) => {
   assert.equal(await clipboard.copyText(''), false)
   assert.equal(await clipboard.copyText('D:/runs/laydown-api-1'), false)
+
+  const originalDoc = globalThis.document
+  t.after(() => {
+    if (originalDoc === undefined) delete globalThis.document
+    else globalThis.document = originalDoc
+  })
+
+  let appended = false
+  let removed = false
+  globalThis.document = {
+    body: {
+      appendChild() {
+        appended = true
+      },
+    },
+    createElement() {
+      return {
+        value: '',
+        style: {},
+        setAttribute() {},
+        select() {},
+        setSelectionRange() {},
+        remove() {
+          removed = true
+        },
+      }
+    },
+    execCommand() {
+      throw new Error('copy denied')
+    },
+  }
+
+  assert.equal(await clipboard.copyText('D:/runs/laydown-api-1'), false)
+  assert.equal(appended, true)
+  assert.equal(removed, true)
 })
 
 test('工程包下载接口：请求 package 路径并解析文件名与 404 错误', async (t) => {

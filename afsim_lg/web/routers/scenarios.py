@@ -36,6 +36,8 @@ from afsim_lg.web.packages import (
     build_package_zip,
     content_disposition,
     package_filename,
+    package_members,
+    resolve_artifact,
 )
 from afsim_lg.web.task_runner import TaskSubmissionError
 from afsim_lg.web.schemas import (
@@ -369,11 +371,11 @@ def artifacts_route(
     scenario = _load(session, scenario_id)
     root = _safe_run_dir(request, scenario.run_dir)
     rows: list[ArtifactOut] = []
-    for name in ARTIFACT_WHITELIST:
-        path = root / name
-        if not path.is_file():
+    for name, path in package_members(root):
+        try:
+            stat = path.stat()
+        except OSError:
             continue
-        stat = path.stat()
         rows.append(
             ArtifactOut(
                 name=name,
@@ -399,8 +401,8 @@ def artifact_content_route(
         raise HTTPException(status_code=403, detail="该文件不在只读白名单内")
     scenario = _load(session, scenario_id)
     root = _safe_run_dir(request, scenario.run_dir)
-    path = root / filename
-    if not path.is_file():
+    path = resolve_artifact(root, filename)
+    if path is None:
         raise HTTPException(status_code=404, detail="产物不存在")
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -417,9 +419,10 @@ def scenario_package_route(
 ) -> Response:
     """只读下载工程包：白名单产物打 zip，不暴露客户组件与二进制大文件。"""
     scenario = _load(session, scenario_id)
-    if not str(scenario.run_dir or "").strip():
+    run_dir = str(scenario.run_dir or "").strip()
+    if not run_dir:
         raise HTTPException(status_code=404, detail="该方案没有关联运行目录")
-    root = _safe_run_dir(request, scenario.run_dir)
+    root = _safe_run_dir(request, run_dir)
     try:
         payload = build_package_zip(root)
     except PackageError as exc:

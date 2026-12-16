@@ -31,8 +31,8 @@ ARTIFACT_WHITELIST = (
     "requirement_spec.json",
 )
 
-# 侧载文件名清洗：去掉路径分隔符、控制字符与 Windows 非法字符
-_UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+# 侧载文件名清洗：去掉路径分隔符、控制字符（含 DEL）与 Windows 非法字符
+_UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]+')
 
 
 class PackageError(RuntimeError):
@@ -48,6 +48,15 @@ def _is_regular_file(root: Path, path: Path) -> bool:
     except OSError:
         return False
     return root in resolved.parents
+
+
+def resolve_artifact(run_dir: Path | str, filename: str) -> Path | None:
+    """校验并返回白名单产物在运行目录内的普通文件路径；符号链接或越界一律返回 None。"""
+    if filename not in ARTIFACT_WHITELIST:
+        return None
+    root = Path(run_dir).resolve()
+    path = root / filename
+    return path if _is_regular_file(root, path) else None
 
 
 def package_members(run_dir: Path | str) -> list[tuple[str, Path]]:
@@ -75,7 +84,9 @@ def build_package_zip(run_dir: Path | str) -> bytes:
     if not members:
         raise PackageError("运行目录没有可打包的白名单产物")
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(
+        buffer, "w", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False
+    ) as archive:
         for name, path in members:
             try:
                 archive.write(path, arcname=name)

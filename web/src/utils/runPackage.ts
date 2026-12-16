@@ -4,28 +4,35 @@
 export function packageFileName(runId: string): string {
   const cleaned = (runId || '')
     .trim()
-    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_')
-    .replace(/^\.+|\.+$/g, '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
   const base = cleaned || 'scenario'
   return base.toLowerCase().endsWith('.zip') ? base : `${base}.zip`
 }
 
 export function parseDownloadFilename(header: string | null): string {
   if (!header) return ''
-  const utf8 = /filename\*\s*=\s*utf-8''([^;]+)/i.exec(header)
+  const utf8 = /(?:^|[;\s])filename\*\s*=\s*utf-8'[^']*'([^;]+)/i.exec(header)
   if (utf8?.[1]) {
     try {
-      return decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, ''))
+      const decoded = decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, '')).trim()
+      if (decoded) return decoded
     } catch {
       /* 非法百分号转义时回退普通 filename */
     }
   }
-  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(header)
+  const plain = /(?:^|[;\s])filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(header)
   return (plain?.[1] ?? plain?.[2] ?? '').trim()
 }
 
 export function saveBlob(blob: Blob, filename: string): void {
-  if (typeof document === 'undefined' || typeof URL === 'undefined') return
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return
+  }
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
@@ -33,7 +40,10 @@ export function saveBlob(blob: Blob, filename: string): void {
   anchor.rel = 'noopener'
   anchor.style.display = 'none'
   document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  try {
+    anchor.click()
+  } finally {
+    anchor.remove()
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

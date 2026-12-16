@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import time
 import zipfile
@@ -493,6 +494,73 @@ def test_scenario_package_whitelist_readonly_and_errors(
     assert "白名单" in empty.json()["detail"]
 
     assert client.get("/api/scenarios/9999/package").status_code == 404
+
+
+def test_scenario_package_cors_timestamps_symlinks_and_empty_run_dir(
+    client: TestClient, runs_dir: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """复核回归：CORS 暴露头、pre-1980 时间戳、符号链接全端点拒绝与空 run_dir 404。"""
+    from afsim_lg.db.engine import session_scope
+    from afsim_lg.db.models import Scenario
+
+    synced = client.post("/api/scenarios/sync-workspace", json={"limit": 10}).json()
+    assert synced["imported"] == 2
+
+    scenario_id = client.get(
+        "/api/scenarios", params={"keyword": "laydown-api-1"}
+    ).json()["items"][0]["id"]
+    run_dir = runs_dir / "laydown-api-1"
+
+    # pre-1980 时间戳的白名单文件应正常打入 zip，不触发 500
+    log_path = run_dir / "mission.log"
+    log_path.write_text("old log", encoding="utf-8")
+    os.utime(log_path, (0, 0))
+
+    cors_resp = client.get(
+        f"/api/scenarios/{scenario_id}/package",
+        headers={"Origin": "http://localhost:5173"},
+    )
+    assert cors_resp.status_code == 200
+    expose = cors_resp.headers.get("access-control-expose-headers", "")
+    assert "content-disposition" in expose.lower()
+    with zipfile.ZipFile(io.BytesIO(cors_resp.content)) as archive:
+        assert "mission.log" in archive.namelist()
+        assert archive.read("mission.log").decode("utf-8") == "old log"
+
+    # 符号链接（即使文件名在白名单内）在 /artifacts、/artifacts/{filename} 与 /package 均应被拒绝
+    target_norm = os.path.normcase(os.path.abspath(run_dir / "main.txt"))
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: (
+            True
+            if os.path.normcase(os.path.abspath(self)) == target_norm
+            else orig_is_symlink(self)
+        ),
+    )
+    listed_names = {
+        item["name"]
+        for item in client.get(f"/api/scenarios/{scenario_id}/artifacts").json()
+    }
+    assert "main.txt" not in listed_names
+    assert (
+        client.get(f"/api/scenarios/{scenario_id}/artifacts/main.txt").status_code
+        == 404
+    )
+    pkg_without_symlink = client.get(f"/api/scenarios/{scenario_id}/package")
+    assert pkg_without_symlink.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(pkg_without_symlink.content)) as archive:
+        assert "main.txt" not in archive.namelist()
+
+    # 空 run_dir 记录应明确返回 404
+    with session_scope(client.app.state.db_url) as db:
+        row = db.get(Scenario, scenario_id)
+        assert row is not None
+        row.run_dir = ""
+    empty_run_dir = client.get(f"/api/scenarios/{scenario_id}/package")
+    assert empty_run_dir.status_code == 404
+    assert "没有关联运行目录" in empty_run_dir.json()["detail"]
 
 
 def test_patch_and_delete(client: TestClient):
