@@ -204,7 +204,12 @@ def read_model_calls_diagnostics(
         return ModelCallsDiagnostics(available=False)
     try:
         payload = serializer.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, serializer.JSONDecodeError, ValueError):
+    except (
+        OSError,
+        UnicodeDecodeError,
+        getattr(serializer, "JSONDecodeError", ValueError),
+        ValueError,
+    ):
         return ModelCallsDiagnostics(available=False)
     if not isinstance(payload, dict) or not isinstance(payload.get("calls"), list):
         return ModelCallsDiagnostics(available=False)
@@ -296,7 +301,12 @@ def _read_manifest_dict(run_dir: Path, *, json_mod: Any = None) -> dict[str, Any
         return {}
     try:
         data = serializer.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, serializer.JSONDecodeError, ValueError):
+    except (
+        OSError,
+        UnicodeDecodeError,
+        getattr(serializer, "JSONDecodeError", ValueError),
+        ValueError,
+    ):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -655,6 +665,8 @@ def collect_baseline_metrics(
         defaults, "METRICS_SCHEMA_VERSION", METRICS_SCHEMA_VERSION
     )
     measurement_notice = _dep(defaults, "MEASUREMENT_NOTICE", MEASUREMENT_NOTICE)
+    group_cls = _dep(defaults, "BaselineGroupKey", BaselineGroupKey)
+    report_cls = _dep(defaults, "MetricsBaselineReport", MetricsBaselineReport)
     db_available = store is not None and not db_error_message
     db_message = db_error_message or ("ok" if store is not None else "未配置数据库，仅统计本地运行目录")
     records: list[PersistedTaskRecord] = []
@@ -1114,7 +1126,7 @@ def collect_baseline_metrics(
     elif len(grouped_obs) == 1:
         overall_group = next(iter(grouped_obs))
     else:
-        overall_group = BaselineGroupKey(
+        overall_group = group_cls(
             code_commit="all",
             config_digest="all",
             model_id="all",
@@ -1143,7 +1155,7 @@ def collect_baseline_metrics(
         db_available = False
         db_message = partial_db_error
 
-    return MetricsBaselineReport(
+    return report_cls(
         schema_version=metrics_schema_version,
         generated_at=utc_now_fn(),
         measurement_notice=measurement_notice,

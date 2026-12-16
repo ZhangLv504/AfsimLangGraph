@@ -144,6 +144,7 @@ def diagnose_run(
     format_summary_fn = _dep(
         defaults, "_format_summary_text", _format_summary_text
     )
+    run_diag_cls = _dep(defaults, "RunDiagnostics", RunDiagnostics)
     if not safe_run_id_fn(run_id):
         raise validation_error_cls("运行标识非法，无法读取诊断信息")
     root = Path(runs_dir).resolve()
@@ -332,7 +333,7 @@ def diagnose_run(
             + "），以数据库记录为准，需人工核对"
         )
         rec_actions = ()
-    return RunDiagnostics(
+    return run_diag_cls(
         run_id=run_id,
         task_id=record.task_id if record else None,
         scenario_id=effective_scenario_id,

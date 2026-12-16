@@ -342,8 +342,6 @@ def test_task_metrics_filename_json_and_logger_seams_on_metrics(
     calls: list[tuple[str, object]] = []
 
     class FakeJson:
-        JSONDecodeError = json.JSONDecodeError
-
         @staticmethod
         def dumps(payload, **_kwargs):
             calls.append(("dumps", payload))
@@ -373,6 +371,83 @@ def test_task_metrics_filename_json_and_logger_seams_on_metrics(
     (run_dir / "blocked").mkdir()
     metrics_mod.write_task_metrics(run_dir, {"a": 1})
     assert warnings and "任务指标旁路写入失败" in warnings[0][0]
+
+
+def test_minimal_json_stub_without_decode_error_attr_is_tolerated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """极简 json 替身（仅 loads/dumps）在读取异常时不得因缺少 JSONDecodeError 抛 AttributeError。"""
+    run_dir = tmp_path / "run-stub"
+    run_dir.mkdir()
+    (run_dir / "manifest.json").write_text("not-json", encoding="utf-8")
+    (run_dir / "model_calls.json").write_text("not-json", encoding="utf-8")
+    errors = [OSError("io boom"), ValueError("decode boom")]
+    calls: list[int] = []
+
+    def _loads(_text):
+        calls.append(1)
+        raise errors[(len(calls) - 1) % len(errors)]
+
+    stub = SimpleNamespace(
+        loads=_loads,
+        dumps=lambda payload, **_kwargs: '{"stub": true}',
+    )
+    monkeypatch.setattr(metrics_mod, "json", stub)
+    assert metrics_mod.read_model_calls_diagnostics(run_dir).available is False
+    assert metrics_mod._read_manifest_dict(run_dir) == {}
+    assert len(calls) == 2
+    metrics_mod.write_task_metrics(run_dir, {"a": 1})
+    assert (run_dir / "task_metrics.json").read_text(encoding="utf-8") == '{"stub": true}'
+
+
+def test_compat_defaults_has_no_unused_keys_and_classes_are_consumed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """`_compat_defaults()` 每个键都必须被某个子模块 `_dep` 消费，类构造缝隙一致生效。"""
+    consumed: set[str] = set()
+    for mod in (metrics_collect, metrics_stats, metrics_diagnostics):
+        source = Path(mod.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "_dep"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+            ):
+                consumed.add(node.args[1].value)
+    assert set(metrics_mod._compat_defaults()) == consumed
+
+    # 三个类构造缝隙在 metrics 上替换后确实被对应入口消费
+    monkeypatch.setattr(
+        metrics_mod,
+        "RunDiagnostics",
+        lambda **kwargs: ("patched_diag", kwargs),
+    )
+    monkeypatch.setattr(
+        metrics_mod,
+        "MetricsBaselineReport",
+        lambda **kwargs: ("patched_report", kwargs),
+    )
+    monkeypatch.setattr(
+        metrics_mod,
+        "BaselineGroupKey",
+        lambda **kwargs: ("patched_group", kwargs),
+    )
+    runs_dir = tmp_path / "runs"
+    _write_run(runs_dir, "run-class-seam")
+    diag = metrics_mod.diagnose_run(runs_dir, "run-class-seam")
+    assert diag[0] == "patched_diag"
+    report = metrics_mod.collect_baseline_metrics(
+        runs_dir, include_builtin_legacy_probe=False
+    )
+    assert report[0] == "patched_report"
+    group = metrics_mod.current_baseline_group(
+        code_commit="c", model_id="m", dataset_version="d"
+    )
+    assert group[0] == "patched_group"
 
 
 def test_current_baseline_group_and_dataset_version_seams(

@@ -257,10 +257,6 @@ def _compat_defaults() -> dict[str, Any]:
     """收集当前模块（可能已被 monkeypatch）的符号，注入子模块保留既有缝隙。"""
     return {
         "json": json,
-        "logger": logger,
-        "SCHEMA_VERSION": SCHEMA_VERSION,
-        "MODEL_CALLS_FILE": MODEL_CALLS_FILE,
-        "TASK_METRICS_FILE": TASK_METRICS_FILE,
         "get_settings": get_settings,
         "BaselineGroupKey": BaselineGroupKey,
         "_utc_now_iso": _utc_now_iso,
@@ -278,7 +274,6 @@ def _compat_defaults() -> dict[str, Any]:
         "read_task_metrics": read_task_metrics,
         "read_save_attempts": read_save_attempts,
         "merge_save_attempts": merge_save_attempts,
-        "write_task_metrics": write_task_metrics,
         "compute_ratio": compute_ratio,
         "compute_latency_stats": compute_latency_stats,
         "inspect_run_artifact": inspect_run_artifact,
@@ -304,9 +299,6 @@ def _compat_defaults() -> dict[str, Any]:
         "manifest_integrity_problems": manifest_integrity_problems,
         "NO_DATA_LABEL": NO_DATA_LABEL,
         "format_from_chain": format_from_chain,
-        "collect_baseline_metrics": collect_baseline_metrics,
-        "diagnose_run": diagnose_run,
-        "current_baseline_group": current_baseline_group,
     }
 
 
