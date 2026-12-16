@@ -10,6 +10,39 @@ from afsim_lg.domain.tactics import CONTROLLED_TACTIC_REGEXES, TACTIC_MACROS
 
 MEMBER_SLOT_RE = re.compile(r"(长机|僚机)")
 
+# 受控定向攻击词组中的目标角色关键词 → 角色 key；仅用于给 Stage A 定向几何提供
+# 结构化目标信息，不替代行为编译阶段的目标选择器。
+TARGET_ROLE_HINTS: tuple[tuple[str, str], ...] = (
+    ("预警机", "awacs"),
+    ("指挥节点", "command_post"),
+    ("指挥控制中心", "command_post"),
+    ("指挥中心", "command_post"),
+    ("指挥所", "command_post"),
+    ("雷达站", "radar_site"),
+    ("防空阵地", "sam_site"),
+    ("防空导弹阵地", "sam_site"),
+    ("航母", "carrier"),
+    ("加油机", "tanker"),
+    ("电子对抗站", "ew_station"),
+    ("电子战站", "ew_station"),
+    ("干扰站", "ew_station"),
+    ("高价值目标", "high_value"),
+)
+
+
+def _target_role_from_phrase(phrase: str) -> str | None:
+    """从定向攻击短语中取目标角色（长机/僚机等槽位目标返回 None）。"""
+    for keyword, role_key in TARGET_ROLE_HINTS:
+        if keyword in phrase:
+            return role_key
+    return None
+
+
+def _target_side_from_phrase(phrase: str) -> str | None:
+    """从定向攻击短语中取目标阵营；短语未写阵营时由几何侧按对立阵营推断。"""
+    side, _span = nearest_side(phrase, len(phrase))
+    return side
+
 
 def _tactic_value(raw: str, macro_key: str, alias: str, start: int) -> dict:
     """把现行战术归一化所需的槽位、高度剖面与抑制事实绑定到词条。"""
@@ -24,6 +57,13 @@ def _tactic_value(raw: str, macro_key: str, alias: str, start: int) -> dict:
             "altitude_m": float(altitude.group(1)),
         }
     value: dict = {}
+    if macro_key == "targeted_attack":
+        target_side = _target_side_from_phrase(alias)
+        if target_side is not None:
+            value["target_side"] = target_side
+        target_role = _target_role_from_phrase(alias)
+        if target_role is not None:
+            value["target_role"] = target_role
     context = raw[max(0, start - 12) : start + len(alias) + 12]
     if macro_key == "wingman_cover" or "僚机" in context:
         value["member_roles"] = ["leader", "wingman"]

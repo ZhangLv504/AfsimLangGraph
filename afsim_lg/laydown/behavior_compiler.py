@@ -345,6 +345,12 @@ def _target_selector(
                 return Selector(
                     kind="group", side=target_side, platform_name=platform.name
                 )
+    if "电子对抗站" in phrase or "电子战站" in phrase or "干扰站" in phrase:
+        for platform in laydown.platforms:
+            if platform.side == target_side and platform.role == "ew_station":
+                return Selector(
+                    kind="group", side=target_side, platform_name=platform.name
+                )
     if "高价值" in phrase:
         for role_key in ("awacs", "command_post", "tanker", "carrier", "radar_site", "sam_site"):
             for platform in laydown.platforms:
@@ -2694,6 +2700,74 @@ def _escort_guard_lines(
     ]
 
 
+# 与周期接近导引互斥的显式机动/停火动作：已有明确动作时不再追加 GoToLocation
+_APPROACH_CONFLICT_OPS = frozenset(
+    {
+        "maneuver_evade",
+        "maneuver_orbit",
+        "maneuver_escort",
+        "maneuver_intercept",
+        "cease_fire",
+        "set_altitude_profile",
+        "set_speed_profile",
+    }
+)
+_APPROACH_DOMAINS = frozenset({"air", "surface"})
+APPROACH_INTERVAL_SEC = 5.0
+
+
+def _is_fixed_patrol_route(platform: PlatformSpec) -> bool:
+    """闭环巡逻航路（固定巡逻区）不参与动态接近导引，避免覆盖用户显式巡逻区。"""
+    route = platform.route
+    if len(route) < 3:
+        return False
+    first, last = route[0], route[-1]
+    return abs(first.lat - last.lat) < 1e-6 and abs(first.lon - last.lon) < 1e-6
+
+
+def _approach_lines(
+    rule: BehaviorRule,
+    action: ActionSpec,
+    action_index: int,
+    laydown: Laydown,
+    actor_instance: str,
+    actor_names: set[str],
+    indent: str,
+) -> list[str]:
+    """探测到指定目标且仍在射程外时周期朝目标导引接近。
+
+    仅对可机动空中/水面攻击平台生成；不触发开火（仍由原有 trigger/hold_fire
+    与射程门限控制），目标进入射程后本分支自然不再改写航路。
+    """
+    platform = _declaration_map(laydown)[actor_instance]
+    target = _effective_target(rule, action)
+    condition = _target_condition(target, laydown, actor_names)
+    track_list = _observer_track_list(rule, laydown, actor_instance)
+    range_m = _range_km(rule, platform) * 1000.0
+    next_field = f"next_approach_{action_index}"
+    return [
+        _comment("engage_target：探测到目标且在射程外时周期导引接近", indent),
+        f"{indent}if (TIME_NOW >= {next_field})",
+        f"{indent}{{",
+        f"{indent}   {next_field} = TIME_NOW + {APPROACH_INTERVAL_SEC:g};",
+        f"{indent}   int approach_count_{action_index} = {track_list}.TrackCount();",
+        f"{indent}   for (int approach_idx_{action_index} = 0; "
+        f"approach_idx_{action_index} < approach_count_{action_index}; "
+        f"approach_idx_{action_index} = approach_idx_{action_index} + 1)",
+        f"{indent}   {{",
+        f"{indent}      WsfTrack trk = {track_list}.TrackEntry(approach_idx_{action_index});",
+        f"{indent}      string target_name = trk.TargetName();",
+        f"{indent}      string target_type = trk.TargetType();",
+        f"{indent}      if (({condition}) && PLATFORM.SlantRangeTo(trk) > {range_m:g})",
+        f"{indent}      {{",
+        f"{indent}         PLATFORM.GoToLocation(trk.Latitude(), trk.Longitude(), PLATFORM.Altitude());",
+        f"{indent}         break;",
+        f"{indent}      }}",
+        f"{indent}   }}",
+        f"{indent}}}",
+    ]
+
+
 def _rule_block(
     rule: BehaviorRule,
     actor_instance: str,
@@ -2712,6 +2786,14 @@ def _rule_block(
     escort_actions = [action for action in actions if action.op == "maneuver_escort"]
     orbit_actions = [action for action in actions if action.op == "maneuver_orbit"]
     has_cease_fire = any(action.op == "cease_fire" for action in actions)
+    action_ops = {action.op for action in actions}
+    approach_actions: list[tuple[int, ActionSpec]] = []
+    if (
+        actor_decl.domain in _APPROACH_DOMAINS
+        and not (action_ops & _APPROACH_CONFLICT_OPS)
+        and not _is_fixed_patrol_route(actor_decl)
+    ):
+        approach_actions = list(engage_actions)
     once_lines: list[str] = []
     skipped_initial_off = False
     indent_once = "            " if rule.trigger.type != "on_start" else "         "
@@ -2912,6 +2994,8 @@ def _rule_block(
                 f"         double next_shot_{index} = 0.0;",
             ]
         )
+    for index, _action in approach_actions:
+        variables.append(f"         double next_approach_{index} = 0.0;")
     lines = [
         f"edit platform {actor_instance}",
         f"   add processor tactic_{rule.id} WSF_SCRIPT_PROCESSOR",
@@ -2983,6 +3067,18 @@ def _rule_block(
                     "            PLATFORM.TurnToRelativeHeading(90.0);",
                     "         }",
                 ]
+            )
+        for index, action in approach_actions:
+            lines.extend(
+                _approach_lines(
+                    rule,
+                    action,
+                    index,
+                    laydown,
+                    actor_instance,
+                    actor_names,
+                    "         ",
+                )
             )
     guards: list[str] = []
     if rule.macro_key == "detect_jam_fire":

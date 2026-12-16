@@ -2970,13 +2970,16 @@ def test_pipeline_order_and_spec_reads_are_stable():
             "role", "heading", "route",
         },
         "separate_coincident": {"spec.relations", "route"},
-        "apply_requirement_geometry": {"spec.relations", "route", "relative"},
+        "apply_requirement_geometry": {"spec.relations", "spec.tactics", "route", "relative"},
         "avoid_formation_overlap": {"spec.relations", "route", "formation"},
         "apply_engagement_geometry": {
-            "spec.relations", "spec.equipment", "spec.motion", "route", "relative", "weapon"
+            "spec.relations", "spec.equipment", "spec.motion",
+            "spec.positions", "route", "relative", "weapon"
         },
         "apply_ordinal_relative": {"spec.relations", "route", "relative"},
-        "normalize_headings": {"spec.relations", "route", "heading"},
+        "normalize_headings": {
+            "spec.relations", "spec.motion", "spec.tactics", "route", "heading"
+        },
         "apply_turns": {"spec.motion", "route", "heading"},
         "apply_patrol": {"spec.motion", "route", "heading", "speed"},
         "apply_detour": {"spec.motion", "route", "heading"},

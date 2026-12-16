@@ -290,7 +290,8 @@ PASSES: dict[str, Pass] = {
     ),
     "apply_requirement_geometry": _pass(
         "apply_requirement_geometry", "FIELD", _apply_requirement_geometry_spec,
-        reads=("spec.relations", "route", "relative"), writes=("route", "relative"),
+        reads=("spec.relations", "spec.tactics", "route", "relative"),
+        writes=("route", "relative"),
         after=("separate_coincident",),
     ),
     "avoid_formation_overlap": _pass(
@@ -300,7 +301,10 @@ PASSES: dict[str, Pass] = {
     ),
     "apply_engagement_geometry": _pass(
         "apply_engagement_geometry", "FIELD", _apply_engagement_geometry_spec,
-        reads=("spec.relations", "spec.equipment", "spec.motion", "route", "relative", "weapon"),
+        reads=(
+            "spec.relations", "spec.equipment", "spec.motion",
+            "spec.positions", "route", "relative", "weapon",
+        ),
         writes=("route", "heading"),
         after=("avoid_formation_overlap",),
     ),
@@ -325,7 +329,10 @@ PASSES: dict[str, Pass] = {
     ),
     "normalize_headings": _pass(
         "normalize_headings", "FIELD", _normalize_headings_spec,
-        reads=("spec.relations", "route", "heading"), writes=("heading",),
+        reads=(
+            "spec.relations", "spec.motion", "spec.tactics", "route", "heading",
+        ),
+        writes=("heading",),
         after=("apply_explicit_heading",),
     ),
     "apply_turns": _pass(

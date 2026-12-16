@@ -1129,29 +1129,229 @@ def _apply_explicit_heading_spec(laydown: Laydown, spec: RequirementSpec) -> Non
                     )
 
 
+DIRECTED_ATTACK_KEYS = ("targeted_attack", "detect_and_counterattack")
+HIGH_VALUE_TARGET_ROLES = (
+    "awacs", "command_post", "tanker", "carrier", "radar_site", "sam_site", "ew_station",
+)
+DIRECTED_TARGET_RUN_MARGIN_KM = 10.0
+
+
+def _fact_value(fact) -> dict:
+    value = getattr(fact, "value", None)
+    return value if isinstance(value, dict) else {}
+
+
+def _legacy_motion_facts(requirement: str) -> list:
+    from afsim_lg.domain.requirement.extract_motion_timing import extract_motion
+    return extract_motion(requirement)
+
+
+def _legacy_relation_facts(requirement: str) -> list:
+    from afsim_lg.domain.requirement.extract_scene import extract_relations
+    return extract_relations(requirement)
+
+
+def _legacy_tactic_facts(requirement: str) -> list:
+    from afsim_lg.domain.requirement.extract_tactics import extract_tactics
+    return extract_tactics(requirement)
+
+
+def _explicit_heading_map(laydown: Laydown, motion_facts) -> dict[str, float]:
+    """需求显式声明航向（绝对朝向/路线方向）的阵营 → 航向度数。"""
+    headings: dict[str, float] = {}
+    for fact in motion_facts:
+        if getattr(fact, "kind", None) != "heading":
+            continue
+        heading = _fact_value(fact).get("heading_deg")
+        if heading is None:
+            continue
+        side = getattr(fact, "side", None)
+        if side:
+            headings[side] = float(heading)
+        else:
+            for item in laydown.sides:
+                headings[item] = float(heading)
+    for platform in laydown.platforms:
+        if platform.heading_deg is not None and platform.side not in headings:
+            headings[platform.side] = float(platform.heading_deg)
+    return headings
+
+
+def _directed_attack_plans(
+    laydown: Laydown, tactics
+) -> dict[str, tuple[str, str | None]]:
+    """从受控战术事实提取 (攻击方 → 目标阵营/目标角色) 计划。"""
+    sides = list(laydown.sides)
+    plans: dict[str, tuple[str, str | None]] = {}
+    if len(sides) < 2:
+        return plans
+    for key in DIRECTED_ATTACK_KEYS:
+        for fact in tactics:
+            if getattr(fact, "key", None) != key:
+                continue
+            attacker = getattr(fact, "side", None)
+            if attacker not in sides or attacker in plans:
+                continue
+            value = _fact_value(fact)
+            target_side = value.get("target_side")
+            if target_side not in sides or target_side == attacker:
+                target_side = next((side for side in sides if side != attacker), None)
+            if target_side is None:
+                continue
+            target_role: str | None = None
+            if key == "targeted_attack":
+                target_role = value.get("target_role")
+                if target_role == "high_value":
+                    target_role = next(
+                        (
+                            role
+                            for role in HIGH_VALUE_TARGET_ROLES
+                            if any(
+                                platform.side == target_side and platform.role == role
+                                for platform in laydown.platforms
+                            )
+                        ),
+                        None,
+                    )
+            plans[attacker] = (target_side, target_role)
+    return plans
+
+
+def _resolved_route_start(platform, routes: dict) -> Waypoint | None:
+    route = routes.get(platform.name) or platform.route
+    return route[0] if route else None
+
+
+def _apply_directed_attack_headings(
+    laydown: Laydown,
+    tactics,
+    motion_facts,
+    relation_facts,
+) -> None:
+    """定向/优先打击/迎击类需求无显式航向时，把攻击平台朝向点名目标。
+
+    只改可机动平台（air/surface/subsurface）的航路方向并把首段延伸到目标
+    距离之外，绝不挪动起点坐标；显式航向、撤离、绕飞、巡逻与地面/太空平台
+    全部豁免。目标角色来自受控战术事实，多平台场景优先对准被点名目标。
+    """
+    plans = _directed_attack_plans(laydown, tactics)
+    if not plans:
+        return
+    fixed_headings = _explicit_heading_map(laydown, motion_facts)
+    routes = resolve_routes(laydown)
+    for attacker_side, (target_side, target_role) in plans.items():
+        if attacker_side in fixed_headings:
+            continue
+        if any(
+            getattr(fact, "kind", None) in {"detour", "patrol", "turn"}
+            and getattr(fact, "side", None) in {None, attacker_side}
+            for fact in motion_facts
+        ):
+            continue
+        if any(
+            _fact_value(fact).get("motion") == "diverge"
+            and _fact_value(fact).get("subject_side") in {None, attacker_side}
+            for fact in relation_facts
+        ):
+            continue
+        targets = [
+            platform
+            for platform in laydown.platforms
+            if platform.side == target_side
+            and _resolved_route_start(platform, routes) is not None
+        ]
+        if not targets:
+            continue
+        if target_role:
+            matched = [platform for platform in targets if platform.role == target_role]
+            if matched:
+                targets = matched
+        attackers = [
+            platform
+            for platform in laydown.platforms
+            if platform.side == attacker_side
+            and platform.domain not in {"ground", "space"}
+            and platform.heading_deg is None
+            and _resolved_route_start(platform, routes) is not None
+        ]
+        armed = [
+            platform
+            for platform in attackers
+            if WEAPON_ITEMS & set(platform.equipment)
+        ]
+        if armed:
+            attackers = armed
+        target_entries = [
+            (platform, _resolved_route_start(platform, routes))
+            for platform in targets
+        ]
+        for platform in attackers:
+            start = _resolved_route_start(platform, routes)
+            if start is None:
+                continue
+            target_platform, target_start = min(
+                target_entries,
+                key=lambda item: _point_distance(
+                    start.lat, start.lon, item[1].lat, item[1].lon
+                ),
+            )
+            distance = _point_distance(
+                start.lat, start.lon, target_start.lat, target_start.lon
+            )
+            if distance < 0.5:
+                continue
+            heading = _point_bearing(
+                start.lat, start.lon, target_start.lat, target_start.lon
+            )
+            run_km = max(
+                HEADING_RUN_KM,
+                round(distance + DIRECTED_TARGET_RUN_MARGIN_KM, 3),
+            )
+            end_lat, end_lon = destination(start.lat, start.lon, heading, run_km)
+            start_copy = start.model_copy()
+            end = start_copy.model_copy(
+                update={"lat": end_lat, "lon": end_lon, "speed_kts": None}
+            )
+            platform.route = [start_copy, end]
+            laydown.auto_notes.append(
+                f"{platform.name} 定向接近 {target_platform.name} "
+                f"设定航向 {heading:.0f}°（{run_km:.0f} km）"
+            )
+
+
 def _normalize_headings(laydown: Laydown, requirement: str) -> None:
     """把“迎面/追击/撤离”落成航向：按双方相对位置重建航路方向。
 
     模型给的坐标只决定“在哪”，航向取决于航路点顺序，常常两边同向飞行。
     需求既然写明了相对运动，就按几何关系重建两点的航路，保证矢量朝对。
+    定向/优先打击/迎击类需求即使没有相对运动词，也按受控战术点名目标定向。
 
     Args:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
+    motion_facts = _legacy_motion_facts(requirement)
+    relation_facts = _legacy_relation_facts(requirement)
+    tactics = _legacy_tactic_facts(requirement)
+    fixed_headings = _explicit_heading_map(laydown, motion_facts)
     relation = next(
         ((word, kind) for word, kind in HEADING_RELATIONS if word in requirement),
         None,
     )
-    if not relation or len(laydown.sides) < 2:
-        return
-    _normalize_headings_core(laydown, *relation)
+    if relation and len(laydown.sides) >= 2:
+        _normalize_headings_core(laydown, *relation, fixed_headings=fixed_headings)
+    _apply_directed_attack_headings(laydown, tactics, motion_facts, relation_facts)
 
 
 def _normalize_headings_core(
-    laydown: Laydown, word: str, kind: str
+    laydown: Laydown,
+    word: str,
+    kind: str,
+    *,
+    fixed_headings: dict[str, float] | None = None,
 ) -> None:
     """按相对运动种类与当前实例位置重建双方航路。"""
+    fixed_headings = fixed_headings or {}
     routes = resolve_routes(laydown)
     starts: dict[str, Waypoint] = {}
     for platform in laydown.platforms:
@@ -1172,9 +1372,26 @@ def _normalize_headings_core(
         headings = {sides[0]: toward, sides[1]: toward}
 
     for platform in laydown.platforms:
+        # 固定地面站/卫星不生成移动航路
+        if platform.domain in {"ground", "space"}:
+            continue
         route = routes.get(platform.name) or []
+        if not route:
+            continue
+        explicit_heading = fixed_headings.get(platform.side)
+        if explicit_heading is None and platform.heading_deg is not None:
+            explicit_heading = float(platform.heading_deg)
+        if explicit_heading is not None:
+            # 显式航向只补齐单点航路，不覆盖已有多段航路方向
+            if len(route) >= 2:
+                continue
+            start = route[0]
+            lat, lon = destination(start.lat, start.lon, explicit_heading, HEADING_RUN_KM)
+            end = start.model_copy(update={"lat": lat, "lon": lon, "speed_kts": None})
+            platform.route = [start.model_copy(), end]
+            continue
         heading = headings.get(platform.side)
-        if not route or heading is None:
+        if heading is None:
             continue
         start = route[0]
         lat, lon = destination(start.lat, start.lon, heading, HEADING_RUN_KM)
@@ -1187,6 +1404,9 @@ def _normalize_headings_core(
 
 def _normalize_headings_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     """Spec 版相对航向；运动词、种类与优先级均来自关系 value。"""
+    motion_facts = spec.motion
+    relation_facts = spec.relations
+    fixed_headings = _explicit_heading_map(laydown, motion_facts)
     fact = min(
         (item for item in spec.relations if item.value.get("motion") is not None),
         key=lambda item: item.value["heading_rank"],
@@ -1197,7 +1417,12 @@ def _normalize_headings_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         kind = {"head_on": "opposite", "pursuit": "same", "diverge": "diverge"}[
             value["motion"]
         ]
-        _normalize_headings_core(laydown, value["phrase"], kind)
+        _normalize_headings_core(
+            laydown, value["phrase"], kind, fixed_headings=fixed_headings
+        )
+    _apply_directed_attack_headings(
+        laydown, getattr(spec, "tactics", ()), motion_facts, relation_facts
+    )
 
 
 # “前者/后者”是顺序指代：指代对象由前一小句的并列顺序决定，不由模型猜
@@ -1385,6 +1610,15 @@ def _avoid_formation_overlap(laydown: Laydown, requirement: str) -> None:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
+    relations = _legacy_relation_facts(requirement)
+    facts = [
+        fact
+        for fact in sorted(relations, key=lambda item: item.ref.start)
+        if _fact_value(fact).get("separation_target") is True
+    ]
+    if facts:
+        _avoid_formation_overlap_from_facts(laydown, facts)
+        return
     targets = _separation_targets(requirement)
     _avoid_formation_overlap_core(
         laydown,
@@ -1394,7 +1628,12 @@ def _avoid_formation_overlap(laydown: Laydown, requirement: str) -> None:
 
 
 def _avoid_formation_overlap_core(
-    laydown: Laydown, required: float, bearing_hint: float | None
+    laydown: Laydown,
+    required: float,
+    bearing_hint: float | None,
+    *,
+    moving_side: str | None = None,
+    anchor_side: str | None = None,
 ) -> None:
     """按最近跨阵营实例对整体外推，避免编队宽度压到目标。"""
     logged: set[str] = set()
@@ -1419,11 +1658,17 @@ def _avoid_formation_overlap_core(
         if closest is None or closest[0] >= target_gap - 0.01:
             return
         distance, first, second = closest
+        moving_pt, anchor_pt = second, first
+        if moving_side is not None and anchor_side is not None:
+            if first[0] == moving_side and second[0] == anchor_side:
+                moving_pt, anchor_pt = first, second
+            elif second[0] == moving_side and first[0] == anchor_side:
+                moving_pt, anchor_pt = second, first
         moving = next(
             (
                 platform
                 for platform in laydown.platforms
-                if second[1] in instance_names(platform)
+                if moving_pt[1] in instance_names(platform)
                 and platform.domain != "space"
             ),
             None,
@@ -1432,7 +1677,7 @@ def _avoid_formation_overlap_core(
             (
                 platform
                 for platform in laydown.platforms
-                if first[1] in instance_names(platform) and platform.domain != "space"
+                if anchor_pt[1] in instance_names(platform) and platform.domain != "space"
             ),
             None,
         )
@@ -1441,9 +1686,11 @@ def _avoid_formation_overlap_core(
         bearing = (
             bearing_hint
             if bearing_hint is not None
-            else _point_bearing(first[2], first[3], second[2], second[3])
+            else _point_bearing(
+                anchor_pt[2], anchor_pt[3], moving_pt[2], moving_pt[3]
+            )
         )
-        lat, lon = destination(second[2], second[3], bearing, target_gap - distance)
+        lat, lon = destination(moving_pt[2], moving_pt[3], bearing, target_gap - distance)
         anchor_route = routes.get(anchor.name) or anchor.route
         if not anchor_route:
             return
@@ -1466,9 +1713,7 @@ def _avoid_formation_overlap_core(
             )
 
 
-def _avoid_formation_overlap_spec(laydown: Laydown, spec: RequirementSpec) -> None:
-    """Spec 版编队重叠修复；多锚点同阵营前出部署时只保底最小防重叠间距。"""
-    facts = _separation_facts(spec)
+def _avoid_formation_overlap_from_facts(laydown: Laydown, facts) -> None:
     sides = laydown.sides
     fact = (
         next(
@@ -1496,11 +1741,56 @@ def _avoid_formation_overlap_spec(laydown: Laydown, spec: RequirementSpec) -> No
         if has_same_side_offset
         else value.get("distance_km", MIN_ENGAGEMENT_GAP_KM)
     )
+    subject_side = value.get("subject_side")
+    if subject_side in sides and len(sides) >= 2:
+        moving_side = subject_side
+        anchor_side = next(side for side in sides if side != subject_side)
+    else:
+        moving_side = anchor_side = None
     _avoid_formation_overlap_core(
         laydown,
         required,
         None if has_same_side_offset else value.get("bearing_deg"),
+        moving_side=moving_side,
+        anchor_side=anchor_side,
     )
+
+
+def _avoid_formation_overlap_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版编队重叠修复；多锚点同阵营前出部署时只保底最小防重叠间距。"""
+    _avoid_formation_overlap_from_facts(laydown, _separation_facts(spec))
+
+
+def _apply_targeted_requirement_geometry(laydown: Laydown, facts, tactics) -> bool:
+    """定向攻击/迎击类需求：按受控战术把攻击方摆到点名目标的相对方位。"""
+    plans = _directed_attack_plans(laydown, tactics)
+    if not plans or len(laydown.sides) < 2:
+        return False
+    handled = False
+    for attacker_side, (target_side, target_role) in plans.items():
+        relation = next(
+            (
+                fact
+                for fact in facts
+                if getattr(fact, "relation", None) in {"separation", "approach"}
+                and _fact_value(fact).get("distance_km") is not None
+                and _fact_value(fact).get("subject_side") == attacker_side
+            ),
+            None,
+        )
+        if relation is None:
+            continue
+        value = _fact_value(relation)
+        _apply_requirement_geometry_core(
+            laydown,
+            float(value["distance_km"]),
+            value.get("bearing_deg"),
+            anchor_role=target_role,
+            anchor_side=target_side,
+            moving_side=attacker_side,
+        )
+        handled = True
+    return handled
 
 
 def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
@@ -1514,6 +1804,16 @@ def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
         laydown: 部署结构，就地修改。
         requirement: 用户原始需求。
     """
+    tactics = _legacy_tactic_facts(requirement)
+    relations = _legacy_relation_facts(requirement)
+    facts = [
+        fact
+        for fact in sorted(relations, key=lambda item: item.ref.start)
+        if _fact_value(fact).get("separation_target") is True
+    ]
+    if facts:
+        _apply_requirement_geometry_facts(laydown, facts, tactics)
+        return
     targets = _separation_targets(requirement)
     if not targets:
         return
@@ -1526,13 +1826,23 @@ def _apply_requirement_geometry_core(
     bearing_target: float | None,
     *,
     anchor_role: str | None = None,
+    anchor_side: str | None = None,
+    moving_side: str | None = None,
 ) -> None:
     """按显式距离与可选方位重算后声明阵营的位置。"""
     sides = laydown.sides
     if len(sides) < 2:
         return
-    moving = [platform for platform in laydown.platforms if platform.side == sides[1]]
-    anchors = [platform for platform in laydown.platforms if platform.side == sides[0]]
+    if (
+        anchor_side in sides
+        and moving_side in sides
+        and anchor_side != moving_side
+    ):
+        anchor_enum, moving_enum = anchor_side, moving_side
+    else:
+        anchor_enum, moving_enum = sides[0], sides[1]
+    moving = [platform for platform in laydown.platforms if platform.side == moving_enum]
+    anchors = [platform for platform in laydown.platforms if platform.side == anchor_enum]
     if anchor_role:
         preferred = [platform for platform in anchors if platform.role == anchor_role]
         if preferred:
@@ -1655,10 +1965,11 @@ def _place_same_side_relative(
     )
 
 
-def _apply_requirement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> None:
-    """Spec 版需求几何；支持同阵营+跨阵营多相对锚点与纯同阵营多节点部署。"""
-    facts = _separation_facts(spec)
+def _apply_requirement_geometry_facts(laydown: Laydown, facts, tactics) -> None:
+    """按结构化关系事实摆放相对位置（Spec 版与 legacy 版共用）。"""
     if not facts:
+        return
+    if _apply_targeted_requirement_geometry(laydown, facts, tactics):
         return
     sides = laydown.sides
     if len(sides) == 1:
@@ -1689,21 +2000,44 @@ def _apply_requirement_geometry_spec(laydown: Laydown, spec: RequirementSpec) ->
             )
         return
 
-    cross_fact = next(
-        (
-            fact
-            for fact in facts
-            if fact.value.get("subject_side") == sides[1]
-        ),
-        facts[0],
+    candidates = [
+        fact for fact in facts if fact.value.get("subject_side") in sides
+    ]
+    cross_fact = (
+        next(
+            (
+                fact
+                for fact in candidates
+                if fact.value.get("anchor_side") in sides
+                and fact.value.get("anchor_side") != fact.value.get("subject_side")
+            ),
+            None,
+        )
+        or next(
+            (
+                fact
+                for fact in candidates
+                if fact.value.get("subject_side") == sides[1]
+            ),
+            None,
+        )
+        or (candidates[0] if candidates else facts[0])
     )
+    cross_subject = cross_fact.value.get("subject_side")
+    if cross_subject in sides:
+        moving_side = cross_subject
+        anchor_side = next(
+            (side for side in sides if side != moving_side), sides[0]
+        )
+    else:
+        moving_side, anchor_side = sides[1], sides[0]
     same_side_facts = [
         fact
         for fact in facts
         if fact is not cross_fact
-        and fact.value.get("subject_side") == sides[0]
+        and fact.value.get("subject_side") == anchor_side
     ]
-    anchor_candidates = laydown.of_side(sides[0])
+    anchor_candidates = laydown.of_side(anchor_side)
     if anchor_candidates and same_side_facts:
         anchor = anchor_candidates[0]
         used = {anchor.name}
@@ -1731,6 +2065,15 @@ def _apply_requirement_geometry_spec(laydown: Laydown, spec: RequirementSpec) ->
         cross_fact.value["distance_km"],
         cross_fact.value.get("bearing_deg"),
         anchor_role=cross_fact.value.get("anchor_role"),
+        anchor_side=anchor_side,
+        moving_side=moving_side,
+    )
+
+
+def _apply_requirement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> None:
+    """Spec 版需求几何；支持同阵营+跨阵营多相对锚点与纯同阵营多节点部署。"""
+    _apply_requirement_geometry_facts(
+        laydown, _separation_facts(spec), getattr(spec, "tactics", ())
     )
 
 
@@ -2426,7 +2769,7 @@ def _apply_engagement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> 
         for fact in spec.motion
     )
     explicit_sides = {
-        fact.side for fact in spec.positions if fact.kind == "point" and fact.side
+        fact.side for fact in spec.positions if fact.kind in {"point", "region"} and fact.side
     }
     _apply_engagement_geometry_core(
         laydown,
