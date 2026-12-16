@@ -63,12 +63,12 @@ function coord(value: number | null, digits = 3): string {
   return value === null || value === undefined ? '—' : value.toFixed(digits)
 }
 
-// 标签编辑：输入框与后端逗号串互转，保存后以服务端标签为准刷新（watch 触发）
+// 标签编辑：输入框与后端逗号串互转，保存后以服务端标签为准刷新（含原地修改 tags 数组）
 const tagsDraft = ref('')
 watch(
-  current,
-  (value) => {
-    tagsDraft.value = (value?.tags ?? []).join(', ')
+  () => [current.value?.id, (current.value?.tags ?? []).join(',')],
+  () => {
+    tagsDraft.value = (current.value?.tags ?? []).join(', ')
   },
   { immediate: true },
 )
@@ -157,7 +157,9 @@ async function saveAsTemplate(): Promise<void> {
     <div v-if="current.requirement_text" class="requirement">
       <div class="section-title req-head">
         <span>需求原文</span>
-        <button class="btn btn-ghost tiny" @click="saveAsTemplate">存为常用模板</button>
+        <button class="btn btn-ghost tiny" :disabled="templates.saving" @click="saveAsTemplate">
+          存为常用模板
+        </button>
       </div>
       <p>{{ current.requirement_text }}</p>
     </div>

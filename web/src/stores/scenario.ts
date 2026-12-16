@@ -164,7 +164,8 @@ export const useScenarioStore = defineStore('scenario', () => {
       current.value.tags = updated.tags
       const row = items.value.find((item) => item.id === updated.id)
       if (row) row.tags = updated.tags
-      void loadTags()
+      if (filters.tag) void loadList()
+      else void loadTags()
       flash('标签已更新')
     } catch (cause) {
       fail(cause)
@@ -184,6 +185,7 @@ export const useScenarioStore = defineStore('scenario', () => {
         sourceName.value = ''
         sourceText.value = ''
       }
+      void loadTags()
       flash(deleteFiles ? '已删除记录与磁盘产物' : '已删除记录（产物保留）')
     } catch (cause) {
       fail(cause)

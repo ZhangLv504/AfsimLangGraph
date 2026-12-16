@@ -177,6 +177,7 @@ test('历史面板 SSR：标签云、当前标签清除与行内标签展示', a
   assert.match(html, /tag-count[^>]*>3</)
   assert.match(html, /#空战演练/)
   assert.match(html, /清除标签：空战/)
+  assert.match(html, /取消筛选「空战」/)
   assert.match(html, /按标签「红方」筛选/)
   assert.match(html, /按标签「空战演练」筛选/)
   assert.match(html, /class="[^"]*active[^"]*tag-chip tiny-chip[^"]*"[^>]*>[\s\S]*?#空战/)
@@ -195,4 +196,99 @@ test('历史面板 SSR：标签筛选激活但暂无标签统计时仍可清除'
   const html = await renderToString(app)
   assert.match(html, /清除标签：旧标签/)
   assert.match(html, /当前没有可选标签/)
+})
+
+test('store 联动：remove 刷新标签云、updateTags 在标签筛选下重载列表、save 同名去重', async (t) => {
+  const originalFetch = globalThis.fetch
+  const originalWindow = globalThis.window
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    if (originalWindow === undefined) delete globalThis.window
+    else globalThis.window = originalWindow
+  })
+  globalThis.window = { setTimeout: () => 0, clearTimeout() {} }
+
+  const calls = []
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url)
+    calls.push(`${init.method || 'GET'} ${target}`)
+    if (target.startsWith('/api/scenarios/1') && init.method === 'DELETE') {
+      return new Response(JSON.stringify({ deleted: true, files_deleted: false }), { status: 200 })
+    }
+    if (target === '/api/scenarios/tags') {
+      return new Response(JSON.stringify({ items: [{ tag: '蓝方', count: 1 }] }), { status: 200 })
+    }
+    if (target.startsWith('/api/scenarios/2') && init.method === 'PATCH') {
+      return new Response(JSON.stringify(summary({ id: 2, tags: ['蓝方'] })), { status: 200 })
+    }
+    if (target.startsWith('/api/scenarios?')) {
+      return new Response(
+        JSON.stringify({ items: [summary({ id: 2, tags: ['蓝方'] })], total: 1, limit: 30, offset: 0 }),
+        { status: 200 },
+      )
+    }
+    if (target === '/api/templates' && init.method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          id: 'tpl-new',
+          name: '巡逻',
+          requirement: '新需求',
+          mode: 'tactic',
+          format: 'blueprint',
+          created_at: '2026-12-16T00:00:00+00:00',
+          updated_at: '2026-12-16T00:01:00+00:00',
+        }),
+        { status: 201 },
+      )
+    }
+    throw new Error(`unexpected fetch: ${target}`)
+  }
+
+  const pinia = createPinia()
+  const scenario = useScenarioStore(pinia)
+  scenario.items = [summary({ id: 1, tags: ['空战'] }), summary({ id: 2, tags: ['空战'] })]
+  scenario.total = 2
+  scenario.current = {
+    ...summary({ id: 2, tags: ['空战'] }),
+    requirement_text: 'r',
+    run_dir: '',
+    attempts: 1,
+    laydown: null,
+    manifest: null,
+    platforms: [],
+    checks: [],
+    event_counts: {},
+  }
+
+  await scenario.remove(1, false)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.ok(calls.includes('GET /api/scenarios/tags'))
+  assert.deepEqual(scenario.tags, [{ tag: '蓝方', count: 1 }])
+
+  calls.length = 0
+  scenario.filters.tag = '空战'
+  await scenario.updateTags(['蓝方'])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.ok(calls.some((c) => c.startsWith('GET /api/scenarios?tag=%E7%A9%BA%E6%88%98')))
+
+  const templates = useTemplatesStore(pinia)
+  templates.items = [
+    {
+      id: 'tpl-old',
+      name: '巡逻',
+      requirement: '旧需求',
+      mode: 'laydown',
+      format: 'single',
+      created_at: '2026-12-16T00:00:00+00:00',
+      updated_at: '2026-12-16T00:00:00+00:00',
+    },
+  ]
+  await templates.save({
+    name: '巡逻',
+    requirement: '新需求',
+    mode: 'tactic',
+    format: 'blueprint',
+  })
+  assert.equal(templates.items.length, 1)
+  assert.equal(templates.items[0].id, 'tpl-new')
 })

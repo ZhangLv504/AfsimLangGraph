@@ -107,6 +107,34 @@ def test_store_limit_and_corrupt_file(tmp_path: Path, monkeypatch: pytest.Monkey
     with pytest.raises(TemplateStoreError):
         TemplateStore(bad_shape).list()
 
+    bad_ver = tmp_path / "version.json"
+    bad_ver.write_text(json.dumps({"schema_version": 99, "items": []}), encoding="utf-8")
+    with pytest.raises(TemplateStoreError):
+        TemplateStore(bad_ver).list()
+
+    blank_item = tmp_path / "blank_item.json"
+    blank_item.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "items": [
+                    {
+                        "id": "   ",
+                        "name": "x",
+                        "requirement": "红方 1 架战斗机",
+                        "mode": "laydown",
+                        "format": "single",
+                        "created_at": "2026-12-16T00:00:00+00:00",
+                        "updated_at": "2026-12-16T00:00:00+00:00",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(TemplateStoreError):
+        TemplateStore(blank_item).list()
+
 
 @pytest.fixture()
 def template_client(tmp_path: Path):
@@ -203,6 +231,30 @@ def test_templates_api_validation_and_errors(template_client: TestClient, tmp_pa
         json={"name": "x", "requirement": "红方 1 架战斗机", "mode": "laydown", "format": "single"},
     )
     assert posted.status_code == 500
+
+    # 未知版本或空白字段条目同样显式报 500
+    path.write_text(json.dumps({"schema_version": 99, "items": []}), encoding="utf-8")
+    assert client.get("/api/templates").status_code == 500
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "items": [
+                    {
+                        "id": "tpl-1",
+                        "name": "   ",
+                        "requirement": "红方 1 架战斗机",
+                        "mode": "laydown",
+                        "format": "single",
+                        "created_at": "2026-12-16T00:00:00+00:00",
+                        "updated_at": "2026-12-16T00:00:00+00:00",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert client.get("/api/templates").status_code == 500
 
 
 def test_templates_work_without_database(tmp_path: Path):

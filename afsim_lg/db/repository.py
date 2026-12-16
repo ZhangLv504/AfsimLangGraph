@@ -468,7 +468,7 @@ def insert_scenario(session: Session, payload: dict) -> Scenario:
     scenario = Scenario(
         run_id=run_id,
         title=payload.get("title") or "",
-        tags=payload.get("tags") or "",
+        tags=normalize_tags(payload.get("tags")),
     )
     _apply_scenario_fields(scenario, payload)
     session.add(scenario)
@@ -503,7 +503,7 @@ def upsert_scenario(
         scenario = Scenario(
             run_id=run_id,
             title=payload.get("title") or "",
-            tags=payload.get("tags") or "",
+            tags=normalize_tags(payload.get("tags")),
         )
         session.add(scenario)
         session.flush()
@@ -753,25 +753,37 @@ def split_tags(text: str | None) -> list[str]:
     return items
 
 
-def normalize_tags(text: str | None) -> str:
-    """写库前统一口径：去首尾空格、去空项、去重、固定英文逗号连接。"""
-    return ",".join(split_tags(text))[:255]
+def normalize_tags(text: str | None, *, max_len: int = 255) -> str:
+    """写库前统一口径：去首尾空格、去空项、去重、固定英文逗号连接且不截断半个标签。"""
+    selected: list[str] = []
+    used = 0
+    for tag in split_tags(text):
+        if not selected:
+            if len(tag) > max_len:
+                return tag[:max_len]
+            selected.append(tag)
+            used = len(tag)
+            continue
+        if used + 1 + len(tag) > max_len:
+            break
+        selected.append(tag)
+        used += 1 + len(tag)
+    return ",".join(selected)
 
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _tag_condition(tag: str):
-    """单个标签精确匹配：必须是逗号分隔串中的完整一项，避免子串误命中。"""
-    escaped = _escape_like(tag)
-    like = lambda pattern: Scenario.tags.like(pattern, escape="\\")  # noqa: E731
-    return (
-        like(escaped)
-        | like(f"{escaped},%")
-        | like(f"%,{escaped}")
-        | like(f"%,{escaped},%")
-    )
+def _matching_tag_ids(session: Session, tag: str) -> list[int]:
+    """单个标签精确匹配：先 SQL 子串预过滤，再按 split_tags 口径精确比对。"""
+    rows = session.execute(
+        select(Scenario.id, Scenario.tags).where(
+            Scenario.tags != "",
+            Scenario.tags.like(f"%{_escape_like(tag)}%", escape="\\"),
+        )
+    ).all()
+    return [scenario_id for scenario_id, raw_tags in rows if tag in split_tags(raw_tags)]
 
 
 def _filters(
@@ -783,7 +795,6 @@ def _filters(
     side: str | None,
     keyword: str | None,
     favorite_only: bool,
-    tag: str | None = None,
 ) -> list:
     conditions = []
     if status:
@@ -809,8 +820,6 @@ def _filters(
             | Scenario.run_id.like(pattern)
             | Scenario.tags.like(pattern)
         )
-    if tag and tag.strip():
-        conditions.append(_tag_condition(tag.strip()))
     if side:
         # 阵营是平台级属性：存在该阵营平台的方案才算命中
         conditions.append(
@@ -843,6 +852,12 @@ def list_scenarios(
     Returns:
         (当前页方案列表, 符合条件的总数)。
     """
+    clean_tag = tag.strip() if tag else ""
+    tag_ids: list[int] | None = None
+    if clean_tag:
+        tag_ids = _matching_tag_ids(session, clean_tag)
+        if not tag_ids:
+            return [], 0
     conditions = _filters(
         status=status,
         chain=chain,
@@ -851,8 +866,9 @@ def list_scenarios(
         side=side,
         keyword=keyword,
         favorite_only=favorite_only,
-        tag=tag,
     )
+    if tag_ids is not None:
+        conditions.append(Scenario.id.in_(tag_ids))
     total = session.execute(
         select(func.count(Scenario.id)).where(*conditions)
     ).scalar_one()

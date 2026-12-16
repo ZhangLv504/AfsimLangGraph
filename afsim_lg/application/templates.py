@@ -93,6 +93,10 @@ class TemplateStore:
             raise TemplateStoreError(f"模板文件无法读取：{exc}") from exc
         if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
             raise TemplateStoreError("模板文件格式不正确：缺少 items 列表")
+        if raw.get("schema_version") != SCHEMA_VERSION:
+            raise TemplateStoreError(
+                f"模板文件版本不受支持：{raw.get('schema_version')!r}"
+            )
         items: list[ScenarioTemplate] = []
         for entry in raw["items"]:
             if not isinstance(entry, dict):
@@ -101,6 +105,16 @@ class TemplateStore:
                 item = ScenarioTemplate.model_validate(entry)
             except ValueError as exc:
                 raise TemplateStoreError(f"模板文件条目无效：{exc}") from exc
+            if (
+                not item.id.strip()
+                or not item.name.strip()
+                or not item.requirement.strip()
+                or len(item.name.strip()) > NAME_MAX
+                or len(item.requirement.strip()) > REQUIREMENT_MAX
+            ):
+                raise TemplateStoreError(
+                    "模板文件条目无效：id/name/requirement 不能为空或超长"
+                )
             if item.mode not in VALID_MODES or item.format not in VALID_FORMATS:
                 raise TemplateStoreError("模板文件条目无效：mode 或 format 不受支持")
             items.append(item)

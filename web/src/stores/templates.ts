@@ -36,7 +36,10 @@ export const useTemplatesStore = defineStore('templates', () => {
     saving.value = true
     try {
       const saved = await api.saveTemplate(payload)
-      items.value = [saved, ...items.value.filter((item) => item.id !== saved.id)]
+      items.value = [
+        saved,
+        ...items.value.filter((item) => item.id !== saved.id && item.name !== saved.name),
+      ]
       error.value = ''
       return saved
     } catch (cause) {

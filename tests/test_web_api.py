@@ -633,6 +633,51 @@ def test_tag_exact_filter_and_tag_cloud(client: TestClient):
     one_count = [item["tag"] for item in cloud if item["count"] == 1]
     assert one_count == sorted(one_count)
 
+    # 含逗号的 tag 参数不能跨标签误命中
+    assert client.get("/api/scenarios", params={"tag": "蓝方,空战演练"}).json()["total"] == 0
+
+
+def test_legacy_unnormalized_tags_and_normalize_tags_boundary(
+    client: TestClient, runs_dir: Path
+):
+    """复核回归：历史未归一化带空格标签与标签云/筛选同一口径，超长按完整标签截断。"""
+    from afsim_lg.db.engine import session_scope
+    from afsim_lg.db.models import Scenario
+    from afsim_lg.db.repository import normalize_tags, payload_from_run, upsert_scenario
+
+    client.post("/api/scenarios/sync-workspace", json={"limit": 10})
+    first_id = client.get("/api/scenarios").json()["items"][0]["id"]
+
+    # 直接写入未归一化历史标签串 "空战, 红方 "，标签云和精确筛选必须同时命中 "红方"
+    with session_scope(client.app.state.db_url) as db:
+        row = db.get(Scenario, first_id)
+        assert row is not None
+        row.tags = "空战, 红方 "
+
+    cloud = {
+        item["tag"]: item["count"]
+        for item in client.get("/api/scenarios/tags").json()["items"]
+    }
+    assert cloud["红方"] == 1
+    hit = client.get("/api/scenarios", params={"tag": "红方"}).json()
+    assert [item["id"] for item in hit["items"]] == [first_id]
+
+    # normalize_tags 超 255 字符时保留完整标签，不截断半个标签或留尾逗号
+    long_tags = ",".join(f"tag_{i:03d}" for i in range(50))
+    normalized = normalize_tags(long_tags)
+    assert len(normalized) <= 255
+    assert not normalized.endswith(",")
+    assert all(len(part) == 7 for part in normalized.split(","))
+
+    # upsert_scenario 新增写入同样对带空格标签做归一化
+    payload = payload_from_run(runs_dir / "laydown-api-1")
+    assert payload is not None
+    payload["run_id"] = "laydown-api-tag-norm"
+    payload["tags"] = " 演练 , 蓝方 , 演练 ,, "
+    with session_scope(client.app.state.db_url) as db:
+        inserted = upsert_scenario(db, payload)
+        assert inserted.tags == "演练,蓝方"
+
 
 def test_scenario_tags_require_database(tmp_path: Path, runs_dir: Path):
     app = create_app(db_url="", runs_dir=runs_dir)

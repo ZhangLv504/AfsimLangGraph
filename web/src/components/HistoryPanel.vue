@@ -40,10 +40,6 @@ function toggleTag(tag: string): void {
   scenario.filters.tag = scenario.filters.tag === tag ? '' : tag
 }
 
-function filterByTag(tag: string): void {
-  scenario.filters.tag = tag
-}
-
 function clearTag(): void {
   scenario.filters.tag = ''
 }
@@ -180,8 +176,8 @@ async function downloadPackage(item: ScenarioSummary): Promise<void> {
             :key="tag"
             class="chip tag-chip tiny-chip"
             :class="{ active: scenario.filters.tag === tag }"
-            :title="`按标签「${tag}」筛选`"
-            @click.stop="filterByTag(tag)"
+            :title="scenario.filters.tag === tag ? `取消筛选「${tag}」` : `按标签「${tag}」筛选`"
+            @click.stop="toggleTag(tag)"
           >
             #{{ tag }}
           </button>

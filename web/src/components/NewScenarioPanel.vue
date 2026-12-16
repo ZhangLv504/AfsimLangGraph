@@ -28,6 +28,7 @@ const preview = ref<RequirementPreview | null>(null)
 const previewSource = ref('')
 const previewing = ref(false)
 const previewError = ref('')
+let previewSeq = 0
 const previewStale = computed(
   () => preview.value !== null && previewSource.value !== requirement.value.trim(),
 )
@@ -65,20 +66,25 @@ const saveLabel = computed(() => {
 async function runPreview(): Promise<void> {
   const text = requirement.value.trim()
   if (!text || previewing.value) return
+  const seq = ++previewSeq
   previewing.value = true
   previewError.value = ''
   try {
-    preview.value = await api.previewRequirement(text)
+    const result = await api.previewRequirement(text)
+    if (seq !== previewSeq) return
+    preview.value = result
     previewSource.value = text
   } catch (cause) {
+    if (seq !== previewSeq) return
     previewError.value = cause instanceof Error ? cause.message : String(cause)
   } finally {
-    previewing.value = false
+    if (seq === previewSeq) previewing.value = false
   }
 }
 
-// 套用模板会改写需求/模式/格式，旧预览与模型视角的确认状态一并作废
+// 套用模板会改写需求/模式/格式，作废在途预览请求与旧确认状态
 function applyTemplate(item: ScenarioTemplate): void {
+  previewSeq += 1
   requirement.value = item.requirement
   mode.value = item.mode
   format.value = item.format
