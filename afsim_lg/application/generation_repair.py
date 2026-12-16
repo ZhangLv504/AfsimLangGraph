@@ -19,9 +19,9 @@ from afsim_lg.application.generation_attempt import (
 from afsim_lg.application.generation_report import (
     _apply_capability_checks,
     _classify_failure_source,
+    write_laydown_artifacts,
 )
 from afsim_lg.issues import issues_from_attempt, retry_policy
-from afsim_lg.laydown.normalize import _write_decisions
 from afsim_lg.laydown.repair import (
     BEHAVIOR_REPAIR_BUDGET,
     REPAIR_BUDGET,
@@ -52,6 +52,17 @@ class RepairPhaseResult:
     attempted_layer: str
 
 
+def _hook_fallback(
+    name: str, defaults: dict[str, Any] | None, default: Any
+) -> Any:
+    """优先使用入口注入的兼容钩子（保留 monkeypatch 缝隙），否则用默认实现。"""
+    if defaults is not None:
+        value = defaults.get(name)
+        if value is not None:
+            return value
+    return default
+
+
 def run_repair_phase(
     *,
     attempt: dict,
@@ -78,9 +89,24 @@ def run_repair_phase(
     call_attempt: Callable[..., dict],
     stage_gateway: Callable[[str, bool], Any],
     normalize_fn: Any,
+    defaults: dict[str, Any] | None = None,
 ) -> RepairPhaseResult:
     """在 attempt 未通过时执行对应修复/回退，保持既有事件与留痕顺序。"""
-    failure_source = _classify_failure_source(attempt, behavior_active)
+    classify_failure_source_fn = _hook_fallback(
+        "_classify_failure_source", defaults, _classify_failure_source
+    )
+    apply_capability_checks_fn = _hook_fallback(
+        "_apply_capability_checks", defaults, _apply_capability_checks
+    )
+    clear_behavior_artifacts_fn = _hook_fallback(
+        "_clear_behavior_artifacts", defaults, clear_behavior_artifacts
+    )
+    prepare_stage_b_fn = _hook_fallback("_prepare_stage_b", defaults, prepare_stage_b)
+    write_laydown_artifacts_fn = _hook_fallback(
+        "write_laydown_artifacts", defaults, write_laydown_artifacts
+    )
+
+    failure_source = classify_failure_source_fn(attempt, behavior_active)
     fallback_triggered = False
     strict_behavior_failed = False
 
@@ -162,7 +188,7 @@ def run_repair_phase(
                     attempted_layer if attempted_layer != "none" else "L3_free"
                 ),
             )
-            _apply_capability_checks(attempt, capability, soft_unsupported)
+            apply_capability_checks_fn(attempt, capability, soft_unsupported)
             repairs.append(
                 {
                     "attempt": round_no,
@@ -176,12 +202,9 @@ def run_repair_phase(
         if not attempt["passed"]:
             if resolved.fallback_to_laydown and resolved.explicit_mode == "tactic":
                 fallback_triggered = True
-                clear_behavior_artifacts(run_dir)
+                clear_behavior_artifacts_fn(run_dir)
                 laydown = base_laydown.model_copy(deep=True)
-                (run_dir / "laydown.json").write_text(
-                    laydown.model_dump_json(indent=1), encoding="utf-8"
-                )
-                _write_decisions(run_dir, laydown)
+                write_laydown_artifacts_fn(run_dir, laydown)
                 emitter.retry_started(
                     STAGE_NORMALIZING,
                     f"第 {emitter.attempt + 1} 次尝试：回退纯态势底座重新验证",
@@ -199,7 +222,7 @@ def run_repair_phase(
                     attempt_no=emitter.attempt,
                     omit_behavior=True,
                 )
-                _apply_capability_checks(attempt, capability, soft_unsupported)
+                apply_capability_checks_fn(attempt, capability, soft_unsupported)
                 degradations.append(
                     {
                         "code": "BEHAVIOR_FALLBACK_TO_LAYDOWN",
@@ -302,7 +325,7 @@ def run_repair_phase(
                 f"第 {emitter.attempt + 1} 次尝试：修复部署态并重新归一化",
             )
             behavior_residual, behavior_error, l3_fragment, attempted_layer = (
-                prepare_stage_b(
+                prepare_stage_b_fn(
                     resolved.requirement,
                     laydown,
                     requirement_spec,
@@ -314,10 +337,7 @@ def run_repair_phase(
                 if not resolved.omit_behavior
                 else (None, "", "", "none")
             )
-            (run_dir / "laydown.json").write_text(
-                laydown.model_dump_json(indent=1), encoding="utf-8"
-            )
-            _write_decisions(run_dir, laydown)
+            write_laydown_artifacts_fn(run_dir, laydown)
             round_kwargs: dict = (
                 {"omit_behavior": True} if resolved.omit_behavior else {}
             )
@@ -349,7 +369,7 @@ def run_repair_phase(
                 attempt["behavior"]["unmapped"] = [
                     clause.as_dict() for clause in behavior_residual.unmapped
                 ]
-            _apply_capability_checks(attempt, capability, soft_unsupported)
+            apply_capability_checks_fn(attempt, capability, soft_unsupported)
             repairs.append(
                 {
                     "attempt": round_no,

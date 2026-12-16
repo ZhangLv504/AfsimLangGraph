@@ -14,11 +14,11 @@ import json
 import logging
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from afsim_lg.acceptance.checks import _check
 from afsim_lg.acceptance.requirement_checks import _timed_overflows
-from afsim_lg.application.manifest import ManifestPublishError, publish_manifest
+from afsim_lg.application.manifest import publish_manifest
 from afsim_lg.application.results import (
     GenerationResult,
     ReportContext,
@@ -46,7 +46,13 @@ MODEL_CALLS_FILE = "model_calls.json"
 logger = logging.getLogger(__name__)
 
 
-def _run_health_checks(laydown: Laydown, mission: dict, summary) -> list[dict]:
+def _run_health_checks(
+    laydown: Laydown,
+    mission: dict,
+    summary,
+    *,
+    truncation_tolerance: float | None = None,
+) -> list[dict]:
     """三条运行健康度兜底：空转、时长截断、环境错误。"""
     checks: list[dict] = []
     if not mission.get("ok"):
@@ -67,11 +73,16 @@ def _run_health_checks(laydown: Laydown, mission: dict, summary) -> list[dict]:
     sim_end = mission.get("sim_end_sec")
     requested = laydown.duration_sec
     if sim_end is not None and requested:
+        tolerance = (
+            TRUNCATION_TOLERANCE
+            if truncation_tolerance is None
+            else truncation_tolerance
+        )
         ratio = sim_end / requested
         checks.append(
             _check(
                 "运行时长",
-                ratio >= TRUNCATION_TOLERANCE,
+                ratio >= tolerance,
                 f"请求 {requested:g}s，实际 {sim_end:g}s（{ratio:.0%}）",
             )
         )
@@ -245,7 +256,12 @@ def _classify_failure_source(attempt: dict, behavior_active: bool) -> str:
     return "behavior"
 
 
-def _spec_failure_report(context: ReportContext, error: str) -> dict:
+def _spec_failure_report(
+    context: ReportContext,
+    error: str,
+    *,
+    publish_fn: Callable[[Path, dict], dict] | None = None,
+) -> dict:
     """需求事实抽取失败时保留诊断，不继续部署。"""
     report = build_manifest(
         context,
@@ -256,13 +272,20 @@ def _spec_failure_report(context: ReportContext, error: str) -> dict:
         mission_error=f"需求事实抽取失败：{error}",
     )
     (context.run_dir / "requirement_spec.error.txt").write_text(error, encoding="utf-8")
-    return publish_manifest(context.run_dir, report)
+    publisher = publish_manifest if publish_fn is None else publish_fn
+    return publisher(context.run_dir, report)
 
 
-def write_capabilities(run_dir: Path, capability: CapabilityReport) -> None:
+def write_capabilities(
+    run_dir: Path,
+    capability: CapabilityReport,
+    *,
+    json_mod: Any = None,
+) -> None:
     """写入 capabilities.json（统一缩进与 UTF-8 口径）。"""
+    serializer = json if json_mod is None else json_mod
     (run_dir / "capabilities.json").write_text(
-        json.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
+        serializer.dumps(capability.as_dict(), ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -413,7 +436,12 @@ def finalize_generation(
     return final_context, outcome, report
 
 
-def _write_model_calls(result: GenerationResult) -> None:
+def _write_model_calls(
+    result: GenerationResult,
+    *,
+    filename: str | None = None,
+    json_mod: Any = None,
+) -> None:
     """把模型调用留痕写成运行目录旁路文件；不进 manifest，写失败不影响结果。"""
     try:
         run_dir = result.run_dir
@@ -424,8 +452,10 @@ def _write_model_calls(result: GenerationResult) -> None:
             "run_id": result.run_id,
             "calls": [asdict(rec) for rec in result.model_calls],
         }
-        (run_dir / MODEL_CALLS_FILE).write_text(
-            json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
+        target_name = MODEL_CALLS_FILE if filename is None else filename
+        serializer = json if json_mod is None else json_mod
+        (run_dir / target_name).write_text(
+            serializer.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
         )
     except Exception as exc:  # noqa: BLE001 - 旁路留痕异常不能影响生成结论或终态
         logger.warning("模型调用留痕写入失败（已忽略）：%s: %s", type(exc).__name__, exc)
@@ -433,7 +463,6 @@ def _write_model_calls(result: GenerationResult) -> None:
 
 
 __all__ = [
-    "ManifestPublishError",
     "MODEL_CALLS_FILE",
     "TRUNCATION_TOLERANCE",
     "_CONFLICT_CATEGORIES",

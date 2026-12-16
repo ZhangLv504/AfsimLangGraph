@@ -70,6 +70,7 @@ from afsim_lg.ports.model import (
 # 符号与 monkeypatch 缝隙兼容（build.py、测试与外部入口可继续从本模块导入）。
 from afsim_lg.application import generation_attempt as _generation_attempt
 from afsim_lg.application import generation_repair as _generation_repair
+from afsim_lg.application import generation_report as _generation_report
 from afsim_lg.application.generation_report import (
     MODEL_CALLS_FILE,
     TRUNCATION_TOLERANCE,
@@ -82,15 +83,44 @@ from afsim_lg.application.generation_report import (
     _disclosure_checks,
     _fail_summary,
     _infer_behavior_layer,
-    _run_health_checks,
-    _spec_failure_report,
-    _write_model_calls,
     finalize_generation,
-    write_capabilities,
     write_laydown_artifacts,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _run_health_checks(laydown: Laydown, mission: dict, summary) -> list[dict]:
+    """三条运行健康度兜底（兼容包装：透传当前模块 `TRUNCATION_TOLERANCE`）。"""
+    return _generation_report._run_health_checks(
+        laydown,
+        mission,
+        summary,
+        truncation_tolerance=TRUNCATION_TOLERANCE,
+    )
+
+
+def _spec_failure_report(context: ReportContext, error: str) -> dict:
+    """需求事实抽取失败报告（兼容包装：透传当前模块 `publish_manifest`）。"""
+    return _generation_report._spec_failure_report(
+        context,
+        error,
+        publish_fn=publish_manifest,
+    )
+
+
+def write_capabilities(run_dir: Path, capability: CapabilityReport) -> None:
+    """写入 capabilities.json（兼容包装：透传当前模块 `json`）。"""
+    _generation_report.write_capabilities(run_dir, capability, json_mod=json)
+
+
+def _write_model_calls(result: GenerationResult) -> None:
+    """写入模型调用留痕（兼容包装：透传当前模块 `MODEL_CALLS_FILE` 与 `json`）。"""
+    _generation_report._write_model_calls(
+        result,
+        filename=MODEL_CALLS_FILE,
+        json_mod=json,
+    )
 
 
 def _attempt_defaults() -> dict[str, Any]:
@@ -108,6 +138,21 @@ def _attempt_defaults() -> dict[str, Any]:
         "evaluate": evaluate,
         "parse_orbit_states": parse_orbit_states,
         "parse_air_states": parse_air_states,
+        "_files_text": _files_text,
+        "_contract_of": _contract_of,
+        "_disclosure_checks": _disclosure_checks,
+        "_run_health_checks": _run_health_checks,
+    }
+
+
+def _repair_defaults() -> dict[str, Any]:
+    """将当前模块的兼容钩子注入修复循环，保留既有 monkeypatch 缝隙。"""
+    return {
+        "_classify_failure_source": _classify_failure_source,
+        "_apply_capability_checks": _apply_capability_checks,
+        "_clear_behavior_artifacts": _clear_behavior_artifacts,
+        "_prepare_stage_b": _prepare_stage_b,
+        "write_laydown_artifacts": write_laydown_artifacts,
     }
 
 
@@ -793,6 +838,7 @@ class GenerationService:
                 call_attempt=call_attempt,
                 stage_gateway=_gateway_for,
                 normalize_fn=normalize_fn,
+                defaults=_repair_defaults(),
             )
             attempt = phase.attempt
             laydown = phase.laydown

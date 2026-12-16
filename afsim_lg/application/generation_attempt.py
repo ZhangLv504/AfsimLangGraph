@@ -16,6 +16,7 @@ from typing import Any, Callable
 from afsim_lg.acceptance.checks import (
     _check,
     _formation_holding_check,
+    evaluate,
     evaluate_behaviors,
 )
 from afsim_lg.acceptance.function_checks import (
@@ -32,7 +33,15 @@ from afsim_lg.acceptance.requirement_checks import (
     _speed_event_checks,
 )
 from afsim_lg.acceptance.sequence_checks import _behavior_checks, _sequence_checks
-from afsim_lg.afsim.runner import extract_link_warnings
+from afsim_lg.afsim.evt import find_evt, parse_air_states, parse_evt, parse_orbit_states
+from afsim_lg.afsim.runner import extract_link_warnings, run_mission
+from afsim_lg.afsim.statics import (
+    check_builtin_types,
+    check_component_types,
+    check_instance_components,
+    check_platform_types,
+)
+from afsim_lg.afsim_ir import validate_ir
 from afsim_lg.application.artifacts import publish_files
 from afsim_lg.application.generation_report import (
     _disclosure_checks,
@@ -53,7 +62,7 @@ from afsim_lg.laydown.behavior_compiler import (
 )
 from afsim_lg.laydown.capability import ClauseSpan, ResidualAudit
 from afsim_lg.laydown.parse import _prepare_behaviors
-from afsim_lg.laydown.render import resolve_routes
+from afsim_lg.laydown.render import render, resolve_routes
 from afsim_lg.laydown.repair import _event_timeline
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.laydown.terrain import (
@@ -70,13 +79,46 @@ from afsim_lg.ports.events import (
 )
 
 
-def _dep_fallback(deps: Any, name: str, defaults: dict[str, Any]) -> Any:
-    """依赖注入优先，否则取入口注入的当前模块默认实现（保留 monkeypatch 缝隙）。"""
+_DEFAULT_IMPLS: dict[str, Any] = {
+    "render": render,
+    "validate_ir": validate_ir,
+    "check_platform_types": check_platform_types,
+    "check_component_types": check_component_types,
+    "check_builtin_types": check_builtin_types,
+    "check_instance_components": check_instance_components,
+    "run_mission": run_mission,
+    "find_evt": find_evt,
+    "parse_evt": parse_evt,
+    "evaluate": evaluate,
+    "parse_orbit_states": parse_orbit_states,
+    "parse_air_states": parse_air_states,
+}
+
+
+def _dep_fallback(
+    deps: Any, name: str, defaults: dict[str, Any] | None = None
+) -> Any:
+    """依赖注入优先，其次入口注入默认映射，最后回落到本模块默认实现。"""
     if deps is not None:
         value = getattr(deps, name)
         if value is not None:
             return value
-    return defaults[name]
+    if defaults is not None:
+        value = defaults.get(name)
+        if value is not None:
+            return value
+    return _DEFAULT_IMPLS[name]
+
+
+def _hook_fallback(
+    name: str, defaults: dict[str, Any] | None, default: Any
+) -> Any:
+    """优先使用入口注入的兼容钩子（保留 monkeypatch 缝隙），否则用默认实现。"""
+    if defaults is not None:
+        value = defaults.get(name)
+        if value is not None:
+            return value
+    return default
 
 
 def _files_text(files: dict[str, str]) -> str:
@@ -89,7 +131,7 @@ def static_precheck_base(
     render_fn=None,
     *,
     deps: Any = None,
-    defaults: dict[str, Any],
+    defaults: dict[str, Any] | None = None,
 ) -> list[str]:
     """底座毫秒级静态预检（IR + 内置类型 + 构件），不运行 mission.exe。"""
     render_impl = render_fn or _dep_fallback(deps, "render", defaults)
@@ -262,9 +304,17 @@ def execute_attempt(
     gateway_for: Callable[[str, bool], Any] | None = None,
     event_emitter: TaskEventEmitter | None = None,
     attempt_no: int = 1,
-    defaults: dict[str, Any],
+    defaults: dict[str, Any] | None = None,
 ) -> dict:
     """跑一次“渲染 → 静态检查 → mission → 验收”，产物写进 `run_dir`。"""
+    files_text_fn = _hook_fallback("_files_text", defaults, _files_text)
+    contract_fn = _hook_fallback("_contract_of", defaults, contract_of)
+    disclosure_checks_fn = _hook_fallback(
+        "_disclosure_checks", defaults, _disclosure_checks
+    )
+    run_health_checks_fn = _hook_fallback(
+        "_run_health_checks", defaults, _run_health_checks
+    )
 
     def _stage_msg(stage: str) -> str:
         base_msg = DEFAULT_STAGE_MESSAGES[stage]
@@ -424,9 +474,9 @@ def execute_attempt(
         started = time.perf_counter()
         summary = _dep_fallback(deps, "parse_evt", defaults)(evt_path)
         events_parse_sec = round(time.perf_counter() - started, 3)
-    contract = contract_of(laydown)
+    contract = contract_fn(laydown)
     checks, evidence = _dep_fallback(deps, "evaluate", defaults)(
-        contract, _files_text(files), summary
+        contract, files_text_fn(files), summary
     )
     evidence["events_bytes"] = events_bytes
     evidence["events_parse_sec"] = events_parse_sec
@@ -440,7 +490,7 @@ def execute_attempt(
         checks += evaluate_behaviors(
             laydown,
             summary,
-            _files_text(files),
+            files_text_fn(files),
             evidence.get("air_samples"),
             mission_output,
         )
@@ -456,7 +506,7 @@ def execute_attempt(
     if requirement_spec is None:
         raise ValueError("Spec 验收必须由 deploy 传入唯一 RequirementSpec")
     checks += _requirement_checks(requirement_spec, laydown)
-    checks += _disclosure_checks(laydown, requirement_spec, requirement)
+    checks += disclosure_checks_fn(laydown, requirement_spec, requirement)
     checks += _equipment_checks(requirement_spec, laydown)
     checks += _geometry_checks(requirement_spec, laydown, routes)
     if compiled is None and not laydown.behaviors and not omit_behavior:
@@ -470,7 +520,7 @@ def execute_attempt(
             "；".join(link_warnings) if link_warnings else "构件引用都有目标",
         )
     )
-    checks += _run_health_checks(laydown, mission, summary)
+    checks += run_health_checks_fn(laydown, mission, summary)
     if laydown.auto_notes:
         checks.append(_check("结构归一化", True, "；".join(laydown.auto_notes)))
     if compiler_errors:
