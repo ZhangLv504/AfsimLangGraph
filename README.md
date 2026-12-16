@@ -14,7 +14,7 @@
 | 项 | 值 |
 |---|---|
 | 阶段 | **双模式架构重塑已完成**（Phase 1A/1B/2/3）；阶段 47/48 能力建设与统一资产库已落地 |
-| 当前 slice | **S1 真实使用基线已收口**；工程演进 M1–M4.3 已完成（最近工程 slice 为 M4.3 指标基线与诊断，见[实施手册 §13.22](架构及其文档/01-架构与设计/长期架构设计与分阶段实施手册.md)）。S1 工作线：F1（§9～§14）、F2（§15～§16）、F3（§17～§18）、F4（§19～§20）、F6（§21、§21.7）、F5（§22～§24）六项候选问题已全部修复并复核收口；s1-batch02 全量对照复跑（§25：passed 26 / degraded 5 / unsupported 6 / failed 3，可交付 31/40）与 15 项真引擎套件均已通过；S1-LNG-04 维持 `passed + warning` 软告警并已点名“疑似原文未声明”平台。S3 交互体验已启动：S3-1 结果解释面板（右侧「结果解释」页签，疑似未声明平台高亮定位与三类处理建议）、S3-2 生成前需求确认（只读预览卡片，「预览需求」→「确认并生成」）、S3-3-1 运行结果对比（顶栏「结果对比」弹窗）、S3-3-2 工程打包与运行目录（右侧「工程源码」页签与历史列表行入口，白名单产物 zip 下载与运行目录路径复制）与 S3-3-3 常用模板与标签检索（`workspace/templates.json` 本地模板保存/列表/套用/删除，历史面板标签云与 `tag` 精确筛选）均已落地，见 [S3交互体验记录](架构及其文档/02-使用与运维/S3交互体验记录.md)。S2 单机使用便利性已启动：S2-1 统一环境诊断（CLI `doctor [--json]`、`GET /api/config/diagnostics`、顶栏「环境诊断」弹窗与状态点，只读 7 项检查与脱敏配置摘要）已落地，见 [S2单机使用便利性记录](架构及其文档/02-使用与运维/S2单机使用便利性记录.md)。见 [S1基线样本与运行记录](架构及其文档/02-使用与运维/S1基线样本与运行记录.md) |
+| 当前 slice | **S1 真实使用基线已收口**；工程演进 M1–M4.3 已完成（最近工程 slice 为 M4.3 指标基线与诊断，见[实施手册 §13.22](架构及其文档/01-架构与设计/长期架构设计与分阶段实施手册.md)）。S1 工作线：F1（§9～§14）、F2（§15～§16）、F3（§17～§18）、F4（§19～§20）、F6（§21、§21.7）、F5（§22～§24）六项候选问题已全部修复并复核收口；s1-batch02 全量对照复跑（§25：passed 26 / degraded 5 / unsupported 6 / failed 3，可交付 31/40）与 15 项真引擎套件均已通过；S1-LNG-04 维持 `passed + warning` 软告警并已点名“疑似原文未声明”平台。S3 交互体验已启动：S3-1 结果解释面板（右侧「结果解释」页签，疑似未声明平台高亮定位与三类处理建议）、S3-2 生成前需求确认（只读预览卡片，「预览需求」→「确认并生成」）、S3-3-1 运行结果对比（顶栏「结果对比」弹窗）、S3-3-2 工程打包与运行目录（右侧「工程源码」页签与历史列表行入口，白名单产物 zip 下载与运行目录路径复制）与 S3-3-3 常用模板与标签检索（`workspace/templates.json` 本地模板保存/列表/套用/删除，历史面板标签云与 `tag` 精确筛选）均已落地，见 [S3交互体验记录](架构及其文档/02-使用与运维/S3交互体验记录.md)。S2 单机使用便利性：S2-1 统一环境诊断（CLI `doctor [--json]`、`GET /api/config/diagnostics`、顶栏「环境诊断」弹窗与状态点，只读 7 项检查与脱敏配置摘要）与 S2-2 一键启动/冷启动自检（`server --check/--skip-check/--open`、端口占用中文提示与替代端口建议、根目录 `start-web.ps1`）均已落地，见 [S2单机使用便利性记录](架构及其文档/02-使用与运维/S2单机使用便利性记录.md)。见 [S1基线样本与运行记录](架构及其文档/02-使用与运维/S1基线样本与运行记录.md) |
 | 已完成 | 双模式正交（`laydown`×`tactic`、L1/L2/L3 行为体系、移除 `pure` 门禁与桌面 GUI）、B/S Phase 1–3 已落地；D0/R0–R9（IADS 首族 P0/P1/P2）；DMS 坐标；AAM-01；RNG-01；ENG-01；阶段 48 统一资产库 B0–B3；SEEK-01 主动雷达导引头；#186 协同修复；L2/L3 真模型补测（2 处确定性缺陷修复） |
 | 后续顺序 | 由用户选定：进入单机版 S2～S5，或 Stage-2 行为抽取收敛、EMCON/目标已毁等豁免口径、定向攻击接近几何、R9 多营/新想定族；`git push` 因网络 TLS 中断失败待重试 |
 | 详细状态 | `架构及其文档/05-历史与归档/阶段47-架构演进路线（交接版）.md` **§6 进度登记**（唯一权威）；交接快照见 `架构及其文档/PROJECT_PROGRESS.md` |
@@ -35,13 +35,14 @@
 
 B/S 工作台（可选扩展层，需 `pip install -e .[web]`；前端需 Node 18+）：
 
-```bash
-cd web && npm.cmd install && npm.cmd run build && cd ..    # 构建前端到 web/dist（PowerShell 拦截 npm.ps1 时用 npm.cmd）
-.venv/Scripts/python.exe -m afsim_lg.web.server --port 8000   # 已装包时为 afsim-lg-web
+```powershell
+.\start-web.ps1 -Port 8000              # 一键启动（PowerShell 5.1 兼容）：自检 + 启动 + 打开浏览器；-CheckOnly 仅自检；-Build 自动构建前端
+cd web && npm.cmd install && npm.cmd run build && cd ..    # 手动构建前端到 web/dist（PowerShell 拦截 npm.ps1 时用 npm.cmd）
+.venv\Scripts\python.exe -m afsim_lg.web.server --port 8000   # 已装包时为 afsim-lg-web；支持 --check / --skip-check / --open
 # 前后端分离开发：一个终端起上面的服务，另一个 cd web && npm run dev（:5173 代理 /api）
 ```
 
-数据库未配置时服务仍可启动：方案检索类接口返回 503，`/api/health` 如实标注；启动期初始化失败不再永久锁死，健康检查与方案接口会限流重试初始化（5 秒一次），数据库恢复后自动放行。冷启动前可运行 `.venv/Scripts/python.exe -m afsim_lg.cli doctor`（或 `--json`）一键排查 Python/前端产物/AFSIM/模型服务/运行目录/资产语料/数据库；Web 工作台提供只读 `GET /api/config/diagnostics` 与顶栏「环境诊断」弹窗（含重新检测与 warn/fail 状态点）。
+数据库未配置时服务仍可启动：方案检索类接口返回 503，`/api/health` 如实标注；启动期初始化失败不再永久锁死，健康检查与方案接口会限流重试初始化（5 秒一次），数据库恢复后自动放行。冷启动前可运行 `.venv/Scripts/python.exe -m afsim_lg.web.server --check`（或 `.\start-web.ps1 -CheckOnly`、`.venv/Scripts/python.exe -m afsim_lg.cli doctor`）一键排查 Python/前端产物/AFSIM/模型服务/运行目录/资产语料/数据库与目标端口占用，阻塞 `fail` 返回非 0、纯 `warn` 返回 0；Web 工作台提供只读 `GET /api/config/diagnostics` 与顶栏「环境诊断」弹窗（含重新检测与 warn/fail 状态点）。
 DSN 走 `AFSIM_DB_URL` 或本地 `code/db-config.json`（不入库），前端产物由
 `web/dist/` 静态托管（`dist/`、`node_modules/` 均不入库）。无 Cesium Ion Token
 或断网时自动降级为内置经纬网格底图，兵力/航路/包线不依赖外网。
@@ -69,7 +70,7 @@ P3-2 `.glb` 3D 模型已接入 CZML（近景模型/远景军标距离切换）�
 |---|---|
 | `架构及其文档/02-使用与运维/使用流程.md` | 环境、安装、CLI + B/S 三维工作台全流程 |
 | `架构及其文档/02-使用与运维/运行程序方法步骤.md` | CLI 与 B/S 工作台的启动步骤、配置（数据库/Cesium Token）与排障 |
-| `架构及其文档/02-使用与运维/S2单机使用便利性记录.md` | S2 单机使用便利性：S2-1 统一环境诊断（`doctor`、诊断接口与弹窗） |
+| `架构及其文档/02-使用与运维/S2单机使用便利性记录.md` | S2 单机使用便利性：S2-1 统一环境诊断（`doctor`、诊断接口与弹窗）与 S2-2 一键启动/冷启动自检（`server --check`、`start-web.ps1`） |
 | `架构及其文档/01-架构与设计/BS架构与Cesium三维可视化规划.md` | B/S 工作台、Cesium 三维可视化、MySQL（`afsim_bs_db`）与凭据隔离设计规划 |
 | `架构及其文档/02-使用与运维/注释风格.md` | 写代码前看：注释解释为什么，docstring 写契约 |
 | `架构及其文档/02-使用与运维/部署态JSON字段手册.md` | `Laydown` 每个字段的语义 |
