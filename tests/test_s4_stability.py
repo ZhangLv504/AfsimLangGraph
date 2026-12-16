@@ -47,6 +47,66 @@ def test_task_state_events_capped_to_safe_limit():
     assert state.events[0]["message"] == "消息-30"
 
 
+def test_event_cursor_survives_trim_and_delivers_terminal_event():
+    state = TaskState("t-cursor", "需求", "single", "laydown", "run-cursor")
+    total = MAX_TASK_EVENTS + 30
+    for index in range(total):
+        state.push("queued", f"消息-{index}", force=True)
+    assert len(state.events) == MAX_TASK_EVENTS
+    assert state._event_offset == 30
+
+    # 断线续传 since=200：裁剪后仍按绝对序号找到未读事件，不丢不重
+    events, finished, next_index = state.snapshot_with_cursor(200)
+    assert finished is False
+    assert next_index == total
+    assert [e["message"] for e in events] == [f"消息-{i}" for i in range(200, total)]
+    assert state.snapshot(200)[0] == events
+
+    # 到达终态后从原游标继续读取，仍能收到且仅收到一条 done 终态事件
+    state.push("done", "任务完成", force=True)
+    tail, finished, next_index = state.snapshot_with_cursor(next_index)
+    assert finished is True
+    assert next_index == total + 1
+    assert len(tail) == 1 and tail[0]["stage"] == "done"
+    replay, replay_finished = state.snapshot(200)
+    assert replay_finished is True
+    assert len(replay) == 31
+    assert replay[-1]["stage"] == "done"
+
+
+def test_sse_stream_after_trim_does_not_lose_terminal_event(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from afsim_lg.web.app import create_app
+
+    state = TaskState("sse-trim", "需求", "single", "laydown", "run-sse-trim")
+    total = MAX_TASK_EVENTS + 30
+    for index in range(total):
+        state.push("queued", f"消息-{index}", force=True)
+    state.push("done", "任务完成", force=True)
+
+    app = create_app(db_url="", runs_dir=tmp_path / "runs")
+    app.state.registry._tasks[state.task_id] = state
+    try:
+        with TestClient(app) as client:
+            with client.stream(
+                "GET", f"/api/tasks/{state.task_id}/stream?since=200"
+            ) as response:
+                assert response.status_code == 200
+                payloads = [
+                    json.loads(line[len("data: "):])
+                    for line in response.iter_lines()
+                    if line.startswith("data: ")
+                ]
+        assert [p["message"] for p in payloads[:-1]] == [
+            f"消息-{i}" for i in range(200, total)
+        ]
+        assert payloads[-1]["stage"] == "done"
+        assert sum(p["stage"] in {"done", "error"} for p in payloads) == 1
+    finally:
+        app.state.registry.shutdown(wait=False)
+
+
 def test_registry_evicts_only_oldest_terminal_tasks(tmp_path: Path, monkeypatch):
     import threading
 
@@ -87,7 +147,10 @@ def test_registry_evicts_only_oldest_terminal_tasks(tmp_path: Path, monkeypatch)
         # 运行中的任务绝不被淘汰；3 个终态任务超过上限 2 → 只淘汰最旧的 fast-1
         assert registry.get("blocking") is not None
         assert registry.get("fast-1") is None
-        assert states[0].events == []
+        # 淘汰只移出注册表引用，不清空事件：在途读取方持有的 state 仍可读出终态事件
+        held_events, held_finished = states[0].snapshot(0)
+        assert held_finished is True
+        assert held_events and held_events[-1]["stage"] == "done"
         assert registry.get("fast-2") is not None
         assert registry.get("fast-3") is not None
         assert registry.memory_task_count() == 3
@@ -276,6 +339,28 @@ def test_plan_archive_keep_latest_and_age_filters(tmp_path: Path):
     assert "未超过 2 天" in age_skipped["r-new"]
 
 
+def test_plan_archive_keep_latest_not_squeezed_by_protected_or_incomplete(tmp_path: Path):
+    runs = tmp_path / "runs"
+    base = 1_700_000_000.0
+    _make_run(runs, "good-old", payload_bytes=10, mtime=base)
+    _make_run(runs, "good-mid", payload_bytes=20, mtime=base + 100)
+    _make_run(runs, "newest-incomplete", payload_bytes=30, mtime=base + 200, manifest=False)
+    _make_run(runs, "newest-protected", payload_bytes=40, mtime=base + 300)
+
+    plan = plan_archive(
+        runs,
+        protected_run_ids={"newest-protected"},
+        keep_latest=1,
+        now=base + 1000,
+    )
+    # 受保护与缺 manifest 的目录先被排除，keep_latest=1 应保护 good-mid，good-old 才是候选
+    assert [c.run_id for c in plan.candidates] == ["good-old"]
+    reasons = {item.run_id: item.reason for item in plan.skipped}
+    assert "受保护" in reasons["newest-protected"]
+    assert "manifest.json" in reasons["newest-incomplete"]
+    assert "保留最近 1 个目录" in reasons["good-mid"]
+
+
 def test_archive_runs_requires_confirm_and_preserves_protected(tmp_path: Path):
     runs = tmp_path / "runs"
     archive_dir = tmp_path / "archive"
@@ -328,6 +413,25 @@ def test_archive_runs_requires_confirm_and_preserves_protected(tmp_path: Path):
     assert "归档完成" in text and "to-archive" in text
     usage_text = format_usage_report(scan_runs_dir(runs, now=base))
     assert "目录总数：2" in usage_text
+
+
+def test_archive_runs_supports_pre_1980_timestamps(tmp_path: Path):
+    runs = tmp_path / "runs"
+    archive_dir = tmp_path / "archive"
+    run_dir = _make_run(runs, "ancient", payload_bytes=50, mtime=1_700_000_000.0)
+    for path in sorted(run_dir.rglob("*")):
+        if path.is_file():
+            os.utime(path, (0, 0))
+    os.utime(run_dir, (0, 0))
+
+    plan = plan_archive(runs, archive_dir=archive_dir, now=1_700_000_000.0)
+    assert [c.run_id for c in plan.candidates] == ["ancient"]
+    result = archive_runs(plan, confirm=True, archive_dir=archive_dir, now=1_700_000_100.0)
+    assert result.archive_path is not None
+    assert Path(result.archive_path).is_file()
+    assert not run_dir.exists()
+    with zipfile.ZipFile(result.archive_path) as zf:
+        assert any(name.startswith("ancient/") for name in zf.namelist())
 
 
 def test_path_traversal_and_archive_dir_guards(tmp_path: Path):
@@ -504,6 +608,27 @@ def test_cli_runs_cleanup_dry_run_and_archive(tmp_path: Path, monkeypatch, capsy
         assert not archive_dir.exists()
         assert len(list(runs.iterdir())) == 4
 
+        # --archive 未带 --yes + --json：stdout 必须是合法 JSON，提示走 stderr
+        rc = cli_mod.main(
+            [
+                "runs-cleanup",
+                "--runs-dir",
+                str(runs),
+                "--archive-dir",
+                str(archive_dir),
+                "--archive",
+                "--json",
+            ]
+        )
+        captured = capsys.readouterr()
+        assert rc == 2
+        payload = json.loads(captured.out)
+        assert payload["confirmed"] is False
+        assert payload["plan"]["candidate_count"] == 2
+        assert "追加 --yes" in captured.err
+        assert not archive_dir.exists()
+        assert len(list(runs.iterdir())) == 4
+
         # JSON 干跑
         rc = cli_mod.main(
             [
@@ -558,3 +683,84 @@ def test_cli_runs_cleanup_dry_run_and_archive(tmp_path: Path, monkeypatch, capsy
         assert rc == 2 and "--keep-latest" in captured.err
     finally:
         dispose_all()
+
+
+def test_cli_runs_cleanup_handles_missing_database_dependency(
+    tmp_path: Path, monkeypatch, capsys
+):
+    import sys
+
+    from afsim_lg import cli as cli_mod
+    from afsim_lg import config as config_mod
+    from afsim_lg.config import get_settings
+
+    monkeypatch.delenv("AFSIM_DB_URL", raising=False)
+    monkeypatch.delenv("AFSIM_DB_PASSWORD", raising=False)
+    monkeypatch.setattr(config_mod, "_local_config", lambda name: {})
+    runs = tmp_path / "runs"
+    archive_dir = tmp_path / "archive"
+    base = 1_700_000_000.0
+    _make_run(runs, "old-a", payload_bytes=50, mtime=base)
+    _make_run(runs, "old-b", payload_bytes=60, mtime=base + 1)
+
+    # 未配库：即使 db 模块不可导入，也不触发数据库导入，干跑正常返回 0
+    monkeypatch.setitem(sys.modules, "afsim_lg.db.engine", None)
+    monkeypatch.setitem(sys.modules, "afsim_lg.db.repository", None)
+    settings_no_db = replace(
+        get_settings(), project_root=tmp_path, runs_dir=runs, db_url=""
+    )
+    monkeypatch.setattr(cli_mod, "get_settings", lambda: settings_no_db)
+    rc = cli_mod.main(
+        [
+            "runs-cleanup",
+            "--runs-dir",
+            str(runs),
+            "--archive-dir",
+            str(archive_dir),
+            "--dry-run",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "目录总数：2" in captured.out
+    assert "数据库" not in captured.err
+
+    # 已配库但缺少可选依赖：干跑打印告警后继续预览；归档直接中止返回 1
+    settings_db = replace(
+        settings_no_db,
+        db_url=f"sqlite:///{(tmp_path / 'missing-dep.sqlite').as_posix()}",
+    )
+    monkeypatch.setattr(cli_mod, "get_settings", lambda: settings_db)
+    rc = cli_mod.main(
+        [
+            "runs-cleanup",
+            "--runs-dir",
+            str(runs),
+            "--archive-dir",
+            str(archive_dir),
+            "--dry-run",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "缺少数据库可选依赖" in captured.err
+    assert "归档干跑预览" in captured.out
+    assert not archive_dir.exists()
+
+    rc = cli_mod.main(
+        [
+            "runs-cleanup",
+            "--runs-dir",
+            str(runs),
+            "--archive-dir",
+            str(archive_dir),
+            "--archive",
+            "--yes",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "缺少数据库可选依赖" in captured.err
+    assert "已中止归档" in captured.err
+    assert not archive_dir.exists()
+    assert len(list(runs.iterdir())) == 2

@@ -211,9 +211,9 @@ async def task_stream(
         while True:
             if await request.is_disconnected():
                 return
-            events, finished = state.snapshot(index)
+            events, finished, next_index = state.snapshot_with_cursor(index)
             if events:
-                index += len(events)
+                index = next_index
                 idle = 0.0
                 for event in events:
                     payload = json.dumps(event, ensure_ascii=False)

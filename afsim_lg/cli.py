@@ -560,8 +560,6 @@ def main(argv: list[str] | None = None) -> int:
             scan_runs_dir,
         )
         from afsim_lg.config import db_url
-        from afsim_lg.db.engine import configured_url, session_scope
-        from afsim_lg.db.repository import list_protected_run_ids
 
         if args.older_than_days is not None and args.older_than_days < 0:
             print("参数错误：--older-than-days 不能为负数", file=sys.stderr)
@@ -579,17 +577,31 @@ def main(argv: list[str] | None = None) -> int:
             archive_dir = project_root / archive_dir
 
         protected: set[str] = set()
-        url = configured_url(db_url(settings))
-        if url:
+        raw_url = db_url(settings)
+        if raw_url:
             try:
-                with session_scope(url) as session:
-                    protected = list_protected_run_ids(session)
-            except Exception as exc:  # noqa: BLE001 - 断库时不能保证收藏保护，归档必须中止
-                message = f"告警：无法读取数据库保护清单（{type(exc).__name__}）"
+                from afsim_lg.db.engine import configured_url, session_scope
+                from afsim_lg.db.repository import list_protected_run_ids
+
+                url = configured_url(raw_url)
+            except ImportError as exc:
+                message = f"告警：缺少数据库可选依赖（{type(exc).__name__}），无法读取数据库保护清单"
                 if args.archive:
                     print(f"{message}，已中止归档", file=sys.stderr)
                     return 1
                 print(f"{message}，预览中的受保护目录可能不完整", file=sys.stderr)
+                url = ""
+            else:
+                if url:
+                    try:
+                        with session_scope(url) as session:
+                            protected = list_protected_run_ids(session)
+                    except Exception as exc:  # noqa: BLE001 - 断库时不能保证收藏保护，归档必须中止
+                        message = f"告警：无法读取数据库保护清单（{type(exc).__name__}）"
+                        if args.archive:
+                            print(f"{message}，已中止归档", file=sys.stderr)
+                            return 1
+                        print(f"{message}，预览中的受保护目录可能不完整", file=sys.stderr)
 
         try:
             usage = scan_runs_dir(runs_dir)
@@ -623,7 +635,20 @@ def main(argv: list[str] | None = None) -> int:
                 print(format_archive_plan(plan))
             return 0
         if not args.yes:
-            print(format_archive_plan(plan))
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "usage": asdict(usage),
+                            "plan": asdict(plan),
+                            "confirmed": False,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(format_archive_plan(plan))
             print(
                 "归档是写盘并移除源目录的操作：请先使用 --dry-run 预览，"
                 "确认后追加 --yes 再执行 --archive。",

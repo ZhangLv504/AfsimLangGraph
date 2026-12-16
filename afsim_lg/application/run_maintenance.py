@@ -277,7 +277,15 @@ def plan_archive(
 
     kept_ids: set[str] = set()
     if keep_n > 0:
-        newest = sorted(pool, key=lambda u: (-u.modified_ts, u.run_id))[:keep_n]
+        # keep_latest 只在受保护与（要求 manifest 时）缺 manifest 之外的候选池中
+        # 保留最近 N 个目录，避免未完成/收藏目录挤占保留名额
+        keep_pool = [
+            usage
+            for usage in pool
+            if usage.run_id not in protected
+            and (not require_manifest or usage.has_manifest)
+        ]
+        newest = sorted(keep_pool, key=lambda u: (-u.modified_ts, u.run_id))[:keep_n]
         kept_ids = {u.run_id for u in newest}
 
     candidates: list[RunDirUsage] = []
@@ -377,7 +385,12 @@ def _write_zip(
     temp_path: Path,
 ) -> None:
     """把候选运行目录写入临时 zip（不含外部符号链接）。"""
-    with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(
+        temp_path,
+        "w",
+        compression=zipfile.ZIP_DEFLATED,
+        strict_timestamps=False,
+    ) as zf:
         for usage in sorted(candidates, key=lambda u: u.run_id):
             run_dir = _validate_candidate_path(runs_root, usage.run_id)
             for root, dirs, files in os.walk(run_dir, followlinks=False):

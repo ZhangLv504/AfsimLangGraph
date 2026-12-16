@@ -187,6 +187,8 @@ class TaskState:
     finished: bool = False
     created_at: str = field(default_factory=_now_text)
     events: list[dict] = field(default_factory=list)
+    # 已裁剪掉的事件条数：SSE 游标是绝对事件序号，裁剪后需用偏移量换算本地下标
+    _event_offset: int = field(default=0, repr=False)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     parent_task_id: str | None = field(default=None, repr=False)
     customer_override: str | None = field(default=None, repr=False)
@@ -255,8 +257,10 @@ class TaskState:
         }
 
     def _trim_events_locked(self) -> None:
-        if len(self.events) > MAX_TASK_EVENTS:
-            del self.events[: len(self.events) - MAX_TASK_EVENTS]
+        overflow = len(self.events) - MAX_TASK_EVENTS
+        if overflow > 0:
+            del self.events[:overflow]
+            self._event_offset += overflow
 
     def _publish_locked(self) -> dict:
         event = {**self._fields_locked(), "timestamp": _now_text()}
@@ -289,9 +293,17 @@ class TaskState:
             self._publish_locked()
 
     def snapshot(self, since: int = 0) -> tuple[list[dict], bool]:
-        """取 `since` 之后的事件与是否已结束。"""
+        """取 `since` 之后的事件与是否已结束（`since` 为绝对事件序号）。"""
         with self.lock:
-            return list(self.events[since:]), self.finished
+            local_start = max(0, since - self._event_offset)
+            return list(self.events[local_start:]), self.finished
+
+    def snapshot_with_cursor(self, since: int = 0) -> tuple[list[dict], bool, int]:
+        """取 `since` 之后的未读事件并返回下一游标，裁剪后仍保持绝对序号连续。"""
+        with self.lock:
+            local_start = max(0, since - self._event_offset)
+            events = list(self.events[local_start:])
+            return events, self.finished, self._event_offset + len(self.events)
 
     def apply_persisted(self, record: PersistedTaskRecord) -> None:
         """人工补偿提交后把数据库投影同步到内存任务表、快照与 SSE 终态事件。
@@ -337,6 +349,10 @@ class TaskState:
             self.save_status = target_save_status
             self.db_saved = target_db_saved
             self.finished = target_finished
+            if terminal:
+                self.finished_at_utc = (
+                    record.finished_at or self.finished_at_utc or utcnow()
+                )
             event = {**self._fields_locked(), "timestamp": _now_text()}
             if terminal and self.events and self.events[-1]["stage"] in {"done", "error"}:
                 self.events[-1] = event
@@ -769,8 +785,9 @@ class TaskRegistry:
     def _prune_finished_tasks(self) -> int:
         """超过保留上限时只淘汰最旧的终态任务（done/error）。
 
-        排队中/执行中任务永不淘汰；被淘汰任务的持久化数据库记录与运行目录不受影响，
-        其内存事件列表一并释放以控制长时运行内存占用。
+        排队中/执行中任务永不淘汰；被淘汰任务的持久化数据库记录与运行目录不受影响。
+        只从注册表移除引用而不清空其事件列表，避免打断仍持有该状态对象的在途 SSE
+        流（终态事件与后续事件仍可由该对象读出）。
 
         Returns:
             本次淘汰的任务数量。
@@ -798,10 +815,8 @@ class TaskRegistry:
                 return 0
             terminal.sort(key=lambda item: item[0])
             evicted = 0
-            for _, task_id, state in terminal[:excess]:
+            for _, task_id, _state in terminal[:excess]:
                 if self._tasks.pop(task_id, None) is not None:
-                    with state.lock:
-                        state.events.clear()
                     evicted += 1
             return evicted
 
