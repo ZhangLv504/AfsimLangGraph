@@ -50,13 +50,8 @@ from afsim_lg.db.engine import configured_url, session_scope
 from afsim_lg.db.models import utcnow
 from afsim_lg.db.recovery import SqlTaskRecoveryStore
 from afsim_lg.db.repository import payload_from_run, save_task, upsert_scenario
-from afsim_lg.ports.events import (
-    EventSink,
-    GenerationEvent,
-    NullEventSink,
-    TaskEventGate,
-)
-from afsim_lg.ports.metrics import MetricsBaselineReport, RunDiagnostics, StartupKind
+from afsim_lg.ports.events import EventSink, NullEventSink
+from afsim_lg.ports.metrics import MetricsBaselineReport, RunDiagnostics
 from afsim_lg.ports.recovery import (
     ACTIVE_TASK_STAGES,
     LinkedScenarioSummary,
@@ -67,7 +62,7 @@ from afsim_lg.ports.recovery import (
 )
 from afsim_lg.web import task_persistence as _task_persistence
 from afsim_lg.web import task_progress as _task_progress
-from afsim_lg.web.schemas import GenerateRequest, SaveStatus
+from afsim_lg.web.schemas import GenerateRequest
 from afsim_lg.web.task_progress import (
     WATCH_INTERVAL_SEC,
     TaskEventAdapter,
