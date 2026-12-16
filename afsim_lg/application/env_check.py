@@ -769,6 +769,26 @@ def collect_env_report(
     )
 
 
+def append_env_check(report: EnvCheckReport, item: EnvCheckItem) -> EnvCheckReport:
+    """在既有环境诊断报告末尾追加一项检查，并按同一口径重算整体状态与摘要。
+
+    入口层需要补充自身检查项（如服务端口占用探测）时复用本函数，避免直接触碰
+    模块私有聚合函数。
+
+    Args:
+        report: 既有诊断报告（通常来自 `collect_env_report`）。
+        item: 要追加的检查项。
+
+    Returns:
+        追加后的新报告（不修改原报告）。
+    """
+    checks = [*report.checks, item]
+    status = _overall_status(checks)
+    return report.model_copy(
+        update={"checks": checks, "status": status, "summary": _summary_text(status, checks)}
+    )
+
+
 def format_env_report(report: EnvCheckReport) -> str:
     """把诊断报告格式化为 CLI 人类可读表格文本。"""
     badges = {"ok": "OK  ", "warn": "WARN", "fail": "FAIL"}

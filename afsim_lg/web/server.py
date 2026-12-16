@@ -15,13 +15,15 @@ import argparse
 import os
 import socket
 import sys
+import threading
+import time
 from collections.abc import Callable
 
-from afsim_lg.application import env_check
 from afsim_lg.application.env_check import (
     DEFAULT_OLLAMA_TIMEOUT_SEC,
     EnvCheckItem,
     EnvCheckReport,
+    append_env_check,
     collect_env_report,
     format_env_report,
     redact_url_credentials,
@@ -30,10 +32,14 @@ from afsim_lg.config import Settings, get_settings
 
 # 端口被占用时向前探测的空闲端口候选数量
 PORT_SUGGEST_ATTEMPTS = 20
+# `--open` 等待服务开始监听的默认上限（秒）与轮询间隔
+OPEN_READY_TIMEOUT_SEC = 15.0
+OPEN_READY_INTERVAL_SEC = 0.1
 
-# 可注入的启动/打开浏览器实现：测试通过 main(..., runner=..., browser_opener=...) 替换
+# 可注入的启动/打开浏览器/就绪等待实现
 ServerRunner = Callable[..., None]
 BrowserOpener = Callable[[str], bool]
+ReadyWaiter = Callable[[str, int, threading.Event], bool]
 
 
 # --------------------------------------------------------------------------- #
@@ -46,6 +52,8 @@ def _connect_host(host: str) -> str:
         return "127.0.0.1"
     if value in {"::", "[::]"}:
         return "::1"
+    if value.startswith("[") and value.endswith("]"):
+        return value[1:-1]
     return value
 
 
@@ -76,7 +84,8 @@ def probe_port_available(
         pass
 
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    bind_host = host or "127.0.0.1"
+    # 兼容 `[::1]` 形式：socket.bind 需要不带方括号的地址
+    bind_host = (host or "127.0.0.1").strip("[]")
     try:
         with socket.socket(family, socket.SOCK_STREAM) as sock:
             if os.name != "nt":
@@ -228,15 +237,7 @@ def collect_startup_report(
     else:
         ok, detail = port_result
     item = _port_check_item(host, port, ok, detail, probe=checker)
-    checks = [*report.checks, item]
-    status = env_check._overall_status(checks)
-    return report.model_copy(
-        update={
-            "checks": checks,
-            "status": status,
-            "summary": env_check._summary_text(status, checks),
-        }
-    )
+    return append_env_check(report, item)
 
 
 def format_startup_summary(report: EnvCheckReport) -> str:
@@ -311,6 +312,42 @@ def _default_open_browser(url: str) -> bool:
         return False
 
 
+def wait_for_server_ready(
+    host: str,
+    port: int,
+    stop_event: threading.Event,
+    *,
+    timeout: float = OPEN_READY_TIMEOUT_SEC,
+    interval: float = OPEN_READY_INTERVAL_SEC,
+    connect_timeout: float = 0.2,
+) -> bool:
+    """轮询端口直到开始监听或超时/收到停止信号。
+
+    默认每 0.2 秒尝试一次 TCP 连接，最多等待约 15 秒；`run()` 结束或启动失败时
+    由调用方设置 `stop_event`，此函数尽快返回 False，避免打开死链浏览器标签页。
+    """
+    target = _connect_host(host)
+    deadline = time.monotonic() + timeout
+    while not stop_event.is_set():
+        try:
+            with socket.create_connection((target, port), timeout=connect_timeout):
+                return True
+        except OSError:
+            pass
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        stop_event.wait(min(interval, remaining))
+    return False
+
+
+def _refresh_settings_cache() -> None:
+    """清空配置单例缓存，使本次写入的环境变量在同一进程内立即生效。"""
+    clear = getattr(get_settings, "cache_clear", None)
+    if callable(clear):
+        clear()
+
+
 # --------------------------------------------------------------------------- #
 # 入口
 # --------------------------------------------------------------------------- #
@@ -319,6 +356,7 @@ def main(
     *,
     runner: ServerRunner | None = None,
     browser_opener: BrowserOpener | None = None,
+    ready_waiter: ReadyWaiter | None = None,
 ) -> int:
     """启动 B/S 服务或执行启动前自检。
 
@@ -326,6 +364,8 @@ def main(
         argv: 命令行参数；None 用 `sys.argv`。
         runner: 可注入的服务启动函数（测试用），默认 uvicorn。
         browser_opener: 可注入的浏览器打开函数（测试用），默认 webbrowser。
+        ready_waiter: 可注入的服务就绪等待函数 `(host, port, stop_event) -> bool`，
+            默认轮询端口连通（约 15 秒超时）。
 
     Returns:
         进程退出码：正常退出/纯 warn 自检返回 0；阻塞失败返回非 0。
@@ -355,7 +395,7 @@ def main(
     parser.add_argument(
         "--open",
         action="store_true",
-        help="启动后在默认浏览器打开本机工作台地址",
+        help="启动并等待服务就绪后在默认浏览器打开本机工作台地址",
     )
     args = parser.parse_args(argv)
 
@@ -365,13 +405,24 @@ def main(
             file=sys.stderr,
         )
         return 2
+    if args.max_workers is not None and args.max_workers <= 0:
+        print(
+            f"参数错误：--max-workers 必须大于 0（当前值：{args.max_workers}）",
+            file=sys.stderr,
+        )
+        return 2
 
     # 工厂模式下 uvicorn 无法传参，统一通过环境变量注入配置层；
-    # 必须在自检之前注入，使 --db-url 能反映到数据库诊断项。
+    # 必须在自检之前注入并刷新清理配置单例缓存，使后续自检与运行时配置一致生效。
+    env_injected = False
     if args.db_url:
         os.environ["AFSIM_DB_URL"] = args.db_url
-    if args.max_workers:
+        env_injected = True
+    if args.max_workers is not None:
         os.environ["AFSIM_WEB_MAX_WORKERS"] = str(args.max_workers)
+        env_injected = True
+    if env_injected:
+        _refresh_settings_cache()
 
     if args.check:
         report = collect_startup_report(args.host, args.port)
@@ -391,19 +442,36 @@ def main(
 
     url = format_server_url(args.host, args.port)
     print(f"B/S 工作台：{url}")
+
+    stop_event = threading.Event()
+    opener_thread: threading.Thread | None = None
     if args.open:
         opener = browser_opener or _default_open_browser
-        try:
-            opened = opener(url)
-        except Exception as exc:  # noqa: BLE001 - 打开浏览器失败不应中断服务
-            print(
-                f"提醒：自动打开浏览器失败（{type(exc).__name__}: {exc}），"
-                f"请手动访问 {url}",
-                file=sys.stderr,
-            )
-        else:
+        waiter = ready_waiter or wait_for_server_ready
+
+        def _open_when_ready() -> None:
+            # 等到端口真正开始监听后再打开浏览器；run() 返回或启动失败时
+            # stop_event 会被置位，绝不打开指向死链的标签页。
+            if stop_event.is_set() or not waiter(args.host, args.port, stop_event):
+                return
+            if stop_event.is_set():
+                return
+            try:
+                opened = opener(url)
+            except Exception as exc:  # noqa: BLE001 - 打开浏览器失败不应中断服务
+                print(
+                    f"提醒：自动打开浏览器失败（{type(exc).__name__}: {exc}），"
+                    f"请手动访问 {url}",
+                    file=sys.stderr,
+                )
+                return
             if not opened:
                 print(f"提醒：未能自动打开浏览器，请手动访问 {url}", file=sys.stderr)
+
+        opener_thread = threading.Thread(
+            target=_open_when_ready, name="afsim-lg-open-browser", daemon=True
+        )
+        opener_thread.start()
 
     run = runner or _default_run_server
     try:
@@ -424,6 +492,10 @@ def main(
             file=sys.stderr,
         )
         return 1
+    finally:
+        stop_event.set()
+        if opener_thread is not None:
+            opener_thread.join(timeout=1.0)
     return 0
 
 

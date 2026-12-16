@@ -12,6 +12,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from afsim_lg.application import env_check
+from afsim_lg.application.env_check import EnvCheckItem, append_env_check
 from afsim_lg.config import get_settings
 from afsim_lg.web import server
 
@@ -351,19 +353,22 @@ def test_skip_check_skips_summary_but_still_starts(monkeypatch, capsys):
 
 def test_open_callback_injection_and_wildcard_host(monkeypatch, capsys):
     opened: list[str] = []
+    opened_event = threading.Event()
 
     def fake_opener(url: str) -> bool:
         opened.append(url)
+        opened_event.set()
         return True
 
     def fake_runner(**kwargs):
-        return None
+        # 自定义 runner 模拟 uvicorn 阻塞运行，直到浏览器回调被触发
+        assert opened_event.wait(2.0)
 
     # 不带 --open 不调用浏览器打开回调
     rc = server.main(
         ["--port", "8125", "--skip-check"],
-        runner=fake_runner,
-        browser_opener=fake_opener,
+        runner=lambda **kwargs: None,
+        browser_opener=lambda url: False,
     )
     assert rc == 0
     assert opened == []
@@ -373,6 +378,7 @@ def test_open_callback_injection_and_wildcard_host(monkeypatch, capsys):
         ["--host", "0.0.0.0", "--port", "8126", "--skip-check", "--open"],
         runner=fake_runner,
         browser_opener=fake_opener,
+        ready_waiter=lambda host, port, stop_event: True,
     )
     out = capsys.readouterr().out
     assert rc == 0
@@ -382,23 +388,246 @@ def test_open_callback_injection_and_wildcard_host(monkeypatch, capsys):
 
 def test_open_callback_failure_does_not_block_server(capsys):
     calls = []
+    attempted = threading.Event()
 
     def boom_opener(url: str) -> bool:
+        attempted.set()
         raise RuntimeError("no browser")
 
     def fake_runner(**kwargs):
         calls.append(kwargs)
+        assert attempted.wait(2.0)
 
     rc = server.main(
         ["--port", "8127", "--skip-check", "--open"],
         runner=fake_runner,
         browser_opener=boom_opener,
+        ready_waiter=lambda host, port, stop_event: True,
     )
     captured = capsys.readouterr()
     assert rc == 0
     assert len(calls) == 1
     assert "自动打开浏览器失败" in captured.err
     assert "http://127.0.0.1:8127/" in captured.err
+
+
+def test_open_waits_for_ready_before_opening(capsys):
+    """`--open` 必须等就绪等待函数确认后再调用浏览器回调（验证调用顺序）。"""
+    order: list[str] = []
+    waiter_started = threading.Event()
+    allow_ready = threading.Event()
+    opened = threading.Event()
+
+    def ready_waiter(host: str, port: int, stop_event: threading.Event) -> bool:
+        order.append("wait_ready_start")
+        waiter_started.set()
+        assert allow_ready.wait(2.0)
+        order.append("ready")
+        return True
+
+    def fake_opener(url: str) -> bool:
+        order.append("open")
+        opened.set()
+        return True
+
+    def fake_runner(**kwargs):
+        assert waiter_started.wait(2.0)
+        # 就绪信号尚未放行前不得打开浏览器
+        assert not opened.is_set()
+        assert "open" not in order
+        allow_ready.set()
+        assert opened.wait(2.0)
+        order.append("run_return")
+
+    rc = server.main(
+        ["--port", "8129", "--skip-check", "--open"],
+        runner=fake_runner,
+        browser_opener=fake_opener,
+        ready_waiter=ready_waiter,
+    )
+    assert rc == 0
+    assert order == ["wait_ready_start", "ready", "open", "run_return"]
+
+
+def test_open_not_called_when_runner_fails(capsys):
+    """启动失败（缺 uvicorn / 绑定失败）时绝不打开死链浏览器标签页。"""
+    for exc_type, expected_rc in ((ImportError, 2), (OSError, 1)):
+        opened: list[str] = []
+        waiter_started = threading.Event()
+
+        def ready_waiter(host: str, port: int, stop_event: threading.Event) -> bool:
+            waiter_started.set()
+            # 模拟服务一直未就绪：直到 stop_event 被置位才返回 False
+            stop_event.wait(2.0)
+            return False
+
+        def fake_runner(**kwargs):
+            # 确保后台打开线程已进入就绪等待后再模拟启动失败
+            assert waiter_started.wait(2.0)
+            raise exc_type("boom")
+
+        rc = server.main(
+            ["--port", "8130", "--skip-check", "--open"],
+            runner=fake_runner,
+            browser_opener=lambda url: opened.append(url) or True,
+            ready_waiter=ready_waiter,
+        )
+        captured = capsys.readouterr()
+        assert rc == expected_rc
+        assert opened == []
+        assert "Traceback" not in captured.err
+
+
+def test_wait_for_server_ready_default_probe():
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    try:
+        assert (
+            server.wait_for_server_ready(
+                "127.0.0.1", port, threading.Event(), timeout=1.0, interval=0.02
+            )
+            is True
+        )
+    finally:
+        listener.close()
+
+    # stop_event 置位时立即返回 False，不等待超时
+    stop = threading.Event()
+    stop.set()
+    assert (
+        server.wait_for_server_ready(
+            "127.0.0.1", port, stop, timeout=5.0, interval=0.02
+        )
+        is False
+    )
+
+
+def test_max_workers_non_positive_is_rejected(capsys):
+    for bad in ("0", "-1"):
+        rc = server.main(["--max-workers", bad, "--skip-check"])
+        captured = capsys.readouterr()
+        assert rc == 2
+        assert "--max-workers 必须大于 0" in captured.err
+        assert "Traceback" not in captured.err
+
+
+def test_db_url_and_max_workers_refresh_settings_cache(monkeypatch, tmp_path, capsys):
+    settings = make_settings(tmp_path)
+    prepare_ready_env(settings)
+    install_ready_probes(monkeypatch)
+    cleared: list[int] = []
+    observed: dict[str, object] = {}
+
+    def fake_get_settings():
+        return settings
+
+    fake_get_settings.cache_clear = lambda: cleared.append(1)
+    monkeypatch.setattr(server, "get_settings", fake_get_settings)
+    monkeypatch.setenv("AFSIM_DB_URL", "old-dsn")
+    monkeypatch.setenv("AFSIM_WEB_MAX_WORKERS", "1")
+
+    def fake_collect(host, port, **kwargs):
+        observed["cleared"] = list(cleared)
+        observed["db_url"] = os.environ.get("AFSIM_DB_URL")
+        observed["workers"] = os.environ.get("AFSIM_WEB_MAX_WORKERS")
+        return env_check.collect_env_report(
+            settings,
+            database={
+                "key": "database",
+                "label": "数据库",
+                "status": "ok",
+                "summary": "已连接",
+                "detail": "",
+                "advice": "",
+                "data": {"configured": True, "reachable": True},
+            },
+        )
+
+    monkeypatch.setattr(server, "collect_startup_report", fake_collect)
+    rc = server.main(
+        [
+            "--check",
+            "--db-url",
+            "mysql+pymysql://root:pw@127.0.0.1:3306/db",
+            "--max-workers",
+            "3",
+        ]
+    )
+    assert rc == 0
+    # 环境变量写入后、后续自检读取配置前刷新了配置单例缓存
+    assert observed["cleared"] == [1]
+    assert observed["db_url"] == "mysql+pymysql://root:pw@127.0.0.1:3306/db"
+    assert observed["workers"] == "3"
+
+
+def test_append_env_check_recomputes_status_and_summary(monkeypatch, tmp_path):
+    settings = make_settings(tmp_path)
+    prepare_ready_env(settings)
+    install_ready_probes(monkeypatch)
+    base = env_check.collect_env_report(
+        settings,
+        database={
+            "key": "database",
+            "label": "数据库",
+            "status": "ok",
+            "summary": "已连接",
+            "detail": "",
+            "advice": "",
+            "data": {"configured": True, "reachable": True},
+        },
+    )
+    assert base.status == "ok"
+    assert len(base.checks) == 7
+
+    warn_item = EnvCheckItem(
+        key="extra", label="附加项", status="warn", summary="提醒项"
+    )
+    report_warn = append_env_check(base, warn_item)
+    assert report_warn.status == "warn"
+    assert len(report_warn.checks) == 8
+    assert "有提醒" in report_warn.summary
+    # 原报告不被修改
+    assert base.status == "ok" and len(base.checks) == 7
+
+    fail_item = EnvCheckItem(
+        key="extra", label="附加项", status="fail", summary="阻塞项"
+    )
+    report_fail = append_env_check(report_warn, fail_item)
+    assert report_fail.status == "fail"
+    assert len(report_fail.checks) == 9
+    assert "未通过" in report_fail.summary
+
+
+def test_probe_port_available_strips_ipv6_brackets(monkeypatch):
+    class FakeSocket:
+        def __init__(self, *args, **kwargs):
+            self.bound = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def setsockopt(self, *args):
+            pass
+
+        def bind(self, address):
+            self.bound = address
+
+    fake_sock = FakeSocket()
+
+    def refuse_connect(*args, **kwargs):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(server.socket, "socket", lambda *a, **k: fake_sock)
+    monkeypatch.setattr(server.socket, "create_connection", refuse_connect)
+    ok, detail = REAL_PROBE_PORT_AVAILABLE("[::1]", 8123)
+    assert ok is True
+    assert fake_sock.bound == ("::1", 8123)
+    assert server.format_server_url("[::1]", 8123) == "http://[::1]:8123/"
 
 
 def test_runner_import_and_bind_errors_are_friendly(capsys):
@@ -453,6 +682,19 @@ def test_start_web_script_utf8_bom_and_static_checks():
     assert not re.search(r"\$env:\w+\s*=", text, re.IGNORECASE)
     assert "SetEnvironmentVariable" not in text
     assert "setx " not in text.lower()
+
+    # -CheckOnly 严格只读：前端产物检测/构建提示包在 `if (-not $CheckOnly)` 内
+    assert re.search(
+        r"if \(-not \$CheckOnly\) \{\s*if \(-not \(Test-Path -LiteralPath \$IndexHtml\)\)",
+        text,
+        re.DOTALL,
+    )
+    # PowerShell 5.1 原生命令 stderr 容错：调用 npm/python 期间临时用 Continue 并在 finally 还原
+    assert text.count('$ErrorActionPreference = "Continue"') >= 2
+    assert text.count("$ErrorActionPreference = $PrevBuildErrorAction") == 1
+    assert text.count("$ErrorActionPreference = $PrevRunErrorAction") == 1
+    assert '& "npm.cmd" run build' in text
+    assert "& $Python @ServerArgs" in text
 
 
 @pytest.mark.skipif(_powershell_exe() is None, reason="仅在 Windows PowerShell 环境校验脚本")

@@ -89,37 +89,45 @@ if (-not (Test-Path -LiteralPath $Python)) {
 
 $WebDir = Join-Path $ScriptDir "web"
 $IndexHtml = Join-Path $WebDir "dist\index.html"
-if (-not (Test-Path -LiteralPath $IndexHtml)) {
-    if ($Build) {
-        $Npm = Get-Command "npm.cmd" -ErrorAction SilentlyContinue
-        if (-not $Npm) {
-            Write-ErrorLine "[错误] 未找到 npm.cmd，无法自动构建前端。"
-            Write-Info "请安装 Node.js 18+ 并确认 npm.cmd 在 PATH 中，或在 web 目录手动执行 npm.cmd install 与 npm.cmd run build。"
-            exit 1
+# -CheckOnly 严格只读：不检测/提示前端产物，也不触发 -Build 构建
+if (-not $CheckOnly) {
+    if (-not (Test-Path -LiteralPath $IndexHtml)) {
+        if ($Build) {
+            $Npm = Get-Command "npm.cmd" -ErrorAction SilentlyContinue
+            if (-not $Npm) {
+                Write-ErrorLine "[错误] 未找到 npm.cmd，无法自动构建前端。"
+                Write-Info "请安装 Node.js 18+ 并确认 npm.cmd 在 PATH 中，或在 web 目录手动执行 npm.cmd install 与 npm.cmd run build。"
+                exit 1
+            }
+            Write-Info "[构建] 未找到 web\dist\index.html，正在 web 目录执行 npm.cmd run build ..."
+            if (-not (Test-Path -LiteralPath (Join-Path $WebDir "node_modules"))) {
+                Write-WarnLine "[提醒] 未找到 web\node_modules；若构建失败，请先执行：cd web; npm.cmd install"
+            }
+            Push-Location -LiteralPath $WebDir
+            $PrevBuildErrorAction = $ErrorActionPreference
+            # 原生命令把正常告警写到 stderr 时，PowerShell 5.1 在 Stop 模式下会抛
+            # NativeCommandError；构建期间临时改用 Continue，统一以 $LASTEXITCODE 判定。
+            $ErrorActionPreference = "Continue"
+            try {
+                & "npm.cmd" run build
+                $BuildExit = $LASTEXITCODE
+            }
+            finally {
+                $ErrorActionPreference = $PrevBuildErrorAction
+                Pop-Location
+            }
+            if ($null -eq $BuildExit) { $BuildExit = 0 }
+            if ($BuildExit -ne 0) {
+                Write-ErrorLine "[错误] 前端构建失败（退出码 $BuildExit）。可在 web 目录手动执行 npm.cmd install 后重试 npm.cmd run build。"
+                exit 1
+            }
+            Write-Info "[构建] 前端构建完成：$IndexHtml"
         }
-        Write-Info "[构建] 未找到 web\dist\index.html，正在 web 目录执行 npm.cmd run build ..."
-        if (-not (Test-Path -LiteralPath (Join-Path $WebDir "node_modules"))) {
-            Write-WarnLine "[提醒] 未找到 web\node_modules；若构建失败，请先执行：cd web; npm.cmd install"
+        else {
+            Write-WarnLine "[提醒] 未找到前端构建产物：$IndexHtml"
+            Write-Info "  后端仍会启动，但单进程托管页面会显示缺失；可加 -Build 自动构建，"
+            Write-Info "  或在 web 目录执行：npm.cmd install; npm.cmd run build"
         }
-        Push-Location -LiteralPath $WebDir
-        try {
-            & "npm.cmd" run build
-            $BuildExit = $LASTEXITCODE
-        }
-        finally {
-            Pop-Location
-        }
-        if ($null -eq $BuildExit) { $BuildExit = 0 }
-        if ($BuildExit -ne 0) {
-            Write-ErrorLine "[错误] 前端构建失败（退出码 $BuildExit）。可在 web 目录手动执行 npm.cmd install 后重试 npm.cmd run build。"
-            exit 1
-        }
-        Write-Info "[构建] 前端构建完成：$IndexHtml"
-    }
-    else {
-        Write-WarnLine "[提醒] 未找到前端构建产物：$IndexHtml"
-        Write-Info "  后端仍会启动，但单进程托管页面会显示缺失；可加 -Build 自动构建，"
-        Write-Info "  或在 web 目录执行：npm.cmd install; npm.cmd run build"
     }
 }
 
@@ -146,8 +154,17 @@ if (-not $CheckOnly) {
     Write-Info "[启动] 监听地址：$ListenHost`:$Port"
 }
 
-& $Python @ServerArgs
-$ExitCode = $LASTEXITCODE
+$PrevRunErrorAction = $ErrorActionPreference
+# uvicorn 的常规日志/告警可能写入 stderr，Stop 模式下 PS 5.1 会误抛 NativeCommandError；
+# 运行期间临时改用 Continue，统一按 $LASTEXITCODE 透传退出码并在 finally 还原。
+$ErrorActionPreference = "Continue"
+try {
+    & $Python @ServerArgs
+    $ExitCode = $LASTEXITCODE
+}
+finally {
+    $ErrorActionPreference = $PrevRunErrorAction
+}
 if ($null -eq $ExitCode) {
     $ExitCode = 0
 }
