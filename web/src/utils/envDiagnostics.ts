@@ -80,12 +80,9 @@ const CONFIG_FIELDS: Array<[string, string]> = [
   ['cesium_token_configured', 'Cesium Token'],
 ]
 
-function formatConfigValue(key: string, raw: unknown): string {
+function formatConfigValue(raw: unknown): string {
   if (raw === null || raw === undefined || raw === '') return '未设置'
-  if (typeof raw === 'boolean') {
-    if (key === 'db_configured') return raw ? '已配置' : '未配置'
-    return raw ? '已配置' : '未配置'
-  }
+  if (typeof raw === 'boolean') return raw ? '已配置' : '未配置'
   return String(raw)
 }
 
@@ -94,7 +91,7 @@ export function envConfigRows(config: Record<string, unknown> | null | undefined
   const rows: EnvConfigRow[] = []
   for (const [key, label] of CONFIG_FIELDS) {
     if (!(key in config)) continue
-    rows.push({ key, label, value: formatConfigValue(key, config[key]) })
+    rows.push({ key, label, value: formatConfigValue(config[key]) })
   }
   return rows
 }

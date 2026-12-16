@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
+from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Request
@@ -105,12 +107,14 @@ def env_diagnostics(request: Request) -> EnvDiagnosticsOut:
     """
     settings = get_settings()
     url = configured_url(getattr(request.app.state, "db_url", None))
+    runs_dir = getattr(request.app.state, "runs_dir", None) or settings.runs_dir
     schema_error = getattr(request.app.state, "db_error", "")
     if schema_error:
         schema_error = recovering_schema_error(url, schema_error)
         request.app.state.db_error = schema_error
     database = diagnose_database(url, schema_error)
-    report = collect_env_report(settings, database=database)
+    runtime_settings = replace(settings, runs_dir=Path(runs_dir), db_url=url)
+    report = collect_env_report(runtime_settings, database=database)
     return EnvDiagnosticsOut(**report.model_dump())
 
 

@@ -453,9 +453,21 @@ def main(argv: list[str] | None = None) -> int:
             DEFAULT_OLLAMA_TIMEOUT_SEC,
             collect_env_report,
             format_env_report,
+            redact_url_credentials,
         )
         from afsim_lg.config import db_url
 
+        timeout = (
+            args.ollama_timeout
+            if args.ollama_timeout is not None
+            else DEFAULT_OLLAMA_TIMEOUT_SEC
+        )
+        if not (timeout > 0):
+            print(
+                f"错误：--ollama-timeout 必须大于 0（当前值：{timeout}）",
+                file=sys.stderr,
+            )
+            return 2
         settings = get_settings()
         db_item = None
         try:
@@ -478,15 +490,10 @@ def main(argv: list[str] | None = None) -> int:
                 "label": "数据库",
                 "status": "fail",
                 "summary": "数据库检查异常",
-                "detail": f"{type(exc).__name__}: {exc}",
+                "detail": redact_url_credentials(f"{type(exc).__name__}: {exc}"),
                 "advice": "检查 AFSIM_DB_URL / code/db-config.json 与数据库驱动安装",
                 "data": {"configured": True, "checked": False},
             }
-        timeout = (
-            args.ollama_timeout
-            if args.ollama_timeout is not None
-            else DEFAULT_OLLAMA_TIMEOUT_SEC
-        )
         report = collect_env_report(
             settings, database=db_item, ollama_timeout=timeout
         )

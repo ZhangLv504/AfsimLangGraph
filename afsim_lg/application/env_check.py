@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import uuid
@@ -26,6 +27,14 @@ REQUIRED_PYTHON = (3, 12)
 LOW_DISK_WARN_GIB = 2.0
 DEFAULT_OLLAMA_TIMEOUT_SEC = 1.5
 
+# URL 凭据段脱敏：贪婪匹配到最后一个 `@`，密码本身含 `@`（如 P@ssw0rd）时也不会截断泄露后半段
+_URL_CREDENTIALS_RE = re.compile(r"://[^/\s]+@")
+
+
+def redact_url_credentials(text: str) -> str:
+    """把 URL/DSN 文本中的凭据段替换为 `://***@`（纯标准库，可供 db 层复用）。"""
+    return _URL_CREDENTIALS_RE.sub("://***@", str(text or ""))
+
 
 class EnvCheckItem(BaseModel):
     """单项检查结果：状态、摘要、细节与可执行建议。"""
@@ -42,7 +51,7 @@ class EnvCheckItem(BaseModel):
 class EnvConfigSummary(BaseModel):
     """脱敏配置摘要：字段白名单，不含任何凭据原文。"""
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     project_root: str = ""
     python_executable: str = ""
@@ -138,14 +147,22 @@ def _probe_writable(directory: Path) -> tuple[bool, str]:
 
 
 def _model_present(configured: str, available: list[str]) -> bool:
-    """配置模型名是否在 Ollama 模型列表中（兼容 `name:latest` 标签写法）。"""
+    """配置模型名是否在 Ollama 模型列表中。
+
+    无冒号模型名只匹配原名或同名 `:latest`（避免 `qwen2.5` 误命中 `qwen2.5:3b`）；
+    带 `:latest` 兼容无标签写法；其余带标签名必须精确匹配。
+    """
     target = (configured or "").strip()
     if not target:
         return False
     if target in available:
         return True
-    prefixed = f"{target}:"
-    return any(name.startswith(prefixed) for name in available)
+    if target.endswith(":latest"):
+        bare = target[: -len(":latest")]
+        return bool(bare) and bare in available
+    if ":" not in target:
+        return f"{target}:latest" in available
+    return False
 
 
 # --------------------------------------------------------------------------- #
@@ -285,6 +302,8 @@ def _check_afsim(settings: Settings) -> EnvCheckItem:
 
 
 def _check_models(settings: Settings, timeout: float) -> EnvCheckItem:
+    host = settings.ollama_host
+    safe_host = redact_url_credentials(host)
     if settings.model_backend != "ollama":
         return EnvCheckItem(
             key="models",
@@ -294,13 +313,12 @@ def _check_models(settings: Settings, timeout: float) -> EnvCheckItem:
             detail="AFSIM_MODEL 非 ollama",
             data={
                 "backend": settings.model_backend,
-                "host": settings.ollama_host,
+                "host": safe_host,
                 "checked": False,
                 "llm_model": settings.llm_model,
                 "behavior_llm_model": settings.behavior_llm_model,
             },
         )
-    host = settings.ollama_host
     try:
         names = _fetch_ollama_models(host, timeout)
     except Exception as exc:  # noqa: BLE001 - 离线是本机常态，转成 fail 而非抛错
@@ -308,15 +326,15 @@ def _check_models(settings: Settings, timeout: float) -> EnvCheckItem:
             key="models",
             label="模型服务",
             status="fail",
-            summary=f"模型服务不可达（{host}）",
-            detail=f"{type(exc).__name__}: {exc}",
+            summary=f"模型服务不可达（{safe_host}）",
+            detail=redact_url_credentials(f"{type(exc).__name__}: {exc}"),
             advice=(
                 "确认 Ollama 已启动（ollama list / ollama serve），检查 OLLAMA_HOST 配置，"
                 "并确认超时时间内服务可响应"
             ),
             data={
                 "backend": settings.model_backend,
-                "host": host,
+                "host": safe_host,
                 "checked": True,
                 "reachable": False,
                 "llm_model": settings.llm_model,
@@ -327,45 +345,45 @@ def _check_models(settings: Settings, timeout: float) -> EnvCheckItem:
     behavior = settings.behavior_llm_model or llm
     llm_ok = _model_present(llm, names)
     behavior_ok = _model_present(behavior, names)
+    missing: list[str] = []
     if not llm_ok:
+        missing.append(llm)
+    if not behavior_ok and behavior not in missing:
+        missing.append(behavior)
+    if missing:
+        # 生成模型与独立配置的行为模型同时缺失时一并列出（同名字不重复）
+        behavior_missing = behavior != llm and behavior in missing
+        if not llm_ok and behavior_missing:
+            summary = f"Ollama 在线，但缺少生成模型 {llm} 与行为模型 {behavior}"
+            advice = (
+                f"执行 ollama pull {llm} 与 ollama pull {behavior}，"
+                "或通过 AFSIM_LLM_MODEL / AFSIM_BEHAVIOR_LLM_MODEL 指定已安装模型"
+            )
+        elif not llm_ok:
+            summary = f"Ollama 在线，但缺少生成模型 {llm}"
+            advice = f"执行 ollama pull {llm}，或通过 AFSIM_LLM_MODEL 指定已安装模型"
+        else:
+            summary = f"Ollama 在线，但缺少行为模型 {behavior}"
+            advice = (
+                f"执行 ollama pull {behavior}，"
+                "或通过 AFSIM_BEHAVIOR_LLM_MODEL 指定已安装模型（仅 tactic 模式需要行为模型）"
+            )
         return EnvCheckItem(
             key="models",
             label="模型服务",
-            status="fail",
-            summary=f"Ollama 在线，但缺少生成模型 {llm}",
+            status="fail" if not llm_ok else "warn",
+            summary=summary,
             detail=f"服务模型：{', '.join(names) or '（空）'}",
-            advice=f"执行 ollama pull {llm}，或通过 AFSIM_LLM_MODEL 指定已安装模型",
+            advice=advice,
             data={
                 "backend": settings.model_backend,
-                "host": host,
+                "host": safe_host,
                 "checked": True,
                 "reachable": True,
                 "llm_model": llm,
                 "behavior_llm_model": behavior,
                 "available": names,
-                "missing": [llm],
-            },
-        )
-    if not behavior_ok:
-        return EnvCheckItem(
-            key="models",
-            label="模型服务",
-            status="warn",
-            summary=f"Ollama 在线，但缺少行为模型 {behavior}",
-            detail=f"服务模型：{', '.join(names) or '（空）'}",
-            advice=(
-                f"执行 ollama pull {behavior}，或通过 AFSIM_BEHAVIOR_LLM_MODEL 指定已安装模型"
-                "（仅 tactic 模式需要行为模型）"
-            ),
-            data={
-                "backend": settings.model_backend,
-                "host": host,
-                "checked": True,
-                "reachable": True,
-                "llm_model": llm,
-                "behavior_llm_model": behavior,
-                "available": names,
-                "missing": [behavior],
+                "missing": missing,
             },
         )
     model_text = llm if behavior == llm else f"{llm} / {behavior}"
@@ -374,10 +392,10 @@ def _check_models(settings: Settings, timeout: float) -> EnvCheckItem:
         label="模型服务",
         status="ok",
         summary=f"Ollama 在线，模型已就绪（{model_text}）",
-        detail=f"{host}；服务模型：{', '.join(names) or '（空）'}",
+        detail=f"{safe_host}；服务模型：{', '.join(names) or '（空）'}",
         data={
             "backend": settings.model_backend,
-            "host": host,
+            "host": safe_host,
             "checked": True,
             "reachable": True,
             "llm_model": llm,
@@ -390,6 +408,24 @@ def _check_models(settings: Settings, timeout: float) -> EnvCheckItem:
 
 def _check_runs_dir(settings: Settings) -> EnvCheckItem:
     runs_dir = settings.runs_dir
+    if runs_dir.exists() and not runs_dir.is_dir():
+        return EnvCheckItem(
+            key="runs_dir",
+            label="运行目录",
+            status="fail",
+            summary="运行目录路径被非目录文件占用",
+            detail=f"{runs_dir} 是文件而非目录",
+            advice=(
+                "移除或重命名占用该路径的文件，或通过 AFSIM_RUNS_DIR / AFSIM_WORKSPACE_DIR "
+                "指向可写目录"
+            ),
+            data={
+                "path": str(runs_dir),
+                "exists": False,
+                "is_file": True,
+                "writable": False,
+            },
+        )
     exists = runs_dir.is_dir()
     writable = False
     write_error = ""
@@ -647,9 +683,20 @@ def _summary_text(status: Status, checks: list[EnvCheckItem]) -> str:
     return f"环境诊断未通过：{detail}，请先处理标红项再生成想定。"
 
 
-def _config_summary(settings: Settings, facts: dict[str, Any]) -> EnvConfigSummary:
+def _config_summary(
+    settings: Settings,
+    facts: dict[str, Any],
+    *,
+    database: dict[str, Any] | None = None,
+) -> EnvConfigSummary:
     """按白名单生成脱敏配置摘要：只输出布尔化的凭据存在性，不输出任何凭据文本。"""
     version = tuple(facts.get("version") or (0, 0, 0))
+    db_configured = bool(db_url(settings))
+    db_data = database.get("data") if isinstance(database, dict) else None
+    if isinstance(db_data, dict) and db_data.get("configured") is False:
+        # Web 显式 db_url="" 时不能因本地私密文件回落的 db_url(settings) 显示成已配置，
+        # 必须与入口层实际探测结果 checks["database"].data.configured 保持一致。
+        db_configured = False
     return EnvConfigSummary(
         project_root=str(settings.project_root),
         python_executable=str(facts.get("executable") or ""),
@@ -657,7 +704,7 @@ def _config_summary(settings: Settings, facts: dict[str, Any]) -> EnvConfigSumma
         afsim_home=str(settings.afsim_home),
         afsim_bin=str(settings.afsim_bin),
         mission_exe=str(settings.mission_exe),
-        ollama_host=settings.ollama_host,
+        ollama_host=redact_url_credentials(settings.ollama_host),
         model_backend=settings.model_backend,
         llm_model=settings.llm_model,
         behavior_llm_model=settings.behavior_llm_model,
@@ -676,7 +723,7 @@ def _config_summary(settings: Settings, facts: dict[str, Any]) -> EnvConfigSumma
         db_port=settings.db_port,
         db_name=settings.db_name,
         db_user=settings.db_user,
-        db_configured=bool(db_url(settings)),
+        db_configured=db_configured,
         cesium_token_configured=bool(cesium_token(settings)),
     )
 
@@ -718,7 +765,7 @@ def collect_env_report(
         summary=_summary_text(status, checks),
         version=__version__,
         checks=checks,
-        config=_config_summary(current, facts),
+        config=_config_summary(current, facts, database=database),
     )
 
 

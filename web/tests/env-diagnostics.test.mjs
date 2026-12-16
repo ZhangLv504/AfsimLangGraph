@@ -24,7 +24,6 @@ const { default: EnvDiagnosticsModal } = await vite.ssrLoadModule(
 )
 const { default: TopBar } = await vite.ssrLoadModule('/src/components/TopBar.vue')
 const { useCatalogStore } = await vite.ssrLoadModule('/src/stores/catalog.ts')
-const { useDocuments } = await vite.ssrLoadModule('/src/stores/documents.ts')
 
 function sampleReport(status = 'fail') {
   return {
@@ -108,14 +107,13 @@ async function renderModal(report) {
   return renderToString(app)
 }
 
-async function renderTopBar(report) {
+async function renderTopBar(report, envError = '') {
   const pinia = createPinia()
   const app = createSSRApp(TopBar)
   app.use(pinia)
   const catalog = useCatalogStore(pinia)
-  catalog.envReport = report
-  const documents = useDocuments(pinia)
-  documents.dirty = false
+  if (report) catalog.envReport = report
+  if (envError) catalog.envError = envError
   return renderToString(app)
 }
 
@@ -179,6 +177,9 @@ test('环境诊断弹窗 SSR：按项展示 ok/warn/fail、建议与脱敏配置
   assert.match(html, /class="ok badge"/)
   assert.match(html, /class="warn badge"/)
   assert.match(html, /class="bad badge"/)
+  assert.match(html, /check-key mono[^>]*>python</)
+  assert.match(html, /check-key mono[^>]*>frontend</)
+  assert.match(html, /check-key mono[^>]*>models</)
   assert.match(html, /执行 ollama pull qwen2.5-coder-7b/)
   assert.match(html, /npm\.cmd run build/)
   assert.match(html, /配置摘要（脱敏，不含数据库密码 \/ DSN 凭据 \/ Cesium Token）/)
@@ -213,4 +214,10 @@ test('顶栏 SSR：warn/fail 时环境诊断入口带状态点，ok 时不带', 
   const okHtml = await renderTopBar({ ...sampleReport('ok'), status: 'ok' })
   assert.match(okHtml, /环境诊断/)
   assert.doesNotMatch(okHtml, /diag-dot/)
+})
+
+test('顶栏 SSR：诊断请求失败时显示红点与失败 tooltip', async () => {
+  const errorHtml = await renderTopBar(null, 'Request failed: 500')
+  assert.match(errorHtml, /class="fail diag-dot"/)
+  assert.match(errorHtml, /环境诊断失败：Request failed: 500/)
 })

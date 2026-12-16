@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from collections.abc import Iterator
@@ -275,12 +274,14 @@ def probe(url: str | None = None) -> tuple[bool, str]:
     return True, "connected"
 
 
-_DSN_CREDENTIALS_RE = re.compile(r"://[^/@\s]+@")
-
-
 def redact_dsn_text(text: str) -> str:
-    """抹掉文本中可能出现的 DSN 凭据段（`://user:password@` → `://***@`）。"""
-    return _DSN_CREDENTIALS_RE.sub("://***@", str(text or ""))
+    """抹掉文本中可能出现的 DSN 凭据段（`://user:password@` → `://***@`）。
+
+    复用应用层的纯标准库 `redact_url_credentials`，统一处理密码含 `@` 的场景。
+    """
+    from afsim_lg.application.env_check import redact_url_credentials
+
+    return redact_url_credentials(text)
 
 
 def diagnose_database(url: str | None = None, schema_error: str = "") -> dict:

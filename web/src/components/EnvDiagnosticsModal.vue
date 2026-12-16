@@ -17,7 +17,7 @@ const configRows = computed(() =>
 )
 
 function open(): void {
-  dialog.value?.showModal()
+  if (dialog.value && !dialog.value.open) dialog.value.showModal()
   void catalog.loadEnvDiagnostics()
 }
 
@@ -72,7 +72,7 @@ defineExpose({ open, refresh })
                   {{ envStatusLabel(item.status) }}
                 </span>
                 <strong class="check-label">{{ item.label }}</strong>
-                <span class="check-key mono">{{ item.status }}</span>
+                <span class="check-key mono">{{ item.key }}</span>
               </div>
               <div class="check-summary">{{ item.summary }}</div>
               <div v-if="item.detail" class="check-detail">{{ item.detail }}</div>

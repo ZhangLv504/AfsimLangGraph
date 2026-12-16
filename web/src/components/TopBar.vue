@@ -25,11 +25,19 @@ onMounted(() => {
   void catalog.loadEnvDiagnostics()
 })
 
-// 环境诊断入口状态点：后端返回 warn/fail 时给出直观提示（ok 或尚未检测不显示）
+// 环境诊断入口状态点：后端返回 warn/fail 或请求失败时给出直观提示（ok 或尚未检测不显示）
 const envAlert = computed(
-  () => catalog.envStatus === 'warn' || catalog.envStatus === 'fail',
+  () =>
+    Boolean(catalog.envError) ||
+    catalog.envStatus === 'warn' ||
+    catalog.envStatus === 'fail',
 )
+const envAlertClass = computed(() => {
+  if (catalog.envError || catalog.envStatus === 'fail') return 'fail'
+  return catalog.envStatus === 'warn' ? 'warn' : ''
+})
 const envStatusText = computed(() => {
+  if (catalog.envError) return `环境诊断失败：${catalog.envError}`
   if (catalog.envStatus === 'fail') return '环境诊断：存在失败项，点击查看排查建议'
   if (catalog.envStatus === 'warn') return '环境诊断：存在提醒项，点击查看详情'
   return '环境诊断'
@@ -134,7 +142,7 @@ async function syncWorkspace(): Promise<void> {
         <span
           v-if="envAlert"
           class="diag-dot"
-          :class="catalog.envStatus"
+          :class="envAlertClass"
           :title="envStatusText"
         ></span>
       </button>
