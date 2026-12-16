@@ -192,6 +192,54 @@ def main(argv: list[str] | None = None) -> int:
         help="Ollama 探测超时秒数（默认 1.5 秒，不阻塞）",
     )
 
+    cleanup_parser = sub.add_parser(
+        "runs-cleanup",
+        help="运行目录空间统计与安全归档（默认干跑预览；--archive --yes 才打包 zip 并移除源目录）",
+    )
+    cleanup_parser.add_argument("--runs-dir", help="运行根目录，默认取配置 runs_dir")
+    cleanup_parser.add_argument(
+        "--archive-dir",
+        help="独立归档目录，默认 <runs_dir>/../archive；不得位于运行根目录内",
+    )
+    cleanup_mode = cleanup_parser.add_mutually_exclusive_group()
+    cleanup_mode.add_argument(
+        "--dry-run", action="store_true", help="仅预览受影响目录与预计释放空间（默认）"
+    )
+    cleanup_mode.add_argument(
+        "--archive",
+        action="store_true",
+        help="执行归档：打包 zip 到独立归档目录，校验后移除源目录（需 --yes 确认）",
+    )
+    cleanup_parser.add_argument(
+        "--yes", action="store_true", help="确认执行 --archive（写盘并移除源目录）"
+    )
+    cleanup_parser.add_argument(
+        "--older-than-days",
+        type=int,
+        default=None,
+        help="仅归档最后修改早于 N 天的目录（默认不限）",
+    )
+    cleanup_parser.add_argument(
+        "--keep-latest",
+        type=int,
+        default=0,
+        help="保护最近修改的 N 个目录不被归档（默认 0）",
+    )
+    cleanup_parser.add_argument(
+        "--run-id",
+        action="append",
+        dest="run_ids",
+        help="只处理指定 run_id，可重复或逗号分隔",
+    )
+    cleanup_parser.add_argument(
+        "--allow-incomplete",
+        action="store_true",
+        help="允许归档缺少 manifest.json 的目录（默认跳过未完成/非方案目录）",
+    )
+    cleanup_parser.add_argument(
+        "--json", action="store_true", help="输出结构化 JSON 结果"
+    )
+
     index = sub.add_parser("index", help="切块两套技能语料并写入选定检索后端")
     index.add_argument("--rebuild", action="store_true")
     index.add_argument("--backend", choices=["fts", "chroma"])
@@ -502,6 +550,110 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(format_env_report(report))
         return 1 if report.status == "fail" else 0
+    if args.command == "runs-cleanup":
+        from afsim_lg.application.run_maintenance import (
+            archive_runs,
+            format_archive_plan,
+            format_archive_result,
+            format_usage_report,
+            plan_archive,
+            scan_runs_dir,
+        )
+        from afsim_lg.config import db_url
+        from afsim_lg.db.engine import configured_url, session_scope
+        from afsim_lg.db.repository import list_protected_run_ids
+
+        if args.older_than_days is not None and args.older_than_days < 0:
+            print("参数错误：--older-than-days 不能为负数", file=sys.stderr)
+            return 2
+        if args.keep_latest < 0:
+            print("参数错误：--keep-latest 不能为负数", file=sys.stderr)
+            return 2
+        settings = get_settings()
+        project_root = settings.project_root
+        runs_dir = Path(args.runs_dir) if args.runs_dir else settings.runs_dir
+        if not runs_dir.is_absolute():
+            runs_dir = project_root / runs_dir
+        archive_dir = Path(args.archive_dir) if args.archive_dir else None
+        if archive_dir is not None and not archive_dir.is_absolute():
+            archive_dir = project_root / archive_dir
+
+        protected: set[str] = set()
+        url = configured_url(db_url(settings))
+        if url:
+            try:
+                with session_scope(url) as session:
+                    protected = list_protected_run_ids(session)
+            except Exception as exc:  # noqa: BLE001 - 断库时不能保证收藏保护，归档必须中止
+                message = f"告警：无法读取数据库保护清单（{type(exc).__name__}）"
+                if args.archive:
+                    print(f"{message}，已中止归档", file=sys.stderr)
+                    return 1
+                print(f"{message}，预览中的受保护目录可能不完整", file=sys.stderr)
+
+        try:
+            usage = scan_runs_dir(runs_dir)
+            plan = plan_archive(
+                runs_dir,
+                protected_run_ids=protected,
+                run_ids=(
+                    _split_values(args.run_ids) if args.run_ids else None
+                ),
+                older_than_days=args.older_than_days,
+                keep_latest=args.keep_latest,
+                require_manifest=not args.allow_incomplete,
+                archive_dir=archive_dir,
+            )
+        except ValueError as exc:
+            print(f"参数错误：{exc}", file=sys.stderr)
+            return 2
+
+        if not args.archive:
+            if args.json:
+                print(
+                    json.dumps(
+                        {"usage": asdict(usage), "plan": asdict(plan)},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                print(format_usage_report(usage))
+                print()
+                print(format_archive_plan(plan))
+            return 0
+        if not args.yes:
+            print(format_archive_plan(plan))
+            print(
+                "归档是写盘并移除源目录的操作：请先使用 --dry-run 预览，"
+                "确认后追加 --yes 再执行 --archive。",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            result = archive_runs(plan, confirm=True, archive_dir=archive_dir)
+        except Exception as exc:  # noqa: BLE001 - 归档失败保留源目录并明确报错
+            print(f"归档失败：{type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "usage": asdict(usage),
+                        "plan": asdict(plan),
+                        "result": asdict(result),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(format_usage_report(usage))
+            print()
+            print(format_archive_plan(plan))
+            print()
+            print(format_archive_result(result))
+        return 1 if result.failed else 0
     if args.command == "index":
         from afsim_lg.rag.provider import build_index
 

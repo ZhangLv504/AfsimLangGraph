@@ -52,6 +52,8 @@ class Settings:
     web_dist: Path
     # 生成任务线程池大小：本地 Ollama 与 mission.exe 抢资源，默认串行
     web_max_workers: int
+    # 进程内终态任务（done/error）的内存保留上限；超限只淘汰最旧终态任务
+    web_max_retained_tasks: int
     db_host: str
     db_port: int
     db_name: str
@@ -210,6 +212,8 @@ def get_settings() -> Settings:
         web_dist=_project_path("AFSIM_WEB_DIST", PROJECT_ROOT / "web" / "dist"),
         # 本地推理与仿真争抢 CPU/显存，默认单线程串行，必要时用环境变量放开
         web_max_workers=max(1, _int_env("AFSIM_WEB_MAX_WORKERS", 1)),
+        # 已结束任务的内存保留上限（默认 200），仅淘汰最旧终态任务，不影响数据库历史
+        web_max_retained_tasks=max(1, _int_env("AFSIM_WEB_MAX_RETAINED_TASKS", 200)),
         db_host=os.getenv("AFSIM_DB_HOST", DEFAULT_DB_HOST),
         db_port=_int_env("AFSIM_DB_PORT", DEFAULT_DB_PORT),
         db_name=os.getenv("AFSIM_DB_NAME", DEFAULT_DB_NAME),

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from afsim_lg.afsim.evt import EvtSummary, find_evt, parse_evt
 from afsim_lg.contract import manifest_schema_version
 from afsim_lg.db.models import (
+    RevisionRun,
     Scenario,
     ScenarioCheck,
     ScenarioEvent,
@@ -884,6 +885,29 @@ def list_scenarios(
         .all()
     )
     return rows, int(total)
+
+
+def list_protected_run_ids(session: Session) -> set[str]:
+    """归档清理保护集：收藏方案、未结束任务与文档关联运行引用的 run_id。
+
+    其他历史运行目录可按空间策略归档；这些标识对应的目录绝不能被清理。
+    """
+    protected: set[str] = set()
+    favorite_ids = session.execute(
+        select(Scenario.run_id).where(Scenario.is_favorite.is_(True))
+    ).scalars()
+    protected.update(str(rid) for rid in favorite_ids if rid)
+    active_task_ids = session.execute(
+        select(ScenarioTask.run_id).where(
+            ScenarioTask.run_id.is_not(None),
+            ScenarioTask.run_id != "",
+            ScenarioTask.stage.notin_(("done", "error")),
+        )
+    ).scalars()
+    protected.update(str(rid) for rid in active_task_ids if rid)
+    revision_run_ids = session.execute(select(RevisionRun.run_id)).scalars()
+    protected.update(str(rid) for rid in revision_run_ids if rid)
+    return protected
 
 
 def list_tags(session: Session) -> list[dict]:

@@ -89,6 +89,8 @@ STAGE_MESSAGES: dict[str, str] = {
 WATCH_INTERVAL_SEC = 0.4
 DEFAULT_HEARTBEAT_INTERVAL_SEC = 5.0
 DEFAULT_HEARTBEAT_TIMEOUT_SEC = 30.0
+# 单个任务事件列表的安全上限：正常任务只有十余个阶段事件，超限时仅保留最新事件
+MAX_TASK_EVENTS = 200
 
 logger = logging.getLogger(__name__)
 
@@ -252,9 +254,14 @@ class TaskState:
             "deliverable": self.deliverable,
         }
 
+    def _trim_events_locked(self) -> None:
+        if len(self.events) > MAX_TASK_EVENTS:
+            del self.events[: len(self.events) - MAX_TASK_EVENTS]
+
     def _publish_locked(self) -> dict:
         event = {**self._fields_locked(), "timestamp": _now_text()}
         self.events.append(event)
+        self._trim_events_locked()
         return event
 
     def finish(self, scenario_id: int | None, db_saved: bool) -> None:
@@ -335,6 +342,7 @@ class TaskState:
                 self.events[-1] = event
             else:
                 self.events.append(event)
+            self._trim_events_locked()
 
     def as_dict(self) -> dict:
         with self.lock:
@@ -515,10 +523,19 @@ class TaskRegistry:
         heartbeat_interval_sec: float = DEFAULT_HEARTBEAT_INTERVAL_SEC,
         heartbeat_timeout_sec: float = DEFAULT_HEARTBEAT_TIMEOUT_SEC,
         worker_liveness: LivenessProbe | None = None,
+        max_retained_tasks: int | None = None,
     ) -> None:
         if progress_source not in {"events", "watcher"}:
             raise ValueError(f"未知 progress_source：{progress_source}")
         self.max_workers = max(1, int(max_workers))
+        self.max_retained_tasks = max(
+            1,
+            int(
+                max_retained_tasks
+                if max_retained_tasks is not None
+                else get_settings().web_max_retained_tasks
+            ),
+        )
         self.db_url = configured_url(db_url)
         self.runs_dir = Path(runs_dir) if runs_dir else get_settings().runs_dir
         self._generation_service = generation_service
@@ -582,6 +599,8 @@ class TaskRegistry:
         state = self.get(record.task_id)
         if state is not None:
             state.apply_persisted(record)
+            if state.finished:
+                self._prune_finished_tasks()
 
     def build_recovery_service(
         self, *, db_error_message: str = ""
@@ -741,6 +760,50 @@ class TaskRegistry:
     def get(self, task_id: str) -> TaskState | None:
         with self._lock:
             return self._tasks.get(task_id)
+
+    def memory_task_count(self) -> int:
+        """当前进程内保留的任务状态数量（含未结束任务）。"""
+        with self._lock:
+            return len(self._tasks)
+
+    def _prune_finished_tasks(self) -> int:
+        """超过保留上限时只淘汰最旧的终态任务（done/error）。
+
+        排队中/执行中任务永不淘汰；被淘汰任务的持久化数据库记录与运行目录不受影响，
+        其内存事件列表一并释放以控制长时运行内存占用。
+
+        Returns:
+            本次淘汰的任务数量。
+        """
+        with self._lock:
+            with _ACTIVE_WORKERS_LOCK:
+                running_ids = {
+                    tid for tids in _RUNNING_TASKS.values() for tid in tids
+                }
+            terminal: list[tuple[tuple, str, TaskState]] = []
+            for task_id, state in self._tasks.items():
+                if task_id in running_ids:
+                    continue
+                with state.lock:
+                    if not state.finished or state.stage not in {"done", "error"}:
+                        continue
+                    order_key = (
+                        state.finished_at_utc or state.created_at_utc,
+                        state.created_at_utc,
+                        task_id,
+                    )
+                terminal.append((order_key, task_id, state))
+            excess = len(terminal) - self.max_retained_tasks
+            if excess <= 0:
+                return 0
+            terminal.sort(key=lambda item: item[0])
+            evicted = 0
+            for _, task_id, state in terminal[:excess]:
+                if self._tasks.pop(task_id, None) is not None:
+                    with state.lock:
+                        state.events.clear()
+                    evicted += 1
+            return evicted
 
     def get_task_snapshot(self, task_id: str) -> dict | None:
         state = self.get(task_id)
@@ -916,6 +979,7 @@ class TaskRegistry:
             with self._lock:
                 self._active_exec_count = max(0, self._active_exec_count - 1)
             _unmark_running(self.worker_id, state.task_id)
+            self._prune_finished_tasks()
             if run_dir.is_dir():
                 write_task_metrics(
                     run_dir,
