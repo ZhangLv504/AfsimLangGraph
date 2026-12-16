@@ -95,7 +95,7 @@ AfsimLangGraph/
 │     ├─ schemas.py              # 请求/响应 Pydantic 模型
 │     ├─ task_runner.py          # 线程池任务调度与 SSE 事件队列
 │     └─ routers/
-│        ├─ config.py            # GET /api/config/cesium, GET /api/catalog/meta
+│        ├─ config.py            # GET /api/config/cesium, GET /api/catalog/meta, GET /api/config/diagnostics
 │        ├─ scenarios.py         # 方案生成、列表、标签统计、详情、CZML、产物预览、工程包、同步
 │        ├─ templates.py         # 常用模板 GET/POST /api/templates, DELETE /api/templates/{id}
 │        └─ tasks.py             # SSE 任务进度流
@@ -321,7 +321,8 @@ CREATE TABLE IF NOT EXISTS `scenario_tasks` (
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| `GET` | `/api/health` | 服务健康检查（校验 FastAPI、`afsim_bs_db` 连接、AFSIM `mission.exe` 与 Ollama 可用性） |
+| `GET` | `/api/health` | 服务健康检查（校验 FastAPI、`afsim_bs_db` 连接、AFSIM `mission.exe` 与 Ollama 可用性；字段保持向后兼容） |
+| `GET` | `/api/config/diagnostics` | S2-1 只读完整环境诊断：7 项检查（Python/前端产物/AFSIM/模型服务/运行目录/资产语料/数据库）状态、摘要与建议 + 脱敏配置摘要；无数据库也返回 200 |
 | `GET` | `/api/config/cesium` | 返回 Cesium 初始化配置（是否启用在线 Ion Token、默认相机视角、降级标识；**仅内网/本地下发 Token**） |
 | `GET` | `/api/catalog/meta` | 复用 `ui_data.py`，返回链路枚举、模式说明、角色目录、机型/资产统计、第 3 梯队门禁状态 |
 | `POST` | `/api/scenarios/generate` | 提交生成请求（`requirement`, `chain`, `mode`, `customer_override`），创建 `scenario_tasks` 记录并入队，返回 `{task_id}` |

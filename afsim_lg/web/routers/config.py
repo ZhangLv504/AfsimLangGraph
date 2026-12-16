@@ -8,15 +8,26 @@ import httpx
 from fastapi import APIRouter, Request
 
 from afsim_lg import __version__, ui_data
+from afsim_lg.application.env_check import collect_env_report
 from afsim_lg.config import cesium_token, get_settings
-from afsim_lg.db.engine import configured_url, probe, recovering_schema_error
+from afsim_lg.db.engine import (
+    configured_url,
+    diagnose_database,
+    probe,
+    recovering_schema_error,
+)
 from afsim_lg.viz.czml import DEFAULT_EPOCH
 from afsim_lg.viz.icons import (
     EVENT_COLORS,
     ICON_CATEGORIES,
     SIDE_COLORS,
 )
-from afsim_lg.web.schemas import CatalogMetaOut, CesiumConfigOut, HealthOut
+from afsim_lg.web.schemas import (
+    CatalogMetaOut,
+    CesiumConfigOut,
+    EnvDiagnosticsOut,
+    HealthOut,
+)
 
 router = APIRouter(tags=["config"])
 
@@ -83,6 +94,24 @@ def health(request: Request) -> HealthOut:
     # 数据库是可选能力：没有它仍然可以浏览目录产物与本地历史
     status = "ok" if mission_ok and ollama_ok else "degraded"
     return HealthOut(status=status, checks=checks, version=__version__)
+
+
+@router.get("/api/config/diagnostics", response_model=EnvDiagnosticsOut)
+def env_diagnostics(request: Request) -> EnvDiagnosticsOut:
+    """S2-1 完整环境诊断与脱敏配置摘要（只读；无数据库也返回 200）。
+
+    与 `/api/health` 保持同一数据库自愈口径：启动期缓存错误先限流重试，
+    连接/初始化失败只作为数据库单项 fail 上报，不影响本接口返回 200。
+    """
+    settings = get_settings()
+    url = configured_url(getattr(request.app.state, "db_url", None))
+    schema_error = getattr(request.app.state, "db_error", "")
+    if schema_error:
+        schema_error = recovering_schema_error(url, schema_error)
+        request.app.state.db_error = schema_error
+    database = diagnose_database(url, schema_error)
+    report = collect_env_report(settings, database=database)
+    return EnvDiagnosticsOut(**report.model_dump())
 
 
 @router.get("/api/config/cesium", response_model=CesiumConfigOut)

@@ -304,6 +304,57 @@ export interface Health {
   version: string
 }
 
+export type EnvCheckStatus = 'ok' | 'warn' | 'fail'
+
+export interface EnvCheckItem {
+  key: string
+  label: string
+  status: EnvCheckStatus
+  summary: string
+  detail: string
+  advice: string
+  data: Record<string, unknown>
+}
+
+export interface EnvConfigSummary {
+  project_root: string
+  python_executable: string
+  python_version: string
+  afsim_home: string
+  afsim_bin: string
+  mission_exe: string
+  ollama_host: string
+  model_backend: string
+  llm_model: string
+  behavior_llm_model: string
+  embed_model: string
+  rag_backend: string
+  corpus_root: string
+  references_root: string | null
+  rag_dir: string
+  chroma_dir: string
+  corpus_collection: string
+  workspace_root: string
+  runs_dir: string
+  web_dist: string
+  web_max_workers: number
+  db_host: string
+  db_port: number
+  db_name: string
+  db_user: string
+  db_configured: boolean
+  cesium_token_configured: boolean
+}
+
+export interface EnvDiagnostics {
+  generated_at: string
+  status: EnvCheckStatus
+  summary: string
+  version: string
+  checks: EnvCheckItem[]
+  config: EnvConfigSummary
+}
+
 export interface GeneratePayload {
   requirement: string
   mode: Mode

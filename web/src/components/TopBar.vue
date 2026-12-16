@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import CompareResultModal from './CompareResultModal.vue'
 import DocumentWorkspace from './DocumentWorkspace.vue'
+import EnvDiagnosticsModal from './EnvDiagnosticsModal.vue'
 import MetricsModal from './MetricsModal.vue'
 import { useDocuments } from '@/stores/documents'
 import { LAYER_KEYS, LAYER_LABELS } from '@/cesium/layers'
@@ -17,7 +18,22 @@ const ui = useUiStore()
 const documents = useDocuments()
 const workspace = ref<InstanceType<typeof DocumentWorkspace>>()
 const metricsModal = ref<InstanceType<typeof MetricsModal>>()
+const envModal = ref<InstanceType<typeof EnvDiagnosticsModal>>()
 const compareResultModal = ref<InstanceType<typeof CompareResultModal>>()
+
+onMounted(() => {
+  void catalog.loadEnvDiagnostics()
+})
+
+// 环境诊断入口状态点：后端返回 warn/fail 时给出直观提示（ok 或尚未检测不显示）
+const envAlert = computed(
+  () => catalog.envStatus === 'warn' || catalog.envStatus === 'fail',
+)
+const envStatusText = computed(() => {
+  if (catalog.envStatus === 'fail') return '环境诊断：存在失败项，点击查看排查建议'
+  if (catalog.envStatus === 'warn') return '环境诊断：存在提醒项，点击查看详情'
+  return '环境诊断'
+})
 
 // 后端顶层 status 只含 mission/Ollama（数据库是可选能力单列在 checks 里），
 // 灯要把 database.ok 一起算进去，否则 MySQL 断开时仍显示绿色就绪
@@ -108,6 +124,21 @@ async function syncWorkspace(): Promise<void> {
         指标基线
       </button>
 
+      <button
+        class="btn btn-ghost diag-launch"
+        :title="envStatusText"
+        :aria-label="envStatusText"
+        @click="envModal?.open()"
+      >
+        环境诊断
+        <span
+          v-if="envAlert"
+          class="diag-dot"
+          :class="catalog.envStatus"
+          :title="envStatusText"
+        ></span>
+      </button>
+
       <div class="health" :title="healthText">
         <span class="dot" :class="healthOk ? 'ok' : 'warn'"></span>
         <span class="muted">{{ healthOk ? '就绪' : '受限' }}</span>
@@ -123,6 +154,7 @@ async function syncWorkspace(): Promise<void> {
   </header>
   <DocumentWorkspace ref="workspace" />
   <MetricsModal ref="metricsModal" />
+  <EnvDiagnosticsModal ref="envModal" />
   <CompareResultModal ref="compareResultModal" />
 </template>
 
@@ -172,6 +204,10 @@ async function syncWorkspace(): Promise<void> {
 
 .docs-launch { color: var(--accent); }
 .draft-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.diag-launch { position: relative; }
+.diag-dot { width: 7px; height: 7px; border-radius: 50%; margin-left: 2px; display: inline-block; }
+.diag-dot.warn { background: var(--warn); box-shadow: 0 0 6px rgba(245, 158, 11, 0.8); }
+.diag-dot.fail { background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.85); }
 @media (max-width: 1080px) {
   .title span, .layer-wrap button span, .health .muted { display: none; }
   .actions .btn { padding: 5px 7px; }

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -272,6 +273,79 @@ def probe(url: str | None = None) -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001 - 健康检查要把任意驱动异常转成说明
         return False, f"{type(exc).__name__}: {exc}"
     return True, "connected"
+
+
+_DSN_CREDENTIALS_RE = re.compile(r"://[^/@\s]+@")
+
+
+def redact_dsn_text(text: str) -> str:
+    """抹掉文本中可能出现的 DSN 凭据段（`://user:password@` → `://***@`）。"""
+    return _DSN_CREDENTIALS_RE.sub("://***@", str(text or ""))
+
+
+def diagnose_database(url: str | None = None, schema_error: str = "") -> dict:
+    """S2-1 环境诊断用的数据库检查项（兼容未配置与不可用，永不抛异常）。
+
+    Args:
+        url: 已解析的 DSN；空串或 None 表示未配置（warn）。
+        schema_error: 服务启动期建表失败缓存（有值时直接报 fail，附原因）。
+
+    Returns:
+        与 `application.env_check.EnvCheckItem` 对齐的字典；detail 已做凭据脱敏。
+    """
+    target = configured_url(url)
+    if not target:
+        return {
+            "key": "database",
+            "label": "数据库",
+            "status": "warn",
+            "summary": "未配置数据库（可选能力）",
+            "detail": "方案历史、文档与三维回放依赖数据库；CLI 生成与本地诊断不受影响",
+            "advice": (
+                "需要工作台历史/文档时，设置 AFSIM_DB_URL 或创建 code/db-config.json"
+                "（见运行程序方法步骤 §3.1）"
+            ),
+            "data": {"configured": False, "reachable": False},
+        }
+    if schema_error:
+        return {
+            "key": "database",
+            "label": "数据库",
+            "status": "fail",
+            "summary": "数据库初始化失败（建库/建表未完成）",
+            "detail": redact_dsn_text(schema_error),
+            "advice": (
+                "检查 MySQL 是否启动、账号密码与建库权限；服务无需重启，"
+                "恢复后会自动重试初始化（约每 5 秒一次）"
+            ),
+            "data": {"configured": True, "reachable": False},
+        }
+    try:
+        ok, detail = probe(target)
+    except Exception as exc:  # noqa: BLE001 - 诊断入口不能因数据库驱动异常崩溃
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    safe_detail = redact_dsn_text(detail)
+    if ok:
+        return {
+            "key": "database",
+            "label": "数据库",
+            "status": "ok",
+            "summary": "已连接",
+            "detail": safe_detail,
+            "data": {"configured": True, "reachable": True},
+        }
+    return {
+        "key": "database",
+        "label": "数据库",
+        "status": "fail",
+        "summary": "数据库连接失败",
+        "detail": safe_detail,
+        "advice": (
+            "确认 MySQL 服务已启动且账号密码/库名正确（AFSIM_DB_URL 或 code/db-config.json）；"
+            "数据库是可选能力，未修复时仍可使用 CLI 生成与离线诊断，工作台历史/文档接口会返回 503"
+        ),
+        "data": {"configured": True, "reachable": False},
+    }
 
 
 def dispose_all() -> None:

@@ -439,6 +439,61 @@ class ArtifactOut(BaseModel):
     mtime: str | None = None
 
 
+class EnvCheckItemOut(BaseModel):
+    """环境诊断单项：状态（ok/warn/fail）、摘要、细节与排查建议。"""
+
+    key: str
+    label: str
+    status: Literal["ok", "warn", "fail"]
+    summary: str = ""
+    detail: str = ""
+    advice: str = ""
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class EnvConfigSummaryOut(BaseModel):
+    """脱敏配置摘要：字段白名单，不含数据库密码、DSN 凭据段与 Cesium Token。"""
+
+    project_root: str = ""
+    python_executable: str = ""
+    python_version: str = ""
+    afsim_home: str = ""
+    afsim_bin: str = ""
+    mission_exe: str = ""
+    ollama_host: str = ""
+    model_backend: str = ""
+    llm_model: str = ""
+    behavior_llm_model: str = ""
+    embed_model: str = ""
+    rag_backend: str = ""
+    corpus_root: str = ""
+    references_root: str | None = None
+    rag_dir: str = ""
+    chroma_dir: str = ""
+    corpus_collection: str = ""
+    workspace_root: str = ""
+    runs_dir: str = ""
+    web_dist: str = ""
+    web_max_workers: int = 1
+    db_host: str = ""
+    db_port: int = 3306
+    db_name: str = ""
+    db_user: str = ""
+    db_configured: bool = False
+    cesium_token_configured: bool = False
+
+
+class EnvDiagnosticsOut(BaseModel):
+    """S2-1 环境诊断完整报告（`GET /api/config/diagnostics` 与 CLI `doctor --json`）。"""
+
+    generated_at: str
+    status: Literal["ok", "warn", "fail"]
+    summary: str
+    version: str = ""
+    checks: list[EnvCheckItemOut] = Field(default_factory=list)
+    config: EnvConfigSummaryOut
+
+
 class HealthCheckOut(BaseModel):
     ok: bool
     detail: str = ""

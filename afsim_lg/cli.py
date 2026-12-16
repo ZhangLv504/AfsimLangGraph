@@ -179,6 +179,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     diag_parser.add_argument("run_dir", help="运行目录，相对路径按项目根解析")
 
+    doctor_parser = sub.add_parser(
+        "doctor", help="一键环境诊断：Python/前端构建/AFSIM/模型服务/运行目录/资产语料/数据库"
+    )
+    doctor_parser.add_argument(
+        "--json", action="store_true", help="输出完整 JSON 报告（默认人类可读表格）"
+    )
+    doctor_parser.add_argument(
+        "--ollama-timeout",
+        type=float,
+        default=None,
+        help="Ollama 探测超时秒数（默认 1.5 秒，不阻塞）",
+    )
+
     index = sub.add_parser("index", help="切块两套技能语料并写入选定检索后端")
     index.add_argument("--rebuild", action="store_true")
     index.add_argument("--backend", choices=["fts", "chroma"])
@@ -435,6 +448,53 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(asdict(diag), ensure_ascii=False, indent=2))
         return 0
+    if args.command == "doctor":
+        from afsim_lg.application.env_check import (
+            DEFAULT_OLLAMA_TIMEOUT_SEC,
+            collect_env_report,
+            format_env_report,
+        )
+        from afsim_lg.config import db_url
+
+        settings = get_settings()
+        db_item = None
+        try:
+            from afsim_lg.db.engine import configured_url, diagnose_database
+
+            db_item = diagnose_database(configured_url(db_url(settings)))
+        except ImportError:
+            db_item = {
+                "key": "database",
+                "label": "数据库",
+                "status": "warn",
+                "summary": "未安装数据库依赖（可选）",
+                "detail": "缺少 sqlalchemy / pymysql，仅影响方案历史、文档与三维回放",
+                "advice": "需要工作台历史/文档时执行 pip install -e \".[web]\"",
+                "data": {"configured": False, "checked": False},
+            }
+        except Exception as exc:  # noqa: BLE001 - 诊断入口不因未配库/断库崩溃
+            db_item = {
+                "key": "database",
+                "label": "数据库",
+                "status": "fail",
+                "summary": "数据库检查异常",
+                "detail": f"{type(exc).__name__}: {exc}",
+                "advice": "检查 AFSIM_DB_URL / code/db-config.json 与数据库驱动安装",
+                "data": {"configured": True, "checked": False},
+            }
+        timeout = (
+            args.ollama_timeout
+            if args.ollama_timeout is not None
+            else DEFAULT_OLLAMA_TIMEOUT_SEC
+        )
+        report = collect_env_report(
+            settings, database=db_item, ollama_timeout=timeout
+        )
+        if args.json:
+            print(json.dumps(report.model_dump(), ensure_ascii=False, indent=2))
+        else:
+            print(format_env_report(report))
+        return 1 if report.status == "fail" else 0
     if args.command == "index":
         from afsim_lg.rag.provider import build_index
 

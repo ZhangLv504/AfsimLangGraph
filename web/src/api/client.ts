@@ -7,6 +7,7 @@ import type {
   CesiumConfig,
   CopySource,
   DocumentFields,
+  EnvDiagnostics,
   EventList,
   GeneratePayload,
   Health,
@@ -127,6 +128,7 @@ export const documentApi = {
 
 export const api = {
   health: () => request<Health>('/api/health'),
+  envDiagnostics: () => request<EnvDiagnostics>('/api/config/diagnostics'),
   cesiumConfig: () => request<CesiumConfig>('/api/config/cesium'),
   catalog: () => request<CatalogMeta>('/api/catalog/meta'),
 
