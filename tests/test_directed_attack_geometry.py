@@ -11,7 +11,7 @@ from afsim_lg.domain.requirement import extract_requirement_spec
 from afsim_lg.domain.rules import geometry as geometry_rules
 from afsim_lg.domain.tactics import ActionSpec, BehaviorRule, Selector, TriggerSpec
 from afsim_lg.laydown.behavior import check_fragment
-from afsim_lg.laydown.behavior_compiler import compile_behaviors
+from afsim_lg.laydown.behavior_compiler import _target_selector, compile_behaviors
 from afsim_lg.laydown.normalize import _normalize
 from afsim_lg.laydown.render import render
 from afsim_lg.laydown.schema import Laydown, PlatformSpec, Waypoint
@@ -530,3 +530,354 @@ def test_unreachable_directed_attack_keeps_eng01_warning_and_range_policy():
     failed = next(item for item in in_range_checks if item["name"] == "行为目标")
     assert failed["ok"] is False
     assert "已进入射程但未发射" in failed["detail"]
+
+
+# ---------- 阶段 47 复核修复：前向引用 / 同阵营护航 / 引导门禁 ----------
+
+ESCORT_REQ = (
+    "蓝方 1 架 E-3G 预警机在 30.4 度北 122.4 度东警戒，"
+    "蓝方 2 架 F-35A 在蓝方预警机正北 30 公里处护航，"
+    "红方 2 架歼-20从正西 80 公里外接近并优先打击蓝方预警机，仿真 300 秒。"
+)
+RED_FIRST_FORMATION_REQ = (
+    "红方 4 架歼-20 在蓝方 E-3G 预警机正西 100 公里处，"
+    "蓝方 1 架 E-3G 预警机在 30.4 度北 122.4 度东警戒，"
+    "红方优先打击蓝方预警机，仿真 300 秒。"
+)
+
+
+def _forward_relative_refs(laydown: Laydown) -> list[str]:
+    index = {platform.name: i for i, platform in enumerate(laydown.platforms)}
+    return [
+        f"{platform.name}->{platform.relative.anchor}"
+        for platform in laydown.platforms
+        if platform.relative is not None
+        and index.get(platform.relative.anchor, len(index)) > index[platform.name]
+    ]
+
+
+def _nearest_cross_distance(laydown: Laydown) -> float:
+    points = geometry_rules._instance_points(laydown, geometry_rules.resolve_routes(laydown))
+    return min(
+        geometry_rules._point_distance(a[2], a[3], b[2], b[3])
+        for i, a in enumerate(points)
+        for b in points[i + 1 :]
+        if a[0] != b[0]
+    )
+
+
+def test_avoid_formation_overlap_red_declared_first_has_no_forward_relative():
+    """P1-1：红方先声明且编队外推时不得留下前向 relative，实际最近距离达标。"""
+
+    def build() -> Laydown:
+        return Laydown(
+            scenario="red-first-formation",
+            duration_sec=300.0,
+            platforms=[
+                PlatformSpec(
+                    name="red_fighter", side="red", domain="air", role="fighter",
+                    model="j20", count=4, equipment=["radar", "aam", "comm"],
+                    spacing_km=10.0, spacing_bearing_deg=90.0,
+                    route=[Waypoint(lat=30.4, lon=121.56, alt_m=9000, speed_kts=420)],
+                ),
+                PlatformSpec(
+                    name="blue_awacs", side="blue", domain="air", role="awacs",
+                    model="e3g", count=1, equipment=["radar", "comm"],
+                    route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000, speed_kts=350)],
+                ),
+            ],
+        )
+
+    spec = _spec(RED_FIRST_FORMATION_REQ)
+    legacy = build()
+    actual = build()
+    geometry_rules._apply_requirement_geometry(legacy, RED_FIRST_FORMATION_REQ)
+    geometry_rules._apply_requirement_geometry_spec(actual, spec)
+    geometry_rules._avoid_formation_overlap(legacy, RED_FIRST_FORMATION_REQ)
+    geometry_rules._avoid_formation_overlap_spec(actual, spec)
+    assert actual.model_dump() == legacy.model_dump()
+    assert _forward_relative_refs(actual) == []
+    red = next(p for p in actual.platforms if p.name == "red_fighter")
+    assert red.relative is not None and red.relative.anchor == "blue_awacs"
+    assert _nearest_cross_distance(actual) >= 99.9
+    assert any("整体外推" in note for note in actual.auto_notes)
+
+
+def test_directed_attack_keeps_same_side_escort_relative_without_prefilled_relative():
+    """P1-2：未预填 relative 的护航机在定向打击共存时仍按预警机摆位。"""
+    spec = _spec(ESCORT_REQ)
+
+    def build(blue_fighter_first: bool) -> Laydown:
+        blue_awacs = PlatformSpec(
+            name="blue_awacs", side="blue", domain="air", role="awacs",
+            model="e3g", count=1, equipment=["radar", "comm"],
+            route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000, speed_kts=350)],
+        )
+        blue_fighter = PlatformSpec(
+            name="blue_fighter", side="blue", domain="air", role="fighter",
+            model="f35a", count=2, equipment=["radar", "aam"],
+            route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000, speed_kts=420)],
+        )
+        red_fighter = PlatformSpec(
+            name="red_fighter", side="red", domain="air", role="fighter",
+            model="j20", count=2, equipment=["radar", "aam", "comm", "esm"],
+            route=[Waypoint(lat=30.4, lon=121.56, alt_m=9000, speed_kts=420)],
+        )
+        order = (
+            [blue_fighter, blue_awacs, red_fighter]
+            if blue_fighter_first
+            else [red_fighter, blue_awacs, blue_fighter]
+        )
+        return Laydown(scenario="escort", duration_sec=300.0, platforms=order)
+
+    for blue_fighter_first in (True, False):
+        base = build(blue_fighter_first)
+        legacy = base.model_copy(deep=True)
+        actual = base.model_copy(deep=True)
+        geometry_rules._apply_requirement_geometry(legacy, ESCORT_REQ)
+        geometry_rules._apply_requirement_geometry_spec(actual, spec)
+        assert actual.model_dump() == legacy.model_dump()
+        assert _forward_relative_refs(actual) == []
+        routes = geometry_rules.resolve_routes(actual)
+        escort = next(p for p in actual.platforms if p.name == "blue_fighter")
+        assert escort.relative is not None
+        assert escort.relative.anchor == "blue_awacs"
+        awacs_start = routes["blue_awacs"][0]
+        escort_start = routes["blue_fighter"][0]
+        red_start = routes["red_fighter"][0]
+        escort_distance = geometry_rules._point_distance(
+            awacs_start.lat, awacs_start.lon, escort_start.lat, escort_start.lon
+        )
+        escort_bearing = geometry_rules._point_bearing(
+            awacs_start.lat, awacs_start.lon, escort_start.lat, escort_start.lon
+        )
+        assert abs(escort_distance - 30.0) < 0.5
+        assert min(abs(escort_bearing - 0.0), abs(escort_bearing - 360.0)) < 2.0
+        red_distance = geometry_rules._point_distance(
+            awacs_start.lat, awacs_start.lon, red_start.lat, red_start.lon
+        )
+        red_bearing = geometry_rules._point_bearing(
+            awacs_start.lat, awacs_start.lon, red_start.lat, red_start.lon
+        )
+        assert abs(red_distance - 80.0) < 1.0
+        assert abs(red_bearing - 270.0) < 2.0
+        assert any(
+            "blue_fighter" in note and "blue_awacs" in note and "30 km" in note
+            for note in actual.auto_notes
+        )
+
+
+def test_directed_attack_corrects_wrong_prefilled_anchor_to_named_target():
+    """P1-3：旧 relative 错指护航机且恰在容差内时仍纠正到点名目标。"""
+    spec = _spec(ESCORT_REQ)
+
+    def build() -> Laydown:
+        return Laydown(
+            scenario="wrong-anchor",
+            duration_sec=300.0,
+            platforms=[
+                # 红方先声明且原 relative 指向护航机（错锚点），蓝方预警机在最后
+                PlatformSpec(
+                    name="red_fighter", side="red", domain="air", role="fighter",
+                    model="j20", count=2, equipment=["radar", "aam", "comm", "esm"],
+                    relative={"anchor": "blue_fighter", "bearing_deg": 270.0, "distance_km": 80.0},
+                    route=[Waypoint(lat=30.4, lon=122.0, alt_m=9000, speed_kts=420)],
+                ),
+                PlatformSpec(
+                    name="blue_fighter", side="blue", domain="air", role="fighter",
+                    model="f35a", count=2, equipment=["radar", "aam"],
+                    route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000, speed_kts=420)],
+                ),
+                PlatformSpec(
+                    name="blue_awacs", side="blue", domain="air", role="awacs",
+                    model="e3g", count=1, equipment=["radar", "comm"],
+                    route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000, speed_kts=350)],
+                ),
+            ],
+        )
+
+    legacy = build()
+    actual = build()
+    geometry_rules._apply_requirement_geometry(legacy, ESCORT_REQ)
+    geometry_rules._apply_requirement_geometry_spec(actual, spec)
+    assert actual.model_dump() == legacy.model_dump()
+    assert _forward_relative_refs(actual) == []
+    red = next(p for p in actual.platforms if p.name == "red_fighter")
+    assert red.relative is not None
+    assert red.relative.anchor == "blue_awacs"
+    routes = geometry_rules.resolve_routes(actual)
+    awacs_start = routes["blue_awacs"][0]
+    red_start = routes["red_fighter"][0]
+    assert abs(
+        geometry_rules._point_distance(
+            awacs_start.lat, awacs_start.lon, red_start.lat, red_start.lon
+        )
+        - 80.0
+    ) < 1.0
+
+
+def test_same_side_heading_does_not_leak_and_multisegment_route_preserved():
+    """P2-6：同阵营单平台 heading 不阻断定向接近；3 点显式航路不截断。"""
+    requirement = (
+        "蓝方 1 架 E-3G 预警机在 30.4 度北 122.4 度东部署，"
+        "红方 2 架歼-20在 30.4 度北 121.6 度东部署，"
+        "红方优先打击蓝方预警机，仿真 300 秒。"
+    )
+    spec = _spec(requirement)
+
+    def build() -> Laydown:
+        return Laydown(
+            scenario="side-heading-leak",
+            duration_sec=300.0,
+            platforms=[
+                PlatformSpec(
+                    name="red_awacs", side="red", domain="air", role="awacs",
+                    model="kj500", count=1, equipment=["radar", "comm"],
+                    heading_deg=180.0,
+                    route=[Waypoint(lat=30.0, lon=121.0, alt_m=9000, speed_kts=350)],
+                ),
+                PlatformSpec(
+                    name="blue_awacs", side="blue", domain="air", role="awacs",
+                    model="e3g", count=1, equipment=["radar", "comm"],
+                    route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000, speed_kts=350)],
+                ),
+                PlatformSpec(
+                    name="red_fighter", side="red", domain="air", role="fighter",
+                    model="j20", count=2, equipment=["radar", "aam", "comm"],
+                    route=[Waypoint(lat=30.4, lon=121.6, alt_m=9000, speed_kts=420)],
+                ),
+            ],
+        )
+
+    leak = _assert_heading_spec_matches_legacy(requirement, build())
+    red_fighter = next(p for p in leak.platforms if p.name == "red_fighter")
+    red_awacs = next(p for p in leak.platforms if p.name == "red_awacs")
+    assert len(red_fighter.route) == 2
+    assert abs(_route_heading(red_fighter) - 90.0) < 2.0
+    assert red_awacs.heading_deg == 180.0
+    assert len(red_awacs.route) == 1
+
+    multi = Laydown(
+        scenario="multi-segment",
+        duration_sec=300.0,
+        platforms=[
+            PlatformSpec(
+                name="blue_awacs", side="blue", domain="air", role="awacs",
+                model="e3g", count=1, equipment=["radar", "comm"],
+                route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000, speed_kts=350)],
+            ),
+            PlatformSpec(
+                name="red_fighter", side="red", domain="air", role="fighter",
+                model="j20", count=2, equipment=["radar", "aam", "comm"],
+                route=[
+                    Waypoint(lat=30.4, lon=121.6, alt_m=9000, speed_kts=420),
+                    Waypoint(lat=30.6, lon=121.2, alt_m=9000),
+                    Waypoint(lat=30.2, lon=120.8, alt_m=9000),
+                ],
+            ),
+        ],
+    )
+    multi_actual = _assert_heading_spec_matches_legacy(requirement, multi)
+    red_multi = next(p for p in multi_actual.platforms if p.name == "red_fighter")
+    assert len(red_multi.route) == 3
+    assert red_multi.route[1].lat == pytest.approx(30.6, abs=1e-6)
+    assert red_multi.route[2].lon == pytest.approx(120.8, abs=1e-6)
+
+
+@pytest.mark.parametrize("op", ["maneuver_evade", "cease_fire"])
+def test_behavior_compiler_skips_approach_on_cross_rule_conflict(op):
+    """P1-4：同平台另一条规则含冲突动作时，规则 2 也不生成周期接近。"""
+    laydown = _air_pair()
+    laydown.behaviors = [
+        BehaviorRule(
+            id="conflict_1",
+            source_quote="规避",
+            actor=Selector(kind="side", side="red"),
+            trigger=TriggerSpec(type="on_start"),
+            actions=[ActionSpec(op=op)],
+        ),
+        _targeted_rule(),
+    ]
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    assert "next_approach" not in compiled.fragment
+
+
+def test_behavior_compiler_skips_approach_when_altitude_profile_set():
+    """P1-4：平台 altitude_profile 非空时不生成周期接近导引。"""
+    laydown = _air_pair()
+    laydown.platforms[0].altitude_profile = "low"
+    laydown.behaviors = [_targeted_rule()]
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    assert "next_approach" not in compiled.fragment
+
+
+def test_behavior_compiler_approach_gates_for_trigger_ammo_and_track_validity():
+    """P2-5：延迟触发/弹药耗尽/航迹有效性门禁与 air 域收紧。"""
+    laydown = _air_pair()
+    laydown.behaviors = [
+        _targeted_rule(
+            trigger=TriggerSpec(type="on_time", time_sec=120.0),
+            actions=[
+                ActionSpec(op="hold_fire"),
+                ActionSpec(op="engage_target", count=2),
+            ],
+        )
+    ]
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    fragment = compiled.fragment
+    assert "if (triggered && shots_1 < 2 && TIME_NOW >= next_approach_1)" in fragment
+    assert "if (trk.IsValid() && trk.LocationValid())" in fragment
+    assert check_fragment(fragment, laydown) == ""
+    assert check_builtin_types({"behavior.txt": fragment}) == []
+
+    # on_in_range 仍允许在 triggered 前开始接近导引
+    eager = _air_pair()
+    eager.behaviors = [_targeted_rule()]
+    eager_compiled = compile_behaviors(eager)
+    assert eager_compiled.errors == []
+    assert "if (shots_1 < 1 && TIME_NOW >= next_approach_1)" in eager_compiled.fragment
+    assert "triggered && shots_1 < 1 && TIME_NOW >= next_approach_1" not in eager_compiled.fragment
+
+    # 水面舰不再生成周期接近导引（证据先行，仅保留 air 域）
+    surface = _air_pair()
+    surface.platforms.append(
+        PlatformSpec(
+            name="red_ship", side="red", domain="surface", role="destroyer",
+            count=1, equipment=["radar", "sam", "comm"],
+            route=[Waypoint(lat=30.4, lon=121.6, alt_m=0.0, speed_kts=20.0)],
+        )
+    )
+    surface.behaviors = [
+        _targeted_rule(actor=Selector(kind="group", platform_name="red_ship"))
+    ]
+    surface_compiled = compile_behaviors(surface)
+    assert surface_compiled.errors == []
+    assert "next_approach" not in surface_compiled.fragment
+
+
+def test_high_value_target_selector_matches_ew_station():
+    """P3-7：高价值目标选择器补齐 ew_station，与 HIGH_VALUE_TARGET_ROLES 一致。"""
+    laydown = Laydown(
+        scenario="ew-station",
+        duration_sec=300.0,
+        platforms=[
+            PlatformSpec(
+                name="red_fighter", side="red", domain="air", role="fighter",
+                count=2, equipment=["radar", "arm", "comm"],
+                route=[Waypoint(lat=31.0, lon=120.54, alt_m=7000, speed_kts=450)],
+            ),
+            PlatformSpec(
+                name="blue_ew", side="blue", domain="ground", role="ew_station",
+                count=1, equipment=["jammer", "comm"],
+                route=[Waypoint(lat=31.0, lon=121.0)],
+            ),
+        ],
+    )
+    selector = _target_selector("", "red", "高价值目标", laydown)
+    assert selector.kind == "group"
+    assert selector.side == "blue"
+    assert selector.platform_name == "blue_ew"
+    assert "ew_station" in geometry_rules.HIGH_VALUE_TARGET_ROLES

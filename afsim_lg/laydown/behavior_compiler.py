@@ -352,7 +352,15 @@ def _target_selector(
                     kind="group", side=target_side, platform_name=platform.name
                 )
     if "高价值" in phrase:
-        for role_key in ("awacs", "command_post", "tanker", "carrier", "radar_site", "sam_site"):
+        for role_key in (
+            "awacs",
+            "command_post",
+            "tanker",
+            "carrier",
+            "radar_site",
+            "sam_site",
+            "ew_station",
+        ):
             for platform in laydown.platforms:
                 if platform.side == target_side and platform.role == role_key:
                     return Selector(
@@ -2712,8 +2720,25 @@ _APPROACH_CONFLICT_OPS = frozenset(
         "set_speed_profile",
     }
 )
-_APPROACH_DOMAINS = frozenset({"air", "surface"})
+_APPROACH_DOMAINS = frozenset({"air"})
+# 这些触发类型允许在 `triggered` 置位前执行周期接近导引；其余延迟/条件触发
+# （on_time、on_message_received、on_track_lost、on_sensor_on/off、on_interval）
+# 必须等待规则真正触发，避免 on_time=120s 在 t=0 提前追击。
+_APPROACH_EAGER_TRIGGERS = frozenset({"on_in_range", "on_detect", "on_start"})
 APPROACH_INTERVAL_SEC = 5.0
+
+
+def _actor_peer_ops(actor_instance: str, laydown: Laydown) -> set[str]:
+    """汇总同一平台实例在所有规则（含跨规则/宏展开）中的动作类型。"""
+    ops: set[str] = set()
+    for other in laydown.behaviors:
+        try:
+            names = _actor_names(other.actor, laydown)
+        except ValueError:
+            continue
+        if actor_instance in names:
+            ops.update(action.op for action in _expanded_actions(other))
+    return ops
 
 
 def _is_fixed_patrol_route(platform: PlatformSpec) -> bool:
@@ -2736,8 +2761,9 @@ def _approach_lines(
 ) -> list[str]:
     """探测到指定目标且仍在射程外时周期朝目标导引接近。
 
-    仅对可机动空中/水面攻击平台生成；不触发开火（仍由原有 trigger/hold_fire
-    与射程门限控制），目标进入射程后本分支自然不再改写航路。
+    仅对可机动空中攻击平台生成；不触发开火（仍由原有 trigger/hold_fire
+    与射程门限控制），目标进入射程后本分支自然不再改写航路；设定弹数打完后
+    停止追击；只有带有效定位的航迹才参与导引。
     """
     platform = _declaration_map(laydown)[actor_instance]
     target = _effective_target(rule, action)
@@ -2745,9 +2771,14 @@ def _approach_lines(
     track_list = _observer_track_list(rule, laydown, actor_instance)
     range_m = _range_km(rule, platform) * 1000.0
     next_field = f"next_approach_{action_index}"
+    count = action.count or 1
+    shots = f"shots_{action_index}"
+    trigger_gate = (
+        "" if rule.trigger.type in _APPROACH_EAGER_TRIGGERS else "triggered && "
+    )
     return [
         _comment("engage_target：探测到目标且在射程外时周期导引接近", indent),
-        f"{indent}if (TIME_NOW >= {next_field})",
+        f"{indent}if ({trigger_gate}{shots} < {count} && TIME_NOW >= {next_field})",
         f"{indent}{{",
         f"{indent}   {next_field} = TIME_NOW + {APPROACH_INTERVAL_SEC:g};",
         f"{indent}   int approach_count_{action_index} = {track_list}.TrackCount();",
@@ -2758,10 +2789,13 @@ def _approach_lines(
         f"{indent}      WsfTrack trk = {track_list}.TrackEntry(approach_idx_{action_index});",
         f"{indent}      string target_name = trk.TargetName();",
         f"{indent}      string target_type = trk.TargetType();",
-        f"{indent}      if (({condition}) && PLATFORM.SlantRangeTo(trk) > {range_m:g})",
+        f"{indent}      if (trk.IsValid() && trk.LocationValid())",
         f"{indent}      {{",
-        f"{indent}         PLATFORM.GoToLocation(trk.Latitude(), trk.Longitude(), PLATFORM.Altitude());",
-        f"{indent}         break;",
+        f"{indent}         if (({condition}) && PLATFORM.SlantRangeTo(trk) > {range_m:g})",
+        f"{indent}         {{",
+        f"{indent}            PLATFORM.GoToLocation(trk.Latitude(), trk.Longitude(), PLATFORM.Altitude());",
+        f"{indent}            break;",
+        f"{indent}         }}",
         f"{indent}      }}",
         f"{indent}   }}",
         f"{indent}}}",
@@ -2786,11 +2820,13 @@ def _rule_block(
     escort_actions = [action for action in actions if action.op == "maneuver_escort"]
     orbit_actions = [action for action in actions if action.op == "maneuver_orbit"]
     has_cease_fire = any(action.op == "cease_fire" for action in actions)
-    action_ops = {action.op for action in actions}
+    # 跨规则汇总同一实例的冲突动作；平台级高度剖面非空时也不做周期接近导引
+    peer_ops = _actor_peer_ops(actor_instance, laydown)
     approach_actions: list[tuple[int, ActionSpec]] = []
     if (
         actor_decl.domain in _APPROACH_DOMAINS
-        and not (action_ops & _APPROACH_CONFLICT_OPS)
+        and not (peer_ops & _APPROACH_CONFLICT_OPS)
+        and not actor_decl.altitude_profile
         and not _is_fixed_patrol_route(actor_decl)
     ):
         approach_actions = list(engage_actions)

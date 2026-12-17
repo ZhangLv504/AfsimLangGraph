@@ -1157,7 +1157,12 @@ def _legacy_tactic_facts(requirement: str) -> list:
 
 
 def _explicit_heading_map(laydown: Laydown, motion_facts) -> dict[str, float]:
-    """需求显式声明航向（绝对朝向/路线方向）的阵营 → 航向度数。"""
+    """需求显式声明航向（绝对朝向/路线方向）的阵营 → 航向度数。
+
+    只汇总需求级运动事实中的阵营航向；单平台 `heading_deg` 由
+    `_normalize_headings_core` 与 `_apply_directed_attack_headings` 逐平台检查，
+    不得提升为阵营级航向，避免同阵营单个平台阻断或污染其他平台。
+    """
     headings: dict[str, float] = {}
     for fact in motion_facts:
         if getattr(fact, "kind", None) != "heading":
@@ -1171,9 +1176,6 @@ def _explicit_heading_map(laydown: Laydown, motion_facts) -> dict[str, float]:
         else:
             for item in laydown.sides:
                 headings[item] = float(heading)
-    for platform in laydown.platforms:
-        if platform.heading_deg is not None and platform.side not in headings:
-            headings[platform.side] = float(platform.heading_deg)
     return headings
 
 
@@ -1273,6 +1275,8 @@ def _apply_directed_attack_headings(
             and platform.domain not in {"ground", "space"}
             and platform.heading_deg is None
             and _resolved_route_start(platform, routes) is not None
+            # 已有多段显式航路与 `_apply_explicit_heading_spec` 同口径豁免，不截断为 2 点
+            and len(routes.get(platform.name) or platform.route) < 3
         ]
         armed = [
             platform
@@ -1627,6 +1631,79 @@ def _avoid_formation_overlap(laydown: Laydown, requirement: str) -> None:
     )
 
 
+def _relative_chain(laydown: Laydown, platform: PlatformSpec) -> list[PlatformSpec]:
+    """沿 relative.anchor 向上的依赖链（含自身，遇环截断）。"""
+    by_name = {item.name: item for item in laydown.platforms}
+    chain: list[PlatformSpec] = []
+    seen: set[str] = set()
+    current: PlatformSpec | None = platform
+    while current is not None and current.name not in seen:
+        seen.add(current.name)
+        chain.append(current)
+        anchor_name = current.relative.anchor if current.relative else None
+        current = by_name.get(anchor_name) if anchor_name else None
+    return chain
+
+
+def _ensure_anchor_before(
+    laydown: Laydown, moving: PlatformSpec, anchor: PlatformSpec
+) -> bool:
+    """保证 `anchor` 及其依赖链按“根→叶”排在 `moving` 之前。
+
+    `resolve_routes` 按 `laydown.platforms` 声明顺序解析 `relative.anchor`，
+    前向引用会被静默忽略。只在依赖顺序不满足时调整，并尽量保持其他平台原有
+    顺序。返回 False 表示把 `moving` 挂到 `anchor` 上会形成依赖环，调用方应改为
+    平移 `moving.route`。
+    """
+    if moving.name == anchor.name:
+        return False
+    ordered_chain = list(reversed(_relative_chain(laydown, anchor)))
+    if any(item.name == moving.name for item in ordered_chain):
+        return False
+    positions = {item.name: index for index, item in enumerate(laydown.platforms)}
+    if any(item.name not in positions for item in ordered_chain):
+        return False
+    moving_index = positions[moving.name]
+    chain_indices = [positions[item.name] for item in ordered_chain]
+    if chain_indices == sorted(chain_indices) and all(
+        index < moving_index for index in chain_indices
+    ):
+        return True
+    chain_names = {item.name for item in ordered_chain}
+    remaining = [item for item in laydown.platforms if item.name not in chain_names]
+    moving_pos = next(
+        index for index, item in enumerate(remaining) if item.name == moving.name
+    )
+    laydown.platforms[:] = [
+        *remaining[:moving_pos],
+        *ordered_chain,
+        *remaining[moving_pos:],
+    ]
+    return True
+
+
+def _translate_route_to(
+    laydown: Laydown,
+    platform: PlatformSpec,
+    lat: float,
+    lon: float,
+    routes: dict | None = None,
+) -> None:
+    """把平台解析后的航路整体平移，使首点落到 `(lat, lon)` 并清除 relative。"""
+    placed = routes if routes is not None else resolve_routes(laydown)
+    route = placed.get(platform.name) or platform.route
+    if route:
+        dlat = lat - route[0].lat
+        dlon = lon - route[0].lon
+        platform.route = [
+            point.model_copy(update={"lat": point.lat + dlat, "lon": point.lon + dlon})
+            for point in route
+        ]
+    else:
+        platform.route = [Waypoint(lat=lat, lon=lon)]
+    platform.relative = None
+
+
 def _avoid_formation_overlap_core(
     laydown: Laydown,
     required: float,
@@ -1691,20 +1768,31 @@ def _avoid_formation_overlap_core(
             )
         )
         lat, lon = destination(moving_pt[2], moving_pt[3], bearing, target_gap - distance)
-        anchor_route = routes.get(anchor.name) or anchor.route
-        if not anchor_route:
-            return
-        relative_bearing = _point_bearing(
-            anchor_route[0].lat, anchor_route[0].lon, lat, lon
-        )
-        relative_distance = _point_distance(
-            anchor_route[0].lat, anchor_route[0].lon, lat, lon
-        )
-        moving.relative = RelativePlacement(
-            anchor=anchor.name,
-            bearing_deg=relative_bearing,
-            distance_km=relative_distance,
-        )
+        # moving_pt 可能是编队中的某个实例而非平台首点：把实例位移换算为平台航路
+        # 首点位移，保证平移后该实例恰好落到目标间距处
+        moving_route = routes.get(moving.name) or moving.route
+        if moving_route:
+            lat += moving_route[0].lat - moving_pt[2]
+            lon += moving_route[0].lon - moving_pt[3]
+        if not _ensure_anchor_before(laydown, moving, anchor):
+            # 反向相对依赖会成环：改用绝对航路平移，不制造前向/循环 relative 引用
+            _translate_route_to(laydown, moving, lat, lon, routes)
+        else:
+            placed = resolve_routes(laydown)
+            anchor_route = placed.get(anchor.name) or anchor.route
+            if not anchor_route:
+                return
+            relative_bearing = _point_bearing(
+                anchor_route[0].lat, anchor_route[0].lon, lat, lon
+            )
+            relative_distance = _point_distance(
+                anchor_route[0].lat, anchor_route[0].lon, lat, lon
+            )
+            moving.relative = RelativePlacement(
+                anchor=anchor.name,
+                bearing_deg=relative_bearing,
+                distance_km=relative_distance,
+            )
         if moving.name not in logged:
             logged.add(moving.name)
             laydown.auto_notes.append(
@@ -1713,40 +1801,94 @@ def _avoid_formation_overlap_core(
             )
 
 
-def _avoid_formation_overlap_from_facts(laydown: Laydown, facts) -> None:
+def _select_cross_relation(laydown: Laydown, facts):
+    """按 subject_side/anchor_side 选取跨阵营关系事实，并给出主体侧/锚点侧。
+
+    口径与 `_apply_requirement_geometry_facts` 一致：优先显式跨阵营 anchor_side，
+    其次非首声明阵营主体，最后退回首条候选。
+    """
     sides = laydown.sides
-    fact = (
+    if len(sides) < 2:
+        # 单阵营部署没有跨阵营外推对象：保留基线口径，只按首条事实距离做同阵营防重叠
+        return (facts[0] if facts else None), None, None
+    candidates = [
+        item for item in facts if _fact_value(item).get("subject_side") in sides
+    ]
+    cross_fact = (
         next(
             (
                 item
-                for item in facts
-                if len(sides) >= 2 and item.value.get("subject_side") == sides[1]
+                for item in candidates
+                if _fact_value(item).get("anchor_side") in sides
+                and _fact_value(item).get("anchor_side")
+                != _fact_value(item).get("subject_side")
             ),
-            facts[0] if facts else None,
+            None,
         )
-        if facts
-        else None
+        or next(
+            (
+                item
+                for item in candidates
+                if _fact_value(item).get("anchor_role") is None
+                or _fact_value(item).get("anchor_role")
+                == _fact_value(item).get("subject_role")
+            ),
+            None,
+        )
+        or (
+            next(
+                (
+                    item
+                    for item in candidates
+                    if len(sides) >= 2
+                    and _fact_value(item).get("subject_side") == sides[1]
+                ),
+                None,
+            )
+            if len(sides) >= 2
+            else None
+        )
+        or (candidates[0] if candidates else (facts[0] if facts else None))
     )
+    if cross_fact is None:
+        return None, None, None
+    value = _fact_value(cross_fact)
+    subject_side = value.get("subject_side")
+    if subject_side in sides and len(sides) >= 2:
+        moving_side = subject_side
+        declared_anchor = value.get("anchor_side")
+        if declared_anchor in sides and declared_anchor != moving_side:
+            anchor_side = declared_anchor
+        else:
+            anchor_side = next(
+                (side for side in sides if side != moving_side), sides[0]
+            )
+    else:
+        moving_side = anchor_side = None
+    return cross_fact, moving_side, anchor_side
+
+
+def _avoid_formation_overlap_from_facts(laydown: Laydown, facts) -> None:
+    """按关系主体侧/锚点侧外推，与红蓝声明顺序无关。"""
+    if not facts:
+        return
+    fact, moving_side, anchor_side = _select_cross_relation(laydown, facts)
+    if fact is None:
+        return
+    value = _fact_value(fact)
     has_same_side_offset = bool(
-        len(sides) >= 2
-        and fact is not None
+        anchor_side is not None
         and any(
-            item is not fact and item.value.get("subject_side") == sides[0]
+            item is not fact
+            and _fact_value(item).get("subject_side") == anchor_side
             for item in facts
         )
     )
-    value = fact.value if fact is not None else {}
     required = (
         MIN_ENGAGEMENT_GAP_KM
         if has_same_side_offset
         else value.get("distance_km", MIN_ENGAGEMENT_GAP_KM)
     )
-    subject_side = value.get("subject_side")
-    if subject_side in sides and len(sides) >= 2:
-        moving_side = subject_side
-        anchor_side = next(side for side in sides if side != subject_side)
-    else:
-        moving_side = anchor_side = None
     _avoid_formation_overlap_core(
         laydown,
         required,
@@ -1877,24 +2019,80 @@ def _apply_requirement_geometry_core(
             )
             continue
         if platform.relative:
-            anchor = placed.get(platform.relative.anchor) or []
+            anchor_name = anchors[0].name if anchor_role else platform.relative.anchor
+            anchor_platform = (
+                anchors[0]
+                if anchor_role
+                else next(
+                    (item for item in laydown.platforms if item.name == anchor_name),
+                    None,
+                )
+            )
+            anchor_route_i = placed.get(anchor_name) or []
             current = placed.get(platform.name) or []
-            if anchor and current:
+            tolerance_ok = False
+            if anchor_route_i and current:
                 current_distance = _point_distance(
-                    anchor[0].lat, anchor[0].lon, current[0].lat, current[0].lon
+                    anchor_route_i[0].lat,
+                    anchor_route_i[0].lon,
+                    current[0].lat,
+                    current[0].lon,
                 )
                 current_bearing = _point_bearing(
-                    anchor[0].lat, anchor[0].lon, current[0].lat, current[0].lon
+                    anchor_route_i[0].lat,
+                    anchor_route_i[0].lon,
+                    current[0].lat,
+                    current[0].lon,
                 )
-                if abs(current_distance - distance_target) <= 0.25 * distance_target and (
+                tolerance_ok = abs(current_distance - distance_target) <= 0.25 * distance_target and (
                     bearing_target is None
                     or _angle_diff(current_bearing, bearing_target) <= 30
+                )
+            # 点名目标角色时，旧 relative 必须确实挂在 anchors[0] 上，错锚点即便
+            # 距离/方位恰好落在容差内也要纠正到点名目标
+            anchor_ok = (
+                platform.relative.anchor == anchors[0].name
+                if anchor_role
+                else True
+            )
+            if anchor_ok and tolerance_ok:
+                if anchor_platform is not None and not _ensure_anchor_before(
+                    laydown, platform, anchor_platform
                 ):
-                    continue
+                    # 反向相对依赖成环：改用绝对航路平移
+                    if anchor_route_i:
+                        fallback_lat, fallback_lon = destination(
+                            anchor_route_i[0].lat,
+                            anchor_route_i[0].lon,
+                            bearing,
+                            distance_target,
+                        )
+                        _translate_route_to(
+                            laydown, platform, fallback_lat, fallback_lon, placed
+                        )
+                continue
+            if anchor_platform is not None and not _ensure_anchor_before(
+                laydown, platform, anchor_platform
+            ):
+                if anchor_route_i:
+                    fallback_lat, fallback_lon = destination(
+                        anchor_route_i[0].lat,
+                        anchor_route_i[0].lon,
+                        bearing,
+                        distance_target,
+                    )
+                    _translate_route_to(
+                        laydown, platform, fallback_lat, fallback_lon, placed
+                    )
+                    laydown.auto_notes.append(
+                        f"{platform.name} 按需求摆到 {anchors[0].name} 的 "
+                        f"{bearing:.0f}° / {distance_target:g} km"
+                    )
+                continue
             # 相对平台的位置由 bearing/distance 决定，平移临时 route 不会写回声明；
             # 直接把相对关系改成需求给定的值，否则方位写反时纠正不生效
             platform.relative = RelativePlacement(
-                anchor=anchors[0].name if anchor_role else platform.relative.anchor,
+                anchor=anchor_name,
                 bearing_deg=bearing,
                 distance_km=distance_target,
             )
@@ -1941,35 +2139,99 @@ def _place_same_side_relative(
     current_bearing = _point_bearing(
         anchor_route[0].lat, anchor_route[0].lon, target_route[0].lat, target_route[0].lon
     )
+    same_anchor = bool(target.relative and target.relative.anchor == anchor.name)
     if (
         abs(current_distance - distance_km) <= 0.25 * distance_km
         and (bearing_deg is None or _angle_diff(current_bearing, bearing_deg) <= 30)
-        and (not target.relative or target.relative.anchor == anchor.name)
+        and (not target.relative or same_anchor)
     ):
+        if target.relative and same_anchor and not _ensure_anchor_before(
+            laydown, target, anchor
+        ):
+            # 反向相对依赖成环：改用绝对航路平移
+            lat, lon = destination(
+                anchor_route[0].lat, anchor_route[0].lon, bearing, distance_km
+            )
+            _translate_route_to(laydown, target, lat, lon, placed)
+            laydown.auto_notes.append(
+                f"{target.name} 与 {anchor.name} 互为相对锚点，改用绝对航路平移"
+            )
         return
-    # 保证声明顺序中 anchor 在 target 之前，避免 relative 引用违反前序声明约束
-    anchor_idx = laydown.platforms.index(anchor)
-    target_idx = laydown.platforms.index(target)
-    if target_idx < anchor_idx:
-        laydown.platforms[anchor_idx], laydown.platforms[target_idx] = (
-            laydown.platforms[target_idx],
-            laydown.platforms[anchor_idx],
+    # 保证声明顺序中 anchor 及其依赖链位于 target 之前，避免 relative 前向引用
+    if not _ensure_anchor_before(laydown, target, anchor):
+        lat, lon = destination(
+            anchor_route[0].lat, anchor_route[0].lon, bearing, distance_km
         )
-    target.relative = RelativePlacement(
-        anchor=anchor.name,
-        bearing_deg=bearing,
-        distance_km=distance_km,
-    )
+        _translate_route_to(laydown, target, lat, lon, placed)
+    else:
+        if bearing_deg is None:
+            placed = resolve_routes(laydown)
+            anchor_route = placed.get(anchor.name) or anchor.route
+            target_route = placed.get(target.name) or target.route
+            if not anchor_route or not target_route:
+                return
+            bearing = _point_bearing(
+                anchor_route[0].lat,
+                anchor_route[0].lon,
+                target_route[0].lat,
+                target_route[0].lon,
+            )
+        target.relative = RelativePlacement(
+            anchor=anchor.name,
+            bearing_deg=bearing,
+            distance_km=distance_km,
+        )
     laydown.auto_notes.append(
         f"{target.name} 按需求摆到 {anchor.name} 的 {bearing:.0f}° / {distance_km:g} km"
     )
 
 
+def _place_same_side_facts(
+    laydown: Laydown,
+    facts,
+    anchor_side: str,
+    *,
+    primary_role: str | None = None,
+) -> None:
+    """按同阵营相对事实摆放非主锚点平台；点名目标角色时优先作为主锚点。"""
+    anchor_candidates = laydown.of_side(anchor_side)
+    if not anchor_candidates or not facts:
+        return
+    primary = None
+    if primary_role:
+        primary = next(
+            (p for p in anchor_candidates if p.role == primary_role), None
+        )
+    anchor = primary or anchor_candidates[0]
+    used: set[str] = {anchor.name}
+    for fact in facts:
+        value = _fact_value(fact)
+        if value.get("distance_km") is None:
+            continue
+        role_key = value.get("subject_role")
+        candidate = next(
+            (
+                p
+                for p in anchor_candidates
+                if p.name not in used and (not role_key or p.role == role_key)
+            ),
+            None,
+        )
+        if candidate is None:
+            continue
+        used.add(candidate.name)
+        _place_same_side_relative(
+            laydown,
+            anchor,
+            candidate,
+            value["distance_km"],
+            value.get("bearing_deg"),
+        )
+
+
 def _apply_requirement_geometry_facts(laydown: Laydown, facts, tactics) -> None:
     """按结构化关系事实摆放相对位置（Spec 版与 legacy 版共用）。"""
     if not facts:
-        return
-    if _apply_targeted_requirement_geometry(laydown, facts, tactics):
         return
     sides = laydown.sides
     if len(sides) == 1:
@@ -2000,71 +2262,49 @@ def _apply_requirement_geometry_facts(laydown: Laydown, facts, tactics) -> None:
             )
         return
 
-    candidates = [
-        fact for fact in facts if fact.value.get("subject_side") in sides
-    ]
-    cross_fact = (
-        next(
-            (
+    plans = _directed_attack_plans(laydown, tactics)
+    if plans:
+        # 定向打击命中时，被点名目标阵营的同阵营相对事实（如护航机相对预警机）
+        # 仍须先摆位；主锚点优先选中被点名目标角色。
+        handled_targets: set[str] = set()
+        for target_side, target_role in plans.values():
+            if target_side in handled_targets:
+                continue
+            handled_targets.add(target_side)
+            same_side_facts = [
                 fact
-                for fact in candidates
-                if fact.value.get("anchor_side") in sides
-                and fact.value.get("anchor_side") != fact.value.get("subject_side")
-            ),
-            None,
-        )
-        or next(
-            (
-                fact
-                for fact in candidates
-                if fact.value.get("subject_side") == sides[1]
-            ),
-            None,
-        )
-        or (candidates[0] if candidates else facts[0])
-    )
-    cross_subject = cross_fact.value.get("subject_side")
-    if cross_subject in sides:
-        moving_side = cross_subject
-        anchor_side = next(
-            (side for side in sides if side != moving_side), sides[0]
-        )
-    else:
-        moving_side, anchor_side = sides[1], sides[0]
+                for fact in facts
+                if _fact_value(fact).get("subject_side") == target_side
+                and _fact_value(fact).get("anchor_side") in {None, target_side}
+                and (
+                    target_role is None
+                    or _fact_value(fact).get("anchor_role") == target_role
+                    or _fact_value(fact).get("subject_role")
+                    != _fact_value(fact).get("anchor_role")
+                )
+            ]
+            _place_same_side_facts(
+                laydown, same_side_facts, target_side, primary_role=target_role
+            )
+        if _apply_targeted_requirement_geometry(laydown, facts, tactics):
+            return
+
+    cross_fact, moving_side, anchor_side = _select_cross_relation(laydown, facts)
+    if cross_fact is None:
+        return
     same_side_facts = [
         fact
         for fact in facts
         if fact is not cross_fact
-        and fact.value.get("subject_side") == anchor_side
+        and _fact_value(fact).get("subject_side") == anchor_side
     ]
-    anchor_candidates = laydown.of_side(anchor_side)
-    if anchor_candidates and same_side_facts:
-        anchor = anchor_candidates[0]
-        used = {anchor.name}
-        for fact in same_side_facts:
-            role_key = fact.value.get("subject_role")
-            candidate = next(
-                (
-                    p
-                    for p in anchor_candidates
-                    if p.name not in used and (not role_key or p.role == role_key)
-                ),
-                None,
-            )
-            if candidate is not None:
-                used.add(candidate.name)
-                _place_same_side_relative(
-                    laydown,
-                    anchor,
-                    candidate,
-                    fact.value["distance_km"],
-                    fact.value.get("bearing_deg"),
-                )
+    _place_same_side_facts(laydown, same_side_facts, anchor_side)
+    value = _fact_value(cross_fact)
     _apply_requirement_geometry_core(
         laydown,
-        cross_fact.value["distance_km"],
-        cross_fact.value.get("bearing_deg"),
-        anchor_role=cross_fact.value.get("anchor_role"),
+        value["distance_km"],
+        value.get("bearing_deg"),
+        anchor_role=value.get("anchor_role"),
         anchor_side=anchor_side,
         moving_side=moving_side,
     )
