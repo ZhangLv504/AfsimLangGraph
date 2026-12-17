@@ -297,6 +297,19 @@ def extract_iads(raw: str) -> list[IadsFact]:
     side = side_at(raw, first)
     target, target_side, target_role, _neutral, neutral_side, neutral_role = _select_targets(raw, side)
     params, param_refs = _extract_target_params(raw, target)
+    target_total = 0
+    if target is not None and target_role is not None:
+        # 单位事实是目标数量的唯一信源（与 parse / 验收共用），双营要求恰好 2 架
+        from afsim_lg.domain.requirement.extract_units import extract_units
+
+        units, _ = extract_units(raw)
+        declared = [
+            unit
+            for unit in units
+            if unit.side == target_side and unit.role_key == target_role
+        ]
+        pool = [unit for unit in declared if unit.count] or declared
+        target_total = sum(unit.count or 1 for unit in pool)
     fact = IadsFact(
         side=side,
         side_ref=side_ref(raw, first) if side else None,
@@ -308,6 +321,7 @@ def extract_iads(raw: str) -> list[IadsFact]:
         launchers=counts["launchers"],
         target_side=target_side,
         target_role=target_role if target else None,
+        targets=target_total,
         neutral_side=neutral_side,
         neutral_role=neutral_role,
         param_refs=param_refs,

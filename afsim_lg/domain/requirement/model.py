@@ -218,6 +218,8 @@ class IadsFact(SourcedFact):
     launchers: int = Field(default=0, ge=0)
     target_side: Side | None = None
     target_role: str | None = None
+    # 敌方目标总数（由单位事实聚合）；双防空营要求恰好 2 架（每营 1 个）
+    targets: int = Field(default=0, ge=0)
     # IFF 写法和显式中立目标同时出现时才填充；中立目标只做负向验证
     neutral_side: Side | None = None
     neutral_role: str | None = None
@@ -230,16 +232,38 @@ class IadsFact(SourcedFact):
     param_refs: list[SourceRef] = Field(default_factory=list)
 
     @property
-    def complete(self) -> bool:
-        """五个节点和敌方目标齐全时才算可编译单链。"""
+    def single_chain(self) -> bool:
+        """P1 单营单链的精确节点计数。"""
         return (
-            self.side is not None
-            and self.commander == 1
+            self.commander == 1
             and self.battalions == 1
             and self.early_warning_radars == 1
             and self.acquisition_radars == 1
             and self.tracking_radars == 1
             and self.launchers == 1
+        )
+
+    @property
+    def dual_battalion(self) -> bool:
+        """P3-2 双防空营（3b 委派）的精确节点计数与 2 个 UCAV 目标。"""
+        return (
+            self.commander == 1
+            and self.battalions == 2
+            and self.early_warning_radars == 1
+            and self.acquisition_radars == 2
+            and self.tracking_radars == 2
+            and self.launchers == 2
+            and self.targets == 2
+            and self.target_role == "uav"
+        )
+
+    @property
+    def complete(self) -> bool:
+        """单链或双防空营精确拓扑且敌方目标齐全时可编译。"""
+        topology = self.single_chain or self.dual_battalion
+        return (
+            topology
+            and self.side is not None
             and self.target_side is not None
             and self.target_side != self.side
             and self.target_role is not None
@@ -247,7 +271,7 @@ class IadsFact(SourcedFact):
 
     @property
     def multiple(self) -> bool:
-        """任一节点超过 1 个时不属于 P1 单链。"""
+        """任一节点超过 1 个（含双营/多目标/多指挥所等）。"""
         return any(
             count > 1
             for count in (

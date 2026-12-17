@@ -33,6 +33,9 @@ def _asset_manager(values: dict) -> ComponentBuild:
 def _battle_manager(values: dict) -> ComponentBuild:
     # target_kind=ucav 保持官方 demo 文本逐字节不变（既有快照）；any 走
     # "Any"/"Any" + 单条全覆盖宽带（探针证实类型串与速度/高度带都是硬门控）
+    commit_authority = values.get("commit_authority", True)
+    shot_doctrine = str(values.get("shot_doctrine", "Shoot-2"))
+    score_pk = values.get("score_pk", 1)
     if values.get("target_kind") == "any":
         speed_lines = [
             "         speed_attributes",
@@ -65,10 +68,10 @@ def _battle_manager(values: dict) -> ComponentBuild:
         [
             "   processor battle_manager WSF_UNCLASS_BM",
             "      update_interval 1 sec",
-            "      commit_authority true",
+            f"      commit_authority {'true' if commit_authority else 'false'}",
             "      project_tracks_by_delays enable",
             "      stale_asset_time 60 secs",
-            "      shot_doctrine Shoot-2",
+            f"      shot_doctrine {shot_doctrine}",
             "      max_firing_time 360 secs",
             "      weapon_table",
             *speed_lines,
@@ -82,7 +85,7 @@ def _battle_manager(values: dict) -> ComponentBuild:
             "         weapon_subtype 1",
             "         intercept_range 1",
             "         intercept_time 1",
-            "         pk 1",
+            f"         pk {score_pk:g}",
             "         workload 1",
             "      end_scoring_factors",
             "      engage_iff_permissions",
@@ -166,6 +169,11 @@ for _definition in (
         domains=("ground",),
         parameters=(
             Parameter("target_kind", "ucav", kind="enum", choices=("ucav", "any")),
+            Parameter("commit_authority", True, kind="bool"),
+            Parameter(
+                "shot_doctrine", "Shoot-2", kind="enum", choices=("Shoot-1", "Shoot-2")
+            ),
+            Parameter("score_pk", 1, kind="number", minimum=0, maximum=1),
         ),
         builder=_battle_manager,
         evidence=_EVIDENCE,

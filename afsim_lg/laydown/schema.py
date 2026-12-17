@@ -474,8 +474,22 @@ class AreaSpec(BaseModel):
     source: Literal["explicit", "derived"] = "explicit"
 
 
+class IadsBattalionSpec(BaseModel):
+    """双防空营的第二营引用；第一营沿用 IadsChainSpec 顶层字段以兼容单链。"""
+
+    battalion: str
+    acquisition_radar: str
+    tracking_radar: str
+    launcher: str
+    target: str
+    target_bearing_deg: float | None = Field(default=None, ge=0.0, lt=360.0)
+    target_distance_km: float | None = Field(default=None, gt=0.0)
+    target_alt_m: float | None = Field(default=None, gt=0.0, le=40000.0)
+    target_speed_kts: float | None = Field(default=None, gt=0.0, le=3000.0)
+
+
 class IadsChainSpec(BaseModel):
-    """一条显式 IADS 单链的节点引用；只由归一化 Pass 生成。"""
+    """一条显式 IADS 单链/双防空营的节点引用；只由归一化 Pass 生成。"""
 
     template: Literal["single_chain"] = "single_chain"
     commander: str
@@ -497,12 +511,29 @@ class IadsChainSpec(BaseModel):
     target_speed_kts: float | None = Field(default=None, gt=0.0, le=3000.0)
     # None 表示未写入，渲染按目标类型/高度/速度自动判定
     bm_target_kind: Literal["ucav", "any"] | None = None
+    # P3-2 双防空营：第二个营（含其 TAR/TTR/发射器与专属目标）；单链为空
+    battalions: list[IadsBattalionSpec] = Field(default_factory=list, max_length=1)
 
     @model_validator(mode="after")
     def validate_iff(self) -> "IadsChainSpec":
         if self.iff != (self.neutral_target is not None):
             raise ValueError("iads.iff 与 neutral_target 必须成对出现")
         return self
+
+    def effective_battalions(self) -> list[IadsBattalionSpec]:
+        """返回全部营（主营 + 可选第二营），单链长度为 1。"""
+        primary = IadsBattalionSpec(
+            battalion=self.battalion,
+            acquisition_radar=self.acquisition_radar,
+            tracking_radar=self.tracking_radar,
+            launcher=self.launcher,
+            target=self.target,
+            target_bearing_deg=self.target_bearing_deg,
+            target_distance_km=self.target_distance_km,
+            target_alt_m=self.target_alt_m,
+            target_speed_kts=self.target_speed_kts,
+        )
+        return [primary, *self.battalions]
 
 
 class MissionSpec(BaseModel):
@@ -587,6 +618,15 @@ def _normalize_duplicate_index_names(data: dict) -> None:
             ):
                 if mission["iads"].get(key) is not None:
                     mission["iads"][key] = remap(mission["iads"][key])
+            for battalion in mission["iads"].get("battalions") or []:
+                if not isinstance(battalion, Mapping):
+                    continue
+                for key in (
+                    "battalion", "acquisition_radar", "tracking_radar",
+                    "launcher", "target",
+                ):
+                    if battalion.get(key) is not None:
+                        battalion[key] = remap(battalion[key])
     for behavior in data.get("behaviors") or []:
         if not isinstance(behavior, Mapping):
             continue
@@ -760,25 +800,32 @@ class Laydown(BaseModel):
                 raise ValueError(f"mission.{mission.name} 引用未知区域：{mission.area}")
             if mission.iads is not None:
                 iads = mission.iads
-                refs = (
-                    iads.commander,
-                    iads.battalion,
-                    iads.early_warning_radar,
-                    iads.acquisition_radar,
-                    iads.tracking_radar,
-                    iads.launcher,
-                    iads.target,
-                )
+                battalions = iads.effective_battalions()
+                chain_refs = [iads.commander, iads.early_warning_radar]
+                target_refs = []
+                launcher_refs = []
+                for item in battalions:
+                    chain_refs.extend(
+                        [
+                            item.battalion,
+                            item.acquisition_radar,
+                            item.tracking_radar,
+                            item.launcher,
+                        ]
+                    )
+                    target_refs.append(item.target)
+                    launcher_refs.append(item.launcher)
+                refs = [*chain_refs, *target_refs, iads.neutral_target] if iads.neutral_target else [*chain_refs, *target_refs]
                 missing = set(refs) - platform_names
                 if missing:
                     raise ValueError(
                         f"mission.{mission.name} 的 IADS 链引用未知平台：{sorted(missing)}"
                     )
-                chain = refs[:-1]
-                chain_sides = {platform_sides[name] for name in chain}
+                chain_sides = {platform_sides[name] for name in chain_refs}
                 if len(chain_sides) != 1:
                     raise ValueError(f"mission.{mission.name} 的 IADS 链节点必须同阵营")
-                if platform_sides[iads.target] in chain_sides:
+                target_sides = {platform_sides[name] for name in target_refs}
+                if target_sides & chain_sides:
                     raise ValueError(f"mission.{mission.name} 的 IADS 目标必须属于敌方")
                 if iads.neutral_target is not None:
                     if iads.neutral_target not in platform_names:
@@ -790,12 +837,15 @@ class Laydown(BaseModel):
                         raise ValueError(
                             f"mission.{mission.name} 的 IFF 中立目标必须与链不同阵营"
                         )
-                    if neutral_side == platform_sides[iads.target]:
+                    if neutral_side in target_sides:
                         raise ValueError(
                             f"mission.{mission.name} 的 IFF 中立目标必须与敌方目标不同阵营"
                         )
-                if iads.launcher not in mission.executors:
-                    raise ValueError(f"mission.{mission.name} 的发射器必须列入 executors")
+                missing_launchers = set(launcher_refs) - set(mission.executors)
+                if missing_launchers:
+                    raise ValueError(
+                        f"mission.{mission.name} 的发射器必须列入 executors：{sorted(missing_launchers)}"
+                    )
                 if mission.target != iads.target:
                     raise ValueError(f"mission.{mission.name} 的 target 必须等于 IADS 目标")
 

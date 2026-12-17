@@ -416,13 +416,31 @@ def _iads_flags(raw: str) -> list[CapabilityFlagFact]:
         ]
     fact = facts[0]
     span = (fact.ref.start, fact.ref.end)
-    if fact.multiple:
+    dual_nodes = (
+        fact.commander == 1
+        and fact.battalions == 2
+        and fact.early_warning_radars == 1
+        and fact.acquisition_radars == 2
+        and fact.tracking_radars == 2
+        and fact.launchers == 2
+    )
+    if fact.multiple and not fact.dual_battalion:
+        if dual_nodes:
+            reason = (
+                "IADS 双防空营只支持 2 架敌方 UCAV 目标（每营 1 个）；当前目标数量/类型不在支持范围"
+            )
+        else:
+            reason = (
+                "IADS 只支持单营单链或双防空营完整委派模板"
+                "（1 个防空指挥所 + 1 部预警雷达 + 2 个防空营各配 TAR/TTR/发射器 + 2 个目标）；"
+                "3 营及以上、多指挥所/分布式 C2 不支持"
+            )
         return [
             _flag(
                 raw,
                 "unsupported",
                 "iads_multi",
-                "IADS P1 只支持单指挥所、单防空营、单预警雷达、单 TAR/TTR/发射器",
+                reason,
                 span,
                 blocking="soft",
             )

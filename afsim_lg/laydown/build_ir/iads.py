@@ -50,6 +50,8 @@ def _bm_target_kind(laydown: Laydown, chain: IadsChainSpec) -> str:
     """目标类型/高度/速度决定 BM 目标带：ucav 仅覆盖 high 高度带与 med 速度带。"""
     if chain.bm_target_kind in {"ucav", "any"}:
         return chain.bm_target_kind
+    if chain.battalions:
+        return "any"
     target = _platform_by_name(laydown, chain.target)
     if target is None or target.role != "uav":
         return "any"
@@ -67,13 +69,21 @@ def _bm_target_kind(laydown: Laydown, chain: IadsChainSpec) -> str:
     return "ucav"
 
 
+def _chain_target_names(chain: IadsChainSpec) -> list[str]:
+    return [
+        chain.target,
+        *(battalion.target for battalion in chain.battalions),
+    ]
+
+
 def _iads_sam_quantity(laydown: Laydown) -> int:
-    """全局 IADS_SAM_WEAPON 弹量与发射器最大备弹保持一致。"""
+    """全局 IADS_SAM_WEAPON 弹量与全部发射器最大备弹保持一致。"""
     quantities = []
     for _, chain in iads_chains(laydown):
-        launcher = _platform_by_name(laydown, chain.launcher)
-        if launcher is not None:
-            quantities.append(max(4, int(launcher.weapon_quantity or 4)))
+        for battalion in chain.effective_battalions():
+            launcher = _platform_by_name(laydown, battalion.launcher)
+            if launcher is not None:
+                quantities.append(max(4, int(launcher.weapon_quantity or 4)))
     return max(quantities, default=4)
 
 
@@ -81,18 +91,19 @@ def iads_platform_names(laydown: Laydown) -> set[str]:
     """跳过集只含地面节点与 UCAV 目标；非 UCAV 目标走常规渲染路径（B-4）。"""
     names: set[str] = set()
     for _, chain in iads_chains(laydown):
-        names.update(
-            {
-                chain.commander,
-                chain.battalion,
-                chain.early_warning_radar,
-                chain.acquisition_radar,
-                chain.tracking_radar,
-                chain.launcher,
-            }
-        )
-        if _is_ucav_target(laydown, chain.target):
-            names.add(chain.target)
+        names.update({chain.commander, chain.early_warning_radar})
+        for battalion in chain.effective_battalions():
+            names.update(
+                {
+                    battalion.battalion,
+                    battalion.acquisition_radar,
+                    battalion.tracking_radar,
+                    battalion.launcher,
+                }
+            )
+        for target_name in _chain_target_names(chain):
+            if _is_ucav_target(laydown, target_name):
+                names.add(target_name)
         if chain.neutral_target is not None and _is_ucav_target(laydown, chain.neutral_target):
             names.add(chain.neutral_target)
     return names
@@ -152,7 +163,13 @@ def _processor(key: str, values: dict | None = None) -> list[str]:
     return list(build_component(key, values).lines) if values else list(build_component(key).lines)
 
 
-def _iads_cmdr_block(label: str, target_kind: str = "ucav") -> list[str]:
+def _iads_cmdr_block(
+    label: str, target_kind: str = "ucav", *, pk_zero: bool = False
+) -> list[str]:
+    bm_params: dict = {"target_kind": target_kind}
+    if pk_zero:
+        # P0 Case3b：上级 BM 只做 DELEGATE，pk=0 保证 COMMANDED 下沉到营级 BM
+        bm_params["score_pk"] = 0
     return [
         f"platform_type {label} WSF_PLATFORM",
         "   icon TWIN_BOX",
@@ -163,15 +180,17 @@ def _iads_cmdr_block(label: str, target_kind: str = "ucav") -> list[str]:
         "      purge_interval 60 seconds",
         "      circular_report_rejection on",
         "   end_processor",
-        *_processor("iads_battle_manager", {"target_kind": target_kind}),
+        *_processor("iads_battle_manager", bm_params),
         *_processor("iads_disseminate_c2"),
         *_processor("iads_asset_manager"),
         "end_platform_type",
     ]
 
 
-def _sam_battalion_block(label: str) -> list[str]:
-    return [
+def _sam_battalion_block(
+    label: str, *, with_bm: bool = False, target_kind: str = "any"
+) -> list[str]:
+    lines = [
         f"platform_type {label} WSF_PLATFORM",
         "   icon TWIN_BOX",
         "   category ENGAGEMENT",
@@ -182,8 +201,19 @@ def _sam_battalion_block(label: str) -> list[str]:
         *_processor("iads_asset_manager"),
         *_processor("iads_sensors_manager"),
         *_processor("iads_disseminate_c2"),
-        "end_platform_type",
     ]
+    if with_bm:
+        # P0 Case3b：营级 BM 承接上级 DELEGATE，commit_authority=false / Shoot-1
+        lines += _processor(
+            "iads_battle_manager",
+            {
+                "target_kind": target_kind,
+                "commit_authority": False,
+                "shot_doctrine": "Shoot-1",
+            },
+        )
+    lines.append("end_platform_type")
+    return lines
 
 
 def _ew_radar_block(label: str) -> list[str]:
@@ -296,14 +326,23 @@ def _ucav_block() -> list[str]:
 
 
 def _type_block(
-    role: str, label: str, *, weapon_quantity: int = 4, target_kind: str = "ucav"
+    role: str,
+    label: str,
+    *,
+    weapon_quantity: int = 4,
+    target_kind: str = "ucav",
+    pk_zero: bool = False,
+    battalion_bm: bool = False,
 ) -> list[str]:
     if role == "sam_launcher":
         return _sam_launcher_block(label, quantity=weapon_quantity)
     if role == "iads_cmdr":
-        return _iads_cmdr_block(label, target_kind)
+        return _iads_cmdr_block(label, target_kind, pk_zero=pk_zero)
+    if role == "sam_battalion":
+        return _sam_battalion_block(
+            label, with_bm=battalion_bm, target_kind=target_kind
+        )
     builders = {
-        "sam_battalion": _sam_battalion_block,
         "ew_radar": _ew_radar_block,
         "acq_radar": _acq_radar_block,
         "ttr": _ttr_block,
@@ -313,7 +352,9 @@ def _type_block(
 
 def iads_platform_types(laydown: Laydown) -> list[PlatformType]:
     types: list[PlatformType] = []
+    seen_labels: set[str] = set()
     for _, chain in iads_chains(laydown):
+        dual = bool(chain.battalions)
         target_kind = _bm_target_kind(laydown, chain)
         for name, role in (
             (chain.commander, "iads_cmdr"),
@@ -324,12 +365,21 @@ def iads_platform_types(laydown: Laydown) -> list[PlatformType]:
             (chain.launcher, "sam_launcher"),
         ):
             platform = next(item for item in laydown.platforms if item.name == name)
-            label = _type_label(platform.side, role)
+            label = (
+                f"{platform.side.upper()}_SAM_BATTALION_BM"
+                if role == "sam_battalion" and dual
+                else _type_label(platform.side, role)
+            )
+            if label in seen_labels:
+                continue
+            seen_labels.add(label)
             lines = _type_block(
                 role,
                 label,
                 weapon_quantity=max(4, int(platform.weapon_quantity or 4)),
                 target_kind=target_kind,
+                pk_zero=dual and role == "iads_cmdr",
+                battalion_bm=dual and role == "sam_battalion",
             )
             types.append(
                 PlatformType(
@@ -340,46 +390,70 @@ def iads_platform_types(laydown: Laydown) -> list[PlatformType]:
                 )
             )
         # UCAV 类型块仅在链上存在 UCAV 目标/中立目标时产出，避免死定义
-        if _is_ucav_target(laydown, chain.target) or (
-            chain.neutral_target is not None
-            and _is_ucav_target(laydown, chain.neutral_target)
-        ):
-            lines = _ucav_block()
-            types.append(
-                PlatformType(
-                    name="UCAV",
-                    base_type="WSF_PLATFORM",
-                    lines=tuple(lines),
-                    components=parse_type_components(tuple(lines)),
+        target_names = _chain_target_names(chain)
+        if chain.neutral_target is not None:
+            target_names.append(chain.neutral_target)
+        if any(_is_ucav_target(laydown, target_name) for target_name in target_names):
+            if "UCAV" not in seen_labels:
+                seen_labels.add("UCAV")
+                lines = _ucav_block()
+                types.append(
+                    PlatformType(
+                        name="UCAV",
+                        base_type="WSF_PLATFORM",
+                        lines=tuple(lines),
+                        components=parse_type_components(tuple(lines)),
+                    )
                 )
-            )
     return types
 
 
 def _command_parents(chain: IadsChainSpec) -> dict[str, str]:
-    return {
-        chain.battalion: chain.commander,
-        chain.early_warning_radar: chain.commander,
-        chain.acquisition_radar: chain.battalion,
-        chain.tracking_radar: chain.battalion,
-        chain.launcher: chain.battalion,
-    }
+    parents = {chain.early_warning_radar: chain.commander}
+    for battalion in chain.effective_battalions():
+        parents[battalion.battalion] = chain.commander
+        parents[battalion.acquisition_radar] = battalion.battalion
+        parents[battalion.tracking_radar] = battalion.battalion
+        parents[battalion.launcher] = battalion.battalion
+    return parents
 
 
 def iads_instances(laydown: Laydown) -> list[PlatformInstance]:
     instances: list[PlatformInstance] = []
     for _, chain in iads_chains(laydown):
+        dual = bool(chain.battalions)
         parents = _command_parents(chain)
-        for name, role in (
-            (chain.commander, "iads_cmdr"),
-            (chain.battalion, "sam_battalion"),
-            (chain.early_warning_radar, "ew_radar"),
-            (chain.acquisition_radar, "acq_radar"),
-            (chain.tracking_radar, "ttr"),
-            (chain.launcher, "sam_launcher"),
-        ):
+        battalions = chain.effective_battalions()
+        if dual:
+            node_specs = [
+                (chain.commander, "iads_cmdr"),
+                (chain.early_warning_radar, "ew_radar"),
+            ]
+            for battalion in battalions:
+                node_specs.extend(
+                    [
+                        (battalion.battalion, "sam_battalion"),
+                        (battalion.acquisition_radar, "acq_radar"),
+                        (battalion.tracking_radar, "ttr"),
+                        (battalion.launcher, "sam_launcher"),
+                    ]
+                )
+        else:
+            node_specs = [
+                (chain.commander, "iads_cmdr"),
+                (chain.battalion, "sam_battalion"),
+                (chain.early_warning_radar, "ew_radar"),
+                (chain.acquisition_radar, "acq_radar"),
+                (chain.tracking_radar, "ttr"),
+                (chain.launcher, "sam_launcher"),
+            ]
+        for name, role in node_specs:
             platform = next(item for item in laydown.platforms if item.name == name)
-            label = _type_label(platform.side, role)
+            label = (
+                f"{platform.side.upper()}_SAM_BATTALION_BM"
+                if role == "sam_battalion" and dual
+                else _type_label(platform.side, role)
+            )
             point = platform.route[0]
             commander = parents.get(platform.name, "SELF")
             lines = [
@@ -396,7 +470,7 @@ def iads_instances(laydown: Laydown) -> list[PlatformInstance]:
                     name=platform.name, type_name=label, lines=tuple(lines)
                 )
             )
-        target_names = [chain.target]
+        target_names = _chain_target_names(chain)
         if chain.neutral_target is not None:
             target_names.append(chain.neutral_target)
         for target_name in target_names:

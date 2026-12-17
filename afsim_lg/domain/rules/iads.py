@@ -11,6 +11,7 @@ from afsim_lg.domain.rules.timing import DEFAULT_WAVE_INTERVAL_SEC, _pad_gaps
 from afsim_lg.laydown.roles import IADS_ROLES, role_by_key, role_by_name
 from afsim_lg.laydown.schema import (
     GroupSpec,
+    IadsBattalionSpec,
     IadsChainSpec,
     Laydown,
     MissionSpec,
@@ -34,6 +35,10 @@ _MULTI_TARGET_SPACING_KM = 20.0
 _UCAV_BM_MIN_ALT_M = 9144.0
 _UCAV_BM_SPEED_MIN_KTS = 250.0
 _UCAV_BM_SPEED_MAX_KTS = 600.0
+# P3-2 双防空营：中心南北 ±0.4°（约 89 km）、各营 1 架目标 150 km 外来袭、每发射器 8 枚（P0 Case3b）
+_DUAL_BATTALION_LAT_OFFSET_DEG = 0.4
+_DUAL_TARGET_DISTANCE_KM = 150.0
+_DUAL_SAM_QUANTITY = 8
 
 
 def _bm_target_kind(target_role: str, alt_m: float, speed_kts: float) -> str:
@@ -85,6 +90,316 @@ def _chain_point(laydown: Laydown, spec: RequirementSpec, side: str) -> tuple[fl
         if platform.route:
             return platform.route[0].lat, platform.route[0].lon
     return 34.0, 119.0
+
+
+def _reset_ground_platform(
+    platform: PlatformSpec,
+    role_key: str,
+    side: str,
+    point: tuple[float, float],
+) -> PlatformSpec:
+    """把平台复位成确定性 IADS 地面节点（双营拆分/幂等共用）。"""
+    role = role_by_key(role_key)
+    if role is None:
+        raise ValueError(f"未知 IADS 角色：{role_key}")
+    platform.side = side
+    platform.role = role_key
+    platform.domain = "ground"
+    platform.count = 1
+    platform.route = [Waypoint(lat=point[0], lon=point[1], alt_m=0.0)]
+    platform.equipment = list(role.equipment)
+    platform.heading_deg = None
+    platform.relative = None
+    platform.member_roles = []
+    platform.altitude_profile = None
+    platform.spacing_km = 1.0
+    platform.spacing_bearing_deg = 90.0
+    platform.weapon_quantity = 4 if role_key == "sam_launcher" else 2
+    platform.magazine_depth = 2
+    platform.reload_increment = None
+    platform.wave_count = 1
+    platform.wave_interval_sec = 0.0
+    platform.wave_intervals = []
+    platform.wave_start_sec = 0.0
+    return platform
+
+
+def _select_dual_candidates(
+    laydown: Laydown, role_key: str, side: str, base_name: str
+) -> tuple[PlatformSpec | None, PlatformSpec | None, list[PlatformSpec]]:
+    """为双营选择主营/第二营候选平台，并返回需剔除的多余同角色平台。"""
+    candidates = [
+        platform
+        for platform in laydown.platforms
+        if platform.side == side and platform.role == role_key
+    ]
+    if not candidates:
+        return None, None, []
+    primary = next(
+        (platform for platform in candidates if platform.name == base_name),
+        None,
+    )
+    if primary is None:
+        primary = next(
+            (platform for platform in candidates if not platform.name.endswith("_2")),
+            candidates[0],
+        )
+    secondary_name = f"{base_name}_2"
+    secondary = next(
+        (
+            platform
+            for platform in candidates
+            if platform is not primary and platform.name == secondary_name
+        ),
+        None,
+    )
+    if secondary is None:
+        secondary = next(
+            (
+                platform
+                for platform in candidates
+                if platform is not primary
+                and platform.name != base_name
+            ),
+            None,
+        )
+    extras = [
+        platform for platform in candidates if platform not in (primary, secondary)
+    ]
+    return primary, secondary, extras
+
+
+def _ensure_dual_ground_platforms(
+    laydown: Laydown,
+    role_key: str,
+    side: str,
+    primary_point: tuple[float, float],
+    secondary_point: tuple[float, float],
+    *,
+    extra_names: set[str],
+) -> tuple[PlatformSpec, PlatformSpec]:
+    """把 count=2 的模型声明确定性拆成主营原名 + 第二营 `_2` 两个 count=1 平台。"""
+    base_name = f"{side}_{role_key}"
+    primary_existing, secondary_existing, extras = _select_dual_candidates(
+        laydown, role_key, side, base_name
+    )
+    extra_names.update(platform.name for platform in extras)
+    if extras:
+        extra_ids = {id(platform) for platform in extras}
+        laydown.platforms[:] = [
+            platform for platform in laydown.platforms if id(platform) not in extra_ids
+        ]
+    if primary_existing is None:
+        primary = PlatformSpec(
+            name=base_name,
+            side=side,
+            role=role_key,
+            domain="ground",
+            count=1,
+            route=[Waypoint(lat=primary_point[0], lon=primary_point[1], alt_m=0.0)],
+        )
+        laydown.platforms.append(primary)
+    else:
+        primary = primary_existing
+        primary.name = base_name
+    _reset_ground_platform(primary, role_key, side, primary_point)
+    secondary_name = f"{base_name}_2"
+    if secondary_existing is None:
+        secondary = PlatformSpec(
+            name=secondary_name,
+            side=side,
+            role=role_key,
+            domain="ground",
+            count=1,
+            route=[Waypoint(lat=secondary_point[0], lon=secondary_point[1], alt_m=0.0)],
+        )
+        laydown.platforms.append(secondary)
+    else:
+        secondary = secondary_existing
+        secondary.name = secondary_name
+    _reset_ground_platform(secondary, role_key, side, secondary_point)
+    return primary, secondary
+
+
+def _reset_air_target_platform(
+    platform: PlatformSpec,
+    side: str,
+    point: tuple[float, float],
+    *,
+    alt_m: float,
+    start_bearing_deg: float,
+    start_distance_km: float,
+    speed_kts: float,
+    role_key: str,
+    model_key: str | None,
+) -> PlatformSpec:
+    """把靶机平台复位成单实例、独立航路的确定性目标。"""
+    platform.side = side
+    platform.domain = "air"
+    platform.role = role_key
+    if model_key:
+        platform.model = model_key
+    platform.count = 1
+    platform.equipment = []
+    platform.spacing_km = 0.0
+    platform.spacing_bearing_deg = (
+        0.0 if start_bearing_deg == 90.0 else (start_bearing_deg + 90.0) % 360.0
+    )
+    platform.heading_deg = None
+    platform.relative = None
+    platform.member_roles = []
+    platform.altitude_profile = None
+    platform.weapon_quantity = 2
+    platform.magazine_depth = 2
+    platform.reload_increment = None
+    platform.wave_count = 1
+    platform.wave_interval_sec = 0.0
+    platform.wave_intervals = []
+    platform.wave_start_sec = 0.0
+    entry = _destination(
+        point[0], point[1], start_bearing_deg, start_distance_km
+    )
+    exit_point = _destination(
+        point[0],
+        point[1],
+        (start_bearing_deg + 180.0) % 360.0,
+        max(_TARGET_LEG_KM, start_distance_km),
+    )
+    platform.route = [
+        Waypoint(
+            lat=entry[0], lon=entry[1], alt_m=alt_m, speed_kts=speed_kts
+        ),
+        Waypoint(
+            lat=exit_point[0],
+            lon=exit_point[1],
+            alt_m=alt_m,
+            speed_kts=speed_kts,
+        ),
+    ]
+    return platform
+
+
+def _ensure_dual_target_platforms(
+    laydown: Laydown,
+    side: str,
+    *,
+    north_point: tuple[float, float],
+    south_point: tuple[float, float],
+    alt_m: float,
+    distance_km: float,
+    speed_kts: float,
+    role_key: str,
+    model_key: str | None,
+    extra_names: set[str],
+) -> tuple[PlatformSpec, PlatformSpec]:
+    """为双营创建/复位两个 count=1 目标：北营目标自正北、南营目标自正南来袭。"""
+    def _role_of(platform: PlatformSpec) -> str | None:
+        role_obj = role_by_key(platform.role) or role_by_name(platform.name)
+        return role_obj.key if role_obj is not None else platform.role
+
+    candidates = [
+        platform
+        for platform in laydown.platforms
+        if platform.side == side and _role_of(platform) == role_key
+    ]
+    base_name = f"{side}_ucav" if role_key == "uav" else f"{side}_{role_key}"
+    primary_existing = next(
+        (platform for platform in candidates if not platform.name.endswith("_2")),
+        candidates[0] if candidates else None,
+    )
+    if primary_existing is not None:
+        base_name = primary_existing.name
+    secondary_name = f"{base_name}_2"
+    secondary_existing = next(
+        (
+            platform
+            for platform in candidates
+            if platform is not primary_existing
+            and platform.name == secondary_name
+        ),
+        None,
+    )
+    if secondary_existing is None:
+        secondary_existing = next(
+            (
+                platform
+                for platform in candidates
+                if platform is not primary_existing
+            ),
+            None,
+        )
+    extras = [
+        platform
+        for platform in candidates
+        if platform not in (primary_existing, secondary_existing)
+    ]
+    extra_names.update(platform.name for platform in extras)
+    if extras:
+        extra_ids = {id(platform) for platform in extras}
+        laydown.platforms[:] = [
+            platform for platform in laydown.platforms if id(platform) not in extra_ids
+        ]
+    if primary_existing is None:
+        primary = PlatformSpec(
+            name=base_name,
+            side=side,
+            role=role_key,
+            domain="air",
+            count=1,
+            model=model_key,
+            equipment=[],
+        )
+        laydown.platforms.append(primary)
+    else:
+        primary = _reset_air_target_platform(
+            primary_existing,
+            side,
+            north_point,
+            alt_m=alt_m,
+            start_bearing_deg=0.0,
+            start_distance_km=distance_km,
+            speed_kts=speed_kts,
+            role_key=role_key,
+            model_key=model_key,
+        )
+    if primary_existing is None:
+        _reset_air_target_platform(
+            primary,
+            side,
+            north_point,
+            alt_m=alt_m,
+            start_bearing_deg=0.0,
+            start_distance_km=distance_km,
+            speed_kts=speed_kts,
+            role_key=role_key,
+            model_key=model_key,
+        )
+    if secondary_existing is None:
+        secondary = PlatformSpec(
+            name=secondary_name,
+            side=side,
+            role=role_key,
+            domain="air",
+            count=1,
+            model=model_key,
+            equipment=[],
+        )
+        laydown.platforms.append(secondary)
+    else:
+        secondary = secondary_existing
+        secondary.name = secondary_name
+    _reset_air_target_platform(
+        secondary,
+        side,
+        south_point,
+        alt_m=alt_m,
+        start_bearing_deg=180.0,
+        start_distance_km=distance_km,
+        speed_kts=speed_kts,
+        role_key=role_key,
+        model_key=model_key,
+    )
+    return primary, secondary
 
 
 def _ensure_platform(
@@ -262,8 +577,236 @@ def _target_model_key(spec: RequirementSpec, side: str, role_key: str) -> str | 
     return None
 
 
+def _apply_dual_iads_chain(
+    laydown: Laydown,
+    spec: RequirementSpec,
+    fact,
+    point: tuple[float, float],
+) -> None:
+    """按 P0 Case3b 生成双防空营：上级 DELEGATE + 营级 BM COMMANDED（Shoot-1/any）。"""
+    side = fact.side
+    target_side = fact.target_side
+    if side is None or target_side is None:
+        return
+    target_role = fact.target_role or "uav"
+    target_distance_km = (
+        fact.target_distance_km
+        if fact.target_distance_km is not None
+        else _DUAL_TARGET_DISTANCE_KM
+    )
+    target_alt_m = fact.target_alt_m if fact.target_alt_m is not None else _TARGET_ALT_M
+    target_speed_kts = (
+        fact.target_speed_kts if fact.target_speed_kts is not None else _TARGET_SPEED_KTS
+    )
+    extra_names: set[str] = set()
+    center = point
+    north_point = (center[0] + _DUAL_BATTALION_LAT_OFFSET_DEG, center[1])
+    south_point = (center[0] - _DUAL_BATTALION_LAT_OFFSET_DEG, center[1])
+    commander = _ensure_platform(laydown, "iads_cmdr", side, center)
+    ew_radar = _ensure_platform(laydown, "ew_radar", side, center)
+    battalion1, battalion2 = _ensure_dual_ground_platforms(
+        laydown, "sam_battalion", side, north_point, south_point, extra_names=extra_names
+    )
+    tar1, tar2 = _ensure_dual_ground_platforms(
+        laydown, "acq_radar", side, north_point, south_point, extra_names=extra_names
+    )
+    ttr1, ttr2 = _ensure_dual_ground_platforms(
+        laydown, "ttr", side, north_point, south_point, extra_names=extra_names
+    )
+    launcher1, launcher2 = _ensure_dual_ground_platforms(
+        laydown, "sam_launcher", side, north_point, south_point, extra_names=extra_names
+    )
+    model_key = _target_model_key(spec, target_side, target_role)
+    target1, target2 = _ensure_dual_target_platforms(
+        laydown,
+        target_side,
+        north_point=north_point,
+        south_point=south_point,
+        alt_m=target_alt_m,
+        distance_km=target_distance_km,
+        speed_kts=target_speed_kts,
+        role_key=target_role,
+        model_key=model_key,
+        extra_names=extra_names,
+    )
+    explicit_qty = (
+        _side_quantities_from_spec(spec).get(side)
+        or _missile_quantity_from_spec(spec)
+    )
+    if explicit_qty is not None:
+        quantity = max(1, int(explicit_qty))
+    else:
+        quantity = max(_DUAL_SAM_QUANTITY, 2 * 2)
+    launcher1.weapon_quantity = quantity
+    launcher2.weapon_quantity = quantity
+    neutral = (
+        _ensure_ucav(
+            laydown,
+            fact.neutral_side,
+            center,
+            _NEUTRAL_ALT_M,
+            _NEUTRAL_LAT_OFFSET_DEG,
+            role_key=fact.neutral_role or target_role,
+            model_key=_target_model_key(spec, fact.neutral_side, fact.neutral_role or target_role),
+        )
+        if fact.neutral_side is not None
+        else None
+    )
+    cleanup_names = {
+        commander.name,
+        ew_radar.name,
+        battalion1.name,
+        battalion2.name,
+        tar1.name,
+        tar2.name,
+        ttr1.name,
+        ttr2.name,
+        launcher1.name,
+        launcher2.name,
+        target1.name,
+        target2.name,
+        *platform_instance_names(target1),
+        *platform_instance_names(target2),
+        *extra_names,
+    }
+    if neutral is not None:
+        cleanup_names.update({neutral.name, *platform_instance_names(neutral)})
+    laydown.auto_notes[:] = [
+        note
+        for note in laydown.auto_notes
+        if "不需要交战" not in note
+        and "交战但没给方位" not in note
+        and not any(name in note for name in cleanup_names)
+    ]
+    group_names = {
+        f"{side}_iads_c2",
+        f"{side}_iads_battalion",
+        f"{side}_iads_battalion_2",
+    }
+    network_names = {
+        f"{side}_iads_c2_net",
+        f"{side}_iads_battalion_net",
+        f"{side}_iads_battalion_net_2",
+    }
+    mission_names = {f"{side}_iads_intercept"}
+    valid_instances = {
+        inst for platform in laydown.platforms for inst in platform_instance_names(platform)
+    }
+    laydown.groups = [
+        item
+        for item in laydown.groups
+        if item.source != "derived"
+        and set(item.members) <= valid_instances
+    ]
+    laydown.networks = [
+        item
+        for item in laydown.networks
+        if item.source != "derived"
+        and set(item.members) <= valid_instances
+    ]
+    laydown.missions = [
+        item
+        for item in laydown.missions
+        if not (item.source == "derived" and item.name in mission_names)
+    ]
+    c2_members = [commander.name, ew_radar.name, battalion1.name, battalion2.name]
+    laydown.groups += [
+        GroupSpec(
+            name=f"{side}_iads_c2",
+            members=list(c2_members),
+            leader=commander.name,
+            formation="line",
+            source="derived",
+        ),
+        GroupSpec(
+            name=f"{side}_iads_battalion",
+            members=[battalion1.name, tar1.name, ttr1.name, launcher1.name],
+            leader=battalion1.name,
+            formation="line",
+            source="derived",
+        ),
+        GroupSpec(
+            name=f"{side}_iads_battalion_2",
+            members=[battalion2.name, tar2.name, ttr2.name, launcher2.name],
+            leader=battalion2.name,
+            formation="line",
+            source="derived",
+        ),
+    ]
+    laydown.networks += [
+        NetworkSpec(
+            name=f"{side}_iads_c2_net",
+            members=list(c2_members),
+            kind="command_chain",
+            commander=commander.name,
+            source="derived",
+        ),
+        NetworkSpec(
+            name=f"{side}_iads_battalion_net",
+            members=[battalion1.name, tar1.name, ttr1.name, launcher1.name],
+            kind="command_chain",
+            commander=battalion1.name,
+            source="derived",
+        ),
+        NetworkSpec(
+            name=f"{side}_iads_battalion_net_2",
+            members=[battalion2.name, tar2.name, ttr2.name, launcher2.name],
+            kind="command_chain",
+            commander=battalion2.name,
+            source="derived",
+        ),
+    ]
+    laydown.missions.append(
+        MissionSpec(
+            name=f"{side}_iads_intercept",
+            executors=[launcher1.name, launcher2.name],
+            target=target1.name,
+            iads=IadsChainSpec(
+                commander=commander.name,
+                battalion=battalion1.name,
+                early_warning_radar=ew_radar.name,
+                acquisition_radar=tar1.name,
+                tracking_radar=ttr1.name,
+                launcher=launcher1.name,
+                target=target1.name,
+                neutral_target=neutral.name if neutral is not None else None,
+                iff=neutral is not None,
+                weapon_quantity=quantity,
+                target_bearing_deg=0.0,
+                target_distance_km=target_distance_km,
+                target_alt_m=target_alt_m,
+                target_speed_kts=target_speed_kts,
+                bm_target_kind="any",
+                battalions=[
+                    IadsBattalionSpec(
+                        battalion=battalion2.name,
+                        acquisition_radar=tar2.name,
+                        tracking_radar=ttr2.name,
+                        launcher=launcher2.name,
+                        target=target2.name,
+                        target_bearing_deg=180.0,
+                        target_distance_km=target_distance_km,
+                        target_alt_m=target_alt_m,
+                        target_speed_kts=target_speed_kts,
+                    )
+                ],
+            ),
+            source="derived",
+        )
+    )
+    laydown.auto_notes.append(
+        "IADS P3-2：按官方双营委派模板生成 1 个上级指挥所、1 部预警雷达与 2 个防空营"
+        "（每营 TAR/TTR/发射器 + 独立子网），上级 BM DELEGATE + 营级 BM COMMANDED（Shoot-1）"
+    )
+    if neutral is not None:
+        laydown.auto_notes.append(
+            f"IADS IFF：生成官方 iff_mapping，{fact.neutral_side} 方目标仅作中立负向对照"
+        )
+    laydown.link_behaviors_to_entities()
+
+
 def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
-    """在官方 P0 构型上生成单链；非完整单链交给能力边界处理。"""
+    """在官方 P0 构型上生成单链或 P3-2 双防空营；不完整拓扑交给能力边界处理。"""
     if len(spec.iads) != 1 or not spec.iads[0].complete:
         return
     fact = spec.iads[0]
@@ -283,6 +826,9 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             for platform in laydown.platforms
             if not (platform.side == side and platform.role == "uav")
         ]
+    if fact.dual_battalion:
+        _apply_dual_iads_chain(laydown, spec, fact, _chain_point(laydown, spec, side))
+        return
     target_role = fact.target_role or "uav"
     target_count = 1
     _declared = [

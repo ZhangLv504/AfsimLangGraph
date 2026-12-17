@@ -395,8 +395,8 @@ def test_scan_spec_matches_gold_boundary_statuses():
             assert report.approximated, case["id"]
         checked += 1
     # Slice 1：g17/g45/g115 静态队形升 supported（-3），新增动态保持负例（+1）；
-    # B-3：g114 显式分连混编营升 supported（-1）
-    assert checked == 30
+    # B-3：g114 显式分连混编营升 supported（-1）；P3-2：g156 三营软拦拒绝（+1）
+    assert checked == 31
 
     upgraded_ids = {
         "g92-bomber-escort",
