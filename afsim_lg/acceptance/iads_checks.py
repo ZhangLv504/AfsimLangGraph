@@ -26,6 +26,52 @@ def _assigned_platform(row: dict) -> str:
     return str(row.get("track_id", "")).split(":", 1)[0]
 
 
+def _start_time_sec(row: dict) -> float | None:
+    """解析 BM_ASSIGNMENT_CREATION 的 Start_Time 字段（秒）。"""
+    value = row.get("start_time")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_concurrent_duplicate(
+    prev: dict, curr: dict, evt: EvtSummary, launcher: str, target: str
+) -> bool:
+    """相邻两条发射器级分配是否属于同轮重复/并发重叠。
+
+    同一 BM 周期重复下发（Start_Time 相同），或前轮尚未出现该发射器对该目标的
+    Havco 结算/终端事件（HIT/MISSED）就出现下一条分配，判为重复；前轮已结算后
+    的二轮补射重分配合法。
+    """
+    prev_start, curr_start = _start_time_sec(prev), _start_time_sec(curr)
+    if (
+        prev_start is not None
+        and curr_start is not None
+        and abs(prev_start - curr_start) <= 1e-6
+    ):
+        return True
+    lower, upper = prev["time"], curr["time"]
+    for row in evt.bm_statuses:
+        if (
+            row.get("asset") == launcher
+            and row.get("target") == target
+            and str(row.get("status", "")).lower().startswith("havco")
+            and lower <= row["time"] <= upper
+        ):
+            return False
+    for row in [*evt.hits, *evt.misses]:
+        if (
+            row.get("actor") == launcher
+            and row.get("target") == target
+            and lower <= row["time"] <= upper
+        ):
+            return False
+    return True
+
+
 def _bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """两点大圆初始方位角（0 正北顺时针）。"""
     phi1, phi2 = math.radians(lat1), math.radians(lat2)
@@ -335,77 +381,81 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
         route_check = _route_parameter_check(mission, chain, laydown, target_platform)
         if route_check is not None:
             checks.append(route_check)
-        if len(ordered_targets) >= 2:
-            launcher_assignments: dict[str, list[dict]] = {}
-            for inst in ordered_targets:
-                sensor = _first_time(
-                    evt.sensor_detections,
-                    lambda row, name=inst: row["target"] == name and row["actor"] in radars,
-                )
-                rows = [
-                    row
-                    for row in evt.bm_assignments
-                    if row["target"] == inst
-                    and row.get("target_side") != side
-                    and row["assigning_side"] == side
-                    and row.get("weapon_type") == "sam"
-                    and _assigned_platform(row) == chain.launcher
-                ]
-                rows.sort(key=lambda row: row["time"])
-                launcher_assignments[inst] = rows
-                assignment_row = rows[0] if rows else None
-                assign_time = assignment_row["time"] if assignment_row else None
-                fired_time = _first_time(
-                    evt.fires,
-                    lambda row, name=inst: row["actor"] == chain.launcher
-                    and row["target"] == name
-                    and (assign_time is None or row["time"] >= assign_time),
-                )
-                terminal_row = None
-                if fired_time is not None:
-                    terminal_row = next(
-                        (
-                            row
-                            for row in [*evt.hits, *evt.misses]
-                            if row["actor"] == chain.launcher
-                            and row["target"] == inst
-                            and row["time"] >= fired_time
-                        ),
-                        None,
-                    )
-                terminal_time = terminal_row["time"] if terminal_row else None
-                stages = [
-                    ("建迹", sensor),
-                    ("BM 分配", assign_time),
-                    ("发射", fired_time),
-                    ("终端", terminal_time),
-                ]
-                missing = [label for label, value in stages if value is None]
-                stage_times = [value for _, value in stages if value is not None]
-                stage_ordered = stage_times == sorted(stage_times)
-                ok = not missing and stage_ordered
-                if ok:
-                    detail = (
-                        f"{mission.name}/{inst}："
-                        + " → ".join(f"{label} {value:g}s" for label, value in stages)
-                    )
-                else:
-                    detail = (
-                        f"{mission.name}/{inst}：缺少 {'、'.join(missing) or '事件顺序'}"
-                    )
-                checks.append(_check(f"IADS 目标链 {inst}", ok, detail))
-            duplicated = [
-                inst for inst, rows in launcher_assignments.items() if len(rows) > 1
-            ]
-            checks.append(
-                _check(
-                    "IADS 分配去重",
-                    not duplicated,
-                    f"{mission.name}：每个目标仅 1 条发射器级分配"
-                    if not duplicated
-                    else f"{mission.name}：目标重复分配 {', '.join(duplicated)}",
-                )
+        launcher_assignments: dict[str, list[dict]] = {}
+        for inst in ordered_targets:
+            sensor = _first_time(
+                evt.sensor_detections,
+                lambda row, name=inst: row["target"] == name and row["actor"] in radars,
             )
+            rows = [
+                row
+                for row in evt.bm_assignments
+                if row["target"] == inst
+                and row.get("target_side") != side
+                and row["assigning_side"] == side
+                and row.get("weapon_type") == "sam"
+                and _assigned_platform(row) == chain.launcher
+            ]
+            rows.sort(key=lambda row: row["time"])
+            launcher_assignments[inst] = rows
+            assignment_row = rows[0] if rows else None
+            assign_time = assignment_row["time"] if assignment_row else None
+            fired_time = _first_time(
+                evt.fires,
+                lambda row, name=inst: row["actor"] == chain.launcher
+                and row["target"] == name
+                and (assign_time is None or row["time"] >= assign_time),
+            )
+            terminal_row = None
+            if fired_time is not None:
+                terminal_row = next(
+                    (
+                        row
+                        for row in [*evt.hits, *evt.misses]
+                        if row["actor"] == chain.launcher
+                        and row["target"] == inst
+                        and row["time"] >= fired_time
+                    ),
+                    None,
+                )
+            terminal_time = terminal_row["time"] if terminal_row else None
+            stages = [
+                ("建迹", sensor),
+                ("BM 分配", assign_time),
+                ("发射", fired_time),
+                ("终端", terminal_time),
+            ]
+            missing = [label for label, value in stages if value is None]
+            stage_times = [value for _, value in stages if value is not None]
+            stage_ordered = stage_times == sorted(stage_times)
+            ok = not missing and stage_ordered
+            if ok:
+                detail = (
+                    f"{mission.name}/{inst}："
+                    + " → ".join(f"{label} {value:g}s" for label, value in stages)
+                )
+            else:
+                detail = (
+                    f"{mission.name}/{inst}：缺少 {'、'.join(missing) or '事件顺序'}"
+                )
+            checks.append(_check(f"IADS 目标链 {inst}", ok, detail))
+        duplicated = [
+            inst
+            for inst, rows in launcher_assignments.items()
+            if any(
+                _is_concurrent_duplicate(prev, curr, evt, chain.launcher, inst)
+                for prev, curr in zip(rows, rows[1:])
+            )
+        ]
+        checks.append(
+            _check(
+                "IADS 分配去重",
+                not duplicated,
+                f"{mission.name}：每个目标无同轮重复发射器级分配"
+                if not duplicated
+                else f"{mission.name}：目标重复分配 {', '.join(duplicated)}",
+            )
+        )
 
         kill_times: dict[str, float] = {}
         for hit in evt.hits:

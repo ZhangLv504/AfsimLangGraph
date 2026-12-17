@@ -443,6 +443,88 @@ def _assert_iads_ok(laydown: Laydown, evt) -> list[dict]:
     return checks
 
 
+def test_iads_dedup_allows_salvo2_reengagement_after_miss_and_rejects_overlap():
+    """二轮补射需在前轮脱靶/Havco 结算后；无结算重叠或同 Start_Time 判重复。"""
+    _spec, laydown = _build(REQ_NORTH)
+
+    def _salvo2_evt(assignments):
+        return EvtSummary(
+            sensor_detections=[
+                {"time": 100.0, "actor": "red_ew_radar", "target": "blue_ucav", "sensor": "ew"}
+            ],
+            bm_cues=[
+                {"time": 101.0, "target": "blue_ucav", "actor_side": "red", "sensor_type": "EW"}
+            ],
+            bm_assignments=assignments,
+            bm_statuses=[
+                {"time": 640.0, "status": "Wilco", "asset": "red_sam_launcher", "target": "blue_ucav"},
+                {"time": 641.0, "status": "Firing", "asset": "red_sam_launcher", "target": "blue_ucav"},
+                {"time": 706.0, "status": "Havco", "asset": "red_sam_launcher", "target": "blue_ucav"},
+                {"time": 712.0, "status": "Wilco", "asset": "red_sam_launcher", "target": "blue_ucav"},
+                {"time": 713.0, "status": "Firing", "asset": "red_sam_launcher", "target": "blue_ucav"},
+            ],
+            fire_requests=[{"time": 642.0, "actor": "red_sam_launcher", "target": "blue_ucav"}],
+            fires=[{"time": 643.0, "actor": "red_sam_launcher", "target": "blue_ucav"}],
+            misses=[
+                {"time": 700.0, "actor": "red_sam_launcher", "target": "blue_ucav", "result": "Target_proximity"},
+                {"time": 705.0, "actor": "red_sam_launcher", "target": "blue_ucav", "result": "Target_proximity"},
+            ],
+            hits=[
+                {"time": 738.0, "actor": "red_sam_launcher", "target": "blue_ucav", "result": "KILLED"}
+            ],
+            bm_cantcos=[],
+        )
+
+    def _assignment(time, track_suffix, start_time):
+        return {
+            "time": time,
+            "target": "blue_ucav",
+            "target_side": "blue",
+            "assigning_side": "red",
+            "weapon_type": "sam",
+            "track_id": f"red_sam_launcher:{track_suffix}",
+            "assigned_platform": "red_sam_launcher",
+            "start_time": start_time,
+        }
+
+    # 正例：639 首轮分配 → 700/705 脱靶 + 706 Havco → 711 二轮补射 → 738 命中
+    positive = _salvo2_evt([_assignment(639.0, 1, "639"), _assignment(711.0, 2, "711")])
+    checks = _checks_by_name(evaluate_iads_chain(laydown, positive))
+    assert checks["IADS 分配去重"]["ok"] is True, checks["IADS 分配去重"]
+    assert checks["IADS 目标链 blue_ucav"]["ok"] is True, checks["IADS 目标链 blue_ucav"]
+    assert checks["IADS 目标链 blue_ucav"]["detail"].find("639") >= 0
+    assert all(check["ok"] for check in checks.values()), [c for c in checks.values() if not c["ok"]]
+
+    # 反例 1：639 与 640 两条分配之间无 Havco/终端结算 → 并发重叠
+    overlap = _salvo2_evt([_assignment(639.0, 1, "639"), _assignment(640.0, 2, "640")])
+    overlap_checks = _checks_by_name(evaluate_iads_chain(laydown, overlap))
+    assert overlap_checks["IADS 分配去重"]["ok"] is False
+    assert "blue_ucav" in overlap_checks["IADS 分配去重"]["detail"]
+
+    # 反例 2：同一 Start_Time 重复下发（即使其后有结算）仍判同轮重复
+    same_start = _salvo2_evt([_assignment(639.0, 1, "639"), _assignment(711.0, 2, "639")])
+    same_start_checks = _checks_by_name(evaluate_iads_chain(laydown, same_start))
+    assert same_start_checks["IADS 分配去重"]["ok"] is False
+
+
+def test_extract_iads_heading_preposition_inverts_entry_bearing():
+    """往/向/朝表航向时起点在反方向；来向介词与无介词保持原方位语义。"""
+    cases = [
+        ("向西飞来", 90.0),
+        ("朝南突防", 0.0),
+        ("从正西飞来", 270.0),
+        ("从正北 180 公里外飞来", 0.0),
+        ("东北方向 150 公里外接近", 45.0),
+    ]
+    for phrase, expected in cases:
+        spec, error = extract_requirement_spec(
+            NODES + f"蓝方 1 架无人机{phrase}，仿真 900 秒。"
+        )
+        assert error == "", (phrase, error)
+        fact = spec.iads[0]
+        assert fact.target_bearing_deg == expected, (phrase, fact.target_bearing_deg)
+
+
 @pytest.mark.engine
 @pytest.mark.skipif(
     not (ROOT / "afsim2.9en" / "bin" / "mission.exe").exists(),

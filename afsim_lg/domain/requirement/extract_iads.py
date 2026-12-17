@@ -64,16 +64,17 @@ _DIRECTION_DEG = {
 _BARE_DIRECTION_DEG = {"北": 0.0, "东": 90.0, "南": 180.0, "西": 270.0}
 _DIRECTION_ALT = "|".join(sorted(_DIRECTION_DEG, key=len, reverse=True))
 _TARGET_DIR_DIST_RE = re.compile(
-    rf"(?:从|由|自|往|向|朝|在|于)?\s*(?P<direction>{_DIRECTION_ALT})"
+    rf"(?P<prep>从|由|自|往|向|朝|在|于)?\s*(?P<direction>{_DIRECTION_ALT})"
     r"(?:方向|方|面)?\s*(?:距离|约|距)?\s*(?P<value>\d+(?:\.\d+)?)\s*"
     r"(?:公里|千米|km)"
 )
 _TARGET_DIRECTION_RE = re.compile(
-    rf"(?:从|由|自|往|向|朝|在|于)?\s*(?P<direction>{_DIRECTION_ALT})(?:方向|方|面)?"
+    rf"(?P<prep>从|由|自|往|向|朝|在|于)?\s*(?P<direction>{_DIRECTION_ALT})(?:方向|方|面)?"
 )
 _BARE_DIRECTION_RE = re.compile(
-    r"(?:从|由|自|往|向|朝)\s*(?P<direction>北|东|南|西)(?:方向|方|面)?"
+    r"(?P<prep>从|由|自|往|向|朝)\s*(?P<direction>北|东|南|西)(?:方向|方|面)?"
 )
+_HEADING_PREPOSITIONS = frozenset({"往", "向", "朝"})
 _TARGET_ALT_RE = re.compile(
     r"(?:飞行)?高度\s*(?:为|是|约|在)?\s*(?P<value>\d+(?:\.\d+)?)\s*"
     r"(?P<unit>公里|千米|km|米|m)(?![A-Za-z])"
@@ -137,9 +138,17 @@ def _extract_target_params(
     params: dict[str, float] = {}
     refs: list[SourceRef] = []
 
+    def _entry_bearing(match: re.Match, degrees: float) -> float:
+        """方位/位置介词取起点方位；往/向/朝表示航向时起点在反方向。"""
+        if match.group("prep") in _HEADING_PREPOSITIONS:
+            return (degrees + 180.0) % 360.0
+        return degrees
+
     direction_match = _TARGET_DIR_DIST_RE.search(sentence)
     if direction_match is not None:
-        params["target_bearing_deg"] = _DIRECTION_DEG[direction_match.group("direction")]
+        params["target_bearing_deg"] = _entry_bearing(
+            direction_match, _DIRECTION_DEG[direction_match.group("direction")]
+        )
         params["target_distance_km"] = float(direction_match.group("value"))
         refs.append(
             source_ref(raw, start + direction_match.start(), start + direction_match.end())
@@ -148,9 +157,8 @@ def _extract_target_params(
         direction = _TARGET_DIRECTION_RE.search(sentence) or _BARE_DIRECTION_RE.search(sentence)
         if direction is not None:
             word = direction.group("direction")
-            params["target_bearing_deg"] = _DIRECTION_DEG.get(
-                word, _BARE_DIRECTION_DEG.get(word, 90.0)
-            )
+            degrees = _DIRECTION_DEG.get(word, _BARE_DIRECTION_DEG.get(word, 90.0))
+            params["target_bearing_deg"] = _entry_bearing(direction, degrees)
             refs.append(source_ref(raw, start + direction.start(), start + direction.end()))
 
     altitude = _TARGET_ALT_RE.search(sentence) or _TARGET_ALT_BEFORE_RE.search(sentence)
