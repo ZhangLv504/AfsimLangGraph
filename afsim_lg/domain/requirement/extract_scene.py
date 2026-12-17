@@ -1,5 +1,7 @@
 """阵营、绝对坐标与相对关系事实抽取。"""
 
+import re
+
 from afsim_lg.domain.requirement.common import role_at, side_at, side_ref, source_ref
 from afsim_lg.domain.requirement.coords import iter_declared_points
 from afsim_lg.domain.requirement.model import PositionFact, RelationFact, SideFact
@@ -318,25 +320,53 @@ def extract_relations(raw: str) -> list[RelationFact]:
             (clause.rfind(prep, 0, rel_in_clause) for prep in ("在", "从", "距")),
             default=-1,
         )
-        subj_end = start + prep_idx if prep_idx > 0 else end
-        subj_side = side_at(raw, subj_end) or side_at(raw, end)
-        role_before_prep = role_at(raw, subj_end) if prep_idx > 0 else None
-        subj_role = role_before_prep or role_at(raw, end)
-        if prep_idx > 0:
+        has_prep = prep_idx >= 0
+        subj_end = start + prep_idx if has_prep else end
+        before_side = side_at(raw, subj_end) if has_prep else None
+        before_role = role_at(raw, subj_end) if has_prep else None
+        subj_side = before_side if before_side is not None else side_at(raw, end)
+        subj_role = before_role if before_role is not None else role_at(raw, end)
+        if has_prep:
             # “从正东 170 公里外飞来的蓝方轰炸机”：主语在距离短语之后。
             # 仅当介词前片段既无阵营也无角色、且距离短语后片段显式出现
             # 主语阵营或角色时才向前覆盖；介词前已有主语线索时保持原口径，
-            # 防止“蓝方在红方正西处”类句式被锚点阵营污染（B-4 收口）
+            # 防止“蓝方在红方正西处”类句式被锚点阵营污染（B-4 收口）。
+            # 同时区分定语修饰主语（“…的蓝方…”）与攻击/目标动词后的宾语
+            # （“进入射程后攻击红方预警机”），后者不得覆盖介词前已取到的主语（#81/g131）。
             prefix = clause[:prep_idx]
             if side_at(prefix, prep_idx) is None and role_at(prefix, prep_idx) is None:
                 after_dist = raw[match.end() : end]
                 after_side = side_at(after_dist, len(after_dist))
                 after_role = role_at(after_dist, len(after_dist))
                 if after_side is not None or after_role is not None:
-                    if after_side is not None:
-                        subj_side = after_side
-                    if after_role is not None:
-                        subj_role = after_role
+                    modifier_tail = (
+                        after_dist[after_dist.rfind("的") + 1 :]
+                        if "的" in after_dist
+                        else None
+                    )
+                    modifier_side = (
+                        side_at(modifier_tail, len(modifier_tail))
+                        if modifier_tail is not None
+                        else None
+                    )
+                    modifier_role = (
+                        role_at(modifier_tail, len(modifier_tail))
+                        if modifier_tail is not None
+                        else None
+                    )
+                    is_modifier = modifier_side is not None or modifier_role is not None
+                    attack_object = bool(
+                        re.search(r"攻击|打击|拦截|迎击|摧毁|击落|击毁|突防", after_dist)
+                    )
+                    before_known = before_side is not None or before_role is not None
+                    if is_modifier or (not attack_object and not before_known):
+                        if is_modifier:
+                            after_side = modifier_side
+                            after_role = modifier_role
+                        if after_side is not None:
+                            subj_side = after_side
+                        if after_role is not None:
+                            subj_role = after_role
         anchor_side = side_at(raw, match.start()) if prep_idx > 0 else None
         anchor_role = role_at(raw, match.start()) if prep_idx > 0 else None
         if anchor_side == subj_side and prep_idx <= 0:

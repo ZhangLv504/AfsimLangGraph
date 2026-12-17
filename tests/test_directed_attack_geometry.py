@@ -978,3 +978,127 @@ def test_behavior_compiler_on_interval_declares_triggered_for_engage_and_approac
     assert "if (triggered && shots_0 < 1 && TIME_NOW >= next_approach_0)" in fragment
     assert check_fragment(fragment, laydown) == ""
     assert check_builtin_types({"behavior.txt": fragment}) == []
+
+
+def test_same_side_forward_offset_not_selected_as_cross_relation_matches_legacy():
+    """#81：同阵营前出 40 km 不得抢占蓝方接近 90 km 的跨阵营移动方口径。"""
+    requirement = (
+        "红方 1 架空警-500在 26.2 度北 121.4 度东高空监视，"
+        "红方 1 艘 052D 驱逐舰在其正东 40 公里处待命携带 4 枚防空导弹，"
+        "蓝方 2 架战斗机从正东 90 公里外高速接近，"
+        "红方实施 A 射 B 导协同交战，仿真 360 秒。"
+    )
+    base = Laydown(
+        scenario="same-side-forward-offset",
+        duration_sec=360.0,
+        platforms=[
+            PlatformSpec(
+                name="red_awacs", side="red", domain="air", role="awacs",
+                model="kj500", count=1, equipment=["radar", "comm"],
+                route=[Waypoint(lat=26.2, lon=121.4, alt_m=10000.0, speed_kts=300)],
+            ),
+            PlatformSpec(
+                name="red_destroyer", side="red", domain="surface", role="destroyer",
+                model="type052d", count=1, equipment=["radar", "comm", "sam"],
+                route=[Waypoint(lat=26.2, lon=121.4, alt_m=0.0, speed_kts=20)],
+            ),
+            PlatformSpec(
+                name="blue_fighter", side="blue", domain="air", role="fighter",
+                model="f35a", count=2, equipment=["radar", "aam"],
+                route=[Waypoint(lat=26.2, lon=121.4, alt_m=8000.0, speed_kts=500)],
+            ),
+        ],
+    )
+    actual = _assert_requirement_geometry_spec_matches_legacy(requirement, base)
+    assert _forward_relative_refs(actual) == []
+    destroyer = next(p for p in actual.platforms if p.name == "red_destroyer")
+    assert destroyer.relative is not None
+    assert destroyer.relative.anchor == "red_awacs"
+    assert abs(destroyer.relative.distance_km - 40.0) < 1e-6
+    assert abs(destroyer.relative.bearing_deg - 90.0) < 1e-6
+    routes = geometry_rules.resolve_routes(actual)
+    awacs_start = routes["red_awacs"][0]
+    destroyer_start = routes["red_destroyer"][0]
+    blue_start = routes["blue_fighter"][0]
+    assert abs(
+        geometry_rules._point_distance(
+            awacs_start.lat, awacs_start.lon, destroyer_start.lat, destroyer_start.lon
+        )
+        - 40.0
+    ) < 1.0
+    assert abs(
+        geometry_rules._point_bearing(
+            awacs_start.lat, awacs_start.lon, destroyer_start.lat, destroyer_start.lon
+        )
+        - 90.0
+    ) < 2.0
+    assert abs(
+        geometry_rules._point_distance(
+            awacs_start.lat, awacs_start.lon, blue_start.lat, blue_start.lon
+        )
+        - 90.0
+    ) < 1.0
+    assert abs(
+        geometry_rules._point_bearing(
+            awacs_start.lat, awacs_start.lon, blue_start.lat, blue_start.lon
+        )
+        - 90.0
+    ) < 2.0
+
+
+def test_clause_leading_preposition_subject_and_b4_forward_modifier():
+    """g131：子句首“从正东 40 公里外……”主语取前文蓝方战斗机；B-4 定语仍取蓝方轰炸机。"""
+    requirement = (
+        "红方 1 架预警机在 30 度北 120 度东空域巡逻；"
+        "蓝方 1 架战斗机携带 2 枚空空导弹、射程 60 公里，"
+        "从正东 40 公里外进入射程后攻击红方预警机，仿真 120 秒"
+    )
+    spec = _spec(requirement)
+    relation = next(fact for fact in spec.relations if fact.distance_km == 40.0)
+    assert relation.subject_side == "blue"
+    assert relation.subject_role == "fighter"
+
+    laydown = Laydown(
+        scenario="clause-leading-preposition",
+        duration_sec=120.0,
+        platforms=[
+            PlatformSpec(
+                name="red_awacs", side="red", domain="air", role="awacs",
+                model="kj500", count=1, equipment=["radar", "comm"],
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=9000.0, speed_kts=350)],
+            ),
+            PlatformSpec(
+                name="blue_fighter", side="blue", domain="air", role="fighter",
+                model="f35a", count=1, equipment=["radar", "aam"],
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=9000.0, speed_kts=500)],
+            ),
+        ],
+    )
+    _normalize(laydown, spec)
+    routes = geometry_rules.resolve_routes(laydown)
+    awacs_start = routes["red_awacs"][0]
+    blue_start = routes["blue_fighter"][0]
+    assert awacs_start.lat == pytest.approx(30.0, abs=1e-9)
+    assert awacs_start.lon == pytest.approx(120.0, abs=1e-9)
+    assert abs(
+        geometry_rules._point_distance(
+            awacs_start.lat, awacs_start.lon, blue_start.lat, blue_start.lon
+        )
+        - 40.0
+    ) < 1.0
+    assert abs(
+        geometry_rules._point_bearing(
+            awacs_start.lat, awacs_start.lon, blue_start.lat, blue_start.lon
+        )
+        - 90.0
+    ) < 2.0
+
+    bomber_requirement = (
+        "红方 1 个防空指挥所、1 个防空营、1 部早期预警雷达、1 部目标捕获雷达、"
+        "1 部火控雷达和 1 个地空导弹发射器在 33.7 度北 119.8 度东部署成网，"
+        "拦截从正东 170 公里外飞来的蓝方 1 架 B-1B 枪骑兵轰炸机，仿真 1800 秒。"
+    )
+    bomber_spec = _spec(bomber_requirement)
+    bomber_relation = next(fact for fact in bomber_spec.relations if fact.distance_km == 170.0)
+    assert bomber_relation.subject_side == "blue"
+    assert bomber_relation.subject_role == "bomber"

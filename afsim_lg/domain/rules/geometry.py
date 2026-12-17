@@ -1804,11 +1804,25 @@ def _avoid_formation_overlap_core(
             )
 
 
+def _is_explicit_same_side(item) -> bool:
+    """关系事实是否显式声明了同阵营锚点（如“蓝方 F-35A 在蓝方预警机正北 30 公里处”）。"""
+    value = _fact_value(item)
+    anchor_side = value.get("anchor_side")
+    anchor_role = value.get("anchor_role")
+    return (
+        anchor_side is not None
+        and anchor_side == value.get("subject_side")
+        and anchor_role is not None
+        and anchor_role != value.get("subject_role")
+    )
+
+
 def _select_cross_relation(laydown: Laydown, facts):
     """按 subject_side/anchor_side 选取跨阵营关系事实，并给出主体侧/锚点侧。
 
     口径与 `_apply_requirement_geometry_facts` 一致：优先显式跨阵营 anchor_side，
-    其次非首声明阵营主体，最后退回首条候选。
+    其次非显式同阵营且非首声明阵营主体（两边都无显式锚点阵营时以后声明阵营为移动方），
+    再其次非显式同阵营任意候选，最后退回首条候选。
     """
     sides = laydown.sides
     if len(sides) < 2:
@@ -1816,6 +1830,9 @@ def _select_cross_relation(laydown: Laydown, facts):
         return (facts[0] if facts else None), None, None
     candidates = [
         item for item in facts if _fact_value(item).get("subject_side") in sides
+    ]
+    non_explicit_same = [
+        item for item in candidates if not _is_explicit_same_side(item)
     ]
     cross_fact = (
         next(
@@ -1831,25 +1848,19 @@ def _select_cross_relation(laydown: Laydown, facts):
         or next(
             (
                 item
-                for item in candidates
-                if _fact_value(item).get("anchor_role") is None
-                or _fact_value(item).get("anchor_role")
-                == _fact_value(item).get("subject_role")
+                for item in non_explicit_same
+                if _fact_value(item).get("subject_side") == sides[1]
             ),
             None,
         )
-        or (
-            next(
-                (
-                    item
-                    for item in candidates
-                    if len(sides) >= 2
-                    and _fact_value(item).get("subject_side") == sides[1]
-                ),
-                None,
-            )
-            if len(sides) >= 2
-            else None
+        or (non_explicit_same[0] if non_explicit_same else None)
+        or next(
+            (
+                item
+                for item in candidates
+                if _fact_value(item).get("subject_side") == sides[1]
+            ),
+            None,
         )
         or (candidates[0] if candidates else (facts[0] if facts else None))
     )
