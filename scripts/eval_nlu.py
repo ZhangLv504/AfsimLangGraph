@@ -391,6 +391,13 @@ def _case_ok(case: dict, result: dict) -> bool:
     要求“系统如实报告”，否则算静默失真。
     """
     expected = case.get("expected_status", "supported")
+    if expected == "passed":
+        # 历史 gold 用 passed 直接标注“应 overall 通过”：必须真的 passed、引擎跑通且全项对齐
+        return (
+            result.get("status") == "passed"
+            and bool(result.get("mission_ok"))
+            and all(check["ok"] for check in result.get("checks", []))
+        )
     if expected == "supported":
         return result.get("status") == "passed" and all(
             check["ok"] for check in result.get("checks", [])
@@ -438,6 +445,7 @@ def _run_case(case: dict, repeat: int, prefix: str = "nlu") -> dict:
 def _aggregate(results: list[dict]) -> dict:
     """按能力状态与检查类型汇总；重复运行时按全部次数统计项覆盖率。"""
     supported = [r for r in results if r["expected_status"] == "supported"]
+    passed_expected = [r for r in results if r["expected_status"] == "passed"]
     unsupported = [r for r in results if r["expected_status"] == "unsupported"]
     # 每条案例可能跑了多次；by_kind 与覆盖率都按“次数”统计，避免重复运行被折叠
     runs = [run for item in results for run in item.get("runs") or [item]]
@@ -471,6 +479,17 @@ def _aggregate(results: list[dict]) -> dict:
             1 for item in supported if item.get("pass_at_k", item.get("case_ok", False))
         ),
         "supported_item_coverage": ratio(supported),
+        "passed_cases": len(passed_expected),
+        "passed_cases_passed": sum(
+            1
+            for item in passed_expected
+            if item.get("case_ok", item["status"] == "passed")
+        ),
+        "passed_cases_passed_at_k": sum(
+            1
+            for item in passed_expected
+            if item.get("pass_at_k", item.get("case_ok", False))
+        ),
         "flaky_cases": [
             item["id"] for item in results if item.get("flaky")
         ],
@@ -519,6 +538,9 @@ def _write_report(out_dir: Path, gold_path: Path, results: list[dict], summary: 
         f"pass@{summary['repeat']} {summary['supported_cases_passed_at_k']}",
         f"- 单次运行平均通过率：{summary['case_run_pass_rate']:.0%}",
         f"- supported 项覆盖率：{summary['supported_item_coverage']:.0%}",
+        f"- expected=passed 案例：{summary['passed_cases']}，"
+        f"首次全项通过 {summary['passed_cases_passed']}，"
+        f"pass@{summary['repeat']} {summary['passed_cases_passed_at_k']}",
         f"- approximated 案例：{summary['approximated_cases']}，"
         f"未报告近似 {summary['approximated_cases_unreported']}",
         f"- unsupported 案例：{summary['unsupported_cases']}，"
@@ -649,7 +671,9 @@ def main(argv: list[str] | None = None) -> int:
             indent=2,
         )
     )
-    return 0 if summary["supported_cases"] == summary["supported_cases_passed_at_k"] else 1
+    supported_ok = summary["supported_cases"] == summary["supported_cases_passed_at_k"]
+    passed_ok = summary["passed_cases"] == summary["passed_cases_passed_at_k"]
+    return 0 if supported_ok and passed_ok else 1
 
 
 if __name__ == "__main__":

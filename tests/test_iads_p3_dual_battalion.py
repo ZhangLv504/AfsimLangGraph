@@ -387,6 +387,7 @@ def test_acceptance_dual_battalion_positive():
     assert by_name["IADS 目标链 blue_ucav_2"]["ok"] is True
     assert by_name["IADS 分配拓扑 blue_ucav"]["ok"] is True
     assert by_name["IADS 分配拓扑 blue_ucav_2"]["ok"] is True
+    assert "分配 red_sam_launcher_2 使用 sam" in by_name["IADS 分配"]["detail"]
     assert by_name["IADS 目标航路"]["ok"] is True
     assert by_name["IADS 分配去重"]["ok"] is True
     assert by_name["IADS 击杀前 CANTCO"]["ok"] is True

@@ -51,7 +51,7 @@ edit platform <清单中的实例名>
 end_platform
 
 硬性约束：
-- 平台名必须与清单完全一致：清单里写 `red_fighter` 就只能写 `red_fighter`，不要自行加 `_1` 之类的序号；清单里带序号的（如 `red_fighter_1`）才是可编辑实例。
+- 平台名必须与清单完全一致：单实例平台（清单里只写 `red_fighter`，没有 `/` 并列）就只能写 `red_fighter`，禁止自行加 `_1` 之类的序号；多实例声明清单里带序号的（如 `red_fighter_1`）才是可编辑实例。
 - 清单中以 ` / ` 并列的多个名字是同一声明的多个实例：必须逐个用带序号的实例名（如 `red_fighter_1`、`red_fighter_2`）分别写 edit 块；声明基名（如 `red_fighter`）不是合法实例名，写它会被校验直接拒绝。
 - edit 块内（脚本区外）只允许 `add`/`edit`/`delete` 引入组件与组件配置命令；禁止写裸设备名行（如单独一行 `radar`）或 `set ...` 之类伪命令——一律按 Unknown command 在落盘前拦截。
 - 传感器/武器/通信槽位名必须严格使用下方清单列出的名称（如 `PLATFORM.Sensor("radar")`、`PLATFORM.Weapon("aam")`、`PLATFORM.Comm("datalink")`），禁止编造未挂载的槽位名。
@@ -90,6 +90,10 @@ FORBIDDEN_BLOCKS = (
 )
 
 EDIT_PLATFORM_RE = re.compile(r"(?mi)^[ \t]*edit[ \t]+platform[ \t]+(\S+)")
+_EDIT_PLATFORM_LINE_RE = re.compile(r"(?mi)^([ \t]*edit[ \t]+platform[ \t]+)(\S+)")
+_FIND_PLATFORM_CALL_RE = re.compile(
+    r"""(WsfSimulation\.FindPlatform\(\s*)(["'])([^"']+)\2(\s*\))"""
+)
 
 # 只对 PLATFORM.Xxx() 做白名单判定：文档里 WsfPlatform 的成员是完整的。
 # 其它对象的方法不静态判定——文档滞后于实现（如 WsfLocalTrackList.TrackCount
@@ -131,6 +135,60 @@ def _typed_call_problems(text: str) -> list[str]:
 def _platform_names(platform) -> list[str]:
     """平台在工程里实际的实例名（多平台会展开成 `名称_1 … 名称_N`）。"""
     return instance_names(platform)
+
+
+def _known_instance_names(laydown: Laydown) -> set[str]:
+    return {
+        name for platform in laydown.platforms for name in _platform_names(platform)
+    }
+
+
+def _single_instance_alias_map(laydown: Laydown) -> dict[str, str]:
+    """单实例平台的 `<原名>_1` 别名 → 原名；多实例/已存在真实实例不进入映射。"""
+    known = _known_instance_names(laydown)
+    aliases: dict[str, str] = {}
+    for platform in laydown.platforms:
+        names = _platform_names(platform)
+        if len(names) != 1 or names[0] != platform.name:
+            continue
+        canonical = names[0]
+        alias = f"{canonical}_1"
+        if alias not in known:
+            aliases[alias] = canonical
+    return aliases
+
+
+def normalize_single_instance_aliases(
+    text: str, laydown: Laydown
+) -> tuple[str, list[tuple[str, str]]]:
+    """确定性纠正单实例平台的 `_1` 误写，只改块头与 FindPlatform 精确引用。
+
+    仅当 `X_1` 不是场景已知实例名、而 `X` 是 count==1 的真实单实例平台时生效；
+    多实例平台、未声明平台、普通变量/自由字符串一律不动。
+    """
+    aliases = _single_instance_alias_map(laydown)
+    if not aliases:
+        return text, []
+    applied: dict[str, str] = {}
+
+    def _edit_repl(match: re.Match) -> str:
+        name = match.group(2)
+        if name not in aliases:
+            return match.group(0)
+        applied[name] = aliases[name]
+        return match.group(1) + aliases[name]
+
+    def _find_repl(match: re.Match) -> str:
+        name = match.group(3)
+        if name not in aliases:
+            return match.group(0)
+        applied[name] = aliases[name]
+        quote = match.group(2)
+        return f"{match.group(1)}{quote}{aliases[name]}{quote}{match.group(4)}"
+
+    normalized = _EDIT_PLATFORM_LINE_RE.sub(_edit_repl, text)
+    normalized = _FIND_PLATFORM_CALL_RE.sub(_find_repl, normalized)
+    return normalized, sorted(applied.items())
 
 
 def platform_slots(laydown: Laydown) -> dict[str, dict[str, set[str]]]:
@@ -362,17 +420,24 @@ def check_fragment(text: str, laydown: Laydown) -> str:
     Returns:
         问题描述；通过时为空字符串。
     """
-    known = {
-        name
-        for platform in laydown.platforms
-        for name in _platform_names(platform)
-    }
+    known = _known_instance_names(laydown)
     unknown = [
         match.group(1) for match in EDIT_PLATFORM_RE.finditer(text)
         if match.group(1) not in known
     ]
     if unknown:
-        return f"编辑了未声明的平台：{'、'.join(sorted(set(unknown)))}；可用：{'、'.join(sorted(known))}"
+        unknown_names = sorted(set(unknown))
+        aliases = _single_instance_alias_map(laydown)
+        hints = [
+            f"{name} 是单实例平台 {aliases[name]} 的 `_1` 误写，请改用 {aliases[name]}"
+            for name in unknown_names
+            if name in aliases
+        ]
+        detail = (
+            f"编辑了未声明的平台：{'、'.join(unknown_names)}；"
+            f"可用：{'、'.join(sorted(known))}"
+        )
+        return detail + ("；提示：" + "；".join(hints) if hints else "")
     unknown = sorted(
         {
             match.group(1)
@@ -434,6 +499,7 @@ def generate_behavior(
             error = str(exc)[:300]
             continue
         text = _strip_code_fence(text)
+        text, _aliases = normalize_single_instance_aliases(text, laydown)
         problem = check_fragment(text, laydown)
         if not problem:
             builtin_errs = fragment_errors(text)
@@ -492,4 +558,5 @@ __all__ = [
     "describe",
     "fragment_errors",
     "platform_slots",
+    "normalize_single_instance_aliases",
 ]

@@ -70,7 +70,7 @@ REPAIR_BEHAVIOR_SYSTEM = """你是 AFSIM 战术行为脚本修复器。
 
 硬性要求：
 - 只输出修正后的完整 `edit platform ... end_platform` 块，不要输出解释或 markdown 围栏。
-- 平台名、Sensor/Weapon/Comm 槽位名必须严格匹配下方清单；多实例声明必须用带序号的实例名（如 `red_fighter_1`），禁止用声明基名（如 `red_fighter`）。
+- 平台名、Sensor/Weapon/Comm 槽位名必须严格匹配下方清单；单实例声明（清单中未用 ` / ` 并列）必须使用原名，禁止自行加 `_1`；多实例声明必须用带序号的实例名（如 `red_fighter_1`），禁止用声明基名（如 `red_fighter`）。
 - edit 块顶层只能用 `add`/`edit`/`delete` 引入组件；禁止裸设备名行（如单独一行 `radar`）与 `set ...` 之类伪命令，校验会直接拦截。
 - 只能使用 AFSIM 2.9 合法脚本 API（如 `PLATFORM.MasterTrackList()`、`PLATFORM.Sensor("radar")`、`PLATFORM.Weapon("aam")`、`PLATFORM.Comm("datalink")`、`WsfSimulation.FindPlatform(...)`）。
 """
@@ -342,6 +342,7 @@ def repair_behavior(
         _strip_code_fence,
         check_fragment,
         fragment_errors,
+        normalize_single_instance_aliases,
     )
 
     model = gateway or get_gateway(for_behavior=True)
@@ -362,6 +363,7 @@ def repair_behavior(
     except Exception as exc:  # noqa: BLE001
         return "", f"行为修复模型不可用：{type(exc).__name__}: {exc}"
     fixed = _strip_code_fence(raw)
+    fixed, _aliases = normalize_single_instance_aliases(fixed, laydown)
     problem = check_fragment(fixed, laydown)
     if problem:
         return "", problem

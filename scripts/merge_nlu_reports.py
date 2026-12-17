@@ -21,6 +21,7 @@ def _load(path: Path) -> dict:
 def _summary(cases: list[dict]) -> dict:
     """按 `eval_nlu` 的口径重算汇总。"""
     supported = [c for c in cases if c["expected_status"] == "supported"]
+    passed_expected = [c for c in cases if c["expected_status"] == "passed"]
     unsupported = [c for c in cases if c["expected_status"] == "unsupported"]
     runs = [run for item in cases for run in item.get("runs") or [item]]
     by_kind: dict[str, dict[str, int]] = {}
@@ -52,6 +53,17 @@ def _summary(cases: list[dict]) -> dict:
             1 for item in supported if item.get("pass_at_k", item.get("case_ok", False))
         ),
         "supported_item_coverage": ratio(supported),
+        "passed_cases": len(passed_expected),
+        "passed_cases_passed": sum(
+            1
+            for item in passed_expected
+            if item.get("case_ok", item["status"] == "passed")
+        ),
+        "passed_cases_passed_at_k": sum(
+            1
+            for item in passed_expected
+            if item.get("pass_at_k", item.get("case_ok", False))
+        ),
         "flaky_cases": [item["id"] for item in cases if item.get("flaky")],
         "failed_at_k": [
             item["id"]

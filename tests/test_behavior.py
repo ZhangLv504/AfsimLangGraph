@@ -1,6 +1,13 @@
 """行为层片段的校验与合并测试。"""
 
-from afsim_lg.laydown.behavior import BEHAVIOR_SYSTEM, check_fragment, merge
+from afsim_lg.laydown.behavior import (
+    BEHAVIOR_SYSTEM,
+    check_fragment,
+    generate_behavior,
+    merge,
+    normalize_single_instance_aliases,
+)
+from afsim_lg.laydown.repair import repair_behavior
 from afsim_lg.laydown.schema import Laydown
 from afsim_lg.laydown.schema import PlatformSpec as P
 from afsim_lg.laydown.schema import Waypoint as W
@@ -215,3 +222,118 @@ def test_whitelist_blocks_invented_platform_methods():
             "   end_processor\nend_platform"
         )
         assert "不存在的方法" in check_fragment(fragment, make_laydown()), bad
+
+
+class _FixedGateway:
+    """固定返回片段并记录调用次数的假网关。"""
+
+    def __init__(self, reply: str):
+        self.reply = reply
+        self.calls = 0
+
+    def text(self, system: str, prompt: str) -> str:
+        self.calls += 1
+        return self.reply
+
+
+def _alias_fragment(platform: str = "red_fighter_1") -> str:
+    return (
+        f"edit platform {platform}\n"
+        "   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      on_update\n"
+        f'         WsfPlatform p = WsfSimulation.FindPlatform("{platform}");\n'
+        "      end_on_update\n"
+        "   end_processor\n"
+        "end_platform"
+    )
+
+
+def test_single_instance_alias_normalized_for_generation_and_repair(monkeypatch):
+    """单实例 X 被写成 X_1 时定向纠偏；直接 check_fragment 仍严格拒绝并给提示。"""
+    laydown = make_laydown()
+    raw = _alias_fragment("red_fighter_1")
+    problem = check_fragment(raw, laydown)
+    assert "未声明的平台" in problem
+    assert "单实例平台 red_fighter" in problem and "_1" in problem
+
+    normalized, applied = normalize_single_instance_aliases(raw, laydown)
+    assert applied == [("red_fighter_1", "red_fighter")]
+    assert "edit platform red_fighter\n" in normalized
+    assert 'FindPlatform("red_fighter")' in normalized
+    assert check_fragment(normalized, laydown) == ""
+
+    # 单引号 FindPlatform 同样只做精确替换
+    single_quote = raw.replace('"red_fighter_1"', "'red_fighter_1'")
+    normalized_single, _ = normalize_single_instance_aliases(single_quote, laydown)
+    assert "FindPlatform('red_fighter')" in normalized_single
+
+    monkeypatch.setattr("afsim_lg.laydown.behavior._reference_hits", lambda _req: "")
+    gateway = _FixedGateway(raw)
+    text, error = generate_behavior("红方战斗机巡逻", laydown, gateway=gateway)
+    assert error == ""
+    assert gateway.calls == 1
+    assert "edit platform red_fighter\n" in text
+    assert 'FindPlatform("red_fighter")' in text
+
+    monkeypatch.setattr("afsim_lg.laydown.repair._behavior_error_refs", lambda _brief: "")
+    repair_gateway = _FixedGateway(raw)
+    fixed, repair_error = repair_behavior(
+        "红方战斗机巡逻",
+        laydown,
+        raw,
+        "编辑了未声明的平台：red_fighter_1；可用：red_fighter",
+        gateway=repair_gateway,
+    )
+    assert repair_error == ""
+    assert repair_gateway.calls == 1
+    assert "edit platform red_fighter\n" in fixed
+
+
+def test_single_instance_alias_never_touches_multi_instance_or_unknown():
+    """多实例平台、真正未命名平台与普通变量/字符串不得被纠偏。"""
+    single = make_laydown()
+    # 单实例写 _2 / 真正未声明平台仍严格拒绝且不改写
+    for bad in ("red_fighter_2", "ghost_1"):
+        raw = _alias_fragment(bad)
+        normalized, applied = normalize_single_instance_aliases(raw, single)
+        assert normalized == raw and applied == []
+        assert "未声明的平台" in check_fragment(raw, single)
+
+    # 多实例平台：真实实例 _1 放行，基名与超界 _3 拒绝；归一化完全不介入
+    multi = Laydown(
+        platforms=[
+            P(
+                name="red_pair",
+                side="red",
+                domain="air",
+                count=2,
+                equipment=["radar"],
+                route=[W(lat=30.0, lon=120.0)],
+            )
+        ]
+    )
+    valid = _alias_fragment("red_pair_1")
+    normalized, applied = normalize_single_instance_aliases(valid, multi)
+    assert normalized == valid and applied == []
+    assert check_fragment(valid, multi) == ""
+    base = valid.replace("red_pair_1", "red_pair")
+    assert "未声明的平台" in check_fragment(base, multi)
+    beyond = valid.replace("red_pair_1", "red_pair_3")
+    normalized_beyond, applied_beyond = normalize_single_instance_aliases(beyond, multi)
+    assert normalized_beyond == beyond and applied_beyond == []
+    assert "未声明的平台" in check_fragment(beyond, multi)
+
+    # 普通字符串与变量名不被误改
+    body = (
+        "edit platform red_fighter_1\n"
+        "   add processor p WSF_SCRIPT_PROCESSOR\n"
+        "      on_update\n"
+        '         WsfPlatform p = WsfSimulation.FindPlatform("red_fighter_1");\n'
+        '         writeln("red_fighter_1", red_fighter_1);\n'
+        "      end_on_update\n"
+        "   end_processor\n"
+        "end_platform"
+    )
+    normalized_body, _ = normalize_single_instance_aliases(body, single)
+    assert 'writeln("red_fighter_1", red_fighter_1);' in normalized_body
+    assert normalized_body.count("red_fighter_1") == 2

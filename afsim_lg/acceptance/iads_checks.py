@@ -389,7 +389,7 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
                 _check(
                     "IADS 分配",
                     assignment is not None,
-                    f"{mission.name}：分配 {chain.launcher} 使用 sam"
+                    f"{mission.name}：分配 {_assigned_platform(assignment)} 使用 sam"
                     if assignment
                     else f"{mission.name}：未观察到指向发射器的 SAM 分配",
                 ),
