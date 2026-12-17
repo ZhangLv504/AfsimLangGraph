@@ -2442,6 +2442,7 @@ def _trigger_lines(
         lines = [
             f"{indent}if (TIME_NOW >= next_report)",
             f"{indent}{{",
+            f"{indent}   triggered = true;",
             f"{indent}   next_report = TIME_NOW + {interval:g};",
             *once_lines,
             f"{indent}}}",
@@ -3012,7 +3013,10 @@ def _rule_block(
         ]
     elif rule.trigger.type == "on_interval":
         interval = rule.trigger.interval_sec or 30.0
-        variables = [f"         double next_report = {interval:g};"]
+        variables = [
+            f"         double next_report = {interval:g};",
+            "         bool triggered = false;",
+        ]
     else:
         variables = ["         bool triggered = false;"]
     if rule.trigger.type == "on_message_received":

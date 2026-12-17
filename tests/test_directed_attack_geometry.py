@@ -881,3 +881,100 @@ def test_high_value_target_selector_matches_ew_station():
     assert selector.side == "blue"
     assert selector.platform_name == "blue_ew"
     assert "ew_station" in geometry_rules.HIGH_VALUE_TARGET_ROLES
+
+
+def test_ensure_anchor_before_preserves_sibling_anchor_references():
+    """P2：仅左移逆序祖先，不得右移合法根锚点而破坏兄弟 relative 引用。"""
+    from afsim_lg.laydown.schema import RelativePlacement
+
+    sibling_ld = Laydown(
+        scenario="sibling-anchor",
+        duration_sec=300.0,
+        platforms=[
+            PlatformSpec(
+                name="A", side="blue", domain="air", role="awacs", count=1,
+                route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000)],
+            ),
+            PlatformSpec(
+                name="C", side="blue", domain="air", role="fighter", count=1,
+                relative=RelativePlacement(anchor="A", bearing_deg=0.0, distance_km=20.0),
+                route=[Waypoint(lat=30.6, lon=122.4, alt_m=9000)],
+            ),
+            PlatformSpec(
+                name="moving", side="red", domain="air", role="fighter", count=1,
+                route=[Waypoint(lat=30.4, lon=121.6, alt_m=9000)],
+            ),
+            PlatformSpec(
+                name="anchor", side="blue", domain="air", role="fighter", count=1,
+                relative=RelativePlacement(anchor="A", bearing_deg=180.0, distance_km=20.0),
+                route=[Waypoint(lat=30.2, lon=122.4, alt_m=9000)],
+            ),
+        ],
+    )
+    assert geometry_rules._ensure_anchor_before(
+        sibling_ld, sibling_ld.platforms[2], sibling_ld.platforms[3]
+    ) is True
+    assert [p.name for p in sibling_ld.platforms] == ["A", "C", "anchor", "moving"]
+    assert _forward_relative_refs(sibling_ld) == []
+
+    chained_ld = Laydown(
+        scenario="chained-anchor",
+        duration_sec=300.0,
+        platforms=[
+            PlatformSpec(
+                name="mid", side="blue", domain="air", role="fighter", count=1,
+                relative=RelativePlacement(anchor="root", bearing_deg=0.0, distance_km=20.0),
+                route=[Waypoint(lat=30.6, lon=122.4, alt_m=9000)],
+            ),
+            PlatformSpec(
+                name="C", side="blue", domain="air", role="fighter", count=1,
+                relative=RelativePlacement(anchor="mid", bearing_deg=90.0, distance_km=10.0),
+                route=[Waypoint(lat=30.6, lon=122.5, alt_m=9000)],
+            ),
+            PlatformSpec(
+                name="root", side="blue", domain="air", role="awacs", count=1,
+                route=[Waypoint(lat=30.4, lon=122.4, alt_m=9000)],
+            ),
+            PlatformSpec(
+                name="moving", side="red", domain="air", role="fighter", count=1,
+                route=[Waypoint(lat=30.4, lon=121.6, alt_m=9000)],
+            ),
+            PlatformSpec(
+                name="anchor", side="blue", domain="air", role="fighter", count=1,
+                relative=RelativePlacement(anchor="mid", bearing_deg=180.0, distance_km=20.0),
+                route=[Waypoint(lat=30.2, lon=122.4, alt_m=9000)],
+            ),
+        ],
+    )
+    assert geometry_rules._ensure_anchor_before(
+        chained_ld, chained_ld.platforms[3], chained_ld.platforms[4]
+    ) is True
+    assert _forward_relative_refs(chained_ld) == []
+    names = [p.name for p in chained_ld.platforms]
+    assert names.index("root") < names.index("mid") < names.index("anchor") < names.index("moving")
+    assert names.index("mid") < names.index("C")
+
+
+def test_behavior_compiler_on_interval_declares_triggered_for_engage_and_approach():
+    """P3：on_interval 组合 engage_target 时必须声明并置位 triggered。"""
+    laydown = _air_pair()
+    laydown.behaviors = [
+        _targeted_rule(
+            id="interval_attack",
+            trigger=TriggerSpec(
+                type="on_interval",
+                interval_sec=30.0,
+                target=Selector(kind="group", side="blue", platform_name="blue_awacs"),
+            ),
+            actions=[ActionSpec(op="engage_target")],
+        )
+    ]
+    compiled = compile_behaviors(laydown)
+    assert compiled.errors == []
+    fragment = compiled.fragment
+    assert "bool triggered = false;" in fragment
+    assert "triggered = true;" in fragment
+    assert "double next_report = 30;" in fragment
+    assert "if (triggered && shots_0 < 1 && TIME_NOW >= next_approach_0)" in fragment
+    assert check_fragment(fragment, laydown) == ""
+    assert check_builtin_types({"behavior.txt": fragment}) == []

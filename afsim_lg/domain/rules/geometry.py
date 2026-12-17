@@ -1669,16 +1669,19 @@ def _ensure_anchor_before(
         index < moving_index for index in chain_indices
     ):
         return True
-    chain_names = {item.name for item in ordered_chain}
-    remaining = [item for item in laydown.platforms if item.name not in chain_names]
-    moving_pos = next(
-        index for index, item in enumerate(remaining) if item.name == moving.name
-    )
-    laydown.platforms[:] = [
-        *remaining[:moving_pos],
-        *ordered_chain,
-        *remaining[moving_pos:],
-    ]
+    # 只向左移动越界/逆序祖先，绝不右移已在 moving 之前的合法根锚点，以免破坏兄弟引用
+    target = moving
+    for node in reversed(ordered_chain):
+        node_index = next(
+            i for i, item in enumerate(laydown.platforms) if item.name == node.name
+        )
+        target_index = next(
+            i for i, item in enumerate(laydown.platforms) if item.name == target.name
+        )
+        if node_index > target_index:
+            item = laydown.platforms.pop(node_index)
+            laydown.platforms.insert(target_index, item)
+        target = node
     return True
 
 
