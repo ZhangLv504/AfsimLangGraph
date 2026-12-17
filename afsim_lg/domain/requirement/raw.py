@@ -258,7 +258,7 @@ def _heading_target(requirement: str) -> tuple[float, int] | None:
 # 单位；不含“相距”（跨阵营部署关系）与射程词，避免把武器包线误认成编队间距。
 FORMATION_RE = re.compile(
     r"(?:(?:编队|队形|保持|机间|舰间|车间|机|舰|车)\s*)?(?:间距|间隔)\s*"
-    r"(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(公里|千米|km|米|m)"
+    r"(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(公里|千米|km(?![a-zA-Z])|米|m(?![a-zA-Z]))"
 )
 
 

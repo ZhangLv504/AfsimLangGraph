@@ -272,3 +272,31 @@ def test_a1_wave_span_stays_within_its_own_sentence():
     wave = next(f for f in spec.timing if f.kind == "wave")
     assert "。" not in wave.ref.quote
     assert wave.ref.end <= raw.index("。")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_km"),
+    [
+        ("红方 4 架战斗机编队飞行，间距 500 m，仿真 180 秒", 0.5),
+        ("红方 4 架战斗机编队飞行，间距 2 km，仿真 180 秒", 2.0),
+    ],
+)
+def test_a1_spacing_english_units_require_word_boundary(raw, expected_km):
+    spec, error = extract_requirement_spec(raw)
+    assert error == ""
+    facts = [f for f in spec.relations if f.relation == "formation_spacing"]
+    assert len(facts) == 1
+    assert facts[0].distance_km == pytest.approx(expected_km)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "红方 4 架战斗机分 2 批进入，间隔 2 min，仿真 300 秒",
+        "红方 4 架战斗机分 2 批进入，间隔 500 ms，仿真 300 秒",
+    ],
+)
+def test_a1_spacing_does_not_truncate_min_or_ms_units(raw):
+    spec, error = extract_requirement_spec(raw)
+    assert error == ""
+    assert [f for f in spec.relations if f.relation == "formation_spacing"] == []

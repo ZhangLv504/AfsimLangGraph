@@ -318,7 +318,12 @@ def extract_timing(raw: str) -> list[TimingFact]:
         ]
         candidates = [item for item in candidates if item]
         if candidates:
-            anchor = min(item.start() for item in candidates)
+            # 句界优先锚定波次主短语；没有主短语（纯绝对时刻推断批数）时才退回最早候选。
+            anchor = (
+                wave_match.start()
+                if wave_match is not None
+                else min(item.start() for item in candidates)
+            )
             sent_start = (
                 max(
                     (raw.rfind(mark, 0, anchor) for mark in ("。", "；", ";", "\n")),
