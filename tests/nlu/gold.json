@@ -4493,6 +4493,120 @@
    ],
    "duration_sec": 300,
    "note": "阶段47-A1：第 N 批于 X 秒进入，首批 30 秒、间隔 60 秒"
+  },
+  {
+   "id": "g153-iads-north-6000m",
+   "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34.0 度北 119.0 度东部署；蓝方 1 架无人机从正北 180 公里外高度 6000 米以 420 节速度飞来；仿真 900 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red",
+    "blue"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "iads_cmdr",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "sam_battalion",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "ew_radar",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "acq_radar",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "ttr",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "sam_launcher",
+     "count": 1
+    },
+    {
+     "side": "blue",
+     "role": "uav",
+     "count": 1
+    }
+   ],
+   "positions": [
+    {
+     "side": "red",
+     "role": "sam_launcher",
+     "lat": 34.0,
+     "lon": 119.0,
+     "tol_deg": 0.25
+    }
+   ],
+   "duration_sec": 900,
+   "note": "阶段47 R9-IADS-P3-1：参数化目标航路（正北 180 km / 6000 m / 420 kts），低空目标自动切 BM target_kind=any 走通完整链。"
+  },
+  {
+   "id": "g154-iads-two-targets-param",
+   "requirement": "红方 1 个防空指挥所、1 个防空营、1 部预警雷达、1 部搜索雷达、1 部跟踪雷达、1 个防空导弹发射器在 34.0 度北 119.0 度东部署；蓝方 2 架无人机从正东 150 公里外高度 6000 米、速度 420 节接近；仿真 900 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red",
+    "blue"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "iads_cmdr",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "sam_battalion",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "ew_radar",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "acq_radar",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "ttr",
+     "count": 1
+    },
+    {
+     "side": "red",
+     "role": "sam_launcher",
+     "count": 1
+    },
+    {
+     "side": "blue",
+     "role": "uav",
+     "count": 2
+    }
+   ],
+   "positions": [
+    {
+     "side": "red",
+     "role": "sam_launcher",
+     "lat": 34.0,
+     "lon": 119.0,
+     "tol_deg": 0.25
+    }
+   ],
+   "duration_sec": 900,
+   "note": "阶段47 R9-IADS-P3-1：单营单链 2 目标参数化航路（正东 150 km / 6000 m / 420 kts，横向 20 km 布势），逐目标建迹→BM 分配→发射→终端验收。"
   }
  ]
 }

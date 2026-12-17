@@ -41,6 +41,42 @@ def _is_ucav_target(laydown: Laydown, name: str) -> bool:
     return platform is not None and platform.role == "uav"
 
 
+_UCAV_BM_MIN_ALT_M = 9144.0
+_UCAV_BM_SPEED_MIN_KTS = 250.0
+_UCAV_BM_SPEED_MAX_KTS = 600.0
+
+
+def _bm_target_kind(laydown: Laydown, chain: IadsChainSpec) -> str:
+    """目标类型/高度/速度决定 BM 目标带：ucav 仅覆盖 high 高度带与 med 速度带。"""
+    if chain.bm_target_kind in {"ucav", "any"}:
+        return chain.bm_target_kind
+    target = _platform_by_name(laydown, chain.target)
+    if target is None or target.role != "uav":
+        return "any"
+    first = target.route[0] if target.route else None
+    alt_m = first.alt_m if first is not None else None
+    speed_kts = (
+        first.speed_kts
+        if first is not None and first.speed_kts is not None
+        else 460.0
+    )
+    if alt_m is None or alt_m < _UCAV_BM_MIN_ALT_M:
+        return "any"
+    if not (_UCAV_BM_SPEED_MIN_KTS <= speed_kts < _UCAV_BM_SPEED_MAX_KTS):
+        return "any"
+    return "ucav"
+
+
+def _iads_sam_quantity(laydown: Laydown) -> int:
+    """全局 IADS_SAM_WEAPON 弹量与发射器最大备弹保持一致。"""
+    quantities = []
+    for _, chain in iads_chains(laydown):
+        launcher = _platform_by_name(laydown, chain.launcher)
+        if launcher is not None:
+            quantities.append(max(4, int(launcher.weapon_quantity or 4)))
+    return max(quantities, default=4)
+
+
 def iads_platform_names(laydown: Laydown) -> set[str]:
     """跳过集只含地面节点与 UCAV 目标；非 UCAV 目标走常规渲染路径（B-4）。"""
     names: set[str] = set()
@@ -278,7 +314,7 @@ def _type_block(
 def iads_platform_types(laydown: Laydown) -> list[PlatformType]:
     types: list[PlatformType] = []
     for _, chain in iads_chains(laydown):
-        target_kind = "ucav" if _is_ucav_target(laydown, chain.target) else "any"
+        target_kind = _bm_target_kind(laydown, chain)
         for name, role in (
             (chain.commander, "iads_cmdr"),
             (chain.battalion, "sam_battalion"),
@@ -410,6 +446,7 @@ def _iff_mapping(laydown: Laydown) -> list[str]:
 
 
 def iads_globals(laydown: Laydown) -> list[str]:
+    sam_quantity = _iads_sam_quantity(laydown)
     lines: list[str] = _iff_mapping(laydown)
     lines += [
         "infrared_signature VEHICLE_INFRARED_SIGNATURE",
@@ -631,7 +668,7 @@ def iads_globals(laydown: Laydown) -> list[str]:
         "weapon IADS_SAM_WEAPON WSF_EXPLICIT_WEAPON",
         "   launched_platform_type IADS_SAM",
         "   weapon_effects IADS_SAM_EFFECT",
-        "   quantity 4",
+        f"   quantity {sam_quantity}",
         "   firing_delay 0.5 sec",
         "   salvo_interval 5.0 sec",
         "   slew_mode azimuth_and_elevation",

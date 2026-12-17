@@ -488,8 +488,15 @@ class IadsChainSpec(BaseModel):
     # IFF 只支持 hostiles-only + 显式中立目标负向验收；两者必须成对出现
     neutral_target: str | None = None
     iff: bool = False
-    weapon_quantity: int = Field(default=4, ge=1, le=8)
+    weapon_quantity: int = Field(default=4, ge=1, le=64)
     weapon_range_km: float | None = Field(default=None, gt=0)
+    # 目标航路可选参数（None 表示需求未显式给出，渲染沿用默认 90°/400 km/10668 m/460 kts）
+    target_bearing_deg: float | None = Field(default=None, ge=0.0, lt=360.0)
+    target_distance_km: float | None = Field(default=None, gt=0.0)
+    target_alt_m: float | None = Field(default=None, gt=0.0, le=40000.0)
+    target_speed_kts: float | None = Field(default=None, gt=0.0, le=3000.0)
+    # None 表示未写入，渲染按目标类型/高度/速度自动判定
+    bm_target_kind: Literal["ucav", "any"] | None = None
 
     @model_validator(mode="after")
     def validate_iff(self) -> "IadsChainSpec":

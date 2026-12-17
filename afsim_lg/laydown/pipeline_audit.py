@@ -53,7 +53,7 @@ PASS_NOTES: dict[str, str] = {
     "nudge_route_off_land": "把海面/水下航路逐点避让出陆地，必须在绕飞/巡逻展开之后收敛。",
     "apply_speed_events": "把阶段变速需求拆成航路段与航路点 speed_kts。",
     "project_v2_entities": "STRUCT：从已归一化平台派生 v2 groups / networks / areas 实体。",
-    "apply_iads_chain": "STRUCT 末段 Pass：按 IADS 需求补充缺失雷达/发射架并生成防空链路与任务。",
+    "apply_iads_chain": "STRUCT 末段 Pass：按 IADS 需求补充缺失雷达/发射架，按目标参数生成防空链路与任务。",
 }
 
 PASS_TEST_REFS: dict[str, tuple[str, ...]] = {
@@ -96,7 +96,10 @@ PASS_TEST_REFS: dict[str, tuple[str, ...]] = {
     "apply_speed_events": ("tests/test_laydown.py",),
     "apply_tactics": ("tests/test_laydown.py",),
     "project_v2_entities": ("tests/test_laydown.py", "tests/test_laydown_v2.py"),
-    "apply_iads_chain": ("tests/test_laydown.py", "tests/test_iads.py", "tests/test_iads_nonucav.py"),
+    "apply_iads_chain": (
+        "tests/test_laydown.py", "tests/test_iads.py", "tests/test_iads_nonucav.py",
+        "tests/test_iads_p3_param_multi.py",
+    ),
 }
 
 

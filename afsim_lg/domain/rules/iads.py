@@ -28,6 +28,23 @@ _NEUTRAL_ALT_M = 10363.2
 _NEUTRAL_LAT_OFFSET_DEG = -0.15
 _TARGET_SPEED_KTS = 460.0
 _TARGET_LEG_KM = 400.0
+# 多目标未写间距时的横向间隔：沿用 P0 Case 2 的 20 km 不重叠布势
+_MULTI_TARGET_SPACING_KM = 20.0
+# 官方 UCAV BM 的高度带只匹配 high（30000–100000 ft）且速度带只匹配 med（250–600 kts）
+_UCAV_BM_MIN_ALT_M = 9144.0
+_UCAV_BM_SPEED_MIN_KTS = 250.0
+_UCAV_BM_SPEED_MAX_KTS = 600.0
+
+
+def _bm_target_kind(target_role: str, alt_m: float, speed_kts: float) -> str:
+    """低空或速度带外目标改走 any 宽带 BM，避免 UCAV 高度带静默无分配。"""
+    if target_role != "uav":
+        return "any"
+    if alt_m < _UCAV_BM_MIN_ALT_M:
+        return "any"
+    if not (_UCAV_BM_SPEED_MIN_KTS <= speed_kts < _UCAV_BM_SPEED_MAX_KTS):
+        return "any"
+    return "ucav"
 
 
 def _destination(lat: float, lon: float, bearing_deg: float, distance_km: float) -> tuple[float, float]:
@@ -134,6 +151,7 @@ def _ensure_ucav(
     wave_start_sec: float = 0.0,
     role_key: str = "uav",
     model_key: str | None = None,
+    speed_kts: float = _TARGET_SPEED_KTS,
 ) -> PlatformSpec:
     """复用或创建固定靶路目标；敌方目标与中立对照共用同一模板。
 
@@ -173,7 +191,7 @@ def _ensure_ucav(
             target.model = model_key
         target.count = count
         target.equipment = []
-    target.spacing_km = 3.0 if count > 1 else 0.0
+    target.spacing_km = _MULTI_TARGET_SPACING_KM if count > 1 else 0.0
     target.spacing_bearing_deg = (
         0.0 if start_bearing_deg == 90.0 else (start_bearing_deg + 90.0) % 360.0
     )
@@ -191,10 +209,12 @@ def _ensure_ucav(
     base_lat = point[0] + lat_offset_deg
     entry = _destination(base_lat, point[1], start_bearing_deg, start_distance_km)
     exit_bearing = (start_bearing_deg + 180.0) % 360.0
-    exit_point = _destination(base_lat, point[1], exit_bearing, _TARGET_LEG_KM)
+    exit_point = _destination(
+        base_lat, point[1], exit_bearing, max(_TARGET_LEG_KM, start_distance_km)
+    )
     target.route = [
-        Waypoint(lat=entry[0], lon=entry[1], alt_m=alt_m, speed_kts=_TARGET_SPEED_KTS),
-        Waypoint(lat=exit_point[0], lon=exit_point[1], alt_m=alt_m, speed_kts=_TARGET_SPEED_KTS),
+        Waypoint(lat=entry[0], lon=entry[1], alt_m=alt_m, speed_kts=speed_kts),
+        Waypoint(lat=exit_point[0], lon=exit_point[1], alt_m=alt_m, speed_kts=speed_kts),
     ]
     return target
 
@@ -206,6 +226,8 @@ def _ensure_target(
     *,
     start_bearing_deg: float = 90.0,
     start_distance_km: float = _TARGET_LEG_KM,
+    alt_m: float = _TARGET_ALT_M,
+    speed_kts: float = _TARGET_SPEED_KTS,
     count: int = 1,
     wave_count: int = 1,
     wave_interval_sec: float = 0.0,
@@ -218,7 +240,7 @@ def _ensure_target(
         laydown,
         side,
         point,
-        _TARGET_ALT_M,
+        alt_m,
         start_bearing_deg=start_bearing_deg,
         start_distance_km=start_distance_km,
         count=count,
@@ -228,6 +250,7 @@ def _ensure_target(
         wave_start_sec=wave_start_sec,
         role_key=role_key,
         model_key=model_key,
+        speed_kts=speed_kts,
     )
 
 
@@ -295,15 +318,25 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                 else DEFAULT_WAVE_INTERVAL_SEC
             )
         wave_start_sec = float(wave_fact.get("start_sec", 0.0))
-    start_distance_km = _TARGET_LEG_KM
-    start_bearing_deg = 90.0
-    for rel in spec.relations:
-        dist = rel.value.get("distance_km")
-        if dist is not None and 80.0 <= float(dist) <= 400.0:
-            start_distance_km = float(dist)
-            if rel.value.get("bearing_deg") is not None:
-                start_bearing_deg = float(rel.value["bearing_deg"])
-            break
+    explicit_bearing = fact.target_bearing_deg
+    explicit_distance = fact.target_distance_km
+    if explicit_bearing is None or explicit_distance is None:
+        for rel in spec.relations:
+            dist = rel.value.get("distance_km")
+            if dist is not None and 80.0 <= float(dist) <= 400.0:
+                if explicit_distance is None:
+                    explicit_distance = float(dist)
+                if explicit_bearing is None and rel.value.get("bearing_deg") is not None:
+                    explicit_bearing = float(rel.value["bearing_deg"])
+                break
+    start_bearing_deg = explicit_bearing if explicit_bearing is not None else 90.0
+    start_distance_km = (
+        explicit_distance if explicit_distance is not None else _TARGET_LEG_KM
+    )
+    target_alt_m = fact.target_alt_m if fact.target_alt_m is not None else _TARGET_ALT_M
+    target_speed_kts = (
+        fact.target_speed_kts if fact.target_speed_kts is not None else _TARGET_SPEED_KTS
+    )
     point = _chain_point(laydown, spec, side)
     commander = _ensure_platform(laydown, "iads_cmdr", side, point)
     battalion = _ensure_platform(laydown, "sam_battalion", side, point)
@@ -317,6 +350,8 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         point,
         start_bearing_deg=start_bearing_deg,
         start_distance_km=start_distance_km,
+        alt_m=target_alt_m,
+        speed_kts=target_speed_kts,
         count=target_count,
         wave_count=wave_count,
         wave_interval_sec=wave_interval_sec,
@@ -334,6 +369,7 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         launcher.weapon_quantity = max(1, int(explicit_qty))
     else:
         launcher.weapon_quantity = max(4, total_targets * 2)
+    bm_target_kind = _bm_target_kind(target_role, target_alt_m, target_speed_kts)
     neutral_role = fact.neutral_role or target_role
     neutral = (
         _ensure_ucav(
@@ -350,10 +386,11 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     )
     iads_names = {
         commander.name, battalion.name, ew_radar.name,
-        tar.name, ttr.name, launcher.name, *platform_instance_names(target),
+        tar.name, ttr.name, launcher.name,
+        target.name, *platform_instance_names(target),
     }
     if neutral is not None:
-        iads_names.update(platform_instance_names(neutral))
+        iads_names.update({neutral.name, *platform_instance_names(neutral)})
     laydown.auto_notes[:] = [
         note
         for note in laydown.auto_notes
@@ -435,6 +472,12 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
                 target=target.name,
                 neutral_target=neutral.name if neutral is not None else None,
                 iff=neutral is not None,
+                weapon_quantity=launcher.weapon_quantity,
+                target_bearing_deg=explicit_bearing,
+                target_distance_km=explicit_distance,
+                target_alt_m=fact.target_alt_m,
+                target_speed_kts=fact.target_speed_kts,
+                bm_target_kind=bm_target_kind,
             ),
             source="derived",
         )

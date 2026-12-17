@@ -69,6 +69,12 @@ BM_STATUS_RE = re.compile(
     r"(?P<assigning>\S+)\s+\((?P<assigning_side>\w+)\)\s+TrackId:\s*(?P<track_id>\S+).*?"
     r"Start_Time:\s*(?P<start_time>\S+).*?Weapon_Type:\s*(?P<weapon_type>\w+)"
 )
+BM_CANTCO_RE = re.compile(
+    r"^(?P<assignee>\S+)\s+(?P<target>\S+)\s+\((?P<target_side>\w+)\)\s+"
+    r"(?P<assigning>\S+)\s+\((?P<assigning_side>\w+)\)"
+    r"(?:\s+TrackId:\s*(?P<track_id>\S+))?"
+)
+BM_REASON_RE = re.compile(r"mReason:\s*(.+?)(?:\s+SourceTrackId:|\s*$)")
 FIRE_REQUEST_RE = re.compile(
     r"^(?P<actor>\S+)\s+(?P<target>\S+)\s+Weapon:\s*(?P<weapon>\S+)\s+"
     r"Target_Track:\s*(?P<track_id>\S+)\s+Quantity:\s*(?P<quantity>\d+)"
@@ -143,6 +149,7 @@ class EvtSummary:
     bm_cues: list[dict] = field(default_factory=list)
     bm_assignments: list[dict] = field(default_factory=list)
     bm_statuses: list[dict] = field(default_factory=list)
+    bm_cantcos: list[dict] = field(default_factory=list)
     fire_requests: list[dict] = field(default_factory=list)
     # 按平台记尝试次数：混编场景里卫星与地面雷达都在探测，验收要能分开算
     attempts_by_actor: Counter = field(default_factory=Counter)
@@ -179,6 +186,7 @@ class EvtSummary:
             "bm_cues": self.bm_cues,
             "bm_assignments": self.bm_assignments,
             "bm_statuses": self.bm_statuses,
+            "bm_cantcos": self.bm_cantcos,
             "fire_requests": self.fire_requests,
             "attempts_by_actor": dict(self.attempts_by_actor),
             "detected_attempts": self.detected_attempts,
@@ -344,11 +352,24 @@ def _parse_evt_file(path: Path) -> EvtSummary:
         elif event == "BM_ASSIGNMENT_CREATION":
             match = BM_ASSIGNMENT_RE.match(rest)
             if match and len(summary.bm_assignments) < MAX_DETAILS:
-                summary.bm_assignments.append({"time": timestamp, **match.groupdict()})
+                data = match.groupdict()
+                # WsfBMEventResults 把 assigning platform 打印两次；被分配平台以
+                # TrackId 前缀 <platform>:<n> 为准（P0 探针已证实）。
+                assigned_platform = data["track_id"].split(":", 1)[0]
+                data["assigned_platform"] = assigned_platform
+                data["assigned"] = assigned_platform
+                summary.bm_assignments.append({"time": timestamp, **data})
         elif event == "BM_ASSIGNMENT_STATUS":
             match = BM_STATUS_RE.match(rest)
             if match and len(summary.bm_statuses) < MAX_DETAILS:
                 summary.bm_statuses.append({"time": timestamp, **match.groupdict()})
+        elif event == "BM_CANTCO_ASSIGNMENT":
+            match = BM_CANTCO_RE.match(rest)
+            if match and len(summary.bm_cantcos) < MAX_DETAILS:
+                item = {"time": timestamp, **match.groupdict()}
+                reason = BM_REASON_RE.search(rest)
+                item["reason"] = reason.group(1).strip() if reason else ""
+                summary.bm_cantcos.append(item)
         elif event == "WEAPON_FIRE_REQUESTED":
             match = FIRE_REQUEST_RE.match(rest)
             if match and len(summary.fire_requests) < MAX_DETAILS:

@@ -221,8 +221,13 @@ class IadsFact(SourcedFact):
     # IFF 写法和显式中立目标同时出现时才填充；中立目标只做负向验证
     neutral_side: Side | None = None
     neutral_role: str | None = None
-    target_bearing_deg: float = Field(default=90.0, ge=0.0, lt=360.0)
-    target_distance_km: float = Field(default=400.0, gt=0.0)
+    # 目标航路可选参数：未写时为 None，由归一化沿用默认 90°/400 km/10668 m/460 kts
+    target_bearing_deg: float | None = Field(default=None, ge=0.0, lt=360.0)
+    target_distance_km: float | None = Field(default=None, gt=0.0)
+    target_alt_m: float | None = Field(default=None, gt=0.0, le=40000.0)
+    target_speed_kts: float | None = Field(default=None, gt=0.0, le=3000.0)
+    # 显式参数命中的原文区间，供 residual 认领，不参与业务判断
+    param_refs: list[SourceRef] = Field(default_factory=list)
 
     @property
     def complete(self) -> bool:
@@ -311,6 +316,7 @@ class RequirementSpec(BaseModel):
                 refs = [fact.ref]
                 if fact.side_ref is not None:
                     refs.append(fact.side_ref)
+                refs.extend(getattr(fact, "param_refs", ()) or ())
                 for ref in refs:
                     if self.raw[ref.start : ref.end] != ref.quote:
                         raise ValueError(

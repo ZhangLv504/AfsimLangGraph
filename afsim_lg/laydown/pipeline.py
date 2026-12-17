@@ -376,7 +376,10 @@ PASSES: dict[str, Pass] = {
     ),
     "apply_iads_chain": _pass(
         "apply_iads_chain", "STRUCT", _apply_iads_chain_spec,
-        reads=("spec.iads", "spec.positions", "spec.units", "platforms", "side", "route"),
+        reads=(
+            "spec.iads", "spec.positions", "spec.units", "spec.relations",
+            "spec.timing", "platforms", "side", "route",
+        ),
         writes=(
             "platforms", "role", "model", "equipment", "route", "weapon",
             "groups", "networks", "missions",

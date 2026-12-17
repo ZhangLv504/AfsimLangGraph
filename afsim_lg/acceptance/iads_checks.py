@@ -1,8 +1,12 @@
 """IADS 单链的事件因果验收。"""
 
+import math
+
 from afsim_lg.afsim.evt import EvtSummary
 from afsim_lg.laydown.build_ir.common import instances_per_wave
 from afsim_lg.laydown.render import instance_names
+
+_EARTH_RADIUS_KM = 6371.0088
 
 
 def _check(name: str, ok: bool, detail: str) -> dict:
@@ -12,6 +16,92 @@ def _check(name: str, ok: bool, detail: str) -> dict:
 def _first_time(events: list[dict], predicate) -> float | None:
     times = [event["time"] for event in events if predicate(event)]
     return min(times) if times else None
+
+
+def _assigned_platform(row: dict) -> str:
+    """被分配平台取 TrackId 前缀 `<platform>:<n>`（P0 探针证实的插件口径）。"""
+    assigned = row.get("assigned_platform")
+    if assigned:
+        return str(assigned)
+    return str(row.get("track_id", "")).split(":", 1)[0]
+
+
+def _bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """两点大圆初始方位角（0 正北顺时针）。"""
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    delta_lon = math.radians(lon2 - lon1)
+    y = math.sin(delta_lon) * math.cos(phi2)
+    x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(delta_lon)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = phi2 - phi1
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    return 2 * _EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _route_parameter_check(mission, chain, laydown, target_platform) -> dict | None:
+    """显式目标参数存在时，校验目标首点方位/距离/高度/速度与需求一致。"""
+    has_parameters = any(
+        value is not None
+        for value in (
+            chain.target_bearing_deg,
+            chain.target_distance_km,
+            chain.target_alt_m,
+            chain.target_speed_kts,
+        )
+    )
+    if not has_parameters:
+        return None
+    launcher = next(
+        (platform for platform in getattr(laydown, "platforms", []) if platform.name == chain.launcher),
+        None,
+    )
+    if (
+        target_platform is None
+        or not getattr(target_platform, "route", None)
+        or launcher is None
+        or not getattr(launcher, "route", None)
+    ):
+        return _check(
+            "IADS 目标航路",
+            False,
+            f"{mission.name}：缺少目标或阵地航路，无法校验参数化目标航路",
+        )
+    origin = launcher.route[0]
+    first = target_platform.route[0]
+    issues: list[str] = []
+    details: list[str] = []
+    if chain.target_bearing_deg is not None:
+        actual = _bearing_deg(origin.lat, origin.lon, first.lat, first.lon)
+        diff = abs((actual - chain.target_bearing_deg + 180.0) % 360.0 - 180.0)
+        details.append(f"方位 {actual:.1f}°（需求 {chain.target_bearing_deg:g}°）")
+        if diff > 1.0:
+            issues.append(f"方位偏差 {diff:.1f}°")
+    if chain.target_distance_km is not None:
+        actual = _distance_km(origin.lat, origin.lon, first.lat, first.lon)
+        details.append(f"距离 {actual:.1f} km（需求 {chain.target_distance_km:g} km）")
+        if abs(actual - chain.target_distance_km) > 1.5:
+            issues.append(f"距离偏差 {abs(actual - chain.target_distance_km):.1f} km")
+    if chain.target_alt_m is not None:
+        details.append(f"高度 {first.alt_m:g} m（需求 {chain.target_alt_m:g} m）")
+        if abs(first.alt_m - chain.target_alt_m) > 1.0:
+            issues.append(f"高度偏差 {first.alt_m - chain.target_alt_m:g} m")
+    if chain.target_speed_kts is not None:
+        speed = first.speed_kts
+        details.append(f"速度 {speed if speed is not None else '缺失'} kts（需求 {chain.target_speed_kts:g} kts）")
+        if speed is None or abs(speed - chain.target_speed_kts) > 1.0:
+            issues.append("速度不一致")
+    return _check(
+        "IADS 目标航路",
+        not issues,
+        f"{mission.name}：目标首点 " + "，".join(details)
+        if not issues
+        else f"{mission.name}：" + "；".join(issues),
+    )
 
 
 def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
@@ -34,20 +124,24 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
             (platform for platform in getattr(laydown, "platforms", []) if platform.name == target),
             None,
         )
-        targets = (
-            set(instance_names(target_platform))
+        ordered_targets = (
+            instance_names(target_platform)
             if target_platform is not None
-            else {target}
+            else [target]
         )
+        targets = set(ordered_targets)
         side = next(
             (platform.side for platform in laydown.platforms if platform.name == chain.launcher),
             "",
         )
+        radars = {
+            chain.early_warning_radar,
+            chain.acquisition_radar,
+            chain.tracking_radar,
+        }
         sensor_time = _first_time(
             evt.sensor_detections,
-            lambda row: row["actor"]
-            in {chain.early_warning_radar, chain.acquisition_radar, chain.tracking_radar}
-            and row["target"] in targets,
+            lambda row: row["actor"] in radars and row["target"] in targets,
         )
         cue = next(
             (
@@ -67,7 +161,7 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
                 and row["target_side"] != side
                 and row["assigning_side"] == side
                 and row["weapon_type"] == "sam"
-                and row["track_id"].split(":", 1)[0] == chain.launcher
+                and _assigned_platform(row) == chain.launcher
             ),
             None,
         )
@@ -238,18 +332,120 @@ def evaluate_iads_chain(laydown, evt: EvtSummary | None) -> list[dict]:
                 ),
             ]
         )
+        route_check = _route_parameter_check(mission, chain, laydown, target_platform)
+        if route_check is not None:
+            checks.append(route_check)
+        if len(ordered_targets) >= 2:
+            launcher_assignments: dict[str, list[dict]] = {}
+            for inst in ordered_targets:
+                sensor = _first_time(
+                    evt.sensor_detections,
+                    lambda row, name=inst: row["target"] == name and row["actor"] in radars,
+                )
+                rows = [
+                    row
+                    for row in evt.bm_assignments
+                    if row["target"] == inst
+                    and row.get("target_side") != side
+                    and row["assigning_side"] == side
+                    and row.get("weapon_type") == "sam"
+                    and _assigned_platform(row) == chain.launcher
+                ]
+                rows.sort(key=lambda row: row["time"])
+                launcher_assignments[inst] = rows
+                assignment_row = rows[0] if rows else None
+                assign_time = assignment_row["time"] if assignment_row else None
+                fired_time = _first_time(
+                    evt.fires,
+                    lambda row, name=inst: row["actor"] == chain.launcher
+                    and row["target"] == name
+                    and (assign_time is None or row["time"] >= assign_time),
+                )
+                terminal_row = None
+                if fired_time is not None:
+                    terminal_row = next(
+                        (
+                            row
+                            for row in [*evt.hits, *evt.misses]
+                            if row["actor"] == chain.launcher
+                            and row["target"] == inst
+                            and row["time"] >= fired_time
+                        ),
+                        None,
+                    )
+                terminal_time = terminal_row["time"] if terminal_row else None
+                stages = [
+                    ("建迹", sensor),
+                    ("BM 分配", assign_time),
+                    ("发射", fired_time),
+                    ("终端", terminal_time),
+                ]
+                missing = [label for label, value in stages if value is None]
+                stage_times = [value for _, value in stages if value is not None]
+                stage_ordered = stage_times == sorted(stage_times)
+                ok = not missing and stage_ordered
+                if ok:
+                    detail = (
+                        f"{mission.name}/{inst}："
+                        + " → ".join(f"{label} {value:g}s" for label, value in stages)
+                    )
+                else:
+                    detail = (
+                        f"{mission.name}/{inst}：缺少 {'、'.join(missing) or '事件顺序'}"
+                    )
+                checks.append(_check(f"IADS 目标链 {inst}", ok, detail))
+            duplicated = [
+                inst for inst, rows in launcher_assignments.items() if len(rows) > 1
+            ]
+            checks.append(
+                _check(
+                    "IADS 分配去重",
+                    not duplicated,
+                    f"{mission.name}：每个目标仅 1 条发射器级分配"
+                    if not duplicated
+                    else f"{mission.name}：目标重复分配 {', '.join(duplicated)}",
+                )
+            )
+
+        kill_times: dict[str, float] = {}
+        for hit in evt.hits:
+            if str(hit.get("result", "")).upper() in {"KILLED", "DESTROYED"}:
+                name = hit.get("target")
+                if name in targets:
+                    previous = kill_times.get(name)
+                    kill_times[name] = hit["time"] if previous is None else min(previous, hit["time"])
+        for kill in evt.kills:
+            name = kill.get("victim")
+            if name in targets:
+                previous = kill_times.get(name)
+                kill_times[name] = kill["time"] if previous is None else min(previous, kill["time"])
+        cantco_violations = []
+        for row in getattr(evt, "bm_cantcos", []) or []:
+            name = row.get("target")
+            if name not in targets:
+                # 击杀后 target=unknown 的 No Master Track 清理不计失败
+                continue
+            kill_time = kill_times.get(name)
+            if kill_time is None or row.get("time", 0.0) <= kill_time:
+                cantco_violations.append(
+                    f"{name}@{row.get('time')}s({row.get('reason') or 'CANTCO'})"
+                )
+        checks.append(
+            _check(
+                "IADS 击杀前 CANTCO",
+                not cantco_violations,
+                f"{mission.name}：击杀前具名目标无 BM_CANTCO_ASSIGNMENT"
+                if not cantco_violations
+                else f"{mission.name}：击杀前具名目标 CANTCO {'；'.join(cantco_violations)}",
+            )
+        )
         if target_platform is not None and target_platform.wave_count > 1:
-            ordered_targets = instance_names(target_platform)
+            ordered_wave_targets = instance_names(target_platform)
             per_wave = instances_per_wave(target_platform)
             waves = [
-                ordered_targets[idx : idx + per_wave]
-                for idx in range(0, len(ordered_targets), per_wave)
+                ordered_wave_targets[idx : idx + per_wave]
+                for idx in range(0, len(ordered_wave_targets), per_wave)
             ]
-            radars = {
-                chain.early_warning_radar,
-                chain.acquisition_radar,
-                chain.tracking_radar,
-            }
             wave_det = [
                 _first_time(
                     evt.sensor_detections,

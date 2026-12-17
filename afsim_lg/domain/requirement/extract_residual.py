@@ -14,7 +14,12 @@ _TACTICAL_ACTION_RE = re.compile(
 
 def extract_residual(raw: str, spec: RequirementSpec) -> list[ResidualFact]:
     """按来源区间消费事实，保留完全未认领或行为信号未覆盖的子句。"""
-    spans = [fact.ref for field in spec.summary() for fact in getattr(spec, field)]
+    spans = [
+        ref
+        for field in spec.summary()
+        for fact in getattr(spec, field)
+        for ref in (fact.ref, *(getattr(fact, "param_refs", ()) or ()))
+    ]
     tactic_spans = [fact.ref for fact in spec.tactics]
     unclaimed = list(raw)
     for ref in tactic_spans:

@@ -48,11 +48,16 @@ from afsim_lg.laydown.render import (
     mortar_table,
     rocket_table,
     EVENT_ENABLES,
+    IADS_EVENT_NAMES,
     _globals,
     _model_signature_name,
     _platform_instance,
     build_platform_component,
     build_sensor_builds,
+    iads_chains,
+    iads_instances,
+    iads_platform_names,
+    iads_platform_types,
     render_type_name,
     instance_creation_sec,
     instance_names,
@@ -340,8 +345,11 @@ def _compose_legacy(
             controls.terrain_masking = True
 
     # 同型且行为控制一致的平台共用 platform_type；控制不同必须拆分类型。
+    iads_names = iads_platform_names(laydown)
     seen: dict[str, PlatformSpec] = {}
     for platform in laydown.platforms:
+        if platform.name in iads_names:
+            continue
         seen.setdefault(render_type_name(platform, controls), platform)
 
     main: list[str] = [
@@ -362,6 +370,10 @@ def _compose_legacy(
             type_label=render_type_name(platform, controls),
         )
         type_lines.append("")
+    # IADS 族专属类型块由模板确定性生成，不拆分到客户可覆盖组件
+    for platform_type in iads_platform_types(laydown):
+        type_lines += list(platform_type.lines)
+        type_lines.append("")
 
     customer_files, derived = (
         _customer_blocks(overrides, laydown, next(iter(seen.values())), collector, root)
@@ -381,6 +393,8 @@ def _compose_legacy(
 
     main += type_lines
     for platform in laydown.platforms:
+        if platform.name in iads_names:
+            continue
         route = routes[platform.name]
         for index, name in enumerate(instance_names(platform)):
             placed = place_instance_route(platform, route, index)
@@ -394,8 +408,13 @@ def _compose_legacy(
                 laydown=laydown,
             )
             main.append("")
+    for instance in iads_instances(laydown):
+        main += list(instance.lines)
+        main.append("")
 
     event_names = list(EVENT_ENABLES)
+    if iads_chains(laydown):
+        event_names += IADS_EVENT_NAMES
     if getattr(laydown, "behaviors", None):
         event_names += ["SENSOR_TURNED_OFF", "SENSOR_TURNED_ON"]
     if any(
@@ -509,9 +528,7 @@ def compose(
     overrides: dict[str, CustomerComponent] | None = None,
     root: Path | None = None,
 ) -> Blueprint:
-    """通过 IR 序列化三层蓝图。"""
-    if any(mission.iads is not None for mission in laydown.missions):
-        raise ValueError("IADS 只支持单文件链路，蓝图链路尚未实现")
+    """通过 IR 序列化三层蓝图；IADS 族全局定义入 globals、模板类型与实例入 main。"""
     legacy = _compose_legacy(laydown, overrides, root)
     ir = _blueprint_ir(legacy, laydown)
     files = serialize_blueprint(ir)

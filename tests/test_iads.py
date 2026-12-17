@@ -105,10 +105,16 @@ def test_render_contains_iads_plugins_and_events():
     assert "commander red_sam_battalion" in text
 
 
-def test_blueprint_refuses_iads_chain():
+def test_blueprint_supports_iads_chain():
+    """P3-1：IADS 族全局定义入 globals、平台类型与实例入 main，双格式兼容。"""
     _, laydown = _build()
-    with pytest.raises(ValueError, match="蓝图"):
-        render_blueprint(laydown)
+    files = render_blueprint(laydown)
+    assert set(files) == {"globals.txt", "main.txt"}
+    assert "weapon IADS_SAM_WEAPON WSF_EXPLICIT_WEAPON" in files["globals.txt"]
+    assert "platform_type RED_IADS_CMDR WSF_PLATFORM" in files["main.txt"]
+    assert "platform red_sam_launcher RED_SAM_LAUNCHER" in files["main.txt"]
+    assert "platform blue_ucav UCAV" in files["main.txt"]
+    assert "enable BM_ASSIGNMENT_CREATION" in files["main.txt"]
 
 
 def _build_iff():
@@ -503,14 +509,34 @@ def parse_evt_text_summary():
     from afsim_lg.afsim.evt import EvtSummary
 
     return EvtSummary(
-        sensor_detections=[{"time": 100.0, "actor": "red_ew_radar", "target": "blue_uav_1", "sensor": "ew"}],
-        bm_cues=[{"time": 101.0, "target": "blue_uav_1", "actor_side": "red", "sensor_type": "EW"}],
-        bm_assignments=[{"time": 102.0, "target": "blue_uav_1", "target_side": "blue", "assigning_side": "red", "weapon_type": "sam", "track_id": "red_sam_launcher:1"}],
+        sensor_detections=[
+            {"time": 100.0, "actor": "red_ew_radar", "target": "blue_uav_1", "sensor": "ew"},
+            {"time": 150.0, "actor": "red_ew_radar", "target": "blue_uav_2", "sensor": "ew"},
+        ],
+        bm_cues=[
+            {"time": 101.0, "target": "blue_uav_1", "actor_side": "red", "sensor_type": "EW"},
+            {"time": 151.0, "target": "blue_uav_2", "actor_side": "red", "sensor_type": "EW"},
+        ],
+        bm_assignments=[
+            {"time": 102.0, "target": "blue_uav_1", "target_side": "blue", "assigning_side": "red", "weapon_type": "sam", "track_id": "red_sam_launcher:1"},
+            {"time": 152.0, "target": "blue_uav_2", "target_side": "blue", "assigning_side": "red", "weapon_type": "sam", "track_id": "red_sam_launcher:2"},
+        ],
         bm_statuses=[
             {"time": 103.0, "status": "Wilco", "asset": "red_sam_launcher", "target": "blue_uav_1"},
             {"time": 104.0, "status": "Firing", "asset": "red_sam_launcher", "target": "blue_uav_1"},
+            {"time": 153.0, "status": "Wilco", "asset": "red_sam_launcher", "target": "blue_uav_2"},
+            {"time": 154.0, "status": "Firing", "asset": "red_sam_launcher", "target": "blue_uav_2"},
         ],
-        fire_requests=[{"time": 105.0, "actor": "red_sam_launcher", "target": "blue_uav_1"}],
-        fires=[{"time": 106.0, "actor": "red_sam_launcher", "target": "blue_uav_1"}],
-        hits=[{"time": 120.0, "actor": "red_sam_launcher", "target": "blue_uav_1", "result": "KILLED"}],
+        fire_requests=[
+            {"time": 105.0, "actor": "red_sam_launcher", "target": "blue_uav_1"},
+            {"time": 155.0, "actor": "red_sam_launcher", "target": "blue_uav_2"},
+        ],
+        fires=[
+            {"time": 106.0, "actor": "red_sam_launcher", "target": "blue_uav_1"},
+            {"time": 156.0, "actor": "red_sam_launcher", "target": "blue_uav_2"},
+        ],
+        hits=[
+            {"time": 120.0, "actor": "red_sam_launcher", "target": "blue_uav_1", "result": "KILLED"},
+            {"time": 170.0, "actor": "red_sam_launcher", "target": "blue_uav_2", "result": "KILLED"},
+        ],
     )

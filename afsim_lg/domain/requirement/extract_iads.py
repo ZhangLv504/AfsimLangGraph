@@ -3,7 +3,7 @@
 import re
 
 from afsim_lg.domain.requirement.common import side_at, side_ref, source_ref
-from afsim_lg.domain.requirement.model import IadsFact
+from afsim_lg.domain.requirement.model import IadsFact, SourceRef
 
 _CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 _COUNT_BEFORE_RE = re.compile(
@@ -51,6 +51,130 @@ def _target_matches(raw: str) -> list[tuple[re.Match, str]]:
 # 只有需求显式写 IFF/敌我识别/中立时才区分中立目标；否则维持首个无人机口径
 _IFF_NEUTRAL_RE = re.compile(r"敌我识别|\bIFF\b|中立", re.IGNORECASE)
 _CLAUSE_SPLIT_RE = re.compile(r"[；;。]")
+
+# ---- 目标航路可选参数（方位/距离/高度/速度） ----
+_DIRECTION_DEG = {
+    "正北": 0.0, "正南": 180.0, "正东": 90.0, "正西": 270.0,
+    "东北": 45.0, "东南": 135.0, "西南": 225.0, "西北": 315.0,
+    "北侧": 0.0, "南侧": 180.0, "东侧": 90.0, "西侧": 270.0,
+    "以北": 0.0, "以南": 180.0, "以东": 90.0, "以西": 270.0,
+    "北方": 0.0, "南方": 180.0, "东方": 90.0, "西方": 270.0,
+    "北面": 0.0, "南面": 180.0, "东面": 90.0, "西面": 270.0,
+}
+_BARE_DIRECTION_DEG = {"北": 0.0, "东": 90.0, "南": 180.0, "西": 270.0}
+_DIRECTION_ALT = "|".join(sorted(_DIRECTION_DEG, key=len, reverse=True))
+_TARGET_DIR_DIST_RE = re.compile(
+    rf"(?:从|由|自|往|向|朝|在|于)?\s*(?P<direction>{_DIRECTION_ALT})"
+    r"(?:方向|方|面)?\s*(?:距离|约|距)?\s*(?P<value>\d+(?:\.\d+)?)\s*"
+    r"(?:公里|千米|km)"
+)
+_TARGET_DIRECTION_RE = re.compile(
+    rf"(?:从|由|自|往|向|朝|在|于)?\s*(?P<direction>{_DIRECTION_ALT})(?:方向|方|面)?"
+)
+_BARE_DIRECTION_RE = re.compile(
+    r"(?:从|由|自|往|向|朝)\s*(?P<direction>北|东|南|西)(?:方向|方|面)?"
+)
+_TARGET_ALT_RE = re.compile(
+    r"(?:飞行)?高度\s*(?:为|是|约|在)?\s*(?P<value>\d+(?:\.\d+)?)\s*"
+    r"(?P<unit>公里|千米|km|米|m)(?![A-Za-z])"
+)
+_TARGET_ALT_BEFORE_RE = re.compile(
+    r"(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>公里|千米|km|米|m)(?![A-Za-z])"
+    r"\s*(?:的)?(?:飞行)?高度"
+)
+_SPEED_UNITS = r"公里每小时|公里/小时|千米每小时|千米/小时|km/h|节|kts?|马赫|Mach"
+_TARGET_SPEED_RE = re.compile(
+    rf"(?:飞行)?速度\s*(?:为|是|约|达到|在)?\s*(?P<value>\d+(?:\.\d+)?)\s*"
+    rf"(?P<unit>{_SPEED_UNITS})",
+    re.IGNORECASE,
+)
+_TARGET_SPEED_BEFORE_RE = re.compile(
+    rf"(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{_SPEED_UNITS})\s*(?:的)?(?:飞行)?速度",
+    re.IGNORECASE,
+)
+_TARGET_SPEED_WITH_RE = re.compile(
+    rf"(?:以|按)\s*(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{_SPEED_UNITS})",
+    re.IGNORECASE,
+)
+
+
+def _sentence_bounds(raw: str, position: int) -> tuple[int, int]:
+    """取 position 所在句（以句号/分号/换行为界），供目标参数查找。"""
+    start = max(
+        (raw.rfind(mark, 0, position) for mark in "。；;\n"),
+        default=-1,
+    ) + 1
+    ends = [
+        index
+        for mark in "。；;\n"
+        if (index := raw.find(mark, position)) >= 0
+    ]
+    end = min(ends) if ends else len(raw)
+    return start, end
+
+
+def _altitude_m(value: float, unit: str) -> float:
+    return value * 1000.0 if unit.lower() in {"公里", "千米", "km"} else value
+
+
+def _speed_kts(value: float, unit: str) -> float:
+    lowered = unit.lower()
+    if lowered.startswith(("公里", "千米")) or lowered == "km/h":
+        return round(value / 1.852, 1)
+    if lowered.startswith(("马赫", "mach")):
+        return round(value * 573.0, 1)
+    return round(value, 1)
+
+
+def _extract_target_params(
+    raw: str, target: re.Match | None
+) -> tuple[dict[str, float], list[SourceRef]]:
+    """从目标所在句提取显式的方位/距离/高度/速度；缺项保持 None。"""
+    if target is None:
+        return {}, []
+    start, end = _sentence_bounds(raw, target.start())
+    sentence = raw[start:end]
+    params: dict[str, float] = {}
+    refs: list[SourceRef] = []
+
+    direction_match = _TARGET_DIR_DIST_RE.search(sentence)
+    if direction_match is not None:
+        params["target_bearing_deg"] = _DIRECTION_DEG[direction_match.group("direction")]
+        params["target_distance_km"] = float(direction_match.group("value"))
+        refs.append(
+            source_ref(raw, start + direction_match.start(), start + direction_match.end())
+        )
+    else:
+        direction = _TARGET_DIRECTION_RE.search(sentence) or _BARE_DIRECTION_RE.search(sentence)
+        if direction is not None:
+            word = direction.group("direction")
+            params["target_bearing_deg"] = _DIRECTION_DEG.get(
+                word, _BARE_DIRECTION_DEG.get(word, 90.0)
+            )
+            refs.append(source_ref(raw, start + direction.start(), start + direction.end()))
+
+    altitude = _TARGET_ALT_RE.search(sentence) or _TARGET_ALT_BEFORE_RE.search(sentence)
+    if altitude is not None:
+        prefix = sentence[max(0, altitude.start() - 4) : altitude.start()]
+        if "轨道" not in prefix:
+            alt_m = _altitude_m(float(altitude.group("value")), altitude.group("unit"))
+            if 0.0 < alt_m <= 40000.0:
+                params["target_alt_m"] = alt_m
+                refs.append(
+                    source_ref(raw, start + altitude.start(), start + altitude.end())
+                )
+
+    speed = (
+        _TARGET_SPEED_RE.search(sentence)
+        or _TARGET_SPEED_BEFORE_RE.search(sentence)
+        or _TARGET_SPEED_WITH_RE.search(sentence)
+    )
+    if speed is not None:
+        knots = _speed_kts(float(speed.group("value")), speed.group("unit"))
+        if 0.0 < knots <= 3000.0:
+            params["target_speed_kts"] = knots
+            refs.append(source_ref(raw, start + speed.start(), start + speed.end()))
+    return params, refs
 
 
 def _clause_prefix(raw: str, position: int) -> str:
@@ -164,6 +288,7 @@ def extract_iads(raw: str) -> list[IadsFact]:
     first, last = min(starts), max(ends)
     side = side_at(raw, first)
     target, target_side, target_role, _neutral, neutral_side, neutral_role = _select_targets(raw, side)
+    params, param_refs = _extract_target_params(raw, target)
     fact = IadsFact(
         side=side,
         side_ref=side_ref(raw, first) if side else None,
@@ -177,8 +302,8 @@ def extract_iads(raw: str) -> list[IadsFact]:
         target_role=target_role if target else None,
         neutral_side=neutral_side,
         neutral_role=neutral_role,
-        target_bearing_deg=90.0,
-        target_distance_km=400.0,
+        param_refs=param_refs,
         ref=source_ref(raw, first, last),
+        **params,
     )
     return [fact]
