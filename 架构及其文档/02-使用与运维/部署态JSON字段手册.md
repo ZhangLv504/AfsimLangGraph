@@ -138,10 +138,15 @@ IADS 单链只在需求显式给出防空指挥所、防空营、预警雷达、
 | `target` | `str` | 引用敌方平台 | 必须与 `mission.target` 一致 |
 | `neutral_target` | `str \| None` | 引用中立平台，需与 `iff` 成对 | IFF 负向验收的中立 UCAV；必须与链和目标都不同阵营 |
 | `iff` | `bool` | 默认 `false`，需与 `neutral_target` 成对 | 生成官方 `iff_mapping`（friend/foe/neutral），权限保持 hostiles-only |
-| `weapon_quantity` | `int` | `1–8`，默认 4 | 发射器弹量 |
+| `weapon_quantity` | `int` | `1–64`，默认 4 | 发射器弹量；未显式指定时归一化按 `max(4, 目标数 × 2)` 写入 |
 | `weapon_range_km` | `float \| None` | `> 0` | 预留给后续射程参数；P1 仍用官方模板 |
+| `target_bearing_deg` | `float \| None` | `0 ≤ 值 < 360`，默认 `None` | 需求显式给出的目标来袭方位（0 正北顺时针）；`None` 沿用默认 90°（正东） |
+| `target_distance_km` | `float \| None` | `> 0`，默认 `None` | 需求显式给出的目标初始距离（公里）；`None` 沿用默认 400 km |
+| `target_alt_m` | `float \| None` | `> 0 且 ≤ 40000`，默认 `None` | 需求显式给出的目标飞行高度（米）；`None` 沿用默认 10668 m |
+| `target_speed_kts` | `float \| None` | `> 0 且 ≤ 3000`，默认 `None` | 需求显式给出的目标飞行速度（节）；`None` 沿用默认 460 kts |
+| `bm_target_kind` | `"ucav" \| "any" \| None` | 默认 `None` | BM 目标带：由归一化按目标角色/高度/速度判定（UCAV 且高度 ≥9144 m、速度 250–600 kts 为 `ucav`，否则 `any`）；渲染层缺省时按同一规则回退判定 |
 
-校验：C2/营/三部雷达/发射器必须同阵营；目标必须异阵营；发射器必须在 `executors`；`mission.target` 必须等于 `iads.target`；`iff` 与 `neutral_target` 必须成对出现，中立目标必须与链和目标都不同阵营。P1 只支持单指挥所、单营、单预警雷达、单 TAR/TTR/发射器的精确模板；P2 起 IFF 只支持 hostiles-only + 显式中立目标负向验收，友方/中立实弹权限、unknown、多目标、多营和分布式 C2 不在支持范围。
+校验：C2/营/三部雷达/发射器必须同阵营；目标必须异阵营；发射器必须在 `executors`；`mission.target` 必须等于 `iads.target`；`iff` 与 `neutral_target` 必须成对出现，中立目标必须与链和目标都不同阵营。P1 只支持单指挥所、单营、单预警雷达、单 TAR/TTR/发射器的精确模板；P2 起 IFF 只支持 hostiles-only + 显式中立目标负向验收，友方/中立实弹权限与 unknown IFF 不在支持范围；P3-1 起支持目标方位/距离/高度/速度参数化与单营单链 ≤8 架串行多目标（逐目标验收），`single` 与 `blueprint` 双格式兼容；多营（`iads_multi`）与同时并发拦截/超 8 架（`iads_multi_target`）仍为软拦，分布式 C2 不在支持范围。
 
 `Laydown.model_validate` 的 before validator 调用 `migrate_v1_to_v2()`：接受 v1/v2，拒绝未来版本，给旧平台补 `domain=air`，并把装备字符串规范为 `ComponentRef`。`export_v1_subset()` 导出旧字段集合与域默认值，用于修复提示和旧模型回放；v1 → v2 → 导出 v1 子集在规范化口径下幂等。显式组件变体无法压成旧字符串，导出时保留兼容对象。
 
