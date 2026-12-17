@@ -1,8 +1,11 @@
 """编制与轨道事实抽取。"""
 
+import re
+
 from afsim_lg.domain.requirement.common import source_ref
 from afsim_lg.domain.requirement.model import CompanyGroupFact, OrganizationFact, OrbitFact
 from afsim_lg.domain.requirement.raw import (
+    CN_NUMBERS,
     SPACE_ALT_AFTER_RE,
     SPACE_ALT_BEFORE_RE,
     SPACE_ALT_RANGE_RE,
@@ -24,6 +27,24 @@ from afsim_lg.laydown.organization import (
     plan_mixed_battalion,
     plan_organizations,
 )
+
+# 混编营占位跨度后紧跟的“每连 N 辆/台/门/部”：只在同一句内认领，不跨标点句界。
+_PER_COMPANY_AFTER_RE = re.compile(
+    r"[ \t，,]*每(?:个)?连\s*(?:装备|配属|编有|有)?\s*"
+    r"(\d+|[一二两三四五六七八九十]+)\s*(?:辆|门|台|部)"
+)
+
+
+def _per_company_after(raw: str, end: int) -> tuple[int, int] | None:
+    """返回 mixed 跨度后同句“每连 N 辆”的（新终点, 每连数量）；没有则 None。"""
+    match = _PER_COMPANY_AFTER_RE.match(raw, end)
+    if match is None:
+        return None
+    value_text = match.group(1)
+    value = int(value_text) if value_text.isdigit() else CN_NUMBERS.get(value_text)
+    if not value:
+        return None
+    return match.end(), value
 
 
 def extract_organization(raw: str) -> list[OrganizationFact]:
@@ -73,6 +94,12 @@ def extract_organization(raw: str) -> list[OrganizationFact]:
     mixed = mixed_battalion_span(raw)
     if mixed:
         start, end, _ = mixed
+        per_company = 1
+        # 占位事实只覆盖“N 个合成营”，紧随其后的“每连 N 辆”同属该编制描述；
+        # 不纳入跨度会让该子句在 Spec 残差里重复出现（g81），也丢失每连数量。
+        trailing = _per_company_after(raw, end)
+        if trailing is not None:
+            end, per_company = trailing
         facts.append(
             OrganizationFact(
                 side=_side_before(raw, start) or "red",
@@ -81,7 +108,7 @@ def extract_organization(raw: str) -> list[OrganizationFact]:
                 brigades=0,
                 battalions=1,
                 companies=1,
-                per_company=1,
+                per_company=per_company,
                 mixed=True,
                 ref=source_ref(raw, start, end),
             )

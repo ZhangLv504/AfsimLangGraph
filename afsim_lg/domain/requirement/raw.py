@@ -254,7 +254,18 @@ def _heading_target(requirement: str) -> tuple[float, int] | None:
     return None
 
 
-FORMATION_RE = re.compile(r"(?:间距|间隔)\s*(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(?:公里|千米|km)")
+# 编队间隔的显式写法：覆盖“编队/队形/保持/机间/舰间/车间距”等常见前缀与米制
+# 单位；不含“相距”（跨阵营部署关系）与射程词，避免把武器包线误认成编队间距。
+FORMATION_RE = re.compile(
+    r"(?:(?:编队|队形|保持|机间|舰间|车间|机|舰|车)\s*)?(?:间距|间隔)\s*"
+    r"(?:约|为|是)?\s*(\d+(?:\.\d+)?)\s*(公里|千米|km|米|m)"
+)
+
+
+def _formation_distance_km(match: re.Match) -> float:
+    """把编队间距匹配换算成公里：米 / m 除以 1000，其余单位按公里原值。"""
+    value = float(match.group(1))
+    return value / 1000.0 if match.group(2) in ("米", "m") else value
 
 
 def _separation_targets(requirement: str) -> list[tuple[float, float | None]]:
@@ -450,8 +461,8 @@ WAVE_RE = re.compile(
 WAVE_INTERVAL_RE = re.compile(r"间隔\s*" + TIME_VALUE)
 
 WAVE_INTERVALS_RE = re.compile(
-    r"间隔[^。；;]{0,8}?" + TIME_VALUE
-    + r"(?:\s*[、,，/和与及]\s*(?:第[一二三四五六七八九十\d]+批\s*)?(?:间隔\s*)?"
+    r"(?:波次|批次)?(?:分别|依次)?\s*间隔[^。；;]{0,8}?" + TIME_VALUE
+    + r"(?:\s*[、,，/和与及]\s*(?:第[一二三四五六七八九十\d]+(?:批|波次)\s*)?(?:间隔\s*)?"
     + TIME_VALUE + r")+"
 )
 
@@ -460,8 +471,9 @@ PER_WAVE_RE = re.compile(
     r"(?:架|个|艘|辆|台|部|门)"
 )
 
+# 逐批绝对时刻：“第 1 批 30 秒入场”“第 1 批于 30 秒进入”“第 1 波次 30 秒入场”
 WAVE_TIME_RE = re.compile(
-    r"第\s*(\d+|[一二三四五六七八九十])\s*批[^。；;]{0,8}?" + TIME_VALUE
+    r"第\s*(\d+|[一二三四五六七八九十])\s*(?:批|波次|波)[^。；;]{0,8}?" + TIME_VALUE
 )
 
 DURATION_RE = re.compile(

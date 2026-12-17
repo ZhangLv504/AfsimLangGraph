@@ -20,6 +20,7 @@ from afsim_lg.domain.requirement.raw import (
     TURN_REL_RE,
     UTURN_WORDS,
     WAVE_INTERVAL_RE,
+    WAVE_INTERVALS_RE,
     WAVE_RE,
     WAVE_TIME_RE,
     _duration_match,
@@ -304,15 +305,47 @@ def extract_timing(raw: str) -> list[TimingFact]:
     plan = _wave_plan(raw)
     if plan.count:
         start, absolute = _wave_absolute_times(raw)
-        interval_match = WAVE_INTERVAL_RE.search(raw)
-        per_wave_match = PER_WAVE_RE.search(raw)
         wave_match = WAVE_RE.search(raw)
-        spans = [item for item in (wave_match, interval_match, per_wave_match) if item]
-        if not spans:
-            spans = [WAVE_TIME_RE.search(raw)]
-        spans = [item for item in spans if item]
-        ref_start = min(item.start() for item in spans)
-        ref_end = max(item.end() for item in spans)
+        # 波次相关片段都要纳入引用区间：逐批间隔列举（WAVE_INTERVALS_RE）与
+        # 每批绝对入场时刻（WAVE_TIME_RE）此前未被认领，导致对应子句残留为
+        # residual；只在同一句内合并，避免把别句的“间隔/第 N 批”跨句吞进来。
+        candidates = [
+            wave_match,
+            WAVE_INTERVAL_RE.search(raw),
+            WAVE_INTERVALS_RE.search(raw),
+            PER_WAVE_RE.search(raw),
+            *WAVE_TIME_RE.finditer(raw),
+        ]
+        candidates = [item for item in candidates if item]
+        if candidates:
+            anchor = min(item.start() for item in candidates)
+            sent_start = (
+                max(
+                    (raw.rfind(mark, 0, anchor) for mark in ("。", "；", ";", "\n")),
+                    default=-1,
+                )
+                + 1
+            )
+            sent_end = min(
+                (
+                    position
+                    for mark in ("。", "；", ";", "\n")
+                    if (position := raw.find(mark, anchor)) >= 0
+                ),
+                default=len(raw),
+            )
+            spans = [
+                item
+                for item in candidates
+                if sent_start <= item.start() and item.end() <= sent_end
+            ]
+        else:
+            spans = []
+        if spans:
+            ref_start = min(item.start() for item in spans)
+            ref_end = max(item.end() for item in spans)
+        else:
+            ref_start, ref_end = 0, len(raw)
         facts.append(
             TimingFact(
                 side=side_at(raw, ref_start),

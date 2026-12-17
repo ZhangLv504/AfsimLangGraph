@@ -19,6 +19,7 @@ from afsim_lg.domain.requirement.raw import (
     SPACE_POINT_RE,
     _apply_declared_positions,
     _clause_spans,
+    _formation_distance_km,
     _last_role_in,
     _ordered_entities,
     _separation_targets,
@@ -273,25 +274,30 @@ def extract_relations(raw: str) -> list[RelationFact]:
                     motion_covered.add(index)
         spacing = FORMATION_RE.search(clause)
         if spacing:
-            spacing_side = side_at(raw, start + spacing.start())
+            # 正则匹配在子句内是相对偏移，回查原文须补子句起点，否则 ref 会
+            # 错指到原文开头，子句也无法被 residual 认领。
+            spacing_start = start + spacing.start()
+            spacing_end = start + spacing.end()
+            spacing_side = side_at(raw, spacing_start)
+            spacing_km = _formation_distance_km(spacing)
             facts.append(
                 RelationFact(
                     relation="formation_spacing",
                     subject_side=spacing_side,
                     subject_role=role.key if role else None,
-                    distance_km=float(spacing.group(1)),
+                    distance_km=spacing_km,
                     motion=motion_kind,
                     value={
                         "phrase": spacing.group(0),
                         "subject_side": spacing_side,
                         "subject_role": role.key if role else None,
-                        "distance_km": float(spacing.group(1)),
+                        "distance_km": spacing_km,
                         "separation_target": False,
                         **_relative_value(raw, start, end),
                         **_motion_value(motion[0] if motion else None, motion_kind),
                     },
-                    ref=source_ref(raw, spacing.start(), spacing.end()),
-                    side_ref=side_ref(raw, spacing.start()),
+                    ref=source_ref(raw, spacing_start, spacing_end),
+                    side_ref=side_ref(raw, spacing_start),
                 )
             )
             if motion_kind:

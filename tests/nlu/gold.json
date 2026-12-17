@@ -4393,6 +4393,106 @@
    ],
    "duration_sec": 1800,
    "note": "B-4：IADS 非 UCAV 目标（轰炸机）经 BM Any 宽带行完整链；UCAV 路径不变"
+  },
+  {
+   "id": "g149-formation-spacing-prefix",
+   "requirement": "红方 4 架战斗机以楔形编队飞行，编队间距 3 公里，仿真 180 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 4
+    }
+   ],
+   "spacing": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "km": 3.0
+    }
+   ],
+   "duration_sec": 180,
+   "note": "阶段47-A1：编队间距前缀写法，楔形静态队形按 3 km 展开"
+  },
+  {
+   "id": "g150-wave-interval-fenbie",
+   "requirement": "红方 6 架战斗机分 3 批进入，分别间隔 20 秒和 40 秒，在 30 度北 120 度东空域巡逻，仿真 240 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 6
+    }
+   ],
+   "waves": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 3,
+     "interval_sec": 20.0
+    }
+   ],
+   "duration_sec": 240,
+   "note": "阶段47-A1：分别间隔逐批列举 [20, 40]，只校验第一段 20 秒"
+  },
+  {
+   "id": "g151-wave-interval-boci",
+   "requirement": "红方 6 架战斗机分 3 批进入，波次间隔分别为 20 秒和 40 秒，在 30 度北 120 度东空域巡逻，仿真 240 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 6
+    }
+   ],
+   "waves": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 3,
+     "interval_sec": 20.0
+    }
+   ],
+   "duration_sec": 240,
+   "note": "阶段47-A1：波次间隔分别为逐批列举 [20, 40]，只校验第一段 20 秒"
+  },
+  {
+   "id": "g152-wave-absolute-yu",
+   "requirement": "红方 4 架战斗机分两批进入，第 1 批于 30 秒进入、第 2 批于 90 秒进入，在 30 度北 120 度东空域巡逻，仿真 300 秒",
+   "expected_status": "supported",
+   "sides": [
+    "red"
+   ],
+   "entities": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 4
+    }
+   ],
+   "waves": [
+    {
+     "side": "red",
+     "role": "fighter",
+     "count": 2,
+     "interval_sec": 60,
+     "start_sec": 30
+    }
+   ],
+   "duration_sec": 300,
+   "note": "阶段47-A1：第 N 批于 X 秒进入，首批 30 秒、间隔 60 秒"
   }
  ]
 }
