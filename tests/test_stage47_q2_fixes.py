@@ -190,3 +190,217 @@ def test_unknown_role_still_falls_back_to_default_and_records_fallback():
     assert laydown.default_fallbacks
     assert any("mech_walker" in reason for reason in laydown.default_fallbacks)
     assert any("默认角色" in note for note in laydown.auto_notes)
+
+
+G98_REQUIREMENT = (
+    "红方 2 架战斗机在 30 度北 120 度东空域；"
+    "蓝方 1 架预警机在正东方向 80 公里；"
+    "绿方 1 架电子战飞机在正北方向 60 公里，仿真 240 秒"
+)
+
+
+def _g98_base(*, mode: str) -> Laydown:
+    """复现 g98 失败现场。
+
+    Args:
+        mode: `hallucinated` = 模型自造绿方 lat=30.3、无 relative；
+            `mis_anchored` = 模型把绿方 relative 挂到 blue_awacs 65°/80 km。
+    """
+    red = PlatformSpec(
+        name="red_fighter",
+        side="red",
+        domain="air",
+        role="fighter",
+        count=2,
+        spacing_km=1.0,
+        spacing_bearing_deg=90.0,
+        route=[Waypoint(lat=30.0, lon=120.0, alt_m=8000.0, speed_kts=450.0)],
+    )
+    blue = PlatformSpec(
+        name="blue_awacs",
+        side="blue",
+        domain="air",
+        role="awacs",
+        route=[Waypoint(lat=29.997, lon=120.83, alt_m=9000.0, speed_kts=400.0)],
+    )
+    if mode == "hallucinated":
+        # 正北 60 km 应为 30.54N，模型自造近似坐标 30.3N
+        green = PlatformSpec(
+            name="green_ew_aircraft",
+            side="green",
+            domain="air",
+            role="ew_aircraft",
+            route=[Waypoint(lat=30.3, lon=120.0, alt_m=8000.0, speed_kts=420.0)],
+        )
+    else:
+        green = PlatformSpec(
+            name="green_ew_aircraft",
+            side="green",
+            domain="air",
+            role="ew_aircraft",
+            relative=RelativePlacement(
+                anchor="blue_awacs", bearing_deg=65.0, distance_km=80.0
+            ),
+        )
+    return Laydown(
+        scenario="三阵营相对混编",
+        duration_sec=240.0,
+        platforms=[red, blue, green],
+    )
+
+
+def _check_ok(spec, laydown: Laydown, name: str) -> bool:
+    from afsim_lg.acceptance import geometry_checks
+
+    checks = geometry_checks._geometry_checks(
+        spec, laydown, geometry_rules.resolve_routes(laydown)
+    )
+    matched = [item for item in checks if item.get("name") == name]
+    assert matched, f"缺少检查项 {name}"
+    return bool(matched[0]["ok"])
+
+
+def _assert_g98_geometry(requirement: str, laydown: Laydown) -> dict:
+    spec = _spec(requirement)
+    routes = geometry_rules.resolve_routes(laydown)
+    red_pt = routes["red_fighter"][0]
+    blue_pt = routes["blue_awacs"][0]
+    green_pt = routes["green_ew_aircraft"][0]
+    assert red_pt.lat == pytest.approx(30.0, abs=0.05)
+    assert red_pt.lon == pytest.approx(120.0, abs=0.05)
+    blue_distance = geometry_rules._point_distance(
+        red_pt.lat, red_pt.lon, blue_pt.lat, blue_pt.lon
+    )
+    blue_bearing = geometry_rules._point_bearing(
+        red_pt.lat, red_pt.lon, blue_pt.lat, blue_pt.lon
+    )
+    green_distance = geometry_rules._point_distance(
+        red_pt.lat, red_pt.lon, green_pt.lat, green_pt.lon
+    )
+    green_bearing = geometry_rules._point_bearing(
+        red_pt.lat, red_pt.lon, green_pt.lat, green_pt.lon
+    )
+    assert blue_distance == pytest.approx(80.0, abs=0.5)
+    assert geometry_rules._angle_diff(blue_bearing, 90.0) <= 1.0
+    assert green_distance == pytest.approx(60.0, abs=0.5)
+    assert geometry_rules._angle_diff(green_bearing, 0.0) <= 1.0
+    green_platform = next(
+        item for item in laydown.platforms if item.name == "green_ew_aircraft"
+    )
+    blue_platform = next(
+        item for item in laydown.platforms if item.name == "blue_awacs"
+    )
+    # 绿方不得锚到蓝方：要么改为锚回主锚点 red_fighter，要么直接按航路落位
+    if green_platform.relative is not None:
+        assert green_platform.relative.anchor == "red_fighter"
+    if blue_platform.relative is not None:
+        assert blue_platform.relative.anchor == "red_fighter"
+    assert blue_platform.relative is None or blue_platform.relative.anchor == "red_fighter"
+    assert _check_ok(spec, laydown, "需求间距")
+    assert _check_ok(spec, laydown, "需求方位")
+    assert _check_ok(spec, laydown, "初始间距")
+    return routes
+
+
+def test_g98_hallucinated_green_coordinates_are_anchored_to_primary_anchor():
+    """复现①：绿方模型自造 lat=30.3 且无 relative，按 0°/60 km 锚回红方。"""
+    requirement = G98_REQUIREMENT
+    laydown = _g98_base(mode="hallucinated")
+    geometry_rules._apply_requirement_geometry_spec(laydown, _spec(requirement))
+    geometry_rules._avoid_formation_overlap_spec(laydown, _spec(requirement))
+    _assert_g98_geometry(requirement, laydown)
+    assert not any("队形展开后" in note for note in laydown.auto_notes)
+    assert any(
+        "green_ew_aircraft" in note and "red_fighter" in note
+        for note in laydown.auto_notes
+    )
+
+
+def test_g98_green_relative_mis_anchored_to_blue_is_rewritten_to_primary_anchor():
+    """复现②：模型把绿方挂到 blue_awacs 65°/80 km，也必须改锚回红方 0°/60 km。"""
+    requirement = G98_REQUIREMENT
+    laydown = _g98_base(mode="mis_anchored")
+    geometry_rules._apply_requirement_geometry_spec(laydown, _spec(requirement))
+    geometry_rules._avoid_formation_overlap_spec(laydown, _spec(requirement))
+    _assert_g98_geometry(requirement, laydown)
+    assert not any("队形展开后" in note for note in laydown.auto_notes)
+
+
+def test_g98_avoid_formation_overlap_does_not_push_placed_sides():
+    """三条关系已分别落位（蓝 90°/80 km、绿 0°/60 km）后，防重叠不应二次推歪任何一方。"""
+    requirement = G98_REQUIREMENT
+    spec = _spec(requirement)
+    laydown = _g98_base(mode="hallucinated")
+    geometry_rules._apply_requirement_geometry_spec(laydown, spec)
+    before = {
+        name: (route[0].lat, route[0].lon)
+        for name, route in geometry_rules.resolve_routes(laydown).items()
+    }
+    geometry_rules._avoid_formation_overlap_spec(laydown, spec)
+    after = {
+        name: (route[0].lat, route[0].lon)
+        for name, route in geometry_rules.resolve_routes(laydown).items()
+    }
+    assert after == before
+    assert not any("队形展开后" in note for note in laydown.auto_notes)
+
+
+def test_g98_legacy_and_spec_geometry_parity():
+    """legacy 与 Spec 版在 g98 三方需求上输出完全一致（含防重叠 pass）。"""
+    requirement = G98_REQUIREMENT
+    spec = _spec(requirement)
+    for mode in ("hallucinated", "mis_anchored"):
+        legacy = _g98_base(mode=mode)
+        actual = _g98_base(mode=mode)
+        geometry_rules._apply_requirement_geometry(legacy, requirement)
+        geometry_rules._apply_requirement_geometry_spec(actual, spec)
+        assert actual.model_dump() == legacy.model_dump(), mode
+        geometry_rules._avoid_formation_overlap(legacy, requirement)
+        geometry_rules._avoid_formation_overlap_spec(actual, spec)
+        assert actual.model_dump() == legacy.model_dump(), mode
+        _assert_g98_geometry(requirement, actual)
+
+
+def test_g98_guard_two_side_relative_unchanged():
+    """守卫：两阵营单条相对关系行为与改前一致（不触发三方从属落位分支）。"""
+    requirement = "红方 1 架空警-500 在 30 度北 120 度东；蓝方 2 架 F-15 在正北方向 150 公里，仿真 300 秒"
+    spec = _spec(requirement)
+    laydown = Laydown(
+        scenario="两方",
+        duration_sec=300.0,
+        platforms=[
+            PlatformSpec(
+                name="red_awacs",
+                side="red",
+                domain="air",
+                role="awacs",
+                route=[Waypoint(lat=30.0, lon=120.0, alt_m=9000.0, speed_kts=400.0)],
+            ),
+            PlatformSpec(
+                name="blue_fighter",
+                side="blue",
+                domain="air",
+                role="fighter",
+                count=2,
+                spacing_km=2.0,
+                spacing_bearing_deg=90.0,
+                route=[Waypoint(lat=31.0, lon=120.5, alt_m=8000.0, speed_kts=450.0)],
+            ),
+        ],
+    )
+    geometry_rules._apply_requirement_geometry_spec(laydown, spec)
+    routes = geometry_rules.resolve_routes(laydown)
+    red_pt = routes["red_awacs"][0]
+    blue_pt = routes["blue_fighter"][0]
+    assert red_pt.lat == pytest.approx(30.0, abs=0.01)
+    assert red_pt.lon == pytest.approx(120.0, abs=0.01)
+    distance = geometry_rules._point_distance(
+        red_pt.lat, red_pt.lon, blue_pt.lat, blue_pt.lon
+    )
+    bearing = geometry_rules._point_bearing(
+        red_pt.lat, red_pt.lon, blue_pt.lat, blue_pt.lon
+    )
+    assert distance == pytest.approx(150.0, abs=0.5)
+    assert geometry_rules._angle_diff(bearing, 0.0) <= 1.0
+    assert _check_ok(spec, laydown, "需求间距")
+    assert _check_ok(spec, laydown, "需求方位")

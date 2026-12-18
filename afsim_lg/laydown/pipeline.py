@@ -290,7 +290,7 @@ PASSES: dict[str, Pass] = {
     ),
     "apply_requirement_geometry": _pass(
         "apply_requirement_geometry", "FIELD", _apply_requirement_geometry_spec,
-        reads=("spec.relations", "spec.tactics", "route", "relative"),
+        reads=("spec.relations", "spec.tactics", "spec.positions", "route", "relative"),
         writes=("route", "relative"),
         after=("separate_coincident",),
     ),

@@ -2970,7 +2970,9 @@ def test_pipeline_order_and_spec_reads_are_stable():
             "role", "heading", "route",
         },
         "separate_coincident": {"spec.relations", "route"},
-        "apply_requirement_geometry": {"spec.relations", "spec.tactics", "route", "relative"},
+        "apply_requirement_geometry": {
+            "spec.relations", "spec.tactics", "spec.positions", "route", "relative"
+        },
         "avoid_formation_overlap": {"spec.relations", "route", "formation"},
         "apply_engagement_geometry": {
             "spec.relations", "spec.equipment", "spec.motion",

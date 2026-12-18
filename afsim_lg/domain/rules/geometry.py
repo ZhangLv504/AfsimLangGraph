@@ -1898,6 +1898,24 @@ def _avoid_formation_overlap_from_facts(laydown: Laydown, facts) -> None:
             for item in facts
         )
     )
+    # 三方及以上：多条不同从属阵营的隐式相对事实各有自己的方位/距离（如蓝方
+    # 90°/80 km、绿方 0°/60 km），不能拿第一条关系的方位和距离去推其他阵营；
+    # 已各自落位后只按其中的最小需求间距兜底，且不叠加单条关系的方位提示
+    implicit_moving_sides = {
+        _fact_value(item).get("subject_side")
+        for item in facts
+        if _is_implicit_primary_relative(item)
+        and _fact_value(item).get("subject_side") not in (None, anchor_side)
+    }
+    if len(implicit_moving_sides) >= 2 and not has_same_side_offset:
+        required_multi = min(
+            float(_fact_value(item)["distance_km"])
+            for item in facts
+            if _is_implicit_primary_relative(item)
+            and _fact_value(item).get("subject_side") in implicit_moving_sides
+        )
+        _avoid_formation_overlap_core(laydown, required_multi, None)
+        return
     required = (
         MIN_ENGAGEMENT_GAP_KM
         if has_same_side_offset
@@ -1968,7 +1986,17 @@ def _apply_requirement_geometry(laydown: Laydown, requirement: str) -> None:
         if _fact_value(fact).get("separation_target") is True
     ]
     if facts:
-        _apply_requirement_geometry_facts(laydown, facts, tactics)
+        declared_position_sides = {
+            side
+            for point in iter_declared_points(requirement)
+            if (side := _side_before(requirement, point.start))
+        }
+        _apply_requirement_geometry_facts(
+            laydown,
+            facts,
+            tactics,
+            declared_position_sides=declared_position_sides,
+        )
         return
     targets = _separation_targets(requirement)
     if not targets:
@@ -1984,8 +2012,20 @@ def _apply_requirement_geometry_core(
     anchor_role: str | None = None,
     anchor_side: str | None = None,
     moving_side: str | None = None,
+    anchor_platform: str | None = None,
 ) -> None:
-    """按显式距离与可选方位重算后声明阵营的位置。"""
+    """按显式距离与可选方位重算后声明阵营的位置。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        distance_target: 需求给出的相对距离（km）。
+        bearing_target: 需求给出的方位角（度）；None 时沿用当前连线方位。
+        anchor_role: 锚点侧优先选用的角色（定向打击点名目标等场景）。
+        anchor_side: 显式锚点阵营；缺省按 `laydown.sides` 前两方。
+        moving_side: 显式移动阵营；缺省按 `laydown.sides` 前两方。
+        anchor_platform: 显式锚点平台名（多条从属关系锚回主锚点平台时用）；
+            给定时该平台排在锚点侧首位并强制作为 relative 锚点。
+    """
     sides = laydown.sides
     if len(sides) < 2:
         return
@@ -2003,6 +2043,10 @@ def _apply_requirement_geometry_core(
         preferred = [platform for platform in anchors if platform.role == anchor_role]
         if preferred:
             anchors = preferred + [platform for platform in anchors if platform not in preferred]
+    if anchor_platform:
+        matched = next((item for item in anchors if item.name == anchor_platform), None)
+        if matched is not None:
+            anchors = [matched] + [item for item in anchors if item is not matched]
     if not moving or not anchors:
         return
     placed = resolve_routes(laydown)
@@ -2033,10 +2077,11 @@ def _apply_requirement_geometry_core(
             )
             continue
         if platform.relative:
-            anchor_name = anchors[0].name if anchor_role else platform.relative.anchor
-            anchor_platform = (
+            use_fixed_anchor = bool(anchor_role) or anchor_platform is not None
+            anchor_name = anchors[0].name if use_fixed_anchor else platform.relative.anchor
+            anchor_obj = (
                 anchors[0]
-                if anchor_role
+                if use_fixed_anchor
                 else next(
                     (item for item in laydown.platforms if item.name == anchor_name),
                     None,
@@ -2062,16 +2107,16 @@ def _apply_requirement_geometry_core(
                     bearing_target is None
                     or _angle_diff(current_bearing, bearing_target) <= 30
                 )
-            # 点名目标角色时，旧 relative 必须确实挂在 anchors[0] 上，错锚点即便
-            # 距离/方位恰好落在容差内也要纠正到点名目标
+            # 点名目标角色或显式锚点平台时，旧 relative 必须确实挂在 anchors[0] 上，
+            # 错锚点即便距离/方位恰好落在容差内也要纠正到点名目标
             anchor_ok = (
                 platform.relative.anchor == anchors[0].name
-                if anchor_role
+                if use_fixed_anchor
                 else True
             )
             if anchor_ok and tolerance_ok:
-                if anchor_platform is not None and not _ensure_anchor_before(
-                    laydown, platform, anchor_platform
+                if anchor_obj is not None and not _ensure_anchor_before(
+                    laydown, platform, anchor_obj
                 ):
                     # 反向相对依赖成环：改用绝对航路平移
                     if anchor_route_i:
@@ -2085,8 +2130,8 @@ def _apply_requirement_geometry_core(
                             laydown, platform, fallback_lat, fallback_lon, placed
                         )
                 continue
-            if anchor_platform is not None and not _ensure_anchor_before(
-                laydown, platform, anchor_platform
+            if anchor_obj is not None and not _ensure_anchor_before(
+                laydown, platform, anchor_obj
             ):
                 if anchor_route_i:
                     fallback_lat, fallback_lon = destination(
@@ -2243,8 +2288,96 @@ def _place_same_side_facts(
         )
 
 
-def _apply_requirement_geometry_facts(laydown: Laydown, facts, tactics) -> None:
-    """按结构化关系事实摆放相对位置（Spec 版与 legacy 版共用）。"""
+def _is_implicit_primary_relative(item) -> bool:
+    """关系事实是否只是“某阵营在主锚点某方位 N 公里”（未点名别的锚点）。
+
+    与 `_is_explicit_same_side` 互斥：显式同阵营（如“蓝方 F-35 在蓝方预警机
+    正北 30 公里”）有独立的锚点角色，不能改锚到主锚点；这里只收
+    `anchor_side` 缺省或等于自身、且 `anchor_role` 缺省或只是自身回声的事实。
+    """
+    if _is_explicit_same_side(item):
+        return False
+    value = _fact_value(item)
+    subject_side = value.get("subject_side")
+    if subject_side is None:
+        return False
+    if value.get("anchor_side") not in (None, subject_side):
+        return False
+    return value.get("distance_km") is not None
+
+
+def _place_subordinate_side_relations(
+    laydown: Laydown,
+    facts,
+    *,
+    primary_fact,
+    primary_anchor_side: str | None,
+    primary_moving_side: str | None,
+    declared_position_sides=None,
+) -> None:
+    """三方及以上：把其余从属阵营的隐式相对事实锚回主锚点侧。
+
+    需求只给主锚点（有显式经纬度的一方）坐标、其余阵营用“在正北 N 公里”描述时，
+    模型常自行编造近似坐标（实测 `lat=30.3`）或把后一方挂到前一方 `relative` 上。
+    主跨阵营关系处理完后，逐条把带距离的从属阵营按需求方位/距离重算到主锚点侧，
+    同一从属阵营只处理一次；有显式坐标的阵营以显式坐标为准，不改写。
+    """
+    sides = laydown.sides
+    if len(sides) < 3 or not facts:
+        return
+    declared = {side for side in (declared_position_sides or ()) if side in sides}
+    anchor_side = primary_anchor_side
+    if anchor_side not in sides or (declared and anchor_side not in declared):
+        anchor_side = next(iter(declared)) if len(declared) == 1 else None
+    if anchor_side is None or anchor_side not in sides:
+        return
+    anchor_candidates = [
+        platform for platform in laydown.platforms if platform.side == anchor_side
+    ]
+    if not anchor_candidates:
+        return
+    anchor_platform_name = anchor_candidates[0].name
+    handled: set[str] = {anchor_side}
+    if primary_moving_side:
+        handled.add(primary_moving_side)
+    for fact in facts:
+        if fact is primary_fact or not _is_implicit_primary_relative(fact):
+            continue
+        value = _fact_value(fact)
+        subject_side = value.get("subject_side")
+        if subject_side not in sides or subject_side in handled:
+            continue
+        handled.add(subject_side)
+        if subject_side in declared:
+            # 该阵营在需求原文有自己的经纬度，以显式坐标为准
+            continue
+        _apply_requirement_geometry_core(
+            laydown,
+            float(value["distance_km"]),
+            value.get("bearing_deg"),
+            anchor_role=None,
+            anchor_side=anchor_side,
+            moving_side=subject_side,
+            anchor_platform=anchor_platform_name,
+        )
+
+
+def _apply_requirement_geometry_facts(
+    laydown: Laydown,
+    facts,
+    tactics,
+    *,
+    declared_position_sides=None,
+) -> None:
+    """按结构化关系事实摆放相对位置（Spec 版与 legacy 版共用）。
+
+    Args:
+        laydown: 部署结构，就地修改。
+        facts: 带距离/方位的相对关系事实列表。
+        tactics: 受控战术事实（定向攻击判定用）。
+        declared_position_sides: 需求给了显式经纬度的阵营集合（Spec 版来自
+            `spec.positions`）；用于三方及以上从属阵营锚回主锚点。
+    """
     if not facts:
         return
     sides = laydown.sides
@@ -2322,12 +2455,28 @@ def _apply_requirement_geometry_facts(laydown: Laydown, facts, tactics) -> None:
         anchor_side=anchor_side,
         moving_side=moving_side,
     )
+    _place_subordinate_side_relations(
+        laydown,
+        facts,
+        primary_fact=cross_fact,
+        primary_anchor_side=anchor_side,
+        primary_moving_side=moving_side,
+        declared_position_sides=declared_position_sides,
+    )
 
 
 def _apply_requirement_geometry_spec(laydown: Laydown, spec: RequirementSpec) -> None:
     """Spec 版需求几何；支持同阵营+跨阵营多相对锚点与纯同阵营多节点部署。"""
+    declared_position_sides = {
+        fact.side
+        for fact in spec.positions
+        if fact.kind in {"point", "region"} and fact.side
+    }
     _apply_requirement_geometry_facts(
-        laydown, _separation_facts(spec), getattr(spec, "tactics", ())
+        laydown,
+        _separation_facts(spec),
+        getattr(spec, "tactics", ()),
+        declared_position_sides=declared_position_sides,
     )
 
 
