@@ -582,6 +582,8 @@ def _apply_dual_iads_chain(
     spec: RequirementSpec,
     fact,
     point: tuple[float, float],
+    *,
+    stray_names: set[str] | None = None,
 ) -> None:
     """按 P0 Case3b 生成双防空营：上级 DELEGATE + 营级 BM COMMANDED（Shoot-1/any）。"""
     side = fact.side
@@ -671,6 +673,8 @@ def _apply_dual_iads_chain(
     }
     if neutral is not None:
         cleanup_names.update({neutral.name, *platform_instance_names(neutral)})
+    if stray_names:
+        cleanup_names.update(stray_names)
     laydown.auto_notes[:] = [
         note
         for note in laydown.auto_notes
@@ -819,15 +823,44 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
             duration = timing.value.get("duration_sec") or timing.value.get("seconds")
             if duration:
                 laydown.duration_sec = float(duration)
-    # 清理 7B 误补的我方无需求 UAV，避免产生与防空链无关的红方杂散平台
-    if not any(unit.side == side and unit.role_key == "uav" for unit in spec.units):
-        laydown.platforms[:] = [
-            platform
-            for platform in laydown.platforms
-            if not (platform.side == side and platform.role == "uav")
-        ]
+    # 清理 7B 误补的我方无需求杂散平台：未声明的 uav；完整 IADS 单链/双营只认
+    # 官方节点，需求未独立要求指挥所/防空阵地（command_post/sam_site）时，模型
+    # 把“防空指挥所 / 防空营”误拆出的同义杂散平台也一并清掉，避免幽灵平台残留
+    # 和误开火。removed_names 同时收平台名与实例名（count=2 的 _1/_2 残留说明）
+    declared_side_roles = {
+        unit.role_key for unit in spec.units if unit.side == side
+    }
+    stray_roles = {
+        role_key
+        for role_key in ("uav", "command_post", "sam_site")
+        if role_key not in declared_side_roles
+    }
+    removed_names: set[str] = set()
+    removed_roles: set[str] = set()
+    if stray_roles:
+        kept_platforms = []
+        for platform in laydown.platforms:
+            if platform.side == side and platform.role in stray_roles:
+                removed_names.add(platform.name)
+                removed_names.update(platform_instance_names(platform))
+                removed_roles.add(platform.role)
+                continue
+            kept_platforms.append(platform)
+        laydown.platforms[:] = kept_platforms
+    if removed_roles & {"command_post", "sam_site"}:
+        # 汇总说明不写平台名：避开下文按平台名过滤旧 note 时误删自身，且只在
+        # 确有清理时追加，二次 run_pipeline 不再触发、不重复追加
+        laydown.auto_notes.append(
+            f"IADS 链清理 {side} 方需求未声明的杂散平台（防空指挥所/防空阵地同义角色）"
+        )
     if fact.dual_battalion:
-        _apply_dual_iads_chain(laydown, spec, fact, _chain_point(laydown, spec, side))
+        _apply_dual_iads_chain(
+            laydown,
+            spec,
+            fact,
+            _chain_point(laydown, spec, side),
+            stray_names=removed_names,
+        )
         return
     target_role = fact.target_role or "uav"
     target_count = 1
@@ -934,6 +967,7 @@ def _apply_iads_chain_spec(laydown: Laydown, spec: RequirementSpec) -> None:
         commander.name, battalion.name, ew_radar.name,
         tar.name, ttr.name, launcher.name,
         target.name, *platform_instance_names(target),
+        *removed_names,
     }
     if neutral is not None:
         iads_names.update({neutral.name, *platform_instance_names(neutral)})

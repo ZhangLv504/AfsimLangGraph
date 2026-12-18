@@ -28,6 +28,7 @@ from afsim_lg.laydown.schema import (
     PlatformSpec,
     RelativePlacement,
     Waypoint,
+    platform_instance_names,
 )
 
 
@@ -404,3 +405,237 @@ def test_g98_guard_two_side_relative_unchanged():
     assert geometry_rules._angle_diff(bearing, 0.0) <= 1.0
     assert _check_ok(spec, laydown, "需求间距")
     assert _check_ok(spec, laydown, "需求方位")
+
+
+G155_REQUIREMENT = (
+    "红方 1 个防空指挥所、1 部预警雷达、2 个防空营、2 部搜索雷达、2 部跟踪雷达、"
+    "2 个防空导弹发射器在 34.0 度北 119.0 度东部署；蓝方 2 架无人机来袭；仿真 900 秒"
+)
+G155_EXPLICIT_REQUIREMENT = (
+    "红方 1 个指挥所、1 个防空阵地、1 个防空指挥所、1 部预警雷达、2 个防空营、"
+    "2 部搜索雷达、2 部跟踪雷达、2 个防空导弹发射器在 34.0 度北 119.0 度东部署；"
+    "蓝方 2 架无人机来袭；仿真 900 秒"
+)
+IADS_CLEANUP_NOTE = "IADS 链清理 red 方需求未声明的杂散平台（防空指挥所/防空阵地同义角色）"
+
+
+def _g155_model_laydown(*, sam_site_count: int = 2, battalion_count: int = 2) -> Laydown:
+    """复现 g155 失败现场：模型在官方 IADS 节点外多拆出指挥所与防空阵地。"""
+    point = [Waypoint(lat=34.0, lon=119.0)]
+    platforms = [
+        PlatformSpec(
+            name="red_command_post",
+            side="red",
+            domain="ground",
+            role="command_post",
+            count=1,
+            equipment=["comm", "radar"],
+            route=[item.model_copy() for item in point],
+        ),
+        PlatformSpec(
+            name="red_ew_radar",
+            side="red",
+            domain="ground",
+            role="ew_radar",
+            count=1,
+            equipment=["radar", "comm"],
+            route=[item.model_copy() for item in point],
+        ),
+    ]
+    if battalion_count > 1:
+        platforms.append(
+            PlatformSpec(
+                name="red_sam_battalion",
+                side="red",
+                domain="ground",
+                role="sam_battalion",
+                count=battalion_count,
+                route=[item.model_copy() for item in point],
+            )
+        )
+        platforms.append(
+            PlatformSpec(
+                name="red_acq_radar",
+                side="red",
+                domain="ground",
+                role="acq_radar",
+                count=battalion_count,
+                route=[item.model_copy() for item in point],
+            )
+        )
+        platforms.append(
+            PlatformSpec(
+                name="red_ttr",
+                side="red",
+                domain="ground",
+                role="ttr",
+                count=battalion_count,
+                route=[item.model_copy() for item in point],
+            )
+        )
+        platforms.append(
+            PlatformSpec(
+                name="red_sam_launcher",
+                side="red",
+                domain="ground",
+                role="sam_launcher",
+                count=battalion_count,
+                route=[item.model_copy() for item in point],
+            )
+        )
+    else:
+        for name, role in (
+            ("red_sam_battalion", "sam_battalion"),
+            ("red_acq_radar", "acq_radar"),
+            ("red_ttr", "ttr"),
+            ("red_sam_launcher", "sam_launcher"),
+        ):
+            platforms.append(
+                PlatformSpec(
+                    name=name,
+                    side="red",
+                    domain="ground",
+                    role=role,
+                    count=1,
+                    route=[item.model_copy() for item in point],
+                )
+            )
+    platforms.append(
+        PlatformSpec(
+            name="red_sam_site",
+            side="red",
+            domain="ground",
+            role="sam_site",
+            count=sam_site_count,
+            equipment=["sam", "radar", "comm"],
+            route=[item.model_copy() for item in point],
+        )
+    )
+    platforms.append(
+        PlatformSpec(
+            name="blue_uav",
+            side="blue",
+            domain="air",
+            role="uav",
+            count=2,
+            route=[Waypoint(lat=34.6, lon=119.0, alt_m=10668.0, speed_kts=460.0)],
+        )
+    )
+    return Laydown(
+        scenario="IADS 双营杂散清理",
+        duration_sec=900.0,
+        platforms=platforms,
+        auto_notes=[
+            "red_command_post 角色为指挥所，补齐 comm",
+            "red_sam_site_1 按需求坐标 34N/119E 落位",
+            "red_sam_site_2 按需求坐标 34N/119E 落位",
+        ],
+    )
+
+
+def _all_instance_names(laydown: Laydown) -> set[str]:
+    return {
+        inst for platform in laydown.platforms for inst in platform_instance_names(platform)
+    }
+
+
+def test_g155_dual_iads_cleans_undeclared_command_post_and_sam_site_and_is_idempotent():
+    requirement = G155_REQUIREMENT
+    spec = _spec(requirement)
+    laydown = _g155_model_laydown()
+    run_pipeline(laydown, spec)
+
+    names = [platform.name for platform in laydown.platforms]
+    assert not any("command_post" in name for name in names)
+    assert not any("sam_site" in name for name in names)
+    instances = _all_instance_names(laydown)
+    assert not any("command_post" in name or "sam_site" in name for name in instances)
+    total_instances = sum(
+        len(platform_instance_names(platform)) for platform in laydown.platforms
+    )
+    assert total_instances == 12
+    # 官方双营节点完整保留
+    red_roles = {}
+    for platform in laydown.platforms:
+        if platform.side == "red":
+            red_roles.setdefault(platform.role, []).append(platform)
+    assert len(red_roles["iads_cmdr"]) == 1
+    assert len(red_roles["ew_radar"]) == 1
+    assert len(red_roles["sam_battalion"]) == 2
+    assert len(red_roles["acq_radar"]) == 2
+    assert len(red_roles["ttr"]) == 2
+    assert len(red_roles["sam_launcher"]) == 2
+    assert "sam_site" not in red_roles and "command_post" not in red_roles
+
+    # 相关 auto_notes 同步清理，并留一条不含平台名的汇总说明
+    assert not any(
+        "red_command_post" in note
+        or "red_sam_site" in note
+        or "sam_site" in note
+        for note in laydown.auto_notes
+    )
+    assert laydown.auto_notes.count(IADS_CLEANUP_NOTE) == 1
+    # derived 组/网络/任务不悬挂已删平台
+    mission = next(item for item in laydown.missions if item.name == "red_iads_intercept")
+    assert mission.executors and set(mission.executors) <= instances
+    chain = mission.iads
+    assert chain is not None
+    for ref in (
+        chain.commander,
+        chain.battalion,
+        chain.early_warning_radar,
+        chain.acquisition_radar,
+        chain.tracking_radar,
+        chain.launcher,
+        chain.target,
+    ):
+        assert ref in instances
+    for group in laydown.groups:
+        assert set(group.members) <= instances
+    for network in laydown.networks:
+        assert set(network.members) <= instances
+
+    # 二次 run_pipeline 严格幂等（不重复追加说明、不丢说明）
+    again = laydown.model_copy(deep=True)
+    run_pipeline(again, spec)
+    assert again.model_dump() == laydown.model_dump()
+    assert again.auto_notes.count(IADS_CLEANUP_NOTE) == 1
+
+
+def test_g155_explicitly_declared_command_post_and_sam_site_are_kept():
+    """守卫：需求原文与 spec.units 显式要求指挥所/防空阵地时不得误清。"""
+    requirement = G155_EXPLICIT_REQUIREMENT
+    spec = _spec(requirement)
+    declared = {(unit.side, unit.role_key) for unit in spec.units}
+    assert ("red", "command_post") in declared and ("red", "sam_site") in declared
+    laydown = _g155_model_laydown()
+    run_pipeline(laydown, spec)
+    names = [platform.name for platform in laydown.platforms]
+    assert "red_command_post" in names
+    assert "red_sam_site" in names
+    assert IADS_CLEANUP_NOTE not in laydown.auto_notes
+    again = laydown.model_copy(deep=True)
+    run_pipeline(again, spec)
+    assert again.model_dump() == laydown.model_dump()
+
+
+def test_g155_single_chain_also_cleans_undeclared_command_post_and_sam_site():
+    requirement = (
+        "红方 1 个防空指挥所、1 部预警雷达、1 个防空营、1 部搜索雷达、1 部跟踪雷达、"
+        "1 个防空导弹发射器在 34 度北 119 度东部署；蓝方 1 架无人机来袭；仿真 600 秒"
+    )
+    spec = _spec(requirement)
+    laydown = _g155_model_laydown(sam_site_count=1, battalion_count=1)
+    run_pipeline(laydown, spec)
+    names = [platform.name for platform in laydown.platforms]
+    assert not any("command_post" in name for name in names)
+    assert not any("sam_site" in name for name in names)
+    total_instances = sum(
+        len(platform_instance_names(platform)) for platform in laydown.platforms
+    )
+    assert total_instances == 7
+    assert not any("sam_site" in note or "command_post" in note for note in laydown.auto_notes)
+    assert laydown.auto_notes.count(IADS_CLEANUP_NOTE) == 1
+    again = laydown.model_copy(deep=True)
+    run_pipeline(again, spec)
+    assert again.model_dump() == laydown.model_dump()
