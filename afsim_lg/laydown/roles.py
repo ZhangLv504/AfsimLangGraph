@@ -280,6 +280,14 @@ for _role in ROLES:
     for _alias in _role.aliases:
         ROLE_BY_ALIAS.setdefault(_alias.strip().lower(), _role)
 del _role, _alias
+# 角色同义词 → 目录角色 key：模型把角色写成**同名装备**而不是目录 key 时用。
+# 实测 g56 模型把“火箭炮”输出成 role="rocket"（equipment 词表里的装备名，
+# 对应目录角色 mlrs），早先按未知角色回退 default_surface，既渲染错域又触发
+# 需求补平台重复。只收“装备名 → 唯一角色”的等值映射，刻意不并入 ROLES 别名：
+# 避免 role_by_name 用子串把 red_rocket 猜成 mlrs，也不扩大 role_mentioned。
+ROLE_SYNONYMS: dict[str, str] = {
+    "rocket": "mlrs",
+}
 DEFAULT_FALLBACK_ROLES: tuple[Role, ...] = (
     Role(
         "default_air", "通用空中平台", (),
@@ -339,6 +347,27 @@ def role_by_key(key: str | None) -> Role | None:
         or DEFAULT_ROLE_BY_KEY.get(normalized)
         or ROLE_BY_ALIAS.get(normalized)
     )
+
+
+def role_synonym(raw_role: str | None) -> Role | None:
+    """把模型写出的角色同义词（同名装备写法）归一为目录角色。
+
+    只查 `ROLE_SYNONYMS` 等值表，不做子串猜测；未命中返回 None，由调用方
+    保持原口径（未知角色仍走 `DEFAULT_FALLBACK` 回退）。
+
+    Args:
+        raw_role: 模型填写的 role 字段原值。
+
+    Returns:
+        命中的目录角色；未命中或空值返回 None。
+    """
+    normalized = (raw_role or "").strip().lower()
+    if not normalized:
+        return None
+    mapped = ROLE_SYNONYMS.get(normalized)
+    if mapped is None:
+        return None
+    return ROLE_BY_KEY.get(mapped)
 
 
 def is_default_role(key: str | None) -> bool:

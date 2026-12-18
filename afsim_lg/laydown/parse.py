@@ -33,6 +33,7 @@ from afsim_lg.laydown.capability import audit_residual
 from afsim_lg.laydown.count_hint import _platform_count_hint
 from afsim_lg.domain.rules.equipment import RADAR_RANGE_RE
 from afsim_lg.laydown.roles import role_by_key
+from afsim_lg.laydown.roles import role_synonym
 from afsim_lg.laydown.roles import REQUIRED_ROLE_WORDS
 import math
 import re
@@ -547,6 +548,22 @@ def _sanitize_payload(
         ):
             platform["role"] = "truck"
             platform["domain"] = "ground"
+        # 模型把角色写成同名装备（实测把“火箭炮”输出成 role="rocket"）时按
+        # 同义表确定性归并为目录角色并修正域，早于补平台/角色回退执行，避免
+        # 误退 default_surface 与重复补平台；真正未知角色仍交回退逻辑留痕
+        elif isinstance(role_val, str) and (synonym := role_synonym(role_val)) is not None:
+            platform["role"] = synonym.key
+            platform["domain"] = synonym.domain
+            note = (
+                f"{platform.get('name', '未命名平台')} 角色「{role_val.strip()}」"
+                f"按装备同义归一为 {synonym.key}（域修正为 {synonym.domain}）"
+            )
+            existing_notes = data.get("auto_notes")
+            if not isinstance(existing_notes, list):
+                existing_notes = []
+                data["auto_notes"] = existing_notes
+            if note not in existing_notes:
+                existing_notes.append(note)
         if requirement is not None:
             fac_model = model_by_key(platform.get("model")) or model_by_name(
                 str(platform.get("model_mention") or "")
